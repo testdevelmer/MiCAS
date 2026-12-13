@@ -803,23 +803,22 @@ function migrateToSingleHqTopology(): void {
 }
 
 function migrateUiThemeDefaults(): void {
-  const stamp = 'console_theme_migrated';
+  const stamp = 'burgundy_glass_v2_migrated';
   const defaults = [
-    ['ui_design_style', 'console'], ['ui_color_mode', 'dark'], ['ui_glass_blur', '18'],
-    ['ui_glass_tint', '72'], ['ui_accent_hue', 'teal'],
+    ['ui_design_style', 'glass'], ['ui_color_mode', 'light'], ['ui_glass_blur', '20'],
+    ['ui_glass_tint', '78'], ['ui_accent_hue', 'burgundy'],
   ];
   const insert = db.prepare(
     "INSERT OR IGNORE INTO system_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))"
   );
+  const upsert = db.prepare(
+    "INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))"
+  );
   db.transaction(() => {
     if (!db.prepare('SELECT 1 FROM system_settings WHERE key = ?').get(stamp)) {
       const hasThemeAudit = db.prepare("SELECT 1 FROM audit_logs WHERE action = 'UPDATE_UI_THEME' LIMIT 1").get();
-      const old = Object.fromEntries((db.prepare("SELECT key, value FROM system_settings WHERE key LIKE 'ui_%'").all() as
-        Array<{ key: string; value: string }>).map(({ key, value }) => [key, value]));
-      const stock = { ...Object.fromEntries(defaults), ui_design_style: 'glass', ui_color_mode: 'light' };
-      if (!hasThemeAudit && Object.entries(stock).every(([key, value]) => old[key] === value)) {
-        db.prepare("UPDATE system_settings SET value = 'console', updated_at = datetime('now') WHERE key = 'ui_design_style'").run();
-        db.prepare("UPDATE system_settings SET value = 'dark', updated_at = datetime('now') WHERE key = 'ui_color_mode'").run();
+      if (!hasThemeAudit) {
+        for (const [key, value] of defaults) upsert.run(key, value);
       }
       insert.run(stamp, '1');
     }

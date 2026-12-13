@@ -303,7 +303,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                     </div>
                     <div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">Carrier / Subscriber / Incl. VAT</div>
-                      <div className="text-sm font-mono font-semibold tabular-nums text-teal-700 dark:text-teal-300 mt-0.5">
+                      <div className="text-sm font-mono font-semibold tabular-nums text-[var(--dashboard-accent)] mt-0.5">
                         {formatPhp(data.call.subscriber_charge_centavos + data.call.tax_centavos)}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
@@ -360,7 +360,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                           <div><dt>Associated Call ID</dt><dd className="font-mono">{leg.associated_call_id || '—'}</dd></div>
                         </dl>
                         {leg.id === data.timeline.chargeLegId && (
-                          <p className="mt-3 text-xs font-semibold text-teal-700 dark:text-teal-300">
+                          <p className="mt-3 text-xs font-semibold text-[var(--dashboard-accent)]">
                             This leg generated the current charge · {formatPhp(data.call.subscriber_charge_centavos)} internal charge
                           </p>
                         )}
@@ -420,7 +420,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                                 key={`${stepLabel}-${idx}`}
                                 className={`flex justify-between gap-3 tabular-nums ${
                                   isTotalRow
-                                    ? 'pt-2 border-t border-slate-200/60 dark:border-white/10 font-semibold text-teal-700 dark:text-teal-300'
+                                    ? 'pt-2 border-t border-slate-200/60 dark:border-white/10 font-semibold text-[var(--dashboard-accent)]'
                                     : isSubtotalRow
                                       ? 'pt-1.5 border-t border-slate-200/50 dark:border-white/10 font-medium text-slate-900 dark:text-slate-100'
                                       : 'text-slate-700 dark:text-slate-300'
@@ -478,7 +478,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                         </div>
                         <div>
                           <div className="text-slate-500 dark:text-slate-400">Total incl. VAT</div>
-                          <div className="font-mono font-bold text-teal-700 dark:text-teal-300 mt-0.5">
+                          <div className="font-mono font-bold text-[var(--dashboard-accent)] mt-0.5">
                             {formatPhp(latestCharge.subscriber_charge_centavos + latestCharge.tax_centavos)}
                           </div>
                         </div>

@@ -199,13 +199,13 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             }}
             className={`glass-panel p-4 text-left transition-all cursor-pointer ${
               scope === 'others' && excludeLogins
-                ? 'ring-2 ring-teal-500/75 dark:ring-teal-400/75'
+                ? 'ring-2 ring-[var(--dashboard-accent)]/70'
                 : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
             }`}
           >
             <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
               <span className="font-medium truncate">Changes by Other Users</span>
-              <UserCheck className="w-4 h-4 text-teal-700 dark:text-teal-300 shrink-0" />
+              <UserCheck className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0" />
             </div>
             <div className="mt-2 text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
               {summary.otherUsersChangeEvents.toLocaleString()}
@@ -223,7 +223,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             }}
             className={`glass-panel p-4 text-left transition-all cursor-pointer ${
               scope === 'all' && excludeLogins
-                ? 'ring-2 ring-teal-500/75 dark:ring-teal-400/75'
+                ? 'ring-2 ring-[var(--dashboard-accent)]/70'
                 : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
             }`}
           >
@@ -247,7 +247,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             }}
             className={`glass-panel p-4 text-left transition-all cursor-pointer ${
               scope === 'all' && !excludeLogins
-                ? 'ring-2 ring-teal-500/75 dark:ring-teal-400/75'
+                ? 'ring-2 ring-[var(--dashboard-accent)]/70'
                 : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
             }`}
           >
@@ -312,7 +312,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             onClick={() => setExcludeLogins((v) => !v)}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] border transition-colors whitespace-nowrap ${
               excludeLogins
-                ? 'bg-teal-600 text-white border-teal-600'
+                ? 'bg-[var(--accent-primary)] text-white border-[var(--accent-primary)]'
                 : 'glass-btn-secondary text-slate-700 dark:text-slate-300'
             }`}
           >
@@ -452,7 +452,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
                       <button
                         type="button"
                         onClick={handleResetFilters}
-                        className="mt-2 text-teal-700 dark:text-teal-300 font-medium hover:underline"
+                        className="mt-2 text-[var(--dashboard-accent)] font-medium hover:underline"
                       >
                         Clear active filters
                       </button>
@@ -474,7 +474,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
                         )}
                       </div>
                       <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                        <span className={log.is_other_user ? 'text-teal-700 dark:text-teal-300 font-medium' : ''}>
+                        <span className={log.is_other_user ? 'text-[var(--dashboard-accent)] font-medium' : ''}>
                           {log.username}
                         </span>
                         {log.actor_role ? ` · ${log.actor_role}` : ''}

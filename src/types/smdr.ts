@@ -22,7 +22,7 @@ export interface UiThemeSettings {
   colorMode: 'light' | 'dark';
   glassBlurPx: number;
   glassTintPct: number;
-  accentHue: 'teal' | 'sky' | 'indigo' | 'emerald';
+  accentHue: 'burgundy' | 'teal' | 'sky' | 'indigo' | 'emerald';
   updatedAt: string | null;
 }
 

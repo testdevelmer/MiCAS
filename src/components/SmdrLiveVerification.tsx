@@ -144,7 +144,7 @@ export function SmdrLiveVerification({
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--glass-line)] p-4">
         <div>
           <h2 className="flex items-center gap-2 text-sm font-semibold">
-            <Terminal aria-hidden="true" className="h-4 w-4 text-teal-700 dark:text-teal-300" /> Live verification
+            <Terminal aria-hidden="true" className="h-4 w-4 text-[var(--dashboard-accent)]" /> Live verification
           </h2>
           <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
             {running ? 'Updating every 2 seconds' : 'Updates paused'}

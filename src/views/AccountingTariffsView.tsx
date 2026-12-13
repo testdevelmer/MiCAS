@@ -1509,7 +1509,7 @@ export function AccountingTariffsView({
                                       })
                                     }
                                     title="Open exact billable calls and rating calculations"
-                                    className="font-mono tabular-nums text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
+                                    className="font-mono tabular-nums text-[var(--dashboard-accent)] hover:underline cursor-pointer"
                                   >
                                     {row.billableCalls.toLocaleString()}
                                   </button>
@@ -1552,7 +1552,7 @@ export function AccountingTariffsView({
                                       })
                                     }
                                     title="Open matching calls for this department total"
-                                    className="font-mono tabular-nums font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
+                                    className="font-mono tabular-nums font-semibold text-[var(--dashboard-accent)] hover:underline cursor-pointer"
                                   >
                                     {formatPhp(row.totalDueCentavos)}
                                   </button>
@@ -1646,7 +1646,7 @@ export function AccountingTariffsView({
                               chargeback.totals.adjustmentCentavos + chargeback.unallocatedAdjustmentCentavos
                             )}
                           </td>
-                          <td className="px-3 py-2.5 text-right font-mono tabular-nums text-teal-700 dark:text-teal-300">
+                          <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[var(--dashboard-accent)]">
                             {formatPhp(chargeback.totals.totalDueCentavos)}
                           </td>
                           <td className="px-4 py-2.5" />
@@ -1773,13 +1773,13 @@ export function AccountingTariffsView({
                                       <span className="inline-flex items-center gap-1.5">
                                         <span>{CALL_TYPE_LABELS[cat.callType] || cat.callType}</span>
                                         {canDrillCategory && (
-                                          <ExternalLink className="w-3 h-3 text-teal-700 dark:text-teal-300 opacity-75" />
+                                          <ExternalLink className="w-3 h-3 text-[var(--dashboard-accent)] opacity-75" />
                                         )}
                                       </span>
                                     </td>
                                     <td className="px-3 py-2 text-right font-mono tabular-nums">
                                       {canDrillCategory ? (
-                                        <span className="text-teal-700 dark:text-teal-300 underline-offset-2 hover:underline">
+                                        <span className="text-[var(--dashboard-accent)] underline-offset-2 hover:underline">
                                           {cat.calls.toLocaleString()}
                                         </span>
                                       ) : (
@@ -1840,7 +1840,7 @@ export function AccountingTariffsView({
                             <td className="px-3 py-2.5 text-right font-mono tabular-nums">
                               {formatPhp(statementRow.baseCostCentavos)}
                             </td>
-                            <td className="px-4 py-2.5 text-right font-mono tabular-nums text-teal-700 dark:text-teal-300">
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[var(--dashboard-accent)]">
                               {formatPhp(statementRow.totalDueCentavos)}
                             </td>
                           </tr>
@@ -2601,7 +2601,7 @@ export function AccountingTariffsView({
                                 <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
                                   {formatPhp(calc.taxCentavos)}
                                 </td>
-                                <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold text-teal-700 dark:text-teal-300">
+                                <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold text-[var(--dashboard-accent)]">
                                   {formatPhp(calc.totalCentavos)}
                                 </td>
                               </tr>
@@ -3124,7 +3124,7 @@ export function AccountingTariffsView({
                       value={simDuration}
                       onChange={(e) => setSimDuration(Number(e.target.value))}
                       aria-label="Connected duration in seconds"
-                      className="w-full accent-teal-700"
+                      className="w-full accent-[var(--accent-primary)]"
                     />
                   </div>
 
@@ -3276,7 +3276,7 @@ export function AccountingTariffsView({
                       <div className="glass-subsurface border rounded-[14px] p-4 flex flex-wrap items-center gap-6">
                         <div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">Billed price</div>
-                          <div className="text-2xl font-bold font-mono tabular-nums text-teal-700 dark:text-teal-300 mt-0.5">
+                          <div className="text-2xl font-bold font-mono tabular-nums text-[var(--dashboard-accent)] mt-0.5">
                             {formatPhp(simResult.subscriberChargeCentavos + simResult.taxCentavos)}
                           </div>
                         </div>

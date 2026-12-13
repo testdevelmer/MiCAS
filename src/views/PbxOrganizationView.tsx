@@ -2064,7 +2064,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                             }
                             className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 ${
                               pbxForm.collectionEnabled
-                                ? 'bg-teal-700 dark:bg-teal-600'
+                                ? 'bg-[var(--accent-primary)]'
                                 : 'bg-slate-300 dark:bg-slate-700'
                             }`}
                           >
@@ -2287,7 +2287,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       <div className="font-medium text-slate-900 dark:text-slate-100">{o.option}</div>
                       <div className="text-slate-600 dark:text-slate-400 mt-0.5">{o.rationale}</div>
                     </div>
-                    <span className="font-mono font-semibold text-teal-700 dark:text-teal-300 shrink-0">
+                    <span className="font-mono font-semibold text-[var(--dashboard-accent)] shrink-0">
                       {o.recommended}
                     </span>
                   </div>
@@ -2448,7 +2448,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                 <button
                                   type="button"
                                   onClick={() => openEditSite(site)}
-                                  className="text-teal-700 dark:text-teal-300 hover:underline mr-3"
+                                  className="text-[var(--dashboard-accent)] hover:underline mr-3"
                                 >
                                   Edit
                                 </button>
@@ -3142,7 +3142,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       className={`text-xl font-bold font-mono mt-0.5 ${
                         testResult.destinationType === 'INVALID'
                           ? 'text-red-600 dark:text-red-400'
-                          : 'text-teal-700 dark:text-teal-300'
+                          : 'text-[var(--dashboard-accent)]'
                       }`}
                     >
                       {testResult.destinationType}
@@ -3522,7 +3522,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                 className={
                                   tg.trunk_type === 'private'
                                     ? 'text-slate-600 dark:text-slate-300 font-medium'
-                                    : 'text-teal-700 dark:text-teal-300 font-medium'
+                                    : 'text-[var(--dashboard-accent)] font-medium'
                                 }
                               >
                                 {tg.trunk_type === 'private' ? 'Private Tie' : 'Public SIP'}

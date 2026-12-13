@@ -112,7 +112,7 @@ function Empty({ children }: { children: ReactNode }) {
 }
 
 export function DashboardView({
-  siteFilter, darkMode, accentHue = 'teal', userRole, onNavigate, onOpenQuarantine, onAlertsChanged, onAlertCount,
+  siteFilter, darkMode, accentHue = 'burgundy', userRole, onNavigate, onOpenQuarantine, onAlertsChanged, onAlertCount,
 }: DashboardViewProps) {
   const [snapshot, setSnapshot] = useState<{ scope: string; data: DashboardData } | null>(null);
   const [dateWindow, setDateWindow] = useState<DateWindow>('all');
@@ -209,11 +209,23 @@ export function DashboardView({
     setGranularity(window === 'today' ? 'hour' : 'day');
   };
   const accent = getAccentHex(accentHue, darkMode);
-  const directionColors = [accent, darkMode ? '#8294ff' : '#5b5ed5', darkMode ? '#ed8dc6' : '#ac4b91',
-    darkMode ? '#91a6bd' : '#64748b'];
-  const palette = [accent, '#8695ff', '#ec83c7', '#a7d768', '#e8af68', '#6ea9e9'];
-  const axisColor = darkMode ? '#9aaec1' : '#526678';
-  const axisLine = darkMode ? '#253b50' : '#dce5ee';
+  const accentRgb = (() => {
+    const clean = accent.replace('#', '');
+    if (clean.length !== 6) return '136, 19, 55';
+    const r = Number.parseInt(clean.slice(0, 2), 16);
+    const g = Number.parseInt(clean.slice(2, 4), 16);
+    const b = Number.parseInt(clean.slice(4, 6), 16);
+    return Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) ? '136, 19, 55' : `${r}, ${g}, ${b}`;
+  })();
+  const directionColors = [
+    accent,
+    darkMode ? '#a5b4fc' : '#4f46e5',
+    darkMode ? '#5eead4' : '#0f766e',
+    darkMode ? '#94a3b8' : '#64748b',
+  ];
+  const palette = [accent, darkMode ? '#a5b4fc' : '#4f46e5', darkMode ? '#5eead4' : '#0f766e', darkMode ? '#fbbf24' : '#b45309', '#6ea9e9', '#ec83c7'];
+  const axisColor = darkMode ? '#b5a3b0' : '#645361';
+  const axisLine = darkMode ? 'rgba(255, 255, 255, 0.12)' : 'rgba(30, 18, 28, 0.10)';
 
   const trend = data ? getDashboardTrend(data, granularity) : null;
   const series = trend?.points ?? [];
@@ -223,35 +235,50 @@ export function DashboardView({
   const chartOption = {
     color: directionColors,
     animationDurationUpdate: 240,
-    tooltip: { trigger: 'axis', valueFormatter: (value: number) => dimension === 'spend' ? formatPhp(value) : value.toLocaleString() },
-    grid: { top: 16, right: 12, bottom: 27, left: dimension === 'spend' ? 72 : 38 },
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: darkMode ? 'rgba(24, 14, 21, 0.94)' : 'rgba(255, 255, 255, 0.96)',
+      borderColor: darkMode ? 'rgba(255, 255, 255, 0.14)' : 'rgba(30, 18, 28, 0.12)',
+      textStyle: { color: darkMode ? '#f8f4f7' : '#1a1019', fontSize: 12 },
+      valueFormatter: (value: number) => dimension === 'spend' ? formatPhp(value) : value.toLocaleString(),
+    },
+    grid: { top: 18, right: 14, bottom: 28, left: dimension === 'spend' ? 74 : 40 },
     xAxis: {
       type: 'category',
       data: series.map((point) => point.label),
       axisTick: { show: false },
       axisLine: { lineStyle: { color: axisLine } },
       axisLabel: {
-        color: axisColor, fontSize: 10, hideOverlap: true,
+        color: axisColor, fontSize: 10.5, hideOverlap: true,
         formatter: (value: string) => interval === 'day' ? value.slice(5).replace('-', '/') : value,
       },
     },
     yAxis: {
       type: 'value', minInterval: dimension === 'traffic' ? 1 : undefined, splitNumber: 4,
-      axisLabel: { color: axisColor, fontSize: 10, formatter: (value: number) => dimension === 'spend' ? formatPhp(value) : String(value) },
+      axisLabel: { color: axisColor, fontSize: 10.5, formatter: (value: number) => dimension === 'spend' ? formatPhp(value) : String(value) },
       splitLine: { lineStyle: { color: axisLine, type: 'dashed' } },
     },
     series: dimension === 'traffic'
       ? (['outbound', 'inbound', 'internal', 'other'] as const).map((direction, index) => ({
-          name: directionLabels[direction.toUpperCase()], type: 'bar', stack: 'calls', barMaxWidth: 15,
-          itemStyle: { color: directionColors[index], borderRadius: [2, 2, 0, 0] },
+          name: directionLabels[direction.toUpperCase()], type: 'bar', stack: 'calls', barMaxWidth: 18,
+          itemStyle: { color: directionColors[index], borderRadius: [4, 4, 0, 0] },
           data: series.map((row) => direction === 'other' ? Math.max(0, row.calls - row.outbound - row.inbound - row.internal) : row[direction]),
         }))
       : [
-          { name: 'Internal charges', type: 'line', smooth: 0.25, showSymbol: series.filter((row) => row.charge !== 0).length <= 3,
-            itemStyle: { color: accent }, lineStyle: { width: 2.5 }, areaStyle: { opacity: 0.12 },
+          { name: 'Internal charges', type: 'line', smooth: 0.35, showSymbol: series.filter((row) => row.charge !== 0).length <= 3,
+            itemStyle: { color: accent }, lineStyle: { width: 2.8 },
+            areaStyle: {
+              color: {
+                type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
+                colorStops: [
+                  { offset: 0, color: `rgba(${accentRgb}, ${darkMode ? 0.28 : 0.22})` },
+                  { offset: 1, color: `rgba(${accentRgb}, 0.01)` },
+                ],
+              },
+            },
             data: series.map((row) => row.charge) },
-          { name: 'Carrier cost', type: 'line', smooth: 0.25, showSymbol: series.filter((row) => row.baseCostCentavos !== 0).length <= 3,
-            itemStyle: { color: directionColors[2] }, lineStyle: { width: 2, type: 'dashed' },
+          { name: 'Carrier cost', type: 'line', smooth: 0.35, showSymbol: series.filter((row) => row.baseCostCentavos !== 0).length <= 3,
+            itemStyle: { color: directionColors[1] }, lineStyle: { width: 2, type: 'dashed' },
             data: series.map((row) => row.baseCostCentavos) },
         ],
   };
@@ -295,7 +322,7 @@ export function DashboardView({
         </div>
       </header>
 
-      {error && <div role="alert" className="dash-message dash-message-error">{error} <button className="dash-link" onClick={refresh}>Retry</button></div>}
+      {error && <div role="alert" className="dash-message dash-message-error">{error} <button type="button" className="dash-link" onClick={refresh}>Retry</button></div>}
       {notice && <p role="status" className="dash-message">{notice}</p>}
 
       {!data && !error && <div className="dash-panel"><Empty>Loading call activity…</Empty></div>}
@@ -338,7 +365,7 @@ export function DashboardView({
               <div className="dash-legend" aria-label="Chart legend">
                 {(dimension === 'traffic'
                   ? directions.filter((direction) => direction.id !== 'OTHER' || direction.count > 0)
-                  : [{ id: 'charges', label: 'Internal charges', color: accent }, { id: 'carrier', label: 'Carrier cost', color: directionColors[2] }]
+                  : [{ id: 'charges', label: 'Internal charges', color: accent }, { id: 'carrier', label: 'Carrier cost', color: directionColors[1] }]
                 ).map(({ id, label, color }) => <span key={id}><i style={{ background: color }} />{label}</span>)}
               </div>
               {data.kpis.totalCalls > 0
@@ -351,10 +378,16 @@ export function DashboardView({
               <PanelHeading title="Direction mix" subtitle="Share of correlated calls" />
               <div className="dash-donut">
                 {data.kpis.totalCalls > 0 && (
-                  <EChartPanel dark={darkMode} height={164} label="Distribution of calls by direction" option={{
-                    color: directionColors, tooltip: { trigger: 'item' },
-                    series: [{ type: 'pie', radius: ['71%', '88%'], startAngle: 90, label: { show: false },
-                      itemStyle: { borderRadius: 4 },
+                  <EChartPanel dark={darkMode} height={170} label="Distribution of calls by direction" option={{
+                    color: directionColors,
+                    tooltip: {
+                      trigger: 'item',
+                      backgroundColor: darkMode ? 'rgba(24, 14, 21, 0.94)' : 'rgba(255, 255, 255, 0.96)',
+                      borderColor: darkMode ? 'rgba(255, 255, 255, 0.14)' : 'rgba(30, 18, 28, 0.12)',
+                      textStyle: { color: darkMode ? '#f8f4f7' : '#1a1019', fontSize: 12 },
+                    },
+                    series: [{ type: 'pie', radius: ['68%', '88%'], startAngle: 90, padAngle: 2, label: { show: false },
+                      itemStyle: { borderRadius: 6 },
                       data: directions.filter((item) => item.count > 0).map((item) => ({ name: item.label, value: item.count })) }],
                   }} />
                 )}

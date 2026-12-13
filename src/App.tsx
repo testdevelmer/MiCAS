@@ -319,6 +319,11 @@ export default function App() {
       setSessionNotice('');
       setActiveTab('dashboard');
       setSiteFilter('all');
+      setSites([]);
+      setCallFilterPreset(null);
+      setQuarantineSite(null);
+      setSimulatorPreset(null);
+      setAlertBadge(null);
       try {
         window.sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
         window.sessionStorage.removeItem(SITE_FILTER_STORAGE_KEY);
@@ -380,8 +385,10 @@ export default function App() {
       <>
         <div className={`app-brand ${collapsed ? 'app-brand-collapsed' : ''}`}>
           <div className="flex min-w-0 items-center gap-2.5">
-            <img src="/micas.png" alt="" className="h-8 w-8 shrink-0 rounded-lg object-cover" />
-            {!collapsed && <span className="truncate font-display text-lg font-bold tracking-tight">MiCAS</span>}
+            <span className="app-brand-mark">
+              <img src="/micas.png" alt="" className="h-6 w-6 shrink-0 rounded-md object-cover" />
+            </span>
+            {!collapsed && <span className="truncate font-display text-[17px] font-bold tracking-tight">MiCAS</span>}
           </div>
           <button type="button"
             onClick={() => isMobileDrawer ? setMobileNavOpen(false) : setSidebarCollapsed((value) => !value)}
@@ -409,7 +416,7 @@ export default function App() {
                       if (isMobileDrawer) setMobileNavOpen(false);
                     }}
                     className={`app-nav-item ${collapsed ? 'app-nav-item-collapsed' : ''}`}>
-                    <Icon size={16} strokeWidth={1.8} aria-hidden="true" />
+                    <Icon size={16} strokeWidth={1.9} aria-hidden="true" />
                     {!collapsed && <span className="truncate">{item.label}</span>}
                     {badge !== null && <span className="app-nav-badge" aria-hidden="true">{badge > 99 ? '99+' : badge}</span>}
                   </button>
@@ -449,7 +456,7 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell min-h-screen flex text-slate-900 dark:text-slate-100">
+    <div className="app-shell min-h-screen flex">
       <aside data-app-sidebar="desktop"
         className={`app-rail hidden shrink-0 md:flex ${sidebarCollapsed ? 'app-rail-collapsed' : ''}`}>
         {renderSidebarContent(false, user)}
@@ -469,18 +476,18 @@ export default function App() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="app-topbar sticky top-0 z-20">
-          <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-3">
             <button type="button" onClick={() => setMobileNavOpen(true)} className="app-icon-button md:hidden"
               aria-label="Open navigation menu" aria-expanded={mobileNavOpen}>
               <Menu size={19} aria-hidden="true" />
             </button>
             <div className="min-w-0">
               <p className="truncate text-[11px] font-medium app-muted">{authStatus.enterpriseName || 'MiCAS'}</p>
-              <p className="truncate text-sm font-semibold">{activeNav.label}</p>
+              <p className="truncate text-sm font-semibold tracking-tight">{activeNav.label}</p>
             </div>
           </div>
 
-          <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
+          <div className="flex min-w-0 shrink-0 items-center gap-2">
             <div className="app-site-filter">
               <Building2 size={15} aria-hidden="true" />
               <select value={siteFilter} onChange={(event) => setSiteFilter(event.target.value)} aria-label="Global site filter">

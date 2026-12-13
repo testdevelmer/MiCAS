@@ -2,7 +2,7 @@ import { db } from './db.ts';
 
 export type UiDesignStyle = 'console' | 'glass' | 'solid';
 export type UiColorMode = 'light' | 'dark';
-export type UiAccentHue = 'teal' | 'sky' | 'indigo' | 'emerald';
+export type UiAccentHue = 'burgundy' | 'teal' | 'sky' | 'indigo' | 'emerald';
 
 export interface UiThemeSettings {
   designStyle: UiDesignStyle;
@@ -14,15 +14,16 @@ export interface UiThemeSettings {
 }
 
 export const DEFAULT_UI_THEME: UiThemeSettings = {
-  designStyle: 'console',
-  colorMode: 'dark',
-  glassBlurPx: 18,
-  glassTintPct: 72,
-  accentHue: 'teal',
+  designStyle: 'glass',
+  colorMode: 'light',
+  glassBlurPx: 20,
+  glassTintPct: 78,
+  accentHue: 'burgundy',
   updatedAt: null,
 };
 
 export const ACCENT_HEX_MAP: Record<UiAccentHue, { primary: string; hover: string; softLight: string; softDark: string }> = {
+  burgundy: { primary: '#881337', hover: '#6b0f2b', softLight: '#ffe4e6', softDark: '#4c0519' },
   teal: { primary: '#0f766e', hover: '#115e59', softLight: '#ccfbf1', softDark: '#134e4a' },
   sky: { primary: '#0369a1', hover: '#075985', softLight: '#e0f2fe', softDark: '#0c4a6e' },
   indigo: { primary: '#4338ca', hover: '#3730a3', softLight: '#e0e7ff', softDark: '#312e81' },
@@ -44,16 +45,18 @@ export function getUiThemeSettings(): UiThemeSettings {
   }
 
   const style = map.get('ui_design_style')?.value;
-  const designStyle = style === 'solid' || style === 'glass' ? style : DEFAULT_UI_THEME.designStyle;
+  const designStyle = style === 'console' || style === 'solid' || style === 'glass' ? style : DEFAULT_UI_THEME.designStyle;
   const mode = map.get('ui_color_mode')?.value;
-  const colorMode = mode === 'light' ? 'light' : DEFAULT_UI_THEME.colorMode;
+  const colorMode = mode === 'dark' || mode === 'light' ? mode : DEFAULT_UI_THEME.colorMode;
   const rawBlur = Number(map.get('ui_glass_blur')?.value);
   const glassBlurPx = Number.isFinite(rawBlur) ? Math.min(32, Math.max(8, Math.round(rawBlur))) : DEFAULT_UI_THEME.glassBlurPx;
   const rawTint = Number(map.get('ui_glass_tint')?.value);
   const glassTintPct = Number.isFinite(rawTint) ? Math.min(92, Math.max(45, Math.round(rawTint))) : DEFAULT_UI_THEME.glassTintPct;
   const hueVal = map.get('ui_accent_hue')?.value;
   const accentHue: UiAccentHue =
-    hueVal === 'sky' || hueVal === 'indigo' || hueVal === 'emerald' ? hueVal : 'teal';
+    hueVal === 'teal' || hueVal === 'sky' || hueVal === 'indigo' || hueVal === 'emerald' || hueVal === 'burgundy'
+      ? hueVal
+      : DEFAULT_UI_THEME.accentHue;
 
   return {
     designStyle,

@@ -34,17 +34,23 @@ MiCAS runs as one Node.js process with a persistent SQLite data directory. The p
 
 ### Native Ubuntu or Debian service
 
-Run this one command on a fresh Ubuntu or Debian server with systemd and sudo access. The [installer](scripts/install.sh) downloads MiCAS from GitHub over HTTPS. You can run the command without a GitHub account or SSH key.
+Run this single command on a fresh Ubuntu or Debian server with `systemd` and `sudo` access. The [installer](scripts/install.sh) downloads MiCAS from `https://github.com/testdevelmer/MiCAS` over HTTPS without requiring a GitHub account or SSH key:
 
 ```bash
-sudo apt-get update && sudo apt-get install -y ca-certificates curl && (micas_installer="$(mktemp)" && trap 'rm -f -- "$micas_installer"' EXIT && curl -fsSL --retry 3 https://raw.githubusercontent.com/testdevelmer/MiCAS/main/scripts/install.sh -o "$micas_installer" && sudo bash "$micas_installer" --repo https://github.com/testdevelmer/MiCAS.git --branch main)
+curl -fsSL https://raw.githubusercontent.com/testdevelmer/MiCAS/main/scripts/install.sh | sudo bash
 ```
 
-If you already have a checkout, run `sudo bash scripts/install.sh` from its root.
+To pass installer flags (for example `--domain micas.example.com`, `--port 3100`, `--branch main`, or `--no-nginx`), use `bash -s --`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/testdevelmer/MiCAS/main/scripts/install.sh | sudo bash -s -- --domain micas.example.com
+```
+
+If `curl` is not installed yet on a minimal server image, run `sudo apt-get update && sudo apt-get install -y curl` first. If you already have a local checkout, run `sudo bash scripts/install.sh` from its root.
 
 The installer downloads Node.js and npm when needed, installs the native build tools and locked npm dependencies, and builds MiCAS. It configures Nginx, the systemd service, and daily SQLite backups, then checks the service and prints the web URL. It keeps the database at `/var/lib/smdr-insight` and creates the first-run setup token in the root-only file `/etc/smdr-insight/secrets.env`. For production HTTPS, replace the Nginx template's locally generated certificate with one trusted by your clients.
 
-Rerun the same command to install the latest commit while preserving the data, setup secrets, and internal port. Append `--domain micas.example.com`, `--port 3100`, or `--no-nginx` after `--branch main` inside the final parentheses to set a hostname, change the port, or use your own proxy. Repeat your hostname and proxy options on upgrades.
+Rerun the same one-line command anytime to upgrade to the latest commit while preserving the database, setup secrets, and internal port. Repeat `--domain`, `--port`, or `--no-nginx` options when upgrading if customized.
 
 ### Build and run without systemd
 
@@ -69,7 +75,7 @@ Existing Linux installations continue to use their current systemd units, settin
 
 ## Operations dashboard
 
-Use the global site filter and dashboard date controls to scope traffic, spending, and recent calls. Live mode refreshes the same backend view every 15 seconds. Select a recent call to open its stored details, or switch the main chart between Calls and Spend. Console appearance is saved under Administration. Existing customized appearance settings are preserved.
+Use the global site filter and dashboard date controls to scope traffic, spending, and recent calls. Live mode refreshes the same backend view every 15 seconds. Select a recent call to open its stored details, or switch the main chart between Calls and Spend. Workspace appearance (**Glass**, **Console**, or **Solid** surface style, **Light** or **Dark** mode, **Burgundy** default accent or **Teal** / **Sky Blue** / **Indigo** / **Emerald** palettes, and glass blur/tint settings) is saved server-side under **Administration → Appearance** and applies to both the UI and PDF reports while preserving existing customized appearance settings.
 
 ## Scheduled reports
 
@@ -81,7 +87,7 @@ To submit email through your mail relay, set `SMDR_REPORT_SENDMAIL` to a sendmai
 
 After installation, open the MiCAS HTTPS address and complete the setup wizard.
 
-1. Enter the server's `SMDR_BOOTSTRAP_TOKEN` and create the **Super Administrator** account.
+1. Enter the server's `SMDR_BOOTSTRAP_TOKEN` (on native installs, inspect with `sudo grep SMDR_BOOTSTRAP_TOKEN /etc/smdr-insight/secrets.env`) and create the **Super Administrator** account.
 2. Enter your **Company Name** and the **MiVoice Business Location** and **IP Address**. The default MiVB SMDR port is `1752`.
 3. Enable collection for the configured controller under **PBX Systems** and confirm an actual capture in **SMDR Inspector → Live Verification**. Review the starter tariff rules before using reports for billing.
 

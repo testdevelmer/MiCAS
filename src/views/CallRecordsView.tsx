@@ -789,7 +789,7 @@ export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilt
                     key: 'OUTBOUND',
                     label: 'Outbound Calls',
                     icon: PhoneOutgoing,
-                    iconColor: 'text-teal-700 dark:text-teal-300',
+                    iconColor: 'text-[var(--dashboard-accent)]',
                   },
                   {
                     key: 'INTERNAL',
@@ -815,7 +815,7 @@ export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilt
                     onClick={() => setDirection((prev) => (prev === key ? 'ALL' : key))}
                     className={`glass-panel p-4 text-left transition-all cursor-pointer ${
                       active
-                        ? 'ring-2 ring-teal-500/75 dark:ring-teal-400/75 bg-white/80 dark:bg-slate-900/70'
+                        ? 'ring-2 ring-[var(--dashboard-accent)]/70 bg-white/85 dark:bg-slate-900/70'
                         : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
                     }`}
                   >
@@ -1176,7 +1176,7 @@ export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilt
                           <button
                             type="button"
                             onClick={handleResetFilters}
-                            className="mt-2 text-teal-700 dark:text-teal-300 font-medium hover:underline"
+                            className="mt-2 text-[var(--dashboard-accent)] font-medium hover:underline"
                           >
                             Clear active filters
                           </button>

@@ -1101,7 +1101,7 @@ async function createReportExport(params: {
       const doc = new PDFDocument({ margin: 32, size: 'A4', layout: 'landscape', bufferPages: true });
       const stream = fs.createWriteStream(fullPath);
       const theme = getUiThemeSettings();
-      const accentHex = ACCENT_HEX_MAP[theme.accentHue]?.primary ?? '#0f766e';
+      const accentHex = ACCENT_HEX_MAP[theme.accentHue]?.primary ?? '#881337';
       doc.pipe(stream);
 
       const pdfSafeText = (val: unknown): string => String(val ?? '').replace(/₱/g, 'PHP ');

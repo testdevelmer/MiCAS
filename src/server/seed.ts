@@ -227,9 +227,9 @@ export function seedInitialData(options?: { cleanProduction?: boolean }): void {
     db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('single_hq_topology_migrated', '1')").run();
     db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_design_style', 'glass')").run();
     db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_color_mode', 'light')").run();
-    db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_glass_blur', '18')").run();
-    db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_glass_tint', '72')").run();
-    db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_accent_hue', 'teal')").run();
+    db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_glass_blur', '20')").run();
+    db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_glass_tint', '78')").run();
+    db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_accent_hue', 'burgundy')").run();
   })();
 
   if (isProductionClean) return;

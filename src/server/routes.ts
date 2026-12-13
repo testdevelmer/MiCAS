@@ -181,12 +181,22 @@ apiRouter.use((_req, res, next) => {
 });
 
 apiRouter.get('/health', (_req, res) => {
-  res.json({
-    status: 'ok',
-    service: 'micas',
-    timestamp: new Date().toISOString(),
-    simulator: getSimulatorStatus(),
-  });
+  try {
+    db.prepare('SELECT 1').get();
+    res.json({
+      status: 'ok',
+      service: 'micas',
+      timestamp: new Date().toISOString(),
+      simulator: getSimulatorStatus(),
+    });
+  } catch (err) {
+    res.status(503).json({
+      status: 'degraded',
+      service: 'micas',
+      timestamp: new Date().toISOString(),
+      error: err instanceof Error ? err.message : 'Database check failed',
+    });
+  }
 });
 
 // Auth & First-Run Admin Claim
@@ -233,7 +243,7 @@ apiRouter.put('/system/theme', requireAuth, requireRole('System Administrator'),
     colorMode: z.enum(['light', 'dark']).optional(),
     glassBlurPx: z.number().int().min(8).max(32).optional(),
     glassTintPct: z.number().int().min(45).max(92).optional(),
-    accentHue: z.enum(['teal', 'sky', 'indigo', 'emerald']).optional(),
+    accentHue: z.enum(['burgundy', 'teal', 'sky', 'indigo', 'emerald']).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {

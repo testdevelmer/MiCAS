@@ -203,12 +203,14 @@ export function AuthGate({
     <div className="min-h-screen glass-canvas flex items-center justify-center p-6">
       <div className={`w-full ${mode === 'bootstrap' ? 'max-w-lg' : 'max-w-md'} glass-panel rounded-2xl p-8 ui-card-enter`}>
         <div className="flex items-center gap-3.5 mb-6">
-          <img
-            src="/micas.png"
-            alt=""
-            referrerPolicy="no-referrer"
-            className="w-11 h-11 rounded-xl object-contain shrink-0 shadow-md border border-white/60 dark:border-white/15"
-          />
+          <div className="w-11 h-11 rounded-xl shrink-0 grid place-items-center border border-[var(--accent-soft-border)] bg-[var(--accent-soft)] shadow-sm">
+            <img
+              src="/micas.png"
+              alt=""
+              referrerPolicy="no-referrer"
+              className="w-8 h-8 rounded-lg object-contain"
+            />
+          </div>
           <div>
             <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
               MiCAS
@@ -222,7 +224,7 @@ export function AuthGate({
         {mode === 'bootstrap' ? (
           <div className="mb-5 p-3.5 rounded-xl glass-notice">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100 mb-1">
-              <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+              <ShieldCheck className="w-4 h-4 text-[var(--dashboard-accent)]" />
               <span>First-Time Administrator & MiVB Setup</span>
             </div>
             <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">

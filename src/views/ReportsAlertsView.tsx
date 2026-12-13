@@ -947,7 +947,7 @@ export function ReportsAlertsView({
                                 ? 'text-red-600 dark:text-red-400'
                                 : ev.severity === 'high' || ev.severity === 'warning'
                                   ? 'text-amber-700 dark:text-amber-300'
-                                  : 'text-teal-700 dark:text-teal-300'
+                                  : 'text-[var(--dashboard-accent)]'
                             }`}
                           >
                             [{ev.severity}]
@@ -1030,7 +1030,7 @@ export function ReportsAlertsView({
                           disabled={!canManageSchedules || savingRuleId === r.id}
                           onClick={() => handleToggleRule(r)}
                           className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
-                            r.enabled ? 'bg-teal-700 dark:bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'
+                            r.enabled ? 'bg-[var(--accent-primary)]' : 'bg-slate-300 dark:bg-slate-700'
                           }`}
                         >
                           <span
@@ -1129,7 +1129,7 @@ export function ReportsAlertsView({
                     disabled={!canManageSchedules || savingRuleId === deptRule.id}
                     onClick={() => handleToggleRule(deptRule)}
                     className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
-                      deptRule.enabled ? 'bg-teal-700 dark:bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'
+                      deptRule.enabled ? 'bg-[var(--accent-primary)]' : 'bg-slate-300 dark:bg-slate-700'
                     }`}
                   >
                     <span
@@ -1204,7 +1204,7 @@ export function ReportsAlertsView({
                                   ? 'text-red-600 dark:text-red-400'
                                   : isWarn
                                     ? 'text-amber-700 dark:text-amber-300'
-                                    : 'text-teal-700 dark:text-teal-300'
+                                    : 'text-[var(--dashboard-accent)]'
                               }
                             >
                               ₱
@@ -1720,7 +1720,7 @@ export function ReportsAlertsView({
                         `${currentDef?.name || 'Report'} · All Matching Calls`
                       )
                     }
-                    className="text-teal-700 dark:text-teal-300 font-medium hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+                    className="text-[var(--dashboard-accent)] font-medium hover:underline inline-flex items-center gap-1 whitespace-nowrap"
                   >
                     <ExternalLink className="w-3 h-3" />
                     <span>Inspect matching calls ({preview.reconciliation.totals.calls.toLocaleString()})</span>
@@ -1771,7 +1771,7 @@ export function ReportsAlertsView({
                     </div>
                     <div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">Total incl. VAT</div>
-                      <div className="text-sm font-bold font-mono tabular-nums text-teal-700 dark:text-teal-300 mt-0.5">
+                      <div className="text-sm font-bold font-mono tabular-nums text-[var(--dashboard-accent)] mt-0.5">
                         {formatPhp(preview.reconciliation.totals.totalWithTaxCentavos)}
                       </div>
                     </div>
@@ -1858,7 +1858,7 @@ export function ReportsAlertsView({
                                         <td className="px-2 py-1.5 text-right font-mono tabular-nums">
                                           {formatPhp(row.subscriberChargeCentavos)}
                                         </td>
-                                        <td className="px-3 py-1.5 text-right font-mono tabular-nums font-medium text-teal-700 dark:text-teal-300">
+                                        <td className="px-3 py-1.5 text-right font-mono tabular-nums font-medium text-[var(--dashboard-accent)]">
                                           {formatPhp(row.totalWithTaxCentavos)}
                                         </td>
                                       </>
@@ -1966,13 +1966,13 @@ export function ReportsAlertsView({
                                     <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
                                       {formatPhp(row.taxCentavos)}
                                     </td>
-                                    <td className="px-3 py-2 text-right font-mono tabular-nums font-medium text-teal-700 dark:text-teal-300 whitespace-nowrap">
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums font-medium text-[var(--dashboard-accent)] whitespace-nowrap">
                                       {formatPhp(row.totalWithTaxCentavos)}
                                     </td>
                                   </>
                                 )}
                                 <td className="px-3 py-2 text-right whitespace-nowrap">
-                                  <span className="text-teal-700 dark:text-teal-300 font-medium hover:underline">
+                                  <span className="text-[var(--dashboard-accent)] font-medium hover:underline">
                                     Calls
                                   </span>
                                 </td>
@@ -2012,7 +2012,7 @@ export function ReportsAlertsView({
                                   <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
                                     {formatPhp(preview.reconciliation.totals.taxCentavos)}
                                   </td>
-                                  <td className="px-3 py-2 text-right font-mono tabular-nums text-teal-700 dark:text-teal-300 whitespace-nowrap">
+                                  <td className="px-3 py-2 text-right font-mono tabular-nums text-[var(--dashboard-accent)] whitespace-nowrap">
                                     {formatPhp(preview.reconciliation.totals.totalWithTaxCentavos)}
                                   </td>
                                 </>
@@ -2381,7 +2381,7 @@ export function ReportsAlertsView({
                           setErrorMsg(err instanceof Error ? err.message : 'Download failed')
                         )
                       }
-                      className="text-teal-700 dark:text-teal-300 font-semibold hover:underline shrink-0"
+                      className="text-[var(--dashboard-accent)] font-semibold hover:underline shrink-0"
                     >
                       Download
                     </button>
@@ -2477,7 +2477,7 @@ export function ReportsAlertsView({
                 </div>
                 <div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">Total incl. VAT</div>
-                  <div className="font-mono font-bold tabular-nums text-teal-700 dark:text-teal-300">
+                  <div className="font-mono font-bold tabular-nums text-[var(--dashboard-accent)]">
                     {formatPhp(drillData.totals.totalWithTaxCentavos)}
                   </div>
                 </div>
@@ -2554,7 +2554,7 @@ export function ReportsAlertsView({
                           <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
                             {formatPhp(c.tax_centavos)}
                           </td>
-                          <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-teal-700 dark:text-teal-300 whitespace-nowrap">
+                          <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-[var(--dashboard-accent)] whitespace-nowrap">
                             {formatPhp(c.subscriber_charge_centavos + c.tax_centavos)}
                           </td>
                           <td className="px-3 py-2 text-slate-600 dark:text-slate-300 whitespace-nowrap max-w-[160px] truncate">

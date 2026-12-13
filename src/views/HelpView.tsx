@@ -555,7 +555,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
       {/* Header + Search Bar */}
       <div className="glass-panel p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="min-w-0 max-w-2xl">
-          <div className="flex items-center gap-2 text-xs font-semibold text-teal-700 dark:text-teal-300">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[var(--dashboard-accent)]">
             <BookOpen className="w-4 h-4 shrink-0" />
             <span>MiCAS Documentation &amp; Operations Manual</span>
           </div>
@@ -622,14 +622,14 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                 onClick={() => setActiveSection(sec.id)}
                 className={`w-full text-left px-3 py-2 rounded-[11px] text-xs transition-colors ${
                   active
-                    ? 'nav-item-active text-slate-950 dark:text-white font-semibold'
+                    ? 'nav-item-active font-semibold'
                     : matched
                     ? 'text-slate-700 dark:text-slate-300 hover:bg-white/55 dark:hover:bg-white/8 font-medium'
                     : 'text-slate-400 dark:text-slate-500 hover:bg-white/35 dark:hover:bg-white/5'
                 }`}
               >
                 <div className="truncate">{sec.title}</div>
-                <div className="text-[11px] font-normal text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                <div className={`text-[11px] font-normal truncate mt-0.5 ${active ? 'text-white/80' : 'text-slate-500 dark:text-slate-400'}`}>
                   {sec.summary}
                 </div>
               </button>
@@ -657,7 +657,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                       onClick={() => setActiveSection(s.id)}
                       className={`px-2.5 py-1 text-xs rounded-lg border transition-colors ${
                         activeSection === s.id
-                          ? 'bg-teal-600 text-white border-teal-600 font-semibold'
+                          ? 'bg-[var(--accent-primary)] text-white border-[var(--accent-primary)] font-semibold'
                           : 'glass-btn-secondary text-slate-700 dark:text-slate-300'
                       }`}
                     >
@@ -780,8 +780,8 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                         <div className="space-y-2">
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
-                              <span className="w-7 h-7 rounded-lg bg-slate-900/5 dark:bg-white/10 flex items-center justify-center shrink-0">
-                                <Icon className="w-3.5 h-3.5 text-teal-700 dark:text-teal-300" />
+                              <span className="w-7 h-7 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent-soft-border)] flex items-center justify-center shrink-0">
+                                <Icon className="w-3.5 h-3.5 text-[var(--dashboard-accent)]" />
                               </span>
                               <div className="min-w-0">
                                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
@@ -817,7 +817,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                             <button
                               type="button"
                               onClick={() => onNavigate(mod.tab)}
-                              className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-300 hover:underline"
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--dashboard-accent)] hover:underline"
                             >
                               <span>Open {mod.title}</span>
                               <ArrowRight className="w-3.5 h-3.5" />
@@ -919,7 +919,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
               <section className="glass-panel overflow-hidden">
                 <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-start gap-2.5 min-w-0">
-                    <FileText className="w-4 h-4 text-teal-700 dark:text-teal-300 shrink-0 mt-0.5" />
+                    <FileText className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
                     <div className="min-w-0">
                       <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                         MiVoice Business SMDR Options Configuration Guidelines
@@ -1258,12 +1258,12 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                       return (
                         <tr
                           key={r.role}
-                          className={isCurrent ? 'bg-teal-500/10 dark:bg-teal-400/10' : 'hover:bg-white/40 dark:hover:bg-white/5'}
+                          className={isCurrent ? 'bg-[var(--accent-soft)]' : 'hover:bg-white/40 dark:hover:bg-white/5'}
                         >
                           <td className="px-3 py-2.5 whitespace-nowrap">
                             <span className="font-semibold text-slate-900 dark:text-slate-100">{r.role}</span>
                             {isCurrent && (
-                              <span className="ml-1.5 text-[11px] font-medium text-teal-700 dark:text-teal-300">
+                              <span className="ml-1.5 text-[11px] font-medium text-[var(--dashboard-accent)]">
                                 (Your Role)
                               </span>
                             )}
@@ -1299,7 +1299,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
               <section className="glass-panel p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+                    <ShieldCheck className="w-4 h-4 text-[var(--dashboard-accent)]" />
                     <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                       07. Audit Trails, Backups &amp; System Health
                     </h2>
@@ -1369,7 +1369,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
             <div className="space-y-3">
               <div className="glass-panel p-4 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Wrench className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+                  <Wrench className="w-4 h-4 text-[var(--dashboard-accent)]" />
                   <div>
                     <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                       08. Troubleshooting &amp; Frequently Asked Questions
@@ -1393,7 +1393,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                   {filteredFaqs.map((item) => (
                     <div key={item.q} className="glass-panel p-4 space-y-1.5">
                       <div className="flex items-start gap-2">
-                        <HelpCircle className="w-4 h-4 text-teal-700 dark:text-teal-300 shrink-0 mt-0.5" />
+                        <HelpCircle className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
                         <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{item.q}</h3>
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 pl-6">

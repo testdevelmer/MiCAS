@@ -120,6 +120,7 @@ interface DoctorCheck {
 }
 
 const ACCENT_OPTIONS: Array<{ id: UiThemeSettings['accentHue']; label: string; swatch: string }> = [
+  { id: 'burgundy', label: 'Burgundy', swatch: '#881337' },
   { id: 'teal', label: 'Teal', swatch: '#0f766e' },
   { id: 'sky', label: 'Sky Blue', swatch: '#0369a1' },
   { id: 'indigo', label: 'Indigo', swatch: '#4338ca' },
@@ -703,7 +704,7 @@ export function AdminLinuxView({
                               setErrorMsg('');
                               setNotice('');
                             }}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline whitespace-nowrap"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
                           >
                             <KeyRound className="w-3 h-3" />
                             <span>Reset Password</span>
@@ -904,7 +905,7 @@ export function AdminLinuxView({
         <div className="glass-panel rounded-[18px] p-5 space-y-5 ui-view-enter">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
             <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+              <Sparkles className="w-4 h-4 text-[var(--dashboard-accent)]" />
               <div>
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Workspace appearance
@@ -978,7 +979,7 @@ export function AdminLinuxView({
 
             <div className="lg:col-span-2">
               <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Accent Palette (UI &amp; Reports)</div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
                 {ACCENT_OPTIONS.map((opt) => {
                   const selected = uiTheme.accentHue === opt.id;
                   return (
@@ -1031,7 +1032,7 @@ export function AdminLinuxView({
                   onKeyUp={(e) =>
                     !isAuditor && persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false)
                   }
-                  className="w-full accent-teal-700 disabled:opacity-60"
+                  className="w-full accent-[var(--accent-primary)] disabled:opacity-60"
                 />
               </div>
 
@@ -1054,7 +1055,7 @@ export function AdminLinuxView({
                   onKeyUp={(e) =>
                     !isAuditor && persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false)
                   }
-                  className="w-full accent-teal-700 disabled:opacity-60"
+                  className="w-full accent-[var(--accent-primary)] disabled:opacity-60"
                 />
               </div>
             </div>
@@ -1120,7 +1121,7 @@ export function AdminLinuxView({
           <div className="glass-panel rounded-[18px] p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Activity className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+                <Activity className="w-4 h-4 text-[var(--dashboard-accent)]" />
                 <div>
                   <h2 className="text-sm font-semibold">Live System Doctor &amp; Runtime Health</h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
@@ -1258,7 +1259,7 @@ export function AdminLinuxView({
                                     (err) => setErrorMsg(err instanceof Error ? err.message : 'Backup download failed')
                                   )
                                 }
-                                className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-300 font-medium hover:underline whitespace-nowrap"
+                                className="inline-flex items-center gap-1 text-[var(--dashboard-accent)] font-medium hover:underline whitespace-nowrap"
                               >
                                 <Download className="w-3.5 h-3.5" />
                                 <span>Download</span>
@@ -1382,7 +1383,7 @@ export function AdminLinuxView({
                     step={1000}
                     value={dailyRecords}
                     onChange={(e) => setDailyRecords(Number(e.target.value))}
-                    className="w-full accent-teal-700"
+                    className="w-full accent-[var(--accent-primary)]"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-3 text-xs">
@@ -1414,7 +1415,7 @@ export function AdminLinuxView({
                 </div>
                 <div className="pt-3 border-t border-[var(--glass-line)] flex justify-between items-baseline">
                   <span className="text-xs text-slate-600 dark:text-slate-400">Estimated Database Volume</span>
-                  <span className="text-lg font-bold font-mono tabular-nums text-teal-700 dark:text-teal-300">
+                  <span className="text-lg font-bold font-mono tabular-nums text-[var(--dashboard-accent)]">
                     {estimatedGiB} GiB
                   </span>
                 </div>
@@ -1430,7 +1431,7 @@ export function AdminLinuxView({
             >
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
                 <div className="flex items-start gap-2">
-                  <Archive className="w-4 h-4 text-teal-700 dark:text-teal-300 shrink-0 mt-0.5" />
+                  <Archive className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
                   <div>
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                       Automated Data Retention &amp; Archival
@@ -1747,7 +1748,7 @@ export function AdminLinuxView({
                                     (err) => setErrorMsg(err instanceof Error ? err.message : 'Archive download failed')
                                   )
                                 }
-                                className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-300 font-medium hover:underline whitespace-nowrap"
+                                className="inline-flex items-center gap-1 text-[var(--dashboard-accent)] font-medium hover:underline whitespace-nowrap"
                               >
                                 <Download className="w-3.5 h-3.5" />
                                 <span>Download</span>
@@ -1822,7 +1823,7 @@ export function AdminLinuxView({
               <div className="lg:col-span-6 glass-panel rounded-[18px] p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <ClipboardCheck className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+                    <ClipboardCheck className="w-4 h-4 text-[var(--dashboard-accent)]" />
                     <h2 className="text-sm font-semibold">First-Time Site Commissioning Wizard</h2>
                   </div>
                   <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
@@ -1898,7 +1899,7 @@ export function AdminLinuxView({
             <div className="glass-panel rounded-[18px] overflow-hidden">
               <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
-                  <FileText className="w-4 h-4 text-teal-700 dark:text-teal-300 shrink-0 mt-0.5" />
+                  <FileText className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
                   <div className="min-w-0">
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                       MiVoice Business SMDR Options Configuration Guidelines
