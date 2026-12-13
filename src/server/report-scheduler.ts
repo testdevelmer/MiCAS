@@ -1,0 +1,176 @@
+import { spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { db, isDatabaseRestoreInProgress, REPORTS_DIR, runDatabaseTask } from './db.ts';
+import { writeReportExportFile, type ReportFilterInput } from './reports.ts';
+
+export const REPORT_CADENCES = ['daily', 'weekly', 'monthly'] as const;
+type Cadence = typeof REPORT_CADENCES[number];
+
+export function normalizeReportCadence(value: string): Cadence | undefined {
+  const key = value.trim().toLowerCase();
+  if (key === '1st of month, 06:00') return 'monthly';
+  return REPORT_CADENCES.find((cadence) => cadence === key);
+}
+
+interface Schedule {
+  id: number;
+  name: string;
+  report_type: string;
+  frequency: string;
+  recipients: string;
+  format: 'pdf' | 'xlsx' | 'csv';
+  filters_json: string;
+  activated_at: string;
+}
+
+function daysFrom(day: string, days: number) {
+  return new Date(Date.parse(day) + days * 86400000).toISOString().slice(0, 10);
+}
+
+export function getReportSchedulePeriod(cadence: Cadence, now: Date, timezone: string, manual = false) {
+  const wallTime = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).format(now);
+  const today = wallTime.slice(0, 10);
+  const monday = daysFrom(today, -((new Date(today).getUTCDay() + 6) % 7));
+  let boundary = cadence === 'monthly' ? today.slice(0, 7) + '-01' : cadence === 'weekly' ? monday : today;
+  const previousStart = (end: string) => cadence === 'monthly'
+    ? daysFrom(end, -1).slice(0, 7) + '-01'
+    : daysFrom(end, cadence === 'weekly' ? -7 : -1);
+  if (!manual && wallTime < `${boundary} 06:00:00`) boundary = previousStart(boundary);
+  return { startDate: previousStart(boundary), endDate: daysFrom(boundary, -1), dueAt: `${boundary} 06:00:00` };
+}
+
+export function reportRecipients(value: string) {
+  const addresses = value.split(/[;,]/).map((address) => address.trim()).filter(Boolean);
+  if (!addresses.length || addresses.length > 20 ||
+      addresses.some((address) => !/^[a-z\d.!#$%&'*+/=?^_`{|}~-]+@[a-z\d-]+(?:\.[a-z\d-]+)+$/i.test(address))) return null;
+  return [...new Set(addresses.map((address) => address.toLowerCase()))];
+}
+
+async function submitReportMail(recipient: string, name: string, fileName: string, file: Buffer) {
+  const command = process.env.SMDR_REPORT_SENDMAIL;
+  const from = process.env.SMDR_REPORT_FROM;
+  if (!command || !from || reportRecipients(from)?.[0] !== from.toLowerCase().trim()) {
+    return 'unconfigured';
+  }
+  const boundary = randomUUID();
+  const subject = Buffer.from(name).toString('base64');
+  const attachment = file.toString('base64').match(/.{1,76}/g)?.join('\r\n') ?? '';
+  const message = [
+    `From: ${from.trim()}`, `To: ${recipient}`, `Subject: =?UTF-8?B?${subject}?=`,
+    'MIME-Version: 1.0', `Content-Type: multipart/mixed; boundary="${boundary}"`, '',
+    `--${boundary}`, 'Content-Type: text/plain; charset=UTF-8', '', 'Your scheduled MiCAS report is attached.',
+    `--${boundary}`, 'Content-Type: application/octet-stream',
+    `Content-Disposition: attachment; filename="${fileName}"`, 'Content-Transfer-Encoding: base64', '',
+    attachment, `--${boundary}--`, '',
+  ].join('\r\n');
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(command, ['-i', '-t'], { stdio: ['pipe', 'ignore', 'ignore'], timeout: 30_000 });
+    child.on('error', reject);
+    child.stdin.on('error', reject);
+    child.on('close', (code) => code === 0 ? resolve() : reject(new Error('Mail transport rejected the message.')));
+    child.stdin.end(message);
+  });
+  return 'submitted';
+}
+
+function scheduleTimezone() {
+  const enterprise = db.prepare('SELECT timezone FROM enterprises ORDER BY id LIMIT 1').get() as { timezone: string } | undefined;
+  try {
+    const zone = enterprise?.timezone || 'Asia/Manila';
+    new Intl.DateTimeFormat(undefined, { timeZone: zone });
+    return zone;
+  } catch {
+    return 'Asia/Manila';
+  }
+}
+
+export function runReportSchedule(scheduleId: number, manual = false, now = new Date()) {
+  return runDatabaseTask(() => executeReportSchedule(scheduleId, manual, now));
+}
+
+async function executeReportSchedule(scheduleId: number, manual: boolean, now: Date) {
+  const schedule = db.prepare(
+    `SELECT s.*, c.filters_json, c.activated_at FROM report_schedules s
+     JOIN report_schedule_settings c ON c.schedule_id = s.id WHERE s.id = ? AND (s.enabled = 1 OR ?)`
+  ).get(scheduleId, Number(manual)) as Schedule | undefined;
+  if (!schedule) return null;
+  const cadence = normalizeReportCadence(schedule.frequency);
+  if (!cadence) return null;
+
+  const zone = scheduleTimezone();
+  const period = getReportSchedulePeriod(cadence, now, zone, manual);
+  const activated = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).format(new Date(schedule.activated_at.replace(' ', 'T') + 'Z'));
+  if (!manual && activated > period.dueAt) return null;
+  const claim = db.prepare(
+    `INSERT OR IGNORE INTO report_schedule_runs (schedule_id, run_key, start_date, end_date) VALUES (?, ?, ?, ?)`
+  ).run(schedule.id, manual ? randomUUID() : period.startDate, period.startDate, period.endDate);
+  if (!claim.changes) return null;
+  const id = Number(claim.lastInsertRowid);
+
+  const deliveries: Array<{ recipient: string; status: string; at: string; error?: string }> = [];
+  try {
+    const filters = JSON.parse(schedule.filters_json) as ReportFilterInput;
+    const job = await writeReportExportFile({
+      reportType: schedule.report_type, format: schedule.format,
+      filters: { ...filters, startDate: period.startDate, endDate: period.endDate },
+      generatedBy: 'Report Scheduler',
+    });
+    db.prepare("UPDATE report_schedule_runs SET status = 'exported', job_id = ? WHERE id = ?").run(job.jobId, id);
+    const recipients = reportRecipients(schedule.recipients);
+    if (!recipients) throw new Error('The schedule has invalid recipient addresses.');
+    const file = await readFile(path.join(REPORTS_DIR, job.fileName));
+    for (const recipient of recipients) {
+      try {
+        const status = await submitReportMail(recipient, schedule.name, job.fileName, file);
+        deliveries.push({ recipient, status, at: new Date().toISOString() });
+      } catch (error) {
+        deliveries.push({ recipient, status: 'failed', at: new Date().toISOString(),
+          error: error instanceof Error && 'code' in error ? String(error.code) : 'Mail transport failed' });
+      }
+      db.prepare('UPDATE report_schedule_runs SET delivery_json = ? WHERE id = ?').run(JSON.stringify(deliveries), id);
+    }
+    db.prepare("UPDATE report_schedule_runs SET status = 'completed', finished_at = datetime('now') WHERE id = ?").run(id);
+  } catch (error) {
+    db.prepare("UPDATE report_schedule_runs SET status = 'failed', error = ?, finished_at = datetime('now') WHERE id = ?")
+      .run(error instanceof Error ? error.message : 'Report run failed.', id);
+  }
+  db.prepare("UPDATE report_schedules SET last_run_at = datetime('now') WHERE id = ?").run(schedule.id);
+  return id;
+}
+
+let timer: ReturnType<typeof setInterval> | undefined;
+let running = false;
+export function startReportScheduler() {
+  if (timer) return;
+  const tick = async () => {
+    if (running || isDatabaseRestoreInProgress()) return;
+    running = true;
+    try {
+      db.prepare(`UPDATE report_schedule_runs SET status = 'interrupted', finished_at = datetime('now')
+        WHERE status IN ('running','exported') AND started_at < datetime('now','-30 minutes')`).run();
+      const schedules = db.prepare(`SELECT s.id FROM report_schedules s
+        JOIN report_schedule_settings c ON c.schedule_id = s.id WHERE s.enabled = 1`).all() as Array<{ id: number }>;
+      for (const { id } of schedules) await runReportSchedule(id);
+    } catch (error) {
+      console.error('Scheduled report check failed:', error);
+    } finally {
+      running = false;
+    }
+  };
+  timer = setInterval(() => void tick(), 60_000);
+  timer.unref();
+  void tick();
+}
+
+export function stopReportScheduler() {
+  clearInterval(timer);
+  timer = undefined;
+}

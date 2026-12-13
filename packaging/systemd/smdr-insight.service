@@ -1,0 +1,26 @@
+[Unit]
+Description=MiCAS Enterprise Call Accounting Service
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=smdr-insight
+Group=smdr-insight
+WorkingDirectory=/opt/smdr-insight/app
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=SMDR_DATA_DIR=/var/lib/smdr-insight
+EnvironmentFile=-/etc/smdr-insight/secrets.env
+ExecStart=/usr/bin/node --import tsx scripts/start-production.ts
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/smdr-insight /var/log/smdr-insight
+
+[Install]
+WantedBy=multi-user.target

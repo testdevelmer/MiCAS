@@ -1,0 +1,1616 @@
+<link rel="icon" type="image/png" href="/micas.png">
+<title>MiCAS</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: fixed navy rail + scrolling workspace; summary first, detail in drawers and tabs */
+:root{
+  --sans:'IBM Plex Sans',system-ui,-apple-system,'Segoe UI',sans-serif;
+  --mono:'IBM Plex Mono',ui-monospace,Menlo,Consolas,monospace;
+  --bg:#e7edf8; --surface:rgba(255,255,255,.56); --surface-2:rgba(255,255,255,.38); --surface-solid:#f3f6fc; --pop:rgba(249,251,255,.88); --seg-on:rgba(255,255,255,.95); --hover:rgba(255,255,255,.52);
+  --sunken:rgba(60,95,150,.11);
+  --line:rgba(30,55,100,.10); --line-2:rgba(30,55,100,.20); --edge:rgba(255,255,255,.80); --hi:rgba(255,255,255,.75);
+  --fg:#0e1a2b; --fg-2:#3d5068; --fg-3:#566880;
+  --accent:#1f5fd6; --accent-fg:#ffffff; --accent-soft:rgba(31,95,214,.13);
+  --nav:rgba(12,24,44,.80); --nav-2:rgba(255,255,255,.11); --nav-line:rgba(255,255,255,.13); --nav-fg:#c5d2e2; --nav-strong:#ffffff; --nav-accent:#8db3ff;
+  --good:#0f7a55; --good-soft:rgba(17,128,90,.15); --warn:#8f5a00; --warn-soft:rgba(190,120,0,.17); --crit:#bb312a; --crit-soft:rgba(191,53,45,.14);
+  --c1:#2f6fe4; --c2:#0f9c8e; --c3:#d98a1f; --c4:#8b5cc6; --c5:#8a9bb0;
+  --o1:rgba(70,130,255,.42); --o2:rgba(60,200,190,.36); --o3:rgba(180,130,255,.36); --o4:rgba(255,185,120,.30);
+  --shadow:0 1px 1px rgba(20,40,80,.05),0 12px 34px rgba(30,60,120,.13);
+  --blur:blur(22px) saturate(1.6);
+  --navw:236px;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#050a14; --surface:rgba(255,255,255,.07); --surface-2:rgba(255,255,255,.042); --surface-solid:#111a2c; --pop:rgba(16,24,42,.88); --seg-on:rgba(255,255,255,.16); --hover:rgba(255,255,255,.075);
+--sunken:rgba(0,0,0,.30);
+--line:rgba(255,255,255,.085); --line-2:rgba(255,255,255,.18); --edge:rgba(255,255,255,.14); --hi:rgba(255,255,255,.10);
+--fg:#e8eef8; --fg-2:#adbbcd; --fg-3:#8c9db2;
+--accent:#78a6ff; --accent-fg:#06101f; --accent-soft:rgba(120,166,255,.20);
+--nav:rgba(6,12,24,.58); --nav-2:rgba(255,255,255,.085); --nav-line:rgba(255,255,255,.11);
+--good:#4cc79a; --good-soft:rgba(76,199,154,.16); --warn:#eab455; --warn-soft:rgba(234,180,85,.16); --crit:#ff8a80; --crit-soft:rgba(255,138,128,.16);
+--c1:#7aa8ff; --c2:#3ccbbb; --c3:#f2ae52; --c4:#bb98f2; --c5:#74859a;
+--o1:rgba(40,90,225,.46); --o2:rgba(20,175,165,.26); --o3:rgba(135,70,225,.40); --o4:rgba(225,120,60,.16);
+--shadow:0 1px 1px rgba(0,0,0,.3),0 16px 44px rgba(0,0,0,.50);
+color-scheme:dark;}}
+:root[data-theme="dark"]{--bg:#050a14; --surface:rgba(255,255,255,.07); --surface-2:rgba(255,255,255,.042); --surface-solid:#111a2c; --pop:rgba(16,24,42,.88); --seg-on:rgba(255,255,255,.16); --hover:rgba(255,255,255,.075);
+--sunken:rgba(0,0,0,.30);
+--line:rgba(255,255,255,.085); --line-2:rgba(255,255,255,.18); --edge:rgba(255,255,255,.14); --hi:rgba(255,255,255,.10);
+--fg:#e8eef8; --fg-2:#adbbcd; --fg-3:#8c9db2;
+--accent:#78a6ff; --accent-fg:#06101f; --accent-soft:rgba(120,166,255,.20);
+--nav:rgba(6,12,24,.58); --nav-2:rgba(255,255,255,.085); --nav-line:rgba(255,255,255,.11);
+--good:#4cc79a; --good-soft:rgba(76,199,154,.16); --warn:#eab455; --warn-soft:rgba(234,180,85,.16); --crit:#ff8a80; --crit-soft:rgba(255,138,128,.16);
+--c1:#7aa8ff; --c2:#3ccbbb; --c3:#f2ae52; --c4:#bb98f2; --c5:#74859a;
+--o1:rgba(40,90,225,.46); --o2:rgba(20,175,165,.26); --o3:rgba(135,70,225,.40); --o4:rgba(225,120,60,.16);
+--shadow:0 1px 1px rgba(0,0,0,.3),0 16px 44px rgba(0,0,0,.50);
+color-scheme:dark;}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 var(--sans);overflow:hidden;-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font:inherit;color:inherit}
+a{color:var(--accent)}
+.num,td.num,.mono{font-variant-numeric:tabular-nums}
+.mono{font-family:var(--mono)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+
+.app{display:grid;grid-template-columns:var(--navw) minmax(0,1fr);height:100%;transition:grid-template-columns .2s}
+.app.collapsed{--navw:68px}
+.nav{background:var(--nav);color:var(--nav-fg);display:flex;flex-direction:column;min-height:0;padding-block:14px;padding-left:max(12px,env(safe-area-inset-left,0px));padding-right:12px;z-index:30}
+.brand{display:flex;gap:10px;align-items:center;padding:4px 6px 16px;min-height:48px}
+.brand-mark{flex:none;width:34px;height:34px;border-radius:9px;background:var(--nav-2);border:1px solid var(--nav-line);display:grid;place-items:center;color:var(--nav-accent)}
+.brand b{display:block;color:var(--nav-strong);font-weight:600;letter-spacing:.01em;line-height:1.2}
+.brand small{display:block;font-size:11px;color:var(--nav-fg);opacity:.8;line-height:1.3}
+.nav-links{display:flex;flex-direction:column;gap:2px;overflow:auto;min-height:0;flex:1}
+.nav-links a{display:flex;align-items:center;gap:12px;padding:9px 10px;border-radius:8px;color:var(--nav-fg);text-decoration:none;position:relative;white-space:nowrap}
+.nav-links a svg{flex:none}
+.nav-links a:hover{background:var(--nav-2);color:var(--nav-strong)}
+.nav-links a[aria-current=page]{background:var(--nav-2);color:var(--nav-strong)}
+.nav-links a[aria-current=page]::before{content:"";position:absolute;left:-12px;top:8px;bottom:8px;width:3px;border-radius:0 3px 3px 0;background:var(--nav-accent)}
+.nav-links .badge{margin-left:auto;font-size:11px;background:var(--crit);color:#fff;border-radius:99px;padding:0 6px;line-height:18px;min-width:18px;text-align:center}
+.nav-foot{border-top:1px solid var(--nav-line);padding-top:10px;display:flex;flex-direction:column;gap:6px}
+.nav-foot .who{display:flex;gap:10px;align-items:center;padding:4px 6px;font-size:12px;white-space:nowrap}
+.avatar{flex:none;width:30px;height:30px;border-radius:50%;background:var(--nav-2);border:1px solid var(--nav-line);display:grid;place-items:center;font-size:12px;color:var(--nav-strong)}
+.collapsed .nav-links a span,.collapsed .brand div,.collapsed .who div,.collapsed .nav-foot .btn span{display:none}
+.collapsed .nav-links .badge{position:absolute;top:2px;right:4px;margin:0}
+.nav .btn{background:transparent;border-color:var(--nav-line);color:var(--nav-fg)}
+.nav .btn:hover{background:var(--nav-2);color:var(--nav-strong)}
+
+.main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.topbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding-block:10px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));background:var(--surface);border-bottom:1px solid var(--line)}
+.topbar .grow{flex:1}
+.demo-tag{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--warn);background:var(--warn-soft);border-radius:6px;padding:3px 8px;white-space:nowrap}
+#menuBtn{display:none}
+.content{flex:1;min-height:0;overflow:auto;padding-block:22px 48px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.page{max-width:1280px;margin-inline:auto;display:flex;flex-direction:column;gap:18px}
+.page-head{display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap;justify-content:space-between}
+.page-head h1{margin:0;font-size:22px;line-height:1.2;font-weight:600;letter-spacing:-.01em;text-wrap:balance}
+.page-head p{margin:3px 0 0;color:var(--fg-2);max-width:68ch}
+.actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+
+.btn{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line-2);background:var(--surface);border-radius:8px;padding:6px 12px;cursor:pointer;line-height:1.4;white-space:nowrap;min-height:34px}
+.btn:hover{background:var(--surface-2)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn.sm{padding:3px 9px;min-height:28px;font-size:13px}
+.btn.ghost{border-color:transparent;background:transparent}
+.btn.ghost:hover{background:var(--sunken)}
+.btn[disabled]{opacity:.5;cursor:not-allowed}
+.icon-btn{padding:6px;min-width:34px;justify-content:center}
+.seg{display:inline-flex;background:var(--sunken);border-radius:9px;padding:3px;gap:2px;flex-wrap:wrap}
+.seg button{border:0;background:transparent;border-radius:7px;padding:4px 11px;cursor:pointer;color:var(--fg-2);min-height:28px;white-space:nowrap}
+.seg button[aria-pressed=true],.seg button[aria-selected=true]{background:var(--surface);color:var(--fg);box-shadow:0 1px 2px rgba(16,27,39,.12)}
+.seg .ct{color:var(--fg-3);font-size:12px;margin-left:4px}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);overflow-x:auto;flex:none}
+.tabs button{border:0;background:transparent;padding:9px 14px;cursor:pointer;color:var(--fg-2);border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap}
+.tabs button[aria-selected=true]{color:var(--fg);border-bottom-color:var(--accent);font-weight:500}
+.tabs button:hover{color:var(--fg)}
+
+input[type=text],input[type=number],input[type=search],select,textarea{background:var(--surface);border:1px solid var(--line-2);border-radius:8px;padding:6px 10px;min-height:34px;max-width:100%}
+input[type=range]{accent-color:var(--accent);width:100%}
+input[type=checkbox],input[type=radio]{accent-color:var(--accent);width:16px;height:16px}
+.field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.field>span,.lbl{font-size:12px;color:var(--fg-2);letter-spacing:.02em}
+.field input,.field select{width:100%}
+.form-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px 16px}
+.hint{font-size:12px;color:var(--fg-3)}
+.switch{position:relative;display:inline-flex;align-items:center;gap:8px;cursor:pointer}
+.switch input{appearance:none;width:34px;height:20px;border-radius:99px;background:var(--line-2);position:relative;cursor:pointer;transition:background .15s;flex:none}
+.switch input::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s}
+.switch input:checked{background:var(--accent)}
+.switch input:checked::after{transform:translateX(14px)}
+
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;min-width:0}
+.card>header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 16px 0;flex-wrap:wrap}
+.card>header h2,.card h2{margin:0;font-size:14px;font-weight:600}
+.card>header p{margin:2px 0 0;font-size:12px;color:var(--fg-3)}
+.card .body{padding:14px 16px 16px}
+.card.flat{background:var(--surface-2)}
+.grid{display:grid;gap:16px;min-width:0}
+.g-kpi{grid-template-columns:repeat(auto-fit,minmax(148px,1fr))}
+.g-2{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}
+.g-eq{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g-side{grid-template-columns:minmax(260px,320px) minmax(0,1fr)}
+
+.kpi{padding:14px 16px;display:flex;flex-direction:column;gap:2px;text-align:left;cursor:default}
+.kpi .k{font-size:12px;color:var(--fg-2);letter-spacing:.02em}
+.kpi .v{font-size:26px;font-weight:600;letter-spacing:-.02em;line-height:1.2;font-variant-numeric:tabular-nums}
+.kpi .s{font-size:12px;color:var(--fg-3)}
+button.kpi{border:1px solid var(--line);font:inherit;color:inherit;cursor:pointer}
+button.kpi:hover{border-color:var(--line-2);background:var(--surface-2)}
+.kpi.warn .v{color:var(--warn)}
+
+.chip{display:inline-flex;align-items:center;gap:6px;border-radius:99px;padding:1px 9px;font-size:12px;line-height:20px;background:var(--sunken);color:var(--fg-2);white-space:nowrap}
+.chip i{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block}
+.chip.good{background:var(--good-soft);color:var(--good)}
+.chip.warn{background:var(--warn-soft);color:var(--warn)}
+.chip.crit{background:var(--crit-soft);color:var(--crit)}
+.chip.info{background:var(--accent-soft);color:var(--accent)}
+.sw{display:inline-block;width:9px;height:9px;border-radius:3px;flex:none}
+
+.tw{overflow-x:auto;border-radius:0 0 12px 12px}
+table{width:100%;border-collapse:collapse}
+th{font-weight:500;font-size:12px;color:var(--fg-2);text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);background:var(--surface-2);white-space:nowrap;letter-spacing:.02em;position:sticky;top:0}
+th button{border:0;background:none;padding:0;cursor:pointer;color:inherit;font:inherit;display:inline-flex;gap:4px;align-items:center}
+td{padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:middle}
+tr:last-child td{border-bottom:0}
+td.r,th.r{text-align:right}
+tbody tr.click{cursor:pointer}
+tbody tr.click:hover td{background:var(--surface-2)}
+td small{display:block;color:var(--fg-3);font-size:12px;line-height:1.3}
+tfoot td{font-weight:600;background:var(--surface-2);border-top:1px solid var(--line-2)}
+
+.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;padding:14px 16px;border-bottom:1px solid var(--line)}
+.toolbar .field{min-width:120px}
+.pager{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 16px;border-top:1px solid var(--line);color:var(--fg-2);font-size:13px}
+.drill{display:inline-flex;align-items:center;gap:6px;background:var(--accent-soft);color:var(--accent);border-radius:99px;padding:2px 4px 2px 11px;font-size:12px}
+.drill button{border:0;background:transparent;cursor:pointer;color:inherit;border-radius:50%;width:20px;height:20px;line-height:1}
+
+.bars{display:flex;flex-direction:column;gap:10px}
+.bar-row{display:grid;grid-template-columns:minmax(80px,130px) minmax(0,1fr) auto;gap:10px;align-items:center;border:0;background:none;padding:2px 0;text-align:left;cursor:pointer;width:100%}
+.bar-row.static{cursor:default}
+.bar-row .tr{height:10px;background:var(--sunken);border-radius:99px;overflow:hidden}
+.bar-row .fl{height:100%;border-radius:99px}
+.bar-row:hover .tr{outline:1px solid var(--line-2)}
+.bar-row .val{font-variant-numeric:tabular-nums;font-size:13px;min-width:70px;text-align:right}
+.stack{display:flex;height:16px;border-radius:99px;overflow:hidden;gap:2px;background:var(--sunken)}
+.stack button{border:0;padding:0;cursor:pointer;min-width:3px}
+.legend{display:flex;gap:6px 16px;flex-wrap:wrap;font-size:13px;color:var(--fg-2)}
+.legend span{display:inline-flex;gap:6px;align-items:center}
+svg text{font-family:var(--sans);fill:var(--fg-3);font-size:12px}
+svg .grid-l{stroke:var(--line)}
+.chart{width:100%;min-height:200px}
+.chart svg{display:block;overflow:visible}
+.chart rect.seg-r{cursor:pointer}
+.chart rect.seg-r:hover{opacity:.82}
+
+.stat-list{display:flex;flex-direction:column}
+.stat-list>div{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
+.stat-list>div:last-child{border:0}
+.stat-list dt{color:var(--fg-2)}
+.stat-list dd{margin:0;font-variant-numeric:tabular-nums;text-align:right}
+dl.stat-list{margin:0}
+
+.pbx-row{display:flex;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.pbx-row:last-child{border:0}
+.pbx-row .grow{flex:1;min-width:0}
+.pbx-row b{font-weight:500}
+.pbx-row small{display:block;color:var(--fg-3)}
+.pbx-pick{display:flex;flex-direction:column;gap:2px;padding:8px}
+.pbx-pick button{display:flex;gap:10px;align-items:center;text-align:left;border:1px solid transparent;background:none;border-radius:9px;padding:10px;cursor:pointer;width:100%}
+.pbx-pick button[aria-pressed=true]{background:var(--accent-soft);border-color:transparent}
+.pbx-pick button:hover{background:var(--sunken)}
+.dot{width:9px;height:9px;border-radius:50%;flex:none;background:var(--c5)}
+.dot.good{background:var(--good)}.dot.warn{background:var(--warn)}.dot.crit{background:var(--crit)}
+.cov{display:grid;grid-template-columns:48px repeat(24,minmax(0,1fr));gap:2px;align-items:center;font-size:12px;color:var(--fg-3)}
+.cov i{height:14px;border-radius:2px;background:var(--good);opacity:.78}
+.cov i.gap{background:var(--crit);opacity:1}.cov i.idle{background:var(--warn);opacity:1}.cov i.none{background:var(--sunken);opacity:1}
+.steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.steps li{display:flex;gap:10px;align-items:flex-start}
+.steps .ic{flex:none;width:20px;height:20px;border-radius:50%;background:var(--sunken);display:grid;place-items:center;font-size:11px;color:var(--fg-3);margin-top:1px}
+.steps li.ok .ic{background:var(--good-soft);color:var(--good)}
+.steps li.run .ic{background:var(--accent-soft);color:var(--accent)}
+pre,code{font-family:var(--mono);font-size:12.5px}
+pre{background:var(--sunken);border-radius:9px;padding:12px;overflow:auto;margin:0;line-height:1.55}
+.cmd{display:flex;gap:8px;align-items:center;background:var(--sunken);border-radius:8px;padding:6px 6px 6px 12px;font-family:var(--mono);font-size:12.5px;justify-content:space-between}
+.raw{font-family:var(--mono);font-size:12.5px;background:var(--sunken);border-radius:9px;padding:12px;overflow-x:auto;white-space:pre;line-height:1.6;letter-spacing:0}
+.raw .ruler{color:var(--fg-3);display:block}
+.raw mark{background:var(--accent-soft);color:var(--accent);border-radius:2px;outline:1px solid var(--accent)}
+.raw span.fx{border-bottom:1px dotted var(--line-2)}
+.vis{color:var(--fg-3)}
+.note{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:9px;background:var(--surface-2);border:1px solid var(--line);font-size:13px;color:var(--fg-2)}
+.note.warn{background:var(--warn-soft);border-color:transparent;color:var(--warn)}
+.note.good{background:var(--good-soft);border-color:transparent;color:var(--good)}
+.note.crit{background:var(--crit-soft);border-color:transparent;color:var(--crit)}
+
+.result{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:16px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)}
+.result .big{font-size:30px;font-weight:600;letter-spacing:-.02em;line-height:1.1}
+.trace{font-family:var(--mono);font-size:12.5px;display:flex;flex-direction:column;gap:6px}
+.trace div{display:flex;justify-content:space-between;gap:12px;border-bottom:1px dashed var(--line);padding-bottom:5px}
+.trace div:last-child{border:0;font-weight:600;font-size:14px;padding-top:4px}
+.trace .t{color:var(--fg-2);min-width:0}
+.pass{color:var(--good)}.fail{color:var(--crit)}
+.tl{list-style:none;margin:0;padding:0 0 0 18px;border-left:2px solid var(--line);display:flex;flex-direction:column;gap:16px}
+.tl li{position:relative}
+.tl li::before{content:"";position:absolute;left:-25px;top:5px;width:10px;height:10px;border-radius:50%;background:var(--surface);border:2px solid var(--accent)}
+.tree,.tree ul{list-style:none;margin:0;padding-left:18px}
+.tree{padding-left:0}
+.tree li{padding:3px 0}
+.tree .nodes{border-left:1px solid var(--line);margin-left:6px}
+.tree summary{cursor:pointer;padding:3px 4px;border-radius:6px}
+.tree summary:hover{background:var(--sunken)}
+.tree .lf{padding:3px 4px 3px 20px;color:var(--fg-2)}
+
+.drawer-back{position:fixed;inset:0;background:rgba(5,12,22,.45);z-index:60;opacity:0;pointer-events:none;transition:opacity .18s}
+.drawer-back.on{opacity:1;pointer-events:auto}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(620px,100%);background:var(--surface);z-index:61;box-shadow:var(--shadow);display:flex;flex-direction:column;transform:translateX(102%);transition:transform .2s;border-left:1px solid var(--line);padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+.drawer.on{transform:none}
+.drawer>header{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;padding:16px max(16px,env(safe-area-inset-right,0px)) 0 18px}
+.drawer>header h2{margin:0;font-size:17px;font-weight:600}
+.drawer .tabs{padding:0 12px;margin-top:12px}
+.drawer .dbody{flex:1;overflow:auto;padding:18px max(18px,env(safe-area-inset-right,0px)) 28px 18px;display:flex;flex-direction:column;gap:16px}
+.pairs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 18px}
+.pairs .lbl{display:block;margin-bottom:2px}
+.pairs div{min-width:0;overflow-wrap:anywhere}
+.toast-wrap{position:fixed;bottom:max(18px,env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);z-index:90;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;width:max-content;max-width:calc(100% - 32px)}
+.toast{background:var(--fg);color:var(--bg);border-radius:10px;padding:9px 16px;box-shadow:var(--shadow);font-size:13px}
+.prio{font-family:var(--mono);font-size:11px;border-radius:5px;padding:1px 6px;background:var(--sunken);color:var(--fg-2)}
+.prio.p0{background:var(--crit-soft);color:var(--crit)}.prio.p1{background:var(--warn-soft);color:var(--warn)}.prio.p2{background:var(--accent-soft);color:var(--accent)}
+.empty{padding:34px 16px;text-align:center;color:var(--fg-3)}
+.matrix td,.matrix th{text-align:center}.matrix td:first-child,.matrix th:first-child{text-align:left}
+.prog{height:8px;border-radius:99px;background:var(--sunken);overflow:hidden}
+.prog i{display:block;height:100%;border-radius:99px;background:var(--good)}
+.prog i.warn{background:var(--warn)}.prog i.crit{background:var(--crit)}
+.check-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+.check-list label{display:flex;gap:10px;align-items:flex-start;padding:5px 6px;border-radius:7px;cursor:pointer}
+.check-list label:hover{background:var(--sunken)}
+.check-list input{margin-top:3px;flex:none}
+.group-h{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--fg-3);margin:12px 0 4px}
+.stream{height:300px;overflow:auto;background:var(--nav);border-radius:9px;padding:12px;color:#c8d6e6;font-family:var(--mono);font-size:12px;line-height:1.65;white-space:pre}
+.stream .ts{color:#6f87a4}
+
+
+/* ===== Glass layer: frosted translucent panels over a soft gradient backdrop ===== */
+body{background-color:var(--bg);background-image:radial-gradient(58vmax 48vmax at 6% -4%,var(--o1),transparent 62%),radial-gradient(52vmax 44vmax at 98% 6%,var(--o2),transparent 62%),radial-gradient(60vmax 50vmax at 72% 104%,var(--o3),transparent 62%),radial-gradient(42vmax 40vmax at -4% 100%,var(--o4),transparent 62%);background-attachment:fixed}
+.card,.topbar,.kpi{background:var(--surface);border:1px solid var(--edge);border-radius:18px;box-shadow:inset 0 1px 0 var(--hi),var(--shadow);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur)}
+button.kpi{border:1px solid var(--edge)}
+button.kpi:hover{background:var(--hover);border-color:var(--edge)}
+.card.flat,.note,.result{background:var(--surface-2);border:1px solid var(--line);box-shadow:inset 0 1px 0 var(--hi);-webkit-backdrop-filter:none;backdrop-filter:none}
+.card.flat{border-radius:14px}
+.result{border-radius:16px}
+.tw{border-radius:0 0 18px 18px}
+.toolbar,.pager{border-color:var(--line)}
+.nav{border-radius:22px;background:var(--nav);border:1px solid var(--nav-line);box-shadow:inset 0 1px 0 rgba(255,255,255,.14),var(--shadow);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur)}
+.nav-links a{border-radius:11px}
+.nav-links a:hover{background:var(--nav-2)}
+.nav-links a[aria-current=page]{background:var(--nav-2);box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 0 0 1px var(--nav-line)}
+.nav-links a[aria-current=page]::before{left:3px;top:10px;bottom:10px;border-radius:3px}
+.brand-mark{border-radius:12px;background:var(--nav-2);box-shadow:inset 0 1px 0 rgba(255,255,255,.18)}
+.avatar{background:var(--nav-2)}
+.btn{background:var(--surface);box-shadow:inset 0 1px 0 var(--hi);border-radius:11px}
+.btn:hover{background:var(--hover)}
+.btn.primary{background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 88%,#fff),var(--accent));border-color:color-mix(in srgb,var(--accent) 80%,#000);box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 6px 18px color-mix(in srgb,var(--accent) 35%,transparent)}
+.btn.ghost{box-shadow:none;background:transparent}
+.btn.ghost:hover{background:var(--sunken)}
+.nav .btn{background:transparent;box-shadow:none}
+input[type=text],input[type=number],input[type=search],select,textarea{background:var(--surface);border-radius:11px;box-shadow:inset 0 1px 2px rgba(20,40,80,.06)}
+.seg{background:var(--sunken);border-radius:13px;box-shadow:inset 0 1px 2px rgba(20,40,80,.08)}
+.seg button{border-radius:10px}
+.seg button[aria-pressed=true],.seg button[aria-selected=true]{background:var(--seg-on);box-shadow:0 1px 3px rgba(20,40,80,.16),inset 0 1px 0 var(--hi)}
+th{background:var(--surface-2);backdrop-filter:none}
+tbody tr.click:hover td{background:var(--hover)}
+.pbx-pick button{border-radius:12px}
+.pbx-pick button[aria-pressed=true]{background:var(--accent-soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 30%,transparent)}
+.drawer{background:var(--pop);border-left:1px solid var(--edge);-webkit-backdrop-filter:blur(34px) saturate(1.7);backdrop-filter:blur(34px) saturate(1.7);box-shadow:-20px 0 60px rgba(10,20,40,.25)}
+.drawer-back{background:rgba(10,18,34,.32);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}
+.toast{background:var(--nav);color:var(--nav-strong);border:1px solid var(--nav-line);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur)}
+.stream{background:rgba(6,12,24,.84);border:1px solid var(--nav-line)}
+.chip{box-shadow:inset 0 1px 0 var(--hi)}
+.bar-row .tr,.stack,.prog{box-shadow:inset 0 1px 2px rgba(20,40,80,.12)}
+.cov i.none{background:var(--sunken)}
+.tl li::before{background:var(--pop)}
+.drill{box-shadow:inset 0 1px 0 var(--hi)}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.card,.topbar,.kpi,.nav,.drawer{background:var(--surface-solid)}.nav{background:#0c182c}}
+@media (min-width:861px){
+  .app{padding:12px;gap:12px}
+  .main{gap:12px}
+  .content{padding-left:4px;padding-right:4px;padding-top:2px;margin-right:-4px}
+}
+@media (max-width:1100px){.g-2,.g-3,.g-side{grid-template-columns:minmax(0,1fr)}.g-eq{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:860px){
+  body{overflow:hidden}
+  .app,.app.collapsed{grid-template-columns:minmax(0,1fr);--navw:260px}
+  .topbar{border-radius:0;border-width:0 0 1px 0;gap:8px;padding-block:8px}
+  .topbar .seg button{padding-inline:9px}
+  .demo-tag{font-size:10.5px;padding:3px 6px}
+  .nav{border-radius:0 22px 22px 0;position:fixed;inset:0 auto 0 0;width:var(--navw);transform:translateX(-102%);transition:transform .2s;padding-top:calc(14px + env(safe-area-inset-top,0px))}
+  .nav.open{transform:none;box-shadow:var(--shadow)}
+  .collapsed .nav-links a span,.collapsed .brand div,.collapsed .who div,.collapsed .nav-foot .btn span{display:inline}
+  .collapsed .brand div,.collapsed .who div{display:block}
+  .nav-scrim{position:fixed;inset:0;background:rgba(5,12,22,.45);z-index:25}
+  #menuBtn{display:inline-flex}
+  #collapseBtn{display:none}
+  .pairs{grid-template-columns:minmax(0,1fr)}
+  .bar-row{grid-template-columns:minmax(70px,96px) minmax(0,1fr) auto}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+.btn[disabled]{opacity:.5;cursor:not-allowed;box-shadow:none}
+.card{contain:layout style}
+
+/* PBX page: site picker as a strip, no empty side column */
+.g-side.pbxg{grid-template-columns:minmax(0,1fr)}
+.pbxg .pbx-pick{flex-direction:row;flex-wrap:wrap;gap:6px}
+.pbxg .pbx-pick button{width:auto;flex:0 1 240px;padding:8px 12px}
+.g-eq.top{align-items:start}
+.pbxg .form-grid{grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}
+
+.devby{font-size:12px;color:var(--nav-fg);opacity:.85;text-align:center;padding:2px 0 0;white-space:nowrap}
+.devby a{color:inherit;text-decoration:underline;text-underline-offset:2px}
+.devby a:hover{opacity:1;color:#fff}
+.collapsed .devby{display:none}
+@media (max-width:860px){.collapsed .devby{display:block}}
+
+/* ---------- Motion ---------- */
+:root{--ease:cubic-bezier(.2,.7,.2,1)}
+@keyframes fadeUp{from{opacity:0;transform:translateY(14px) scale(.985)}to{opacity:1;transform:none}}
+@keyframes growY{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+@keyframes growX{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--good) 55%,transparent)}70%,100%{box-shadow:0 0 0 7px transparent}}
+@keyframes toastIn{from{opacity:0;transform:translateY(12px) scale(.96)}to{opacity:1;transform:none}}
+@keyframes shine{from{background-position:-160% 0}to{background-position:260% 0}}
+.enter .page-head,.enter .tabs,.enter .kpi,.enter .card,.enter .note{animation:fadeUp .5s var(--ease) both;animation-delay:calc(var(--i,0)*45ms)}
+.enter .seg-r,.enter .hr-r{transform-box:fill-box;transform-origin:50% 100%;animation:growY .7s var(--ease) both;animation-delay:.25s}
+.enter .bar-row .fl,.enter .stack>*,.enter .prog>*{transform-origin:0 50%;animation:growX .8s var(--ease) both;animation-delay:.3s}
+.dot.good{animation:pulse 2.4s ease-out infinite}
+.toast{animation:toastIn .28s var(--ease)}
+.btn{transition:background .15s,transform .12s var(--ease),box-shadow .2s,filter .15s}
+.btn:not([disabled]):hover{transform:translateY(-1px)}
+.btn:not([disabled]):active{transform:translateY(0) scale(.97)}
+.btn.primary:not([disabled]):hover{box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 10px 26px color-mix(in srgb,var(--accent) 38%,transparent)}
+.nav-links a{transition:background .18s,color .18s,transform .18s var(--ease)}
+.nav-links a:hover{transform:translateX(3px)}
+.nav-links a svg{transition:transform .25s var(--ease)}
+.nav-links a:hover svg{transform:scale(1.12) rotate(-4deg)}
+.card{transition:box-shadow .25s,transform .25s var(--ease)}
+.kpi:hover{transform:translateY(-3px)}
+tbody tr{transition:background .12s}
+.seg button{transition:background .18s,color .18s,box-shadow .18s}
+.tabs button{transition:color .15s,border-color .2s}
+[data-act=theme] svg{transition:transform .45s var(--ease)}
+[data-act=theme]:active svg{transform:rotate(180deg)}
+.chip{transition:background .2s,color .2s}
+.btn.primary:not([disabled]){background-size:220% 100%}
+.btn.primary:not([disabled]):hover{background-image:linear-gradient(110deg,transparent 30%,rgba(255,255,255,.28) 50%,transparent 70%),linear-gradient(180deg,color-mix(in srgb,var(--accent) 88%,#fff),var(--accent));animation:shine .9s var(--ease)}
+
+.pstat{display:flex;align-items:center;flex-wrap:wrap;gap:0 8px}
+.pstat .sep::before{content:"\00B7";margin-right:8px;opacity:.6}
+.pstat b{font-weight:600}
+.pstat .st-good{color:var(--good)}.pstat .st-warn{color:var(--warn)}.pstat .st-crit{color:var(--crit)}
+
+.prio{font-size:12px;padding:1px 7px}
+@media (max-width:860px){
+  .topbar{gap:6px}
+  .topbar .seg button{padding:5px 9px;font-size:13px}
+  .demo-tag .lg{display:none}
+}
+.prio.p0,.prio.p1,.prio.p2{background:var(--accent-soft);color:var(--accent);font-family:var(--sans);font-size:12px;font-weight:500}
+
+</style>
+<div class="app" id="app">
+<aside class="nav" id="nav" aria-label="Main navigation">
+  <div class="brand"><div class="brand-mark"><img src="/micas.png" alt="" width="32" height="32"></div><div><b>MiCAS</b><small>MiVoice Business</small></div></div>
+  <nav class="nav-links" id="navLinks"></nav>
+  <div class="nav-foot"><div class="who"><span class="avatar">BA</span><div>Billing Admin<br><small style="opacity:.75">Super Administrator</small></div></div>
+  <button class="btn" id="collapseBtn" data-act="collapse" aria-label="Collapse navigation"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg><span>Collapse</span></button>
+  <div class="devby">Develop by: <a href="https://elmertech.work" target="_blank" rel="noopener noreferrer">elmertech.work</a></div></div>
+</aside>
+<div class="main">
+  <header class="topbar">
+    <button class="btn icon-btn" id="menuBtn" data-act="menu" aria-label="Open navigation"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    <div class="seg" id="rangeSeg" role="group" aria-label="Date range"><button data-act="range" data-r="today" aria-pressed="false">Today</button><button data-act="range" data-r="7d" aria-pressed="true">7 days</button><button data-act="range" data-r="month" aria-pressed="false">This month</button></div>
+    <label class="sr" for="siteSel">Site</label><select id="siteSel" data-in="site"></select>
+    <span class="grow"></span>
+    <span class="demo-tag" title="Generated sample data. No real calls or people.">Demo<span class="lg"> data</span></span>
+    <button class="btn icon-btn" data-act="theme" aria-label="Switch light or dark theme"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></svg></button>
+  </header>
+  <main class="content" id="content"><div id="view"></div></main>
+</div>
+</div>
+<div class="drawer-back" id="dBack" data-act="close"></div>
+<aside class="drawer" id="drawer" aria-hidden="true" aria-label="Call details"></aside>
+<div class="toast-wrap" id="toasts" role="status" aria-live="polite"></div>
+<script>
+'use strict';
+/* ===== Pure logic: dialing classifier and call rating (integer centavos, no floats for money) ===== */
+/* Philippine geographic area codes. Compiled from the public reference list "Telephone numbers in the Philippines"
+   (which cites NTC Memorandum Order 10-10-2017). Metro Manila numbers have 8 digits, all other areas 7.
+   Confirm against the current NTC numbering plan before production use. */
+const AREAS0=[
+['02','Metro Manila','Metro Manila, Rizal, Bacoor (Cavite), San Pedro (Laguna)',8],
+['032','Cebu','Metro Cebu, Mactan, Argao, Bogo, Toledo',7],
+['033','Iloilo and Guimaras','Iloilo, Guimaras',7],
+['034','Negros Occidental','Bacolod, Silay, Talisay, Kabankalan, San Carlos',7],
+['035','Negros Oriental and Siquijor','Dumaguete, Bais, Bayawan, Tanjay',7],
+['036','Aklan, Antique and Capiz','Kalibo, Boracay, Roxas, Antique',7],
+['038','Bohol','Tagbilaran, Jagna, Talibon, Ubay',7],
+['042','Quezon, Aurora, Marinduque and Romblon','Lucena, Tayabas, Boac, Infanta. Aurora is also listed under 078 in the source.',7],
+['043','Batangas and Mindoro','Batangas, Lipa, Calapan, Mamburao, San Jose',7],
+['044','Bulacan and Nueva Ecija','Malolos, Meycauayan, Cabanatuan, Gapan',7],
+['045','Pampanga and Tarlac','Angeles, San Fernando, Clark, Tarlac',7],
+['046','Cavite','Imus, Dasmariñas, Tagaytay, Trece Martires',7],
+['047','Bataan and Zambales','Balanga, Olongapo, Subic, Iba',7],
+['048','Palawan','Puerto Princesa',7],
+['049','Laguna','Calamba, Santa Rosa, San Pablo, Los Baños',7],
+['052','Albay and Catanduanes','Legazpi, Daraga, Tabaco, Virac',7],
+['053','Leyte, Southern Leyte and Biliran','Tacloban, Ormoc, Palo',7],
+['054','Camarines Norte and Sur','Naga, Daet, Iriga, Pili',7],
+['055','Samar provinces','Calbayog, Samar',7],
+['056','Masbate and Sorsogon','Masbate, Sorsogon, Gubat, Bulan',7],
+['062','Zamboanga del Sur, Sibugay and Basilan','Zamboanga City, Pagadian, Ipil',7],
+['063','Lanao provinces','Iligan, Marawi, Tubod, Kapatagan',7],
+['064','Cotabato, Maguindanao and Sultan Kudarat','Cotabato City, Kidapawan, Tacurong, Midsayap',7],
+['065','Zamboanga del Norte','Dipolog',7],
+['068','Sulu and Tawi-Tawi','Tawi-Tawi',7],
+['072','La Union','San Fernando (La Union), Agoo, Bauang',7],
+['074','Cordillera','Baguio, La Trinidad, Bontoc, Tabuk, Banaue',7],
+['075','Pangasinan','Dagupan, Urdaneta, Lingayen, Alaminos',7],
+['077','Ilocos Norte and Ilocos Sur','Laoag, Vigan, Batac, Candon',7],
+['078','Cagayan Valley and Batanes','Tuguegarao, Santiago, Ilagan, Cauayan, Basco',7],
+['082','Davao del Sur','Davao City, Digos',7],
+['083','South Cotabato and Sarangani','General Santos, Koronadal',7],
+['084','Davao del Norte','Tagum, Panabo',7],
+['085','Agusan del Norte and Sur','Butuan, Bayugan, Cabadbaran',7],
+['086','Surigao del Norte and Sur','Surigao, Bislig',7],
+['087','Davao Oriental','Mati',7],
+['088','Northern Mindanao','Cagayan de Oro, Malaybalay, Ozamiz, Oroquieta, Camiguin',7]
+].map(r=>({code:r[0],name:r[1],covers:r[2],digits:r[3],src:'Public reference list',verified:false}));
+
+function classify(raw,o){
+  const home=o.home, mode=o.mode, access=o.access||'9', areas=o.areas||AREAS0;
+  const steps=[];
+  const out=(type,reason,norm,extra)=>Object.assign({type,reason,normalized:norm||'',steps},extra||{});
+  let d=String(raw==null?'':raw).replace(/[\s\-().]/g,'');
+  if(!d) return out('INVALID','No digits entered');
+  let intl=false;
+  if(d[0]==='+'){
+    intl=true; d=d.slice(1);
+    if(!/^\d+$/.test(d)) return out('INVALID','Contains non-digit characters');
+    if(d.startsWith('63')){ d='0'+d.slice(2); steps.push('Country code +63 replaced by national prefix 0'); }
+    else { d='00'+d; steps.push('+ replaced by international prefix 00'); }
+  }
+  if(!/^\d+$/.test(d)) return out('INVALID','Contains non-digit characters (masked or malformed digits)',d);
+  if(/^(911|117|166|143)$/.test(d)){ steps.push('Matches the emergency and special service list'); return out('SPECIAL','Emergency or special service number',d); }
+  if(!intl && mode==='user'){
+    if(!d.startsWith(access)) return out('INVALID','User-dialed numbers need trunk access code '+access,d);
+    d=d.slice(access.length); steps.push('Removed trunk access code '+access);
+    if(!d) return out('INVALID','Nothing dialed after the access code','');
+  } else if(!intl){
+    steps.push('SMDR digits: access code already removed by ARS, nothing stripped');
+  }
+  if(d.startsWith('0063') && d.length>4){ d='0'+d.slice(4); steps.push('0063 replaced by national prefix 0'); }
+  const homeArea=areas.find(a=>a.code===home);
+  if(d.startsWith('1800') && d.length>=10){
+    if(d.length<=12) return out('TOLLFREE','Toll-free 1800 number',d);
+    return out('INVALID','Toll-free numbers have 10 to 12 digits',d);
+  }
+  if(d.startsWith('00')){
+    if(d.length>=9 && d.length<=17) return out('IDD','International call, 00 prefix, '+(d.length-2)+' digits after it',d);
+    return out('INVALID','International numbers need 7 to 15 digits after 00, got '+(d.length-2),d);
+  }
+  if(d.startsWith('09')){
+    if(d.length===11) return out('MOBILE','Mobile number, 11 digits starting 09',d);
+    return out('INVALID','Mobile numbers have 11 digits, got '+d.length,d);
+  }
+  if(d[0]==='0'){
+    const a=[...areas].sort((x,y)=>y.code.length-x.code.length).find(x=>d.startsWith(x.code));
+    if(!a) return out('INVALID','Area code is not in the numbering directory',d);
+    const rest=d.slice(a.code.length);
+    if(rest.length!==a.digits) return out('INVALID',a.name+' ('+a.code+') expects '+a.digits+' subscriber digits, got '+rest.length,d,{area:a});
+    if(a.code===home) return out('LOCAL',a.name+' is the PBX home area',d,{area:a});
+    return out('NDD',a.name+' differs from home area '+home,d,{area:a});
+  }
+  if(!homeArea) return out('INVALID','Home area is not in the numbering directory',d);
+  if(d.length===homeArea.digits) return out('LOCAL',homeArea.digits+'-digit subscriber number in home area '+home,homeArea.code+d,{area:homeArea});
+  return out('INVALID','Numbers in '+homeArea.name+' ('+home+') have '+homeArea.digits+' digits, got '+d.length,d);
+}
+
+const TESTS=[
+  ['02','912345678','LOCAL'],['02','982446888','LOCAL'],['02','90284226888','LOCAL'],['02','90321234567','NDD'],['02','90361234567','NDD'],['02','91234567','INVALID'],
+  ['032','91234567','LOCAL'],['032','90321234567','LOCAL'],['032','90284226888','NDD'],['032','90361234567','NDD'],['032','912345678','INVALID'],
+  ['any','909989448018','MOBILE'],['any','90012121234567','IDD'],['any','82446888','INVALID'],['any','90998944801','INVALID'],['any','90991234567','INVALID']
+];
+
+/* Rating: all money in centavos (integers). r = {initC,initS,subC,subS,minDur,conn,minCharge,round,tax} */
+function rate(sec,r){
+  const trace=[]; const P=c=>'₱'+(c/100).toFixed(2);
+  const res={initial:0,subN:0,sub:0,conn:0,pre:0,minAdj:0,tax:0,total:0,trace};
+  if(!(sec>0) || sec<(r.minDur||0)){
+    trace.push(['Duration '+sec+'s is below the minimum of '+(r.minDur||0)+'s to cost','₱0.00']);
+    trace.push(['Total',P(0)]); return res;
+  }
+  res.initial=r.initC; trace.push(['Initial interval of '+r.initS+'s',P(r.initC)]);
+  const rem=Math.max(0,sec-r.initS);
+  if(r.round==='up'){
+    res.subN=Math.ceil(rem/r.subS); res.sub=res.subN*r.subC;
+    trace.push([rem+'s remaining, ceil('+rem+' / '+r.subS+') = '+res.subN+' intervals × '+P(r.subC),P(res.sub)]);
+  } else {
+    res.subN=rem/r.subS; res.sub=Math.round(rem*r.subC/r.subS);
+    trace.push([rem+'s remaining, proportional: '+rem+' / '+r.subS+' = '+(Math.round(res.subN*100)/100)+' intervals × '+P(r.subC),P(res.sub)]);
+  }
+  res.conn=r.conn||0; if(res.conn) trace.push(['Connection fee',P(res.conn)]);
+  let pre=res.initial+res.sub+res.conn;
+  if(r.minCharge && pre<r.minCharge){ res.minAdj=r.minCharge-pre; pre=r.minCharge; trace.push(['Raised to minimum charge',P(r.minCharge)]); }
+  res.pre=pre;
+  if(r.taxPct){ res.tax=Math.round(pre*r.taxPct/100); trace.push(['Tax '+r.taxPct+'%',P(res.tax)]); }
+  res.total=pre+res.tax; trace.push(['Total',P(res.total)]);
+  return res;
+}
+
+/* Tariffs are carrier neutral. Each outbound classification has a cost (what the provider charges)
+   and a markup (percent plus an optional fixed fee per call). All money is whole centavos. */
+const TARIFF_CLASSES=['LOCAL','NDD','MOBILE','IDD','TOLLFREE'];
+function defaultTariffs(){return{
+  LOCAL:{pattern:'Subscriber number in the PBX home area',cost:{initC:100,initS:60,subC:100,subS:60,conn:0,minCharge:0,round:'up',minDur:1},mkPct:20,mkFix:0},
+  NDD:{pattern:'0 + area code other than the home area',cost:{initC:600,initS:60,subC:100,subS:10,conn:0,minCharge:0,round:'up',minDur:1},mkPct:20,mkFix:0},
+  MOBILE:{pattern:'09XX + 9 digits (11 digits)',cost:{initC:600,initS:60,subC:100,subS:10,conn:0,minCharge:0,round:'up',minDur:1},mkPct:20,mkFix:0},
+  IDD:{pattern:'00 + country code + number',cost:{initC:1200,initS:60,subC:200,subS:5,conn:0,minCharge:0,round:'up',minDur:1},mkPct:25,mkFix:0},
+  TOLLFREE:{pattern:'1800 + 6 to 8 digits',cost:{initC:0,initS:60,subC:0,subS:60,conn:0,minCharge:0,round:'up',minDur:1},mkPct:0,mkFix:0}
+}}
+function lsGet(k,d){try{const v=localStorage.getItem('smdr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}}
+function lsSet(k,v){try{localStorage.setItem('smdr.'+k,JSON.stringify(v));return true}catch(e){return false}}
+const clone=o=>JSON.parse(JSON.stringify(o));
+const PERIOD_START='2026-12-01';
+/* Saved tariff versions. Each version is a complete price list with an effective date.
+   A call is priced with the version in force on the day the call was made. */
+let TV=lsGet('tv',null);
+if(!Array.isArray(TV)||!TV.length||!TV.every(v=>v&&v.effective&&v.tariffs&&TARIFF_CLASSES.every(k=>v.tariffs[k]&&v.tariffs[k].cost)))
+  TV=[{id:1,effective:'2026-01-01',note:'Initial tariff',by:'Billing Admin',at:'1 Jan 2026',tariffs:defaultTariffs()}];
+TV.sort((a,b)=>a.effective<b.effective?-1:1);
+const TARIFFS=clone(TV[TV.length-1].tariffs);   /* the draft shown in the editor */
+function tariffAt(date){let v=TV[0];TV.forEach(x=>{if(x.effective<=date)v=x});return v}
+function loadDraft(v){TARIFF_CLASSES.forEach(k=>TARIFFS[k]=clone(v.tariffs[k]))}
+let TBASE=TV[TV.length-1].id;   /* the saved version the draft started from */
+const tarDirty=()=>{const b=TV.find(v=>v.id===TBASE)||TV[TV.length-1];return JSON.stringify(TARIFFS)!==JSON.stringify(b.tariffs)};
+function commitVersion(effective,note,tariffs){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(effective)||isNaN(Date.parse(effective)))return{ok:false,msg:'Enter the effective date as YYYY-MM-DD'};
+  if(effective<PERIOD_START)return{ok:false,msg:'Closed billing periods cannot be re-priced. Use '+PERIOD_START+' or later'};
+  const ex=TV.find(v=>v.effective===effective);
+  const rec={id:ex?ex.id:Math.max(...TV.map(v=>v.id))+1,effective,note:note||'Tariff update',by:'Billing Admin',at:new Date().toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'}),tariffs:clone(tariffs)};
+  if(ex)TV[TV.indexOf(ex)]=rec;else TV.push(rec);
+  TV.sort((a,b)=>a.effective<b.effective?-1:1);
+  TBASE=rec.id;const saved=lsSet('tv',TV);recalcAll();return{ok:true,ver:rec,replaced:!!ex,saved};
+}
+/* cost from the provider tariff, then markup on top. Rounded once per call, in centavos. */
+function priceCall(sec,cost,mkPct,mkFix){
+  const P=c=>'₱'+(c/100).toFixed(2),x=rate(sec,cost),out={cost:0,markup:0,fixed:0,price:0,trace:x.trace.slice(0,-1)};
+  if(!(sec>0&&sec>=(cost.minDur||0))){out.trace.push(['Billed price',P(0)]);return out}
+  out.cost=x.total;out.trace.push(['Cost',P(x.total)]);
+  out.markup=Math.round(x.total*(mkPct||0)/100);if(mkPct)out.trace.push(['Markup '+mkPct+'%',P(out.markup)]);
+  out.fixed=mkFix||0;if(out.fixed)out.trace.push(['Fixed fee per call',P(out.fixed)]);
+  out.price=out.cost+out.markup+out.fixed;out.trace.push(['Billed price',P(out.price)]);return out;
+}
+function fmtPHP(c){return '₱'+(c/100).toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2})}
+function fmtDur(s){s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60,p=n=>String(n).padStart(2,'0');return h?h+':'+p(m)+':'+p(x):p(m)+':'+p(x)}
+
+/* ===== Demo data: deterministic, generated in the page. Fictional people, numbers and rates. ===== */
+function mulberry(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const R=mulberry(20261206);
+const pick=a=>a[Math.floor(R()*a.length)];
+const rint=(a,b)=>a+Math.floor(R()*(b-a+1));
+function wpick(items,w){let t=w.reduce((x,y)=>x+y,0),r=R()*t;for(let i=0;i<items.length;i++){r-=w[i];if(r<0)return items[i]}return items[items.length-1]}
+const pad=(n,l=2)=>String(n).padStart(l,'0');
+const digitsN=n=>{let s='';for(let i=0;i<n;i++)s+=rint(i?0:1,9);return s};
+
+const NOW_TS='2026-12-06T20:50:00', TODAY='2026-12-06';
+const DAYS=['2026-11-30','2026-12-01','2026-12-02','2026-12-03','2026-12-04','2026-12-05','2026-12-06'];
+const DOW=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const dayLabel=d=>{const dt=new Date(d+'T12:00:00Z');return DOW[dt.getUTCDay()]+' '+Number(d.slice(8))};
+const isWeekend=d=>{const g=new Date(d+'T12:00:00Z').getUTCDay();return g===0||g===6};
+
+const SITES=[
+  {id:'MNL',name:'Manila HQ',pbx:'MiVB-HQ',ip:'192.168.10.10',port:1752,sysId:'001',ver:'10.6',home:'02',profile:'Extended Reporting Levels 1 and 2 (207)',tz:'Asia/Manila',access:'9',mode:'Post-ARS trunk digits',status:'connected',since:'since 6 Dec 08:02',rate:'5 s',max:'60 s',last:'20:49:41',today:0,custom:false}
+]
+const siteById=id=>SITES.find(s=>s.id===id);
+
+const DEPTS=[
+  {name:'Sales',div:'Commercial',cc:'CC-210'},{name:'Customer Support',div:'Commercial',cc:'CC-220'},
+  {name:'Finance',div:'Corporate Services',cc:'CC-110'},{name:'IT',div:'Corporate Services',cc:'CC-120'},{name:'HR',div:'Corporate Services',cc:'CC-130'},
+  {name:'Operations',div:'Operations',cc:'CC-310'}
+];
+const deptBy=n=>DEPTS.find(d=>d.name===n);
+const ACCT=[
+  {code:'1001',desc:'Sales leads',dept:'Sales'},{code:'1002',desc:'Client projects',dept:'Sales'},{code:'2001',desc:'Finance and audit',dept:'Finance'},
+  {code:'2002',desc:'IT vendors',dept:'IT'},{code:'3001',desc:'Customer cases',dept:'Customer Support'},{code:'4001',desc:'Field operations',dept:'Operations'}
+];
+/* extension -> owners with effective dates; ext 2004 changed hands on 1 Dec */
+const E0='2026-01-01';
+const EXT=[];
+let empSeq=100;
+function ex(ext,site,dept,name,extra){const owners=extra||[{name,from:E0,to:null}];owners.forEach(o=>{o.id='E'+(++empSeq)});EXT.push({ext,site,dept,owners})}
+ex('2001','MNL','Sales','Ana Reyes');ex('2002','MNL','Sales','Mark Villanueva');ex('2003','MNL','Sales','Rico Navarro');
+ex('2004','MNL','Sales','',[{name:'Dante Ramos',from:'2026-03-01',to:'2026-11-30'},{name:'Bea Lopez',from:'2026-12-01',to:null}]);
+ex('2005','MNL','Sales','Hazel Aquino');ex('2006','MNL','Finance','Liza Santos');ex('2007','MNL','Finance','Oscar Garcia');ex('2008','MNL','Finance','Tess Bautista');
+ex('2009','MNL','IT','Joel Cruz');ex('2010','MNL','IT','Vince Flores');ex('2011','MNL','IT','Irene Castillo');ex('2012','MNL','HR','Grace Tan');ex('2013','MNL','HR','Noel Soriano');
+ex('2014','MNL','Operations','Paolo Mendoza');ex('2015','MNL','Operations','Mae Valdez');ex('2016','MNL','Operations','Luis Dela Cruz');
+ex('2017','MNL','Customer Support','Carla Dizon');ex('2018','MNL','Customer Support','Pia Gonzales');ex('2019','MNL','Customer Support','Ruel Pascual');ex('2020','MNL','Customer Support','Nina Ocampo');
+const extBy=(site,ext)=>EXT.find(e=>e.site===site&&e.ext===ext);
+function ownerAt(e,date){return e.owners.find(o=>o.from<=date&&(!o.to||date<=o.to))||e.owners[e.owners.length-1]||{name:'Unassigned',from:'',to:null}}
+const EMPLOYEES=[];
+function rebuildEmployees(){EMPLOYEES.length=0;EXT.forEach(e=>e.owners.forEach(o=>EMPLOYEES.push({id:o.id,name:o.name,dept:e.dept,site:e.site,ext:e.ext,from:o.from,to:o.to,active:!o.to})))}
+rebuildEmployees();
+const TRUNKGROUPS=[
+  {id:'TG-01',name:'SIP trunks, local and NDD',type:'Public',members:'T0101 to T0130 (30 channels)'},
+  {id:'TG-02',name:'SIP trunks, mobile',type:'Public',members:'T0201 to T0220 (20 channels)'},
+  {id:'TG-03',name:'IDD gateway',type:'Public',members:'T0301 to T0310 (10 channels)'},
+  {id:'TG-TIE',name:'Inter-site SIP tie trunks',type:'Private',members:'T0401 to T0410 (10 channels)'}
+];
+const TG_BY_DEST={LOCAL:0,NDD:0,MOBILE:1,IDD:2};
+
+/* ---- call generation ---- */
+const CALLS=[];
+let callSeq=0;
+function hourFor(day,wk){
+  if(wk) return wpick([9,10,11,12,13,14,15,16],[1,2,2,1,1,2,2,1]);
+  return wpick([7,8,9,10,11,12,13,14,15,16,17,18],[1,3,6,7,6,3,5,7,7,6,3,1]);
+}
+function mkOther(site,type){
+  const s=siteById(site),h=s.home;
+  if(type==='LOCAL'){const body=h==='02'?digitsN(7).replace(/^./,'8')+digitsN(0):digitsN(7);
+    if(h==='02'){const b=('8'+digitsN(7));return R()<.5?b:'02'+b}return R()<.5?digitsN(7):h+digitsN(7)}
+  if(type==='NDD'){const o=pick(AREAS0.filter(a=>a.code!==h));return o.code+digitsN(o.digits)}
+  if(type==='MOBILE')return '09'+pick(['17','18','19','98','99','91','95'])+digitsN(7);
+  if(type==='IDD')return '00'+pick(['1','81','65','44','852','61','971','49'])+digitsN(pick([8,9,10]));
+  return '0917xxxxxxx';
+}
+function addCall(o){
+  const id=++callSeq; const c=Object.assign({id,legs:1,transfer:false,acct:'',billing:'Free',cost:0,subCharge:0,note:''},o);
+  c.date=c.ts.slice(0,10); c.time=c.ts.slice(11,19); c.hour=Number(c.ts.slice(11,13));
+  const site=siteById(c.site), e=extBy(c.site,c.ext), ow=ownerAt(e,c.date);
+  c.emp=ow.name; c.dept=e.dept;
+  c.callId=String(Number(site.sysId)*100000+id*7%99991+1000);
+  c.seq=c.legs>1?'1/'+c.legs:'1/1';
+  if(c.dir==='Outbound'){
+    const k=classify(c.other,{home:site.home,mode:'smdr'});
+    c.ptype=k.type==='INVALID'?'UNKNOWN':k.type; c.norm=k.normalized; c.why=k.reason; c.steps=k.steps;
+    const ti=TG_BY_DEST[c.ptype]; c.tg=TRUNKGROUPS[ti===undefined?0:ti];
+    c.trunk='T0'+(ti===undefined?1:ti+1)+pad(rint(1,20));
+    rateCall(c);
+    if(c.after && c.ptype!=='LOCAL' && c.outcome==='Answered') c.hot=true;
+    if(c.dept!=='HR' && R()<.55){const a=ACCT.filter(x=>x.dept===c.dept);if(a.length)c.acct=pick(a).code}
+  } else if(c.dir==='Inbound'){
+    const k=classify(c.other,{home:site.home,mode:'smdr'});
+    c.ptype=k.type==='INVALID'?'UNKNOWN':k.type; c.norm=k.normalized; c.why=k.reason; c.steps=k.steps;
+    c.tg=TRUNKGROUPS[0]; c.trunk='T0101'.slice(0,3)+pad(rint(1,30));
+  } else { c.ptype='EXT'; c.tg=TRUNKGROUPS[3]; c.trunk='-'; c.norm=c.other; c.why='Extension to extension'; c.steps=[]; }
+  c.status=c.outcome;
+  if(c.transfer){
+    const e2=pick(EXT.filter(x=>x.site===c.site&&x.ext!==c.ext));
+    const half=Math.max(5,Math.floor(c.sec*.35));
+    c.legsList=[
+      {n:1,from:'Trunk '+c.trunk,to:'Ext '+c.ext,start:c.time,sec:half,role:'Answered, then consulted'},
+      {n:2,from:'Ext '+c.ext,to:'Ext '+e2.ext,start:addSec(c.time,half-6),sec:Math.min(30,half),role:'Consultation leg'},
+      {n:3,from:'Trunk '+c.trunk,to:'Ext '+e2.ext,start:addSec(c.time,half),sec:c.sec-half,role:'Transferred call, answered by '+ownerAt(e2,c.date).name}
+    ];
+    c.legs=3; c.conf=R()<.85?['High','Call ID and associated call ID match']:['Medium','Legacy matching: same trunk, parties and time window']; c.seq='1/3';
+  } else c.conf=['High',c.dir==='Internal'?'Single record':'Single record with call identifier'];
+  CALLS.push(c); return c;
+}
+function rateCall(c){
+  c.cost=0;c.subCharge=0;c.billing='Free';c.trace=null;c.rate=null;
+  if(c.dir!=='Outbound'||c.outcome!=='Answered')return;
+  const ver=tariffAt(c.date),t=ver.tariffs[c.ptype];
+  if(t){const x=priceCall(c.sec,t.cost,t.mkPct,t.mkFix);c.cost=x.cost;c.subCharge=x.price;c.rate=t;c.tver=ver;c.billing='Rated';c.trace=x.trace}
+  else c.billing='Unrated';
+}
+function recalcAll(){CALLS.forEach(rateCall)}
+function addSec(t,s){const a=t.split(':').map(Number);let x=a[0]*3600+a[1]*60+a[2]+Math.max(0,s);return pad(Math.floor(x/3600)%24)+':'+pad(Math.floor(x%3600/60))+':'+pad(x%60)}
+function durFor(){let d=15+Math.floor(-Math.log(1-R()*.995)*140);if(R()<.012)d=rint(3700,5200);return Math.min(d,5400)}
+
+/* the six sample rows from the build plan, on Fri 4 Dec */
+[['09:15:22','2001','Outbound','09989448018',205,'Answered'],['09:18:04','2004','Outbound','0284226888',72,'Answered'],['09:20:18','2010','Inbound','09171234567',168,'Answered'],
+ ['09:22:31','2001','Internal','2015',45,'Answered'],['09:25:12','2003','Outbound','0321234567',250,'Answered'],['09:28:19','2008','Outbound','0012121234567',135,'Answered']]
+ .forEach(r=>addCall({ts:'2026-12-04T'+r[0],site:'MNL',ext:r[1],dir:r[2],other:r[3],sec:r[4],outcome:r[5],after:false,transfer:false}));
+
+DAYS.forEach(day=>{
+  const wk=isWeekend(day); let n=wk?rint(11,17):rint(50,66);
+  for(let i=0;i<n;i++){
+    const site='MNL';
+    const ext=pick(EXT.filter(e=>e.site===site)).ext;
+    let hr=hourFor(day,wk); let after=wk;
+    if(!wk && R()<.05){hr=pick([6,19,20,21]);after=true}
+    let ts=day+'T'+pad(hr)+':'+pad(rint(0,59))+':'+pad(rint(0,59));
+    if(ts>NOW_TS) ts=day+'T'+pad(rint(8,19))+':'+pad(rint(0,59))+':'+pad(rint(0,59));
+    if(ts>NOW_TS) continue;
+    const dir=wpick(['Outbound','Inbound','Internal'],[48,34,18]);
+    let outcome,sec=0,type,other;
+    if(dir==='Outbound'){
+      type=wpick(['LOCAL','NDD','MOBILE','IDD','UNKNOWN'],[30,15,42,5,1.5]);
+      outcome=wpick(['Answered','Unanswered','Busy','Failed'],[82,11,5,2]);
+      other=mkOther(site,type);
+    } else if(dir==='Inbound'){
+      type=wpick(['MOBILE','LOCAL','NDD','IDD','UNKNOWN'],[42,34,16,3,5]);
+      outcome=wpick(['Answered','Unanswered'],[84,16]);
+      other=mkOther(site,type);
+    } else {
+      other=pick(EXT.filter(e=>e.site===site&&e.ext!==ext)).ext;
+      outcome=wpick(['Answered','Unanswered'],[92,8]);
+    }
+    if(outcome==='Answered') sec=durFor();
+    addCall({ts,site,ext,dir,other,sec,outcome,after:dir==='Outbound'&&after,transfer:dir==='Inbound'&&outcome==='Answered'&&sec>60&&R()<.1});
+  }
+});
+/* a few after-hours IDD calls and repeated destinations so the alert rules have something to find */
+['2026-12-02T21:14:09','2026-12-03T06:41:55'].forEach((ts,i)=>addCall({ts,site:'MNL',ext:i?'2011':'2009',dir:'Outbound',other:'00'+(i?'8613800138000':'18005551234'),sec:i?880:421,outcome:'Answered',after:true,transfer:false}));
+for(let i=0;i<4;i++) addCall({ts:'2026-12-01T'+pad(10+i)+':'+pad(rint(10,50))+':'+pad(rint(0,59)),site:'MNL',ext:'2002',dir:'Outbound',other:'09175550142',sec:rint(40,200),outcome:'Answered',after:false,transfer:false});
+addCall({ts:'2026-12-03T13:05:12',site:'MNL',ext:'2014',dir:'Outbound',other:'0321234567',sec:4180,outcome:'Answered',after:false,transfer:false});
+CALLS.sort((a,b)=>a.ts<b.ts?-1:a.ts>b.ts?1:a.id-b.id);
+
+/* ---- raw SMDR (simplified 90-column demo layout; real offsets come from the parser profile) ---- */
+const RAW_DEF=[['date','Date',5],['time','Start time',5],['dur','Duration',8],['calling','Calling party',8],['called','Called party',8],['digits','Digits dialed',22],['comp','Completion',1],['flags','Flags',2],['acct','Account code',6],['trunk','Trunk',5],['cid','Call identifier',6],['seq','Sequence',3]];
+function buildRaw(c){
+  if(c._raw) return c._raw;
+  const vals={date:c.date.slice(5).replace('-','/'),time:c.time.slice(0,5),dur:fmtDur(c.sec).padStart(8,'0').replace(/^(\d\d):(\d\d)$/,'00:$1:$2'),
+    calling:c.dir==='Inbound'?c.trunk:c.ext,called:c.dir==='Outbound'?c.trunk:c.dir==='Inbound'?c.ext:c.other,
+    digits:c.dir==='Internal'?'':c.other,comp:c.outcome==='Answered'?'A':c.outcome==='Unanswered'?'U':c.outcome==='Busy'?'B':'F',flags:c.transfer?'T ':'  ',
+    acct:c.acct,trunk:c.trunk==='-'?'':c.trunk,cid:c.callId,seq:c.seq.replace('/','-')};
+  if(/^\d\d:\d\d:\d\d$/.test(vals.dur)===false) vals.dur=fmtDur(c.sec);
+  const dd=pad(Math.floor(c.sec/3600))+':'+pad(Math.floor(c.sec%3600/60))+':'+pad(c.sec%60); vals.dur=dd;
+  let pos=1,text='',fields=[];
+  RAW_DEF.forEach((f,i)=>{const w=f[2],v=String(vals[f[0]]).slice(0,w),p=v.padEnd(w,' ');
+    if(i){text+=' ';pos++}
+    fields.push({key:f[0],label:f[1],start:pos,end:pos+w-1,raw:p,value:v.trim()});text+=p;pos+=w});
+  return c._raw={text,fields};
+}
+const QUAR=[
+  {id:'q1',at:'6 Dec 19:41',pbx:'MiVB-HQ',len:127,why:'Length 127 matches no enabled profile',text:'12/06 19:41 00:02:14 2014     T0112    09175550101          A      T0112 004211 1-1  ...'},
+  {id:'q2',at:'6 Dec 11:08',pbx:'MiVB-HQ',len:90,why:'Date field "13/45" is not a valid month and day',text:'13/45 11:08 00:00:51 2017     T0105    0321234567           A      2017  T0105 004388 1-1'},
+  {id:'q3',at:'5 Dec 16:22',pbx:'MiVB-HQ',len:143,why:'Digits field has a non-ASCII byte (0xFF) at offset 31',text:'12/05 16:22 00:01:07 2018     T0104    09\u00FF8944801       A      2018  T0104 004102 1-1  ...'}
+];
+const LOG=[
+  {id:'a2',lvl:'warn',t:'6 Dec 19:41',title:'3 SMDR records are in quarantine',body:'Unknown or invalid formats were stored without loss and wait for review.',link:'inspector'},
+  {id:'a3',lvl:'warn',t:'Today',title:'Unrated calls need a tariff or review',body:'Destination digits were masked or matched no pattern. No fallback rate is configured.',link:'calls',f:{billing:'Unrated'}},
+  {id:'a4',lvl:'info',t:'6 Dec 08:02',title:'Manila HQ collector reconnected',body:'Restarted for a scheduled update. Records resumed without loss.',link:'pbx'},
+  {id:'a5',lvl:'info',t:'6 Dec 02:00',title:'Nightly backup completed',body:'Database, parser profiles and spool checkpoint archived (1.8 GiB).',link:'admin'}
+];
+
+/* ---- stored configuration (browser storage), replayed after the demo calls exist ---- */
+let PBXCFG=lsGet('pbx',null);if(!PBXCFG||!Array.isArray(PBXCFG.extra)||typeof PBXCFG.edits!=='object')PBXCFG={extra:[],edits:{}};
+let STAFF_EV=lsGet('staff',[]);if(!Array.isArray(STAFF_EV))STAFF_EV=[];
+const USER_DEFAULTS=[
+  {id:'U1',name:'Billing Admin',email:'billing.admin@example.com',role:'Super Administrator',scope:'All sites',mfa:true,last:'Today 08:14'},
+  {id:'U2',name:'Marco Dela Paz',email:'marco.delapaz@example.com',role:'System Administrator',scope:'All sites',mfa:true,last:'Today 07:51'},
+  {id:'U3',name:'Rina Salazar',email:'rina.salazar@example.com',role:'Billing Administrator',scope:'All sites',mfa:true,last:'5 Dec 17:02'},
+  {id:'U4',name:'Ben Ocampo',email:'ben.ocampo@example.com',role:'Department Manager',scope:'Department: Sales',mfa:false,last:'4 Dec 09:30'},
+  {id:'U5',name:'Tony Ramos',email:'tony.ramos@example.com',role:'Supervisor',scope:'Department: Customer Support',mfa:false,last:'3 Dec 14:12'},
+  {id:'U6',name:'Carmen Uy',email:'carmen.uy@example.com',role:'Auditor',scope:'All sites',mfa:true,last:'2 Dec 10:45'}];
+let USERS=lsGet('users',null);if(!Array.isArray(USERS)||!USERS.length)USERS=clone(USER_DEFAULTS);
+function applyStaff(ev){
+  if(ev.t==='dept'){if(!DEPTS.find(d=>d.name===ev.name))DEPTS.push({name:ev.name,div:ev.div,cc:ev.cc,custom:true});return}
+  if(ev.t==='ext'){if(!extBy(ev.site,ev.ext))EXT.push({ext:ev.ext,site:ev.site,dept:ev.dept,owners:[],custom:true});return}
+  if(ev.t==='emp'){
+    let e=extBy(ev.site,ev.ext);if(!e){e={ext:ev.ext,site:ev.site,dept:ev.dept,owners:[],custom:true};EXT.push(e)}
+    const last=e.owners[e.owners.length-1];
+    if(last&&!last.to){const d=new Date(ev.from+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-1);last.to=d.toISOString().slice(0,10)}
+    e.owners.push({name:ev.name,from:ev.from,to:null,id:ev.id,custom:true});return}
+  if(ev.t==='leave'){const e=extBy(ev.site,ev.ext);const last=e&&e.owners[e.owners.length-1];if(last&&!last.to)last.to=ev.from}
+}
+function refreshOwners(){CALLS.forEach(c=>{const e=extBy(c.site,c.ext);if(e){c.emp=ownerAt(e,c.date).name;c.dept=e.dept}})}
+(function(){
+  PBXCFG.extra.forEach(s=>{if(!SITES.find(x=>x.id===s.id))SITES.push(s)});
+  Object.keys(PBXCFG.edits).forEach(id=>{const s=SITES.find(x=>x.id===id);if(s)Object.assign(s,PBXCFG.edits[id])});
+  STAFF_EV.forEach(applyStaff);rebuildEmployees();refreshOwners();
+})();
+
+/* ===== UI core: helpers, state, shell, dashboard, call records, call drawer ===== */
+const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const store={get(k,d){try{const v=localStorage.getItem('smdr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem('smdr.'+k,JSON.stringify(v))}catch(e){}}};
+const IC={
+  dashboard:'<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
+  calls:'<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/>',
+  accounting:'<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 11h2m4 0h2M8 15h2m4 0h2"/>',
+  tariffs:'<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.5 6H15a3 3 0 0 1 0 6H9a3 3 0 0 0 0 6h6.5"/>',
+  pbx:'<rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 7h.01M7 17h.01"/>',
+  organization:'<circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2A5 5 0 0 1 21 19"/>',
+  reports:'<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5M9 17v-3M12 17v-6M15 17v-2"/>',
+  alerts:'<path d="M6 9a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7"/><path d="M10 20a2 2 0 0 0 4 0"/>',
+  inspector:'<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5M9 11h4"/>',
+  admin:'<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
+  menu:'<path d="M4 7h16M4 12h16M4 17h16"/>',theme:'<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/>',
+  chev:'<path d="M15 6l-6 6 6 6"/>',x:'<path d="M6 6l12 12M18 6L6 18"/>',copy:'<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>',
+  play:'<path d="M7 5l12 7-12 7z" fill="currentColor"/>',pause:'<path d="M8 5v14M16 5v14"/>',arrow:'<path d="M5 12h14M13 6l6 6-6 6"/>'
+};
+const ico=(n,s=20)=>'<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+IC[n]+'</svg>';
+const ROUTES=[['dashboard','Dashboard'],['calls','Call Records'],['accounting','Call Accounting'],['tariffs','Tariffs'],['pbx','PBX Systems'],['organization','Organization'],['reports','Reports'],['alerts','Alerts'],['inspector','SMDR Inspector'],['admin','Administration']];
+const RANGE_LABEL={today:'Today, Sun 6 Dec 2026','7d':'Last 7 days, 30 Nov to 6 Dec 2026',month:'This month, 1 to 6 Dec 2026'};
+const DEST_COLOR={LOCAL:'var(--c2)',NDD:'var(--c3)',MOBILE:'var(--c1)',IDD:'var(--c4)',TOLLFREE:'var(--c5)',SPECIAL:'var(--c5)',UNKNOWN:'var(--c5)',EXT:'var(--c5)'};
+const DEST_NAME={LOCAL:'Local',NDD:'NDD',MOBILE:'Mobile',IDD:'IDD',TOLLFREE:'Toll-free',SPECIAL:'Special service',UNKNOWN:'Unknown',EXT:'Extension',INVALID:'Invalid'};
+const DIR_COLOR={Outbound:'var(--c1)',Inbound:'var(--c2)',Internal:'var(--c5)'};
+const callsDefault=()=>({dir:'all',dest:'all',status:'all',billing:'all',field:'any',op:'contains',q:'',minDur:0,minCost:0,day:'',after:false,sort:'ts',desc:true,page:1});
+const S={page:'dashboard',range:'7d',site:'all',calls:callsDefault(),drawer:null,
+  tab:{tariffs:'rates',org:'structure',inspector:'raw',admin:'users',alerts:'feed'},
+  pbx:'MNL',addSite:false,rmAsk:'',udAsk:'',resetAsk:false,dirq:'',insp:null,quar:QUAR.slice(),stream:{run:true,lines:[]},
+  adj:[{id:1,dept:'Sales',amt:-25000,reason:'Credit for misdialed call',by:'Billing Admin',date:'3 Dec 2026'}],
+  period:'2026-12',locked:false,lockAsk:false,stmt:'',
+  cls:{home:'02',mode:'user',num:'90284226888'},sim:{sec:135,initC:'6.00',initS:60,subC:'1.00',subS:10,conn:'0.00',minC:'0.00',round:'up',mk:'20',mkf:'0.00'},
+  areas:AREAS0.map(a=>Object.assign({},a)).concat((a=>Array.isArray(a)?a:[])(lsGet('areasx',[]))),
+  rules:{dur:{on:true,v:60},cost:{on:true,v:150},after:{on:true,v:0},rep:{on:true,v:3},limit:{on:true,v:2500}},
+  rep:{sel:'Extension Call Summary',group:'ext',run:null},
+  test:null,doctor:null,
+  checks:store.get('checks',{}),wiz:store.get('wiz',{})};
+
+/* ---------- scope + aggregation ---------- */
+const inRange=c=>S.range==='today'?c.date===TODAY:S.range==='month'?c.date>='2026-12-01':true;
+const scoped=()=>CALLS.filter(c=>inRange(c)&&(S.site==='all'||c.site===S.site));
+function agg(L){const r={n:L.length,out:0,inn:0,int:0,unans:0,talk:0,ans:0,cost:0,sub:0,unrated:0,rated:0};
+  L.forEach(c=>{if(c.dir==='Outbound')r.out++;else if(c.dir==='Inbound')r.inn++;else r.int++;
+    if(c.outcome==='Answered'){r.ans++;r.talk+=c.sec}else r.unans++;
+    r.cost+=c.cost;r.sub+=c.subCharge;if(c.billing==='Unrated')r.unrated++;if(c.billing==='Rated')r.rated++});return r}
+function groupBy(L,fn){const m=new Map();L.forEach(c=>{const k=fn(c);if(!m.has(k))m.set(k,[]);m.get(k).push(c)});return m}
+const hrs=s=>(s/3600).toFixed(1)+' h';
+const chipDir=d=>'<span class="chip"><i style="color:'+DIR_COLOR[d]+'"></i>'+d+'</span>';
+const chipOut=o=>'<span class="chip '+(o==='Answered'?'good':o==='Failed'?'crit':'warn')+'">'+o+'</span>';
+const chipType=t=>'<span class="chip"><i style="color:'+(DEST_COLOR[t]||'var(--c5)')+'"></i>'+(DEST_NAME[t]||t)+'</span>';
+const dateNice=d=>dayLabel(d)+' '+['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][Number(d.slice(5,7))].slice(0,3);
+const MON=['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const niceDate=d=>dayLabel(d).split(' ')[0]+' '+Number(d.slice(8))+' '+MON[Number(d.slice(5,7))];
+function toast(m){const t=document.createElement('div');t.className='toast';t.textContent=m;$('#toasts').appendChild(t);setTimeout(()=>t.remove(),2600)}
+function copyText(t){const ok=()=>toast('Copied to clipboard');
+  const fb=()=>{try{const a=document.createElement('textarea');a.value=t;a.style.position='fixed';a.style.opacity='0';document.body.appendChild(a);a.select();const r=document.execCommand('copy');a.remove();r?ok():toast('Select the text and copy it manually')}catch(e){toast('Select the text and copy it manually')}};
+  try{navigator.clipboard.writeText(t).then(ok,fb)}catch(e){fb()}}
+function tabs(page,list){return '<div class="tabs" role="tablist">'+list.map(t=>'<button role="tab" aria-selected="'+(S.tab[page]===t[0])+'" data-act="tab" data-page="'+page+'" data-tab="'+t[0]+'">'+t[1]+'</button>').join('')+'</div>'}
+const head=(t,p,a)=>'<div class="page-head"><div><h1>'+t+'</h1>'+(p?'<p>'+p+'</p>':'')+'</div>'+(a?'<div class="actions">'+a+'</div>':'')+'</div>';
+function hbars(items,o){o=o||{};const fmt=o.fmt||String,max=Math.max(1,...items.map(i=>i.v));
+  return '<div class="bars">'+items.map(i=>{const tag=o.drill?'button':'div';
+    return '<'+tag+' class="bar-row'+(o.drill?'':' static')+'" '+(o.drill?'data-act="drill" '+(i.attr||''):'')+'><span>'+esc(i.label)+'</span><span class="tr"><span class="fl" style="display:block;width:'+(i.v/max*100).toFixed(1)+'%;background:'+(i.color||'var(--accent)')+'"></span></span><span class="val">'+fmt(i.v)+'</span></'+tag+'>'}).join('')+'</div>'}
+
+/* ---------- dashboard ---------- */
+function pDashboard(){
+  const L=scoped(),a=agg(L);
+  const pct=n=>a.n?(n/a.n*100).toFixed(1)+'%':'0%';
+  const kpi=(k,v,s,x)=>'<div class="card kpi '+(x||'')+'"><span class="k">'+k+'</span><span class="v">'+v+'</span><span class="s">'+s+'</span></div>';
+  const costBy=['MOBILE','NDD','LOCAL','IDD'].map(t=>({label:DEST_NAME[t],v:L.filter(c=>c.ptype===t&&c.dir==='Outbound').reduce((s,c)=>s+c.cost,0),color:DEST_COLOR[t],attr:'data-dest="'+t+'" data-dir="Outbound"'}));
+  const byDept=[...groupBy(L,c=>c.dept)].map(([k,v])=>({label:k,v:v.reduce((s,c)=>s+c.cost,0),color:'var(--c1)'})).sort((x,y)=>y.v-x.v);
+  const byExt=[...groupBy(L.filter(c=>c.dir!=='Inbound'),c=>c.site+c.ext)].map(([k,v])=>({ext:v[0].ext,emp:v[v.length-1].emp,dept:v[0].dept,n:v.length,cost:v.reduce((s,c)=>s+c.cost,0)})).sort((x,y)=>y.cost-x.cost).slice(0,6);
+  const tg=[...groupBy(L.filter(c=>c.dir!=='Internal'),c=>c.tg.id)].map(([k,v])=>({id:k,name:v[0].tg.name,n:v.length,talk:v.reduce((s,c)=>s+c.sec,0),cost:v.reduce((s,c)=>s+c.cost,0)})).sort((x,y)=>y.n-x.n);
+  const sites=SITES.filter(s=>S.site==='all'||s.id===S.site);
+  const st=s=>s.status==='connected'?['good','Connected']:s.status==='idle'?['warn','Idle']:s.status==='new'?['warn','Not connected yet']:['crit','Disconnected'];
+  return '<div class="page">'+head('Dashboard',RANGE_LABEL[S.range]+(SITES.length>1?(S.site==='all'?', all sites':', '+siteById(S.site).name):'')+'. Select any chart element to open the matching call records.')+
+  '<div class="grid g-kpi">'+kpi('Total calls',a.n.toLocaleString('en-PH'),a.unans+' unanswered')+kpi('Cost',fmtPHP(a.cost),a.rated+' rated calls, as charged by providers')+kpi('Billed price',fmtPHP(a.sub),'Cost plus markup')+kpi('Margin',fmtPHP(a.sub-a.cost),(a.cost?((a.sub-a.cost)/a.cost*100).toFixed(1):'0.0')+'% over cost')+
+  '<button class="card kpi '+(a.unrated?'warn':'')+'" data-act="drill" data-billing="Unrated"><span class="k">Unrated calls</span><span class="v">'+a.unrated+'</span><span class="s">'+(a.unrated?'Need a tariff or review':'Nothing waiting')+'</span></button>'+
+  kpi('Avg connected duration',fmtDur(a.ans?a.talk/a.ans:0),hrs(a.talk)+' total talk time')+'</div>'+
+  '<div class="grid g-2"><section class="card"><header><div><h2>Call volume by day</h2><p>Stacked by direction, days outside the selected range are dimmed</p></div><div class="legend"><span><i class="sw" style="background:var(--c1)"></i>Outbound</span><span><i class="sw" style="background:var(--c2)"></i>Inbound</span><span><i class="sw" style="background:var(--c5)"></i>Internal</span></div></header><div class="body"><div class="chart" id="chDaily"></div></div></section>'+
+  '<section class="card"><header><div><h2>Direction mix</h2><p>Share of '+a.n+' calls</p></div></header><div class="body" style="display:flex;flex-direction:column;gap:16px">'+
+  '<div class="stack" role="img" aria-label="Direction distribution">'+[['Outbound',a.out],['Inbound',a.inn],['Internal',a.int]].map(x=>'<button data-act="drill" data-dir="'+x[0]+'" style="flex:'+Math.max(x[1],.001)+';background:'+DIR_COLOR[x[0]]+'" title="'+x[0]+': '+x[1]+'" aria-label="'+x[0]+' '+x[1]+' calls"></button>').join('')+'</div>'+
+  '<dl class="stat-list">'+[['Outbound',a.out],['Inbound',a.inn],['Internal',a.int]].map(x=>'<div><dt><i class="sw" style="background:'+DIR_COLOR[x[0]]+';margin-right:8px"></i>'+x[0]+'</dt><dd>'+x[1]+' <span class="hint">'+pct(x[1])+'</span></dd></div>').join('')+'</dl></div></section></div>'+
+  '<div class="grid g-eq"><section class="card"><header><div><h2>Cost by call classification</h2><p>Outbound answered calls, before markup</p></div></header><div class="body">'+hbars(costBy,{fmt:fmtPHP,drill:true})+'</div></section>'+
+  '<section class="card"><header><div><h2>PBX collection status</h2><p>Idle means no recent records, not a lost connection</p></div><a href="#pbx" class="btn sm ghost">Manage</a></header><div class="body">'+
+  sites.map(s=>{const k=st(s);return '<div class="pbx-row"><span class="dot '+k[0]+'"></span><div class="grow"><b>'+s.name+'</b><small class="mono">'+s.ip+':'+s.port+' &middot; last record '+s.last+'</small></div><span class="chip '+k[0]+'">'+k[1]+'</span></div>'}).join('')+'</div></section></div>'+
+  '<div class="grid g-eq"><section class="card"><header><div><h2>Spend by department</h2><p>Cost, before markup</p></div></header><div class="body">'+hbars(byDept,{fmt:fmtPHP})+'</div></section>'+
+  '<section class="card"><header><div><h2>Top extensions by cost</h2><p>Outbound and internal activity</p></div></header><div class="tw"><table><thead><tr><th>Extension</th><th>Department</th><th class="r">Calls</th><th class="r">Cost</th></tr></thead><tbody>'+byExt.map(e=>'<tr><td>'+e.ext+'<small>'+esc(e.emp)+'</small></td><td>'+e.dept+'</td><td class="r num">'+e.n+'</td><td class="r num">'+fmtPHP(e.cost)+'</td></tr>').join('')+'</tbody></table></div></section></div>'+
+  '<div class="grid g-3"><section class="card"><header><div><h2>Calls by hour</h2><p>Start hour, all directions</p></div></header><div class="body"><div class="chart" id="chHourly" style="min-height:150px"></div></div></section>'+
+  '<section class="card"><header><div><h2>Trunk groups</h2><p>External calls only</p></div></header><div class="tw"><table><thead><tr><th>Group</th><th class="r">Calls</th><th class="r">Talk</th><th class="r">Cost</th></tr></thead><tbody>'+tg.map(t=>'<tr><td>'+esc(t.id)+'<small>'+esc(t.name)+'</small></td><td class="r num">'+t.n+'</td><td class="r num">'+hrs(t.talk)+'</td><td class="r num">'+fmtPHP(t.cost)+'</td></tr>').join('')+'</tbody></table></div></section>'+
+  '<section class="card"><header><div><h2>System health</h2></div></header><div class="body"><dl class="stat-list"><div><dt>Collectors</dt><dd>2 connected, 1 idle</dd></div><div><dt>Parse errors, 24 h</dt><dd>3</dd></div><div><dt>In quarantine</dt><dd>'+S.quar.length+'</dd></div><div><dt>Spool backlog</dt><dd>0 records</dd></div><div><dt>Processing latency</dt><dd>1.2 s</dd></div><div><dt>Disk free</dt><dd>74%</dd></div></dl></div></section></div></div>';
+}
+function niceScale(max){const raw=Math.max(max,1)/4,p=Math.pow(10,Math.floor(Math.log10(raw))),f=raw/p,s=(f<=1?1:f<=2?2:f<=5?5:10)*p;return{step:s,top:Math.ceil(max/s)*s||s}}
+function drawDaily(el){
+  if(!el)return;const w=Math.max(280,el.clientWidth),h=236,m={l:36,r:6,t:8,b:28};
+  const L=CALLS.filter(c=>S.site==='all'||c.site===S.site);
+  const data=DAYS.map(d=>{const x=L.filter(c=>c.date===d);return{d,o:x.filter(c=>c.dir==='Outbound').length,i:x.filter(c=>c.dir==='Inbound').length,n:x.filter(c=>c.dir==='Internal').length,on:S.range==='7d'||(S.range==='today'?d===TODAY:d>='2026-12-01')}});
+  const sc=niceScale(Math.max(...data.map(x=>x.o+x.i+x.n))),pw=w-m.l-m.r,ph=h-m.t-m.b,bw=pw/data.length,bar=Math.min(bw*.62,64);
+  const y=v=>m.t+ph-v/sc.top*ph;let g='';
+  for(let v=0;v<=sc.top;v+=sc.step){g+='<line class="grid-l" x1="'+m.l+'" x2="'+(w-m.r)+'" y1="'+y(v)+'" y2="'+y(v)+'"/><text x="'+(m.l-6)+'" y="'+(y(v)+4)+'" text-anchor="end">'+v+'</text>'}
+  data.forEach((d,i)=>{const x=m.l+i*bw+(bw-bar)/2;let acc=0;
+    [['Outbound',d.o,'var(--c1)'],['Inbound',d.i,'var(--c2)'],['Internal',d.n,'var(--c5)']].forEach(s=>{if(!s[1])return;const y1=y(acc+s[1]),hh=y(acc)-y1;acc+=s[1];
+      g+='<rect class="seg-r" data-act="drill" data-day="'+d.d+'" data-dir="'+s[0]+'" x="'+x+'" y="'+(y1+(acc>s[1]?0:0))+'" width="'+bar+'" height="'+Math.max(hh-1,1)+'" rx="2" fill="'+s[2]+'" opacity="'+(d.on?1:.3)+'"><title>'+dayLabel(d.d)+', '+s[0]+': '+s[1]+' calls</title></rect>'});
+    g+='<text x="'+(x+bar/2)+'" y="'+(h-8)+'" text-anchor="middle">'+dayLabel(d.d)+'</text>'});
+  el.innerHTML='<svg width="'+w+'" height="'+h+'" role="img" aria-label="Calls per day by direction">'+g+'</svg>';
+}
+function drawHourly(el){
+  if(!el)return;const w=Math.max(220,el.clientWidth),h=170,m={l:28,r:4,t:6,b:22};const L=scoped();
+  const hs=Array.from({length:24},(_,i)=>L.filter(c=>c.hour===i).length),sc=niceScale(Math.max(...hs)),pw=w-m.l-m.r,ph=h-m.t-m.b,bw=pw/24,y=v=>m.t+ph-v/sc.top*ph;let g='';
+  for(let v=0;v<=sc.top;v+=sc.step)g+='<line class="grid-l" x1="'+m.l+'" x2="'+(w-m.r)+'" y1="'+y(v)+'" y2="'+y(v)+'"/><text x="'+(m.l-5)+'" y="'+(y(v)+4)+'" text-anchor="end">'+v+'</text>';
+  hs.forEach((v,i)=>{if(v)g+='<rect class="hr-r" x="'+(m.l+i*bw+1)+'" y="'+y(v)+'" width="'+Math.max(bw-2,1)+'" height="'+(y(0)-y(v))+'" rx="1.5" fill="var(--c1)"><title>'+pad(i)+':00, '+v+' calls</title></rect>';if(i%6===0)g+='<text x="'+(m.l+i*bw)+'" y="'+(h-6)+'">'+pad(i)+'</text>'});
+  el.innerHTML='<svg width="'+w+'" height="'+h+'" role="img" aria-label="Calls per hour of day">'+g+'</svg>';
+}
+
+/* ---------- call records ---------- */
+function filterCalls(){
+  const f=S.calls;let L=scoped();
+  if(f.day)L=L.filter(c=>c.date===f.day);
+  if(f.dir!=='all')L=L.filter(c=>c.dir===f.dir);
+  if(f.dest!=='all')L=L.filter(c=>c.ptype===f.dest);
+  if(f.status!=='all')L=L.filter(c=>c.outcome===f.status);
+  if(f.billing!=='all')L=L.filter(c=>c.billing===f.billing);
+  if(f.minDur)L=L.filter(c=>c.sec>=f.minDur);
+  if(f.minCost)L=L.filter(c=>c.cost>=f.minCost);
+  if(f.after)L=L.filter(c=>c.after&&c.dir==='Outbound');
+  if(f.q){const q=f.q.toLowerCase();
+    const get={any:c=>[c.ext,c.other,c.emp,c.acct,c.callId,c.dept].join('\n'),ext:c=>c.ext,party:c=>c.other,emp:c=>c.emp,acct:c=>c.acct,cid:c=>c.callId}[f.field];
+    const t={contains:s=>s.includes(q),starts:s=>s.startsWith(q),ends:s=>s.endsWith(q),exact:s=>s===q}[f.op];
+    L=L.filter(c=>{const v=get(c).toLowerCase();return f.field==='any'&&f.op!=='contains'?v.split('\n').some(t):t(v)})}
+  const k=f.sort,d=f.desc?-1:1;
+  return L.slice().sort((a,b)=>{const x=k==='ts'?a.ts:a[k],y=k==='ts'?b.ts:b[k];return x<y?-d:x>y?d:(a.id-b.id)*d});
+}
+const PER=14;
+function callsOutHTML(){
+  const f=S.calls,L=filterCalls(),pages=Math.max(1,Math.ceil(L.length/PER));if(f.page>pages)f.page=pages;
+  const rows=L.slice((f.page-1)*PER,f.page*PER);
+  const chips=[];if(f.day)chips.push(['day','Day: '+niceDate(f.day)]);if(f.after)chips.push(['after','Outbound outside business hours']);
+  const sortBtn=(k,l,cls)=>'<th class="'+(cls||'')+'"><button data-act="csort" data-k="'+k+'" aria-label="Sort by '+l+'">'+l+(f.sort===k?(f.desc?' &#9660;':' &#9650;'):'')+'</button></th>';
+  const cost=c=>c.billing==='Unrated'?'<span class="chip warn">Unrated</span>':c.cost?fmtPHP(c.cost):'<span style="color:var(--fg-3)">'+fmtPHP(0)+'</span>';
+  const lbl=c=>c.dir==='Inbound'?(DEST_NAME[c.ptype]||c.ptype)+' origin':DEST_NAME[c.ptype]||c.ptype;
+  return (chips.length?'<div style="padding:10px 16px 0;display:flex;gap:8px;flex-wrap:wrap">'+chips.map(c=>'<span class="drill">'+esc(c[1])+'<button data-act="dropchip" data-k="'+c[0]+'" aria-label="Remove filter">&times;</button></span>').join('')+'</div>':'')+
+  '<div class="tw"><table><thead><tr>'+sortBtn('ts','Time')+'<th>Direction</th><th>Extension</th><th>Other party</th>'+sortBtn('sec','Duration','r')+'<th>Outcome</th>'+sortBtn('cost','Cost','r')+'</tr></thead><tbody>'+
+  (rows.length?rows.map(c=>'<tr class="click" tabindex="0" data-act="open" data-id="'+c.id+'"><td><span class="mono">'+c.time+'</span><small>'+niceDate(c.date)+'</small></td><td>'+chipDir(c.dir)+'</td><td>Ext '+c.ext+'<small>'+esc(c.emp)+(SITES.length>1?', '+c.site:'')+'</small></td><td><span class="mono">'+esc(c.other)+'</span><small>'+lbl(c)+'</small></td><td class="r num">'+fmtDur(c.sec)+'</td><td>'+chipOut(c.outcome)+'</td><td class="r num">'+cost(c)+'</td></tr>').join(''):'<tr><td colspan="7" class="empty">No calls match these filters. Widen the date range or reset the filters.</td></tr>')+'</tbody></table></div>'+
+  '<div class="pager"><span>'+(L.length?'Showing '+((f.page-1)*PER+1)+' to '+Math.min(f.page*PER,L.length)+' of '+L.length+' calls':'0 calls')+'</span><span class="actions"><button class="btn sm" data-act="cpage" data-d="-1"'+(f.page<=1?' disabled':'')+'>Previous</button><span>Page '+f.page+' of '+pages+'</span><button class="btn sm" data-act="cpage" data-d="1"'+(f.page>=pages?' disabled':'')+'>Next</button></span></div>';
+}
+function pCalls(){
+  const f=S.calls,base=scoped();const n=d=>base.filter(c=>(!f.day||c.date===f.day)&&(d==='all'||c.dir===d)).length;
+  const sel=(id,key,opts)=>'<label class="field"><span>'+opts[0]+'</span><select id="'+id+'" data-in="callf" data-k="'+key+'">'+opts[1].map(o=>'<option value="'+o[0]+'"'+(String(f[key])===String(o[0])?' selected':'')+'>'+o[1]+'</option>').join('')+'</select></label>';
+  return '<div class="page">'+head('Call Records','One row per logical call. Transfers and related legs are grouped, so each call is counted once. Select a row for legs, rating and the raw SMDR.',
+   '<div class="seg" role="group" aria-label="Direction">'+[['all','All'],['Outbound','Outbound'],['Inbound','Inbound'],['Internal','Internal']].map(d=>'<button aria-pressed="'+(f.dir===d[0])+'" data-act="dir" data-d="'+d[0]+'">'+d[1]+'<span class="ct">'+n(d[0])+'</span></button>').join('')+'</div><button class="btn" data-act="expopen" aria-expanded="'+!!S.exp+'">'+ico('copy',16)+'Export</button>')+
+  '<div id="expPanel">'+expHTML()+'</div><section class="card"><div class="toolbar">'+
+  sel('fField','field',['Search in',[['any','Any field'],['ext','Extension'],['party','Other party'],['emp','Employee'],['acct','Account code'],['cid','Call identifier']]])+
+  sel('fOp','op',['Match',[['contains','Contains'],['starts','Starts with'],['ends','Ends with'],['exact','Exact match']]])+
+  '<label class="field" style="flex:1;min-width:200px"><span>Search</span><input type="search" id="fQ" data-in="callf" data-k="q" value="'+esc(f.q)+'" placeholder="Number, extension, name or code"></label>'+
+  '<div style="flex-basis:100%;height:0"></div>'+
+  sel('fDest','dest',['Destination',[['all','All types'],['LOCAL','Local'],['NDD','NDD'],['MOBILE','Mobile'],['IDD','IDD'],['UNKNOWN','Unknown'],['EXT','Extension']]])+
+  sel('fStatus','status',['Outcome',[['all','Any outcome'],['Answered','Answered'],['Unanswered','Unanswered'],['Busy','Busy'],['Failed','Failed']]])+
+  sel('fBill','billing',['Billing status',[['all','Any status'],['Rated','Rated'],['Free','Free'],['Unrated','Unrated']]])+
+  '<label class="field" style="width:96px"><span>Min seconds</span><input type="number" min="0" id="fDur" data-in="callf" data-k="minDur" value="'+(f.minDur||'')+'" placeholder="0"></label>'+
+  '<label class="field" style="width:96px"><span title="Minimum cost in centavos">Min cost (\u00A2)</span><input type="number" min="0" id="fCost" data-in="callf" data-k="minCost" value="'+(f.minCost||'')+'" placeholder="0"></label>'+
+  '<button class="btn" data-act="creset">Reset</button></div><div id="callsOut">'+callsOutHTML()+'</div></section></div>';
+}
+function updateCalls(){const o=$('#callsOut');if(o)o.innerHTML=callsOutHTML();const e=$('#expPanel');if(e&&S.exp)e.innerHTML=expHTML()}
+const EXP_H=['Date','Time','Direction','Extension','Employee','Department','Other party','Type','Duration (s)','Outcome','Cost (PHP)','Billed price (PHP)','Call ID'];
+const expRows=L=>L.map(c=>[c.date,c.time,c.dir,c.ext,c.emp,c.dept,c.other,DEST_NAME[c.ptype]||c.ptype,c.sec,c.outcome,pes(c.cost),pes(c.subCharge),c.callId]);
+function expText(fmt,L){const R=expRows(L);
+  if(fmt==='json')return JSON.stringify(R.map(r=>Object.fromEntries(EXP_H.map((h,i)=>[h,r[i]]))),null,1);
+  if(fmt==='tsv')return [EXP_H].concat(R).map(r=>r.map(v=>String(v==null?'':v).replace(/[\t\r\n]+/g,' ')).join('\t')).join('\n');
+  return csvRows(EXP_H,R)}
+function expHTML(){if(!S.exp)return '';const L=filterCalls(),t=expText(S.exp,L),fm=[['csv','CSV'],['tsv','Excel paste'],['json','JSON']];
+  return '<section class="card" style="margin-bottom:14px"><header><div><h2>Export call records</h2><p>'+L.length+' calls match the current filters. Copy the text, or select it below.</p></div><button class="btn sm" data-act="expopen" aria-label="Close export">Close</button></header><div class="body" style="display:flex;flex-direction:column;gap:10px"><div class="actions"><div class="seg" role="group" aria-label="Export format">'+fm.map(f=>'<button aria-pressed="'+(S.exp===f[0])+'" data-act="expfmt" data-f="'+f[0]+'">'+f[1]+'</button>').join('')+'</div><button class="btn primary" data-act="expcopy">'+ico('copy',16)+'Copy '+L.length+' rows</button></div><textarea readonly rows="6" aria-label="Export preview" style="font-family:var(--mono);font-size:12px;white-space:pre;width:100%" onfocus="this.select()">'+esc(t.split('\n').slice(0,200).join('\n')+(L.length>199?'\n... (preview shows the first 200 lines, Copy takes all rows)':''))+'</textarea><span class="hint">'+(S.exp==='tsv'?'Tab separated: paste straight into Excel or Google Sheets.':S.exp==='json'?'One object per call.':'Comma separated, quoted where needed.')+' Browser previews can block file downloads, so export works through copy.</span></div></section>'}
+
+/* ---------- call detail drawer ---------- */
+const DTABS=[['overview','Overview'],['timeline','Call timeline'],['accounting','Accounting'],['raw','Raw SMDR'],['parsed','Parsed fields'],['diag','Diagnostics'],['audit','Audit']];
+const pairs=a=>'<div class="pairs">'+a.map(p=>'<div><span class="lbl">'+p[0]+'</span>'+p[1]+'</div>').join('')+'</div>';
+function rawBlock(c,hl){
+  const r=buildRaw(c);let ones='',tens='';for(let i=1;i<=90;i++){ones+=i%10;tens+=i%10===0?String(i/10%10):' '}
+  const body=r.fields.map((f,i)=>(i?' ':'')+'<span class="fx'+(hl===f.key?' on':'')+'" data-key="'+f.key+'">'+esc(f.raw)+'</span>').join('');
+  return '<div class="raw" id="rawBlock"><span class="ruler">'+tens+'</span><span class="ruler">'+ones+'</span>'+body+'</div>';
+}
+function parsedTable(c,hover){
+  const r=buildRaw(c);
+  const pv={date:'Month and day. Year inferred as 2026 from the collection time',time:'Start time, '+c.time.slice(0,5),dur:c.sec+' seconds',comp:{A:'Answered',U:'Unanswered',B:'Busy',F:'Failed'}[r.fields[6].value]||'',flags:c.transfer?'Transferred':'None',cid:'Not a unique key. Combined with system ID '+siteById(c.site).sysId,seq:c.legs+' leg(s)'};
+  return '<div class="tw" style="border:1px solid var(--line);border-radius:10px"><table><thead><tr><th>Field</th><th>Columns</th><th>Raw</th><th>Parsed</th></tr></thead><tbody>'+r.fields.map(f=>'<tr '+(hover?'data-hl="'+f.key+'"':'')+'><td>'+f.label+'</td><td class="mono num">'+f.start+'&ndash;'+f.end+'</td><td class="mono">&ldquo;'+esc(f.raw).replace(/ /g,'<span class="vis">&middot;</span>')+'&rdquo;</td><td>'+esc(pv[f.key]||f.value||'Empty, stored as NULL')+'</td></tr>').join('')+'</tbody></table></div>';
+}
+function drawerBody(c,t){
+  const s=siteById(c.site);
+  if(t==='overview'){
+    const caller=c.dir==='Inbound'?'<span class="mono">'+esc(c.other)+'</span><br><span class="hint">'+(DEST_NAME[c.ptype]||'')+' origin</span>':'Ext '+c.ext+'<br><span class="hint">'+esc(c.emp)+', '+c.dept+'</span>';
+    const called=c.dir==='Outbound'?'<span class="mono">'+esc(c.other)+'</span><br><span class="hint">'+(DEST_NAME[c.ptype]||'')+(c.norm&&c.norm!==c.other?', normalized '+esc(c.norm):'')+'</span>':c.dir==='Inbound'?'Ext '+c.ext+'<br><span class="hint">'+esc(c.emp)+', '+c.dept+'</span>':'Ext '+c.other;
+    return pairs([['Calling party',caller],['Called party',called],['Direction',chipDir(c.dir)],['Outcome',chipOut(c.outcome)],['Start',niceDate(c.date)+' '+c.time],['Connected duration','<span class="num">'+fmtDur(c.sec)+'</span>'],['Site and controller',s.name+', '+s.pbx],['Trunk',c.trunk==='-'?'None (internal)':c.trunk+', '+c.tg.id],['Account code',c.acct||'None'],['Legs',c.legs+(c.transfer?', transferred':'')]])+
+    '<div class="card flat"><div class="body"><div class="lbl" style="margin-bottom:6px">How the number was classified</div><div>'+(c.ptype==='EXT'?'Extension to extension call, no public number involved.':chipType(c.ptype)+' <span style="margin-left:6px">'+esc(c.why)+'</span>')+'</div>'+(c.steps&&c.steps.length?'<ul style="margin:8px 0 0;padding-left:18px;color:var(--fg-2)">'+c.steps.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>':'')+'</div></div>';
+  }
+  if(t==='timeline'){
+    const legs=c.legsList||[{n:1,from:c.dir==='Inbound'?'Trunk '+c.trunk:'Ext '+c.ext,to:c.dir==='Outbound'?(DEST_NAME[c.ptype]||'')+' '+c.other:c.dir==='Inbound'?'Ext '+c.ext:'Ext '+c.other,start:c.time,sec:c.sec,role:c.outcome}];
+    return '<ol class="tl">'+legs.map(l=>'<li><b>Leg '+l.n+'</b> <span class="hint">at '+l.start+', '+fmtDur(l.sec)+'</span><div>'+esc(l.from)+' &rarr; '+esc(l.to)+'</div><div class="hint">'+esc(l.role)+'</div></li>').join('')+'</ol>'+
+    '<div class="note">'+(c.legs>1?'This call produced '+c.legs+' SMDR records. It counts as one logical call. Charges go to the extensions that took part, not once per record.':'One SMDR record, one logical call.')+'</div>';
+  }
+  if(t==='accounting'){
+    if(c.billing==='Rated'){const r=c.rate;
+      return pairs([['Tariff class',DEST_NAME[c.ptype]],['Trunk group',c.tg.id],['Matched pattern',esc(r.pattern)],['Tariff version','Version '+c.tver.id+', effective '+c.tver.effective],['Cost','<b class="num">'+fmtPHP(c.cost)+'</b>'],['Billed price','<b class="num">'+fmtPHP(c.subCharge)+'</b> <span class="hint">'+(r.mkPct?'cost plus '+r.mkPct+'% markup':'no markup')+(r.mkFix?' and '+fmtPHP(r.mkFix)+' fixed fee':'')+'</span>']])+
+      '<div class="card flat"><div class="body"><div class="lbl" style="margin-bottom:8px">Calculation trace</div><div class="trace">'+c.trace.map(x=>'<div><span class="t">'+esc(x[0])+'</span><span class="num">'+esc(x[1])+'</span></div>').join('')+'</div></div></div>';}
+    if(c.billing==='Unrated')return '<div class="note warn">No tariff matched. The digits were masked or invalid, so this call stays <b>Unrated</b> instead of receiving a default local rate. Add a pattern or review the record, then re-rate.</div>'+pairs([['Digits received','<span class="mono">'+esc(c.other)+'</span>'],['Reason',esc(c.why)]]);
+    return '<div class="note">'+(c.dir==='Inbound'?'Inbound calls are free under the default policy. A toll-free DNIS rate can be configured.':c.dir==='Internal'?'Internal calls are free unless internal chargeback is enabled.':'Calls that were not answered are not charged by default. Provider billing rules may differ.')+' Billing status: <b>Free</b>.</div>';
+  }
+  if(t==='raw')return '<div class="note">Demo record in a simplified 90-column layout. Real column offsets come from the controller\'s parser profile.</div>'+rawBlock(c)+'<div class="actions"><button class="btn sm" data-act="copy" data-text="'+esc(buildRaw(c).text)+'">'+ico('copy',14)+'Copy record</button><a class="btn sm" href="#inspector" data-act="inspect" data-id="'+c.id+'">Open in SMDR Inspector</a></div>';
+  if(t==='parsed')return parsedTable(c);
+  if(t==='diag')return pairs([['Parser profile',esc(s.profile)],['Parser revision','r4 (demo)'],['Received',niceDate(c.date)+' '+addSec(c.time,c.sec+1)],['Ingest latency','Under 1 second'],['Correlation confidence',c.conf[0]],['Basis',esc(c.conf[1])],['Year inference','Inferred 2026 from collection time'],['Raw record','Stored, immutable']])+
+    (c.ptype==='UNKNOWN'?'<div class="note warn">Warning: digits could not be classified. The original record is preserved.</div>':'<div class="note good">No parser warnings.</div>');
+  if(t==='audit'){const ev=[['Received',addSec(c.time,c.sec+1),'Collector '+s.pbx],['Parsed',addSec(c.time,c.sec+1),'Profile '+s.profile],['Classified',addSec(c.time,c.sec+2),c.ptype==='EXT'?'Internal':DEST_NAME[c.ptype]||c.ptype],['Rated',addSec(c.time,c.sec+2),c.billing]];
+    return '<div class="tw" style="border:1px solid var(--line);border-radius:10px"><table><thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead><tbody>'+ev.map(e=>'<tr><td class="mono">'+e[1]+'</td><td>'+e[0]+'</td><td>'+esc(e[2])+'</td></tr>').join('')+'</tbody></table></div><div class="note">No re-rating or manual adjustment has been applied to this call.</div>'}
+  return '';
+}
+function drawerHTML(){
+  const c=CALLS.find(x=>x.id===S.drawer.id);if(!c)return '';
+  return '<header><div><h2>Call '+c.callId+'</h2><div class="hint">'+niceDate(c.date)+' '+c.time+', '+(c.dir==='Inbound'?esc(c.other)+' to Ext '+c.ext:'Ext '+c.ext+' to '+esc(c.other))+'</div></div><button class="btn icon-btn ghost" data-act="close" aria-label="Close call details">'+ico('x',18)+'</button></header>'+
+  '<div class="tabs" role="tablist">'+DTABS.map(t=>'<button role="tab" aria-selected="'+(S.drawer.tab===t[0])+'" data-act="dtab" data-t="'+t[0]+'">'+t[1]+'</button>').join('')+'</div><div class="dbody">'+drawerBody(c,S.drawer.tab)+'</div>';
+}
+function openDrawer(id,tab){S.drawer={id:Number(id),tab:tab||'overview'};const d=$('#drawer');d.innerHTML=drawerHTML();d.classList.add('on');d.setAttribute('aria-hidden','false');$('#dBack').classList.add('on');const b=$('.btn',d);if(b)b.focus()}
+function closeDrawer(){S.drawer=null;$('#drawer').classList.remove('on');$('#drawer').setAttribute('aria-hidden','true');$('#dBack').classList.remove('on')}
+
+/* ===== UI pages: inspector, PBX, tariffs, organization, reports, alerts, accounting, administration ===== */
+const pes=c=>(c/100).toFixed(2);
+const toC=s=>{const n=parseFloat(s);return isFinite(n)?Math.round(n*100):0};
+const ci=(n,d)=>{const x=parseInt(n,10);return isFinite(x)&&x>0?x:d};
+const PROFILES=['Standard SMDR (90)','Standard with ANI/DNIS (112)','Standard with network and call identifiers (131)','Extended Digit Length (101)','Extended Digit Length with ANI/DNIS (120)','Extended Digit Length with network and call identifiers (139)','Extended Reporting Level 1 (169)','Extended Reporting Levels 1 and 2 (207)'];
+const recent=()=>CALLS.slice().sort((a,b)=>a.ts<b.ts?1:-1);
+const sel=(id,key,opts,cur,attr)=>'<select id="'+id+'" '+attr+'>'+opts.map(o=>'<option value="'+esc(o[0])+'"'+(String(cur)===String(o[0])?' selected':'')+'>'+esc(o[1])+'</option>').join('')+'</select>';
+const fld=(l,inner,style)=>'<label class="field"'+(style?' style="'+style+'"':'')+'><span>'+l+'</span>'+inner+'</label>';
+const tbl=(h,rows,o)=>{o=o||{};return '<div class="tw"'+(o.border?' style="border:1px solid var(--line);border-radius:10px"':'')+'><table><thead><tr>'+h.map(x=>'<th'+(x[1]?' class="'+x[1]+'"':'')+'>'+x[0]+'</th>').join('')+'</tr></thead><tbody>'+rows.join('')+'</tbody>'+(o.foot||'')+'</table></div>'};
+
+/* ---------- SMDR Inspector ---------- */
+function pInspector(){
+  if(!S.insp){const c=CALLS.find(x=>x.date==='2026-12-04'&&x.time==='09:15:22');S.insp=(c||CALLS[0]).id}
+  const t=S.tab.inspector;let body='';
+  if(t==='raw'){
+    const c=CALLS.find(x=>x.id===S.insp)||CALLS[0];
+    body='<section class="card"><div class="toolbar">'+fld('Call record',sel('inspSel','',recent().slice(0,80).map(x=>[x.id,x.callId+', '+niceDate(x.date)+' '+x.time+', Ext '+x.ext]),c.id,'data-in="inspsel"'),'min-width:300px;flex:1')+'<div class="note" style="flex:2;min-width:240px">Demo record in a simplified 90-column layout. Real column offsets come from the controller\'s parser profile, so compare against your own captures before trusting a profile.</div></div>'+
+    '<div class="body" style="display:flex;flex-direction:column;gap:14px"><div><div class="lbl" style="margin-bottom:6px">Original record, preserved byte for byte</div><div id="rawWrap">'+rawBlock(c)+'</div></div><div><div class="lbl" style="margin-bottom:6px">Parser output. Hover a row to highlight its columns above.</div>'+parsedTable(c,true)+'</div></div></section>';
+  } else if(t==='quar'){
+    body='<section class="card"><header><div><h2>Quarantine</h2><p>Unknown or invalid records are kept, never discarded. Fix the profile, then reprocess.</p></div></header>'+(S.quar.length?
+      tbl([['Received'],['Controller'],['Length','r'],['Reason'],['Record'],['Action']],S.quar.map(q=>'<tr><td>'+q.at+'</td><td>'+q.pbx+'</td><td class="r num">'+q.len+'</td><td>'+esc(q.why)+'</td><td><code style="display:block;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="'+esc(q.text)+'">'+esc(q.text)+'</code></td><td><div class="actions" style="flex-wrap:nowrap">'+sel('rp-'+q.id,'',PROFILES.map(p=>[p,p]),PROFILES[7],'aria-label="Profile for reprocessing"')+'<button class="btn sm" data-act="reproc" data-id="'+q.id+'">Reprocess</button></div></td></tr>')):
+      '<div class="empty">Quarantine is empty. Every received record matched a parser profile.</div>')+'</section>';
+  } else {
+    body='<section class="card"><header><div><h2>Collector stream</h2><p>Replaying sample records from the demo data. A live system tails the spool.</p></div><button class="btn sm" data-act="streamtoggle" id="streamBtn">'+(S.stream.run?'Pause':'Resume')+'</button></header><div class="body"><div class="stream" id="streamBox" role="log" aria-live="off">'+streamHTML()+'</div></div></section>';
+  }
+  return '<div class="page">'+head('SMDR Inspector','Compare raw records with parser output, review quarantined records and watch what the collector receives.')+
+    tabs('inspector',[['raw','Raw vs parsed'],['quar','Quarantine ('+S.quar.length+')'],['stream','Collector stream']])+body+'</div>';
+}
+let streamTick=0;
+function streamHTML(){return S.stream.lines.map(l=>'<span class="ts">'+l[0]+'</span>  '+esc(l[1])+'  '+esc(l[2])).join('\n')}
+function streamPush(){
+  const c=CALLS[Math.floor(Math.random()*CALLS.length)];streamTick++;
+  const t=addSec('20:50:00',streamTick*2);S.stream.lines.push([t,siteById(c.site).pbx.padEnd(8),buildRaw(c).text]);
+  if(S.stream.lines.length>60)S.stream.lines.shift();
+}
+
+/* ---------- PBX systems ---------- */
+const COV_EVENTS={MNL:[['6 Dec 08:02','Connected','Service restart for a scheduled update. Spool replayed 0 records.'],['6 Dec 08:01','Disconnected','Collector stopped by systemd for restart.'],['3 Dec 16:02','Connected','Reconnected after a two-hour WAN outage. Records from 14:04 to 16:02 cannot be recovered from the PBX.'],['3 Dec 14:04','Disconnected','Link to 192.168.10.10 timed out.']]};
+function covState(site,day,hr){
+  if(site!=='MNL')return 'none';
+  if(day===TODAY&&hr>20)return 'none';
+  if(day==='2026-12-03'&&(hr===14||hr===15))return 'gap';
+  return 'ok';
+}
+const siteChip=s=>s.status==='connected'?['good','Connected']:s.status==='idle'?['warn','Idle']:s.status==='new'?['warn','Not connected yet']:['crit','Disconnected'];
+function statHTML(s){
+  const k=siteChip(s),t=S.test&&S.test.site===s.id?S.test:null,last=(COV_EVENTS[s.id]||[])[0];
+  if(t&&t.step<4)return '<span class="dot warn"></span><b>Testing connection</b><span class="sep">step '+(t.step+1)+' of 4</span>';
+  const tail=s.status==='connected'?(last?'since '+last[0]:''):s.status==='idle'?'no recent records':s.status==='new'?'not connected yet':(last?'down since '+last[0]:'link is down');
+  return '<span class="dot '+k[0]+'"></span><b class="st-'+k[0]+'">'+k[1]+'</b>'+(tail?'<span class="sep">'+esc(tail)+'</span>':'')+'<span class="sep">'+esc(s.name)+'</span>'+(t?'<span class="sep">test passed</span>':'');
+}
+function testHTML(){
+  const t=S.test;if(!t)return '<div class="hint">Run the test to check TCP reachability, record capture and parser profile matching for this controller.</div>';
+  const s=siteById(t.site)||{ip:'',port:'',profile:''},st=[['Open TCP '+s.ip+':'+s.port,'Connected in 18 ms'],['Strip Telnet control bytes','Stream is clean'],['Capture sample records','3 records captured: outbound, inbound, internal'],['Match parser profile','Matches '+s.profile]];
+  return '<ul class="steps">'+st.map((x,i)=>'<li class="'+(t.step>i?'ok':t.step===i?'run':'')+'"><span class="ic">'+(t.step>i?'&#10003;':i+1)+'</span><div><b style="font-weight:500">'+x[0]+'</b><div class="hint">'+(t.step>i?x[1]:t.step===i?'Running':'Waiting')+'</div></div></li>').join('')+'</ul>'+(t.step>=4?'<div class="note good" style="margin-top:12px">All checks passed. Simulated in this demo; the production test opens a real socket from the server.</div>':'');
+}
+const areaOpts=()=>S.areas.map(a=>[a.code,a.name+' ('+a.code+')']);
+function addSiteForm(){
+  const n=SITES.length+1,inp=(id,l,v,ph)=>fld(l,'<input type="text" id="'+id+'" value="'+esc(v)+'"'+(ph?' placeholder="'+ph+'"':'')+'>');
+  return '<section class="card"><header><div><h2>Add a site</h2><p>One site is one MiVoice Business controller or cluster. Give every controller its own system ID so call identifiers never collide.</p></div></header><div class="body" style="display:flex;flex-direction:column;gap:16px"><div class="form-grid">'+
+  inp('nsName','Site name','','Cebu Branch')+inp('nsCode','Site code (2 to 5 letters)','','CEB')+inp('nsPbx','PBX name','','MiVB-CEB')+inp('nsIp','IP address or FQDN','','192.168.20.10')+inp('nsPort','SMDR port','1752')+inp('nsSys','PBX system identifier',pad(n,3))+inp('nsVer','PBX software version','10.6')+
+  fld('Parser profile',sel('nsProf','',PROFILES.map(p=>[p,p]),PROFILES[7],''))+inp('nsTz','Time zone','Asia/Manila')+fld('Home area code',sel('nsHome','',areaOpts(),SITES[0].home,''))+inp('nsAcc','Trunk access code','9')+fld('SMDR digit input mode',sel('nsMode','',[['Post-ARS trunk digits','Post-ARS trunk digits'],['User-dialed digits','User-dialed digits']],'Post-ARS trunk digits',''))+'</div>'+
+  '<div class="note">The new site has no data until its controller connects. Test the connection after you add it. Each site keeps its own home area code, so local and national calls are classified correctly per site.</div><div class="actions"><button class="btn primary" data-act="pbxcreate">Add site</button><button class="btn" data-act="pbxcancel">Cancel</button></div></div></section>';
+}
+function pPbx(){
+  if(!siteById(S.pbx))S.pbx=SITES[0].id;
+  const s=siteById(S.pbx),k=siteChip(s),multi=SITES.length>1,days=DAYS.slice().reverse(),nCalls=CALLS.filter(c=>c.site===s.id).length;
+  const inp=(id,l,v)=>fld(l,'<input type="text" id="'+id+'" value="'+esc(v)+'">');
+  const picker='<section class="card" style="align-self:start"><div class="pbx-pick">'+SITES.map(x=>'<button data-act="pbxsel" data-id="'+x.id+'" aria-pressed="'+(x.id===S.pbx&&!S.addSite)+'"><span class="dot '+(x.status==='connected'?'good':x.status==='new'?'':'warn')+'"></span><span><b style="font-weight:500">'+esc(x.pbx)+'</b><br><span class="hint">'+esc(x.name)+', '+esc(x.ip)+'</span></span></button>').join('')+
+    '<button data-act="pbxnew" aria-pressed="'+S.addSite+'"><span class="dot" style="background:transparent;border:1.5px dashed var(--fg-3)"></span><span><b style="font-weight:500">Add a site</b><br><span class="hint">For a multi-site deployment</span></span></button></div></section>';
+  let right='';
+  if(S.addSite)right=addSiteForm();
+  else{
+    const cov=SITES.length?'':'';
+    right=
+  '<section class="card"><header><div><h2>'+esc(s.pbx)+'</h2><p id="pbxStat" class="pstat">'+statHTML(s)+'</p></div><div class="actions"><button class="btn" data-act="testpbx">Test connection</button><button class="btn primary" data-act="savepbx">Save changes</button></div></header>'+
+  '<div class="body"><div class="form-grid">'+inp('pName','PBX name',s.pbx)+inp('pSite','Site name',s.name)+inp('pIp','IP address or FQDN',s.ip)+inp('pPort','SMDR port',s.port)+inp('pSys','PBX system identifier',s.sysId)+inp('pVer','PBX software version',s.ver)+
+  fld('Parser profile',sel('pProf','',PROFILES.map(p=>[p,p]),s.profile,''))+inp('pTz','Time zone',s.tz)+fld('Home area code',sel('pHome','',areaOpts(),s.home,''))+inp('pAcc','Trunk access code',s.access)+
+  fld('SMDR digit input mode',sel('pMode','',[['Post-ARS trunk digits','Post-ARS trunk digits'],['User-dialed digits','User-dialed digits']],s.mode,''))+inp('pRi','Initial reconnect interval',s.rate)+inp('pRm','Maximum reconnect interval',s.max)+
+  '<div class="field"><span>Collection</span><label class="switch"><input type="checkbox" id="pOn" checked> Enabled</label></div></div>'+
+  (s.custom&&!nCalls&&multi&&!EXT.some(e=>e.site===s.id)?'<div class="actions" style="margin-top:14px">'+(S.rmAsk===s.id?'<span class="hint">Remove '+esc(s.name)+'? Its settings are deleted.</span><button class="btn sm primary" data-act="pbxrmok">Remove</button><button class="btn sm" data-act="pbxrmno">Cancel</button>':'<button class="btn sm" data-act="pbxrm">Remove this site</button>')+'</div>':'')+'</div></section>'+
+  '<section class="card"><header><div><h2>Data coverage, last 7 days</h2><p>Real-time SMDR is not kept on the PBX after delivery, so gaps cannot be recovered by reconnecting.</p></div><div class="legend"><span><i class="sw" style="background:var(--good)"></i>Records flowing</span><span><i class="sw" style="background:var(--crit)"></i>Gap</span><span><i class="sw" style="background:var(--sunken)"></i>No data</span></div></header><div class="body"><div style="display:flex;flex-direction:column;gap:3px;overflow-x:auto">'+
+  days.map(d=>'<div class="cov" style="min-width:420px"><span>'+dayLabel(d)+'</span>'+Array.from({length:24},(_,h)=>'<i class="'+covState(s.id,d,h).replace('ok','')+'" title="'+dayLabel(d)+' '+pad(h)+':00"></i>').join('')+'</div>').join('')+
+  '<div class="cov" style="min-width:420px"><span></span>'+Array.from({length:24},(_,h)=>'<span>'+(h%6===0?pad(h):'')+'</span>').join('')+'</div></div></div></section>'+
+  '<section class="card"><header><div><h2>MiVoice Business commissioning</h2><p>Settings that make the SMDR stream usable for accounting</p></div></header><div class="body" style="display:flex;flex-direction:column;gap:12px"><div class="cmd"><span>nc -vz '+esc(s.ip)+' '+esc(s.port)+'</span><button class="btn sm" data-act="copy" data-text="nc -vz '+esc(s.ip)+' '+esc(s.port)+'">'+ico('copy',14)+'Copy</button></div><div class="cmd"><span>telnet '+esc(s.ip)+' '+esc(s.port)+'</span><button class="btn sm" data-act="copy" data-text="telnet '+esc(s.ip)+' '+esc(s.port)+'">'+ico('copy',14)+'Copy</button></div>'+
+  tbl([['SMDR option'],['Recommended value']],[['SMDR Port Enabled','Yes'],['SMDR Real Time Reporting','Yes, for direct TCP collection'],['SMDR File Transfer','No'],['Report Incoming, Outgoing and Internal Calls','Yes'],['Extended Digit Length / Extended Time To Answer','Yes'],['SMDR Extended Reporting Levels 1 and 2','Yes'],['Standardized Call ID Format','Yes'],['System Identification','Unique per controller'],['Twenty-four Hour Time Reporting and Time Change Reporting','Yes'],['Report Meter Pulses','No'],['Class of Service: SMDR Internal and External','Enabled on stations and trunks']].map(r=>'<tr><td>'+r[0]+'</td><td>'+r[1]+'</td></tr>'),{border:true})+'<div class="note warn">Do not run real-time SMDR and OPS Manager file collection together. Records will be duplicated.</div></div></section>';
+  }
+  return '<div class="page">'+head('PBX Systems',multi?'Each MiVoice Business controller has its own connection profile, dialing context and parser profile.':'Start with one site. Add more controllers when the deployment grows.')+'<div class="grid g-side pbxg">'+picker+'<div style="display:flex;flex-direction:column;gap:16px;min-width:0">'+right+'</div></div></div>';
+}
+
+/* ---------- Tariffs (carrier neutral): cost per call classification plus company markup ---------- */
+S.tcls='MOBILE';
+const perMin=c=>c.subS?Math.round(c.subC*60/c.subS):0;
+function tarOverview(){
+  return tbl([['Call classification'],['Matches'],['Provider cost per minute','r'],['Markup','r'],['Billed per minute','r'],['Billed calls in range','r']],TARIFF_CLASSES.map(k=>{
+    const t=TARIFFS[k],pm=perMin(t.cost),bm=pm+Math.round(pm*t.mkPct/100),n=scoped().filter(c=>c.dir==='Outbound'&&c.ptype===k&&c.billing==='Rated').length;
+    return '<tr class="click" tabindex="0" data-act="tcls" data-k="'+k+'"'+(k===S.tcls?' style="background:var(--accent-soft)"':'')+'><td>'+chipType(k)+'</td><td style="min-width:220px">'+esc(t.pattern)+'</td><td class="r num">'+fmtPHP(pm)+'</td><td class="r num">'+t.mkPct+'%'+(t.mkFix?' + '+fmtPHP(t.mkFix):'')+'</td><td class="r num"><b>'+fmtPHP(bm)+'</b></td><td class="r num">'+n+'</td></tr>'}));
+}
+function tarPreview(){
+  const t=TARIFFS[S.tcls];
+  return tbl([['Call length'],['Cost','r'],['Markup','r'],['Billed price','r']],[30,60,180,600,1800].map(sec=>{const x=priceCall(sec,t.cost,t.mkPct,t.mkFix);
+    return '<tr><td class="num">'+fmtDur(sec)+'</td><td class="r num">'+fmtPHP(x.cost)+'</td><td class="r num">'+fmtPHP(x.markup+x.fixed)+'</td><td class="r num"><b>'+fmtPHP(x.price)+'</b></td></tr>'}));
+}
+function tarStatus(){const d=tarDirty(),cv=tariffAt(TODAY);
+  return '<span class="chip '+(d?'warn':'good')+'">'+(d?'Unsaved changes':'All changes saved')+'</span> <span class="hint" style="margin-left:6px">In force today: version '+cv.id+', effective '+cv.effective+'</span>'}
+function tarEditor(){
+  const k=S.tcls,t=TARIFFS[k],c=t.cost;
+  const n=(l,key,v,st,money,g,hint)=>fld(l,'<input type="number" min="0" step="'+(st||'0.01')+'" id="tar-'+key+'" data-in="tar" data-g="'+g+'" data-k="'+key+'" data-m="'+(money?1:0)+'" value="'+v+'">'+(hint?'<span class="hint">'+hint+'</span>':''));
+  return '<section class="card"><header><div><h2>Edit '+DEST_NAME[k]+' tariff</h2><p>Edits stay in a draft until you save them below</p></div><div class="actions"><button class="btn sm" data-act="simload" data-dest="'+k+'">Try in simulator</button></div></header><div class="body" style="display:flex;flex-direction:column;gap:18px">'+
+  '<div class="seg" role="group" aria-label="Call classification">'+TARIFF_CLASSES.map(x=>'<button aria-pressed="'+(x===k)+'" data-act="tcls" data-k="'+x+'">'+DEST_NAME[x]+'</button>').join('')+'</div>'+
+  '<div><div class="group-h" style="margin-top:0">What the provider charges (your cost)</div><div class="form-grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">'+
+  n('Initial charge (PHP)','initC',pes(c.initC),0,1,'cost')+n('Initial interval (s)','initS',c.initS,1,0,'cost')+n('Then per interval (PHP)','subC',pes(c.subC),0,1,'cost')+n('Interval length (s)','subS',c.subS,1,0,'cost')+n('Connection fee (PHP)','conn',pes(c.conn),0,1,'cost')+n('Minimum charge (PHP)','minCharge',pes(c.minCharge),0,1,'cost')+n('Free below (s)','minDur',c.minDur,1,0,'cost','Calls shorter than this are not billed')+
+  fld('Rounding',sel('tar-round','',[['up','Round up'],['prop','Exact seconds']],c.round,'data-in="tar" data-g="cost" data-k="round"'))+'</div></div>'+
+  '<div><div class="group-h" style="margin-top:0">Your markup</div><div class="form-grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">'+
+  n('Markup (%)','mkPct',t.mkPct,0.5,0,'t','Added to the cost of each call')+n('Fixed fee per call (PHP)','mkFix',pes(t.mkFix),0,1,'t','Added after the percentage')+'</div></div>'+
+  '<div class="note">Billed price = provider cost + markup percentage + fixed fee, rounded once per call in whole centavos.</div></div></section>';
+}
+function tarImpact(){
+  const el=$('#tarEff'),eff=el?el.value.trim():TODAY;
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(eff))return '<span class="hint">Enter a date as YYYY-MM-DD to see its effect.</span>';
+  if(eff<PERIOD_START)return '<span class="chip crit">Closed period</span> <span class="hint">Billing periods before '+PERIOD_START+' are final.</span>';
+  let n=0,d=0;
+  CALLS.forEach(c=>{if(c.billing!=='Rated'||c.date<eff)return;if(TV.some(v=>v.effective>eff&&v.effective<=c.date))return;
+    const t=TARIFFS[c.ptype];if(!t)return;const x=priceCall(c.sec,t.cost,t.mkPct,t.mkFix);if(x.price!==c.subCharge){n++;d+=x.price-c.subCharge}});
+  return n?'<span class="chip warn">'+n+' calls change</span> <span class="hint">Billed price '+(d>=0?'up':'down')+' by '+fmtPHP(Math.abs(d))+' for calls from '+eff+'</span>':'<span class="chip good">No price changes</span> <span class="hint">Calls from '+eff+' already use these prices.</span>';
+}
+function tarSaveCard(){
+  return '<section class="card"><header><div><h2>Save tariff changes</h2><p>A saved tariff is a new version with an effective date. Earlier calls keep the price they were billed.</p></div><div id="tarStatus">'+tarStatus()+'</div></header><div class="body" style="display:flex;flex-direction:column;gap:14px"><div class="toolbar" style="padding:0;border:0">'+
+  fld('Effective from','<input type="text" id="tarEff" data-in="tareff" value="'+TODAY+'" placeholder="YYYY-MM-DD" style="width:140px">')+
+  '<div class="actions" style="padding-bottom:2px"><button class="btn sm" data-act="tareff" data-d="'+TODAY+'">Today</button><button class="btn sm" data-act="tareff" data-d="'+PERIOD_START+'">Start of this billing period</button></div>'+
+  fld('Note for the history','<input type="text" id="tarNote" placeholder="For example: provider price increase">','flex:1;min-width:220px')+'</div>'+
+  '<div id="tarImpact">'+tarImpact()+'</div><div class="actions"><button class="btn primary" data-act="tarsave"'+(tarDirty()?'':' disabled')+'>Save as new version</button><button class="btn" data-act="tardiscard">Discard changes</button><button class="btn ghost" data-act="tarreset">Reset draft to example defaults</button></div></div></section>';
+}
+function tarHistory(){
+  const cur=tariffAt(TODAY),rows=TV.slice().reverse().map(v=>{const st=v.effective>TODAY?['info','Scheduled']:v===cur?['good','In force']:['','Superseded'];
+    return '<tr><td style="white-space:nowrap"><b>Version '+v.id+'</b></td><td class="num" style="white-space:nowrap">'+v.effective+'</td><td><span class="chip '+st[0]+'">'+st[1]+'</span></td><td>'+esc(v.note)+'</td><td>'+esc(v.by)+'<small>'+esc(v.at)+'</small></td><td>'+TARIFF_CLASSES.slice(0,4).map(k=>DEST_NAME[k]+' '+v.tariffs[k].mkPct+'%').join(', ')+'</td><td><button class="btn sm" data-act="tarload" data-id="'+v.id+'">Load into editor</button></td></tr>'});
+  return '<section class="card"><header><div><h2>Version history</h2><p>Every saved version stays on record. Load an old one into the editor to bring prices back.</p></div></header>'+tbl([['Version'],['Effective from'],['Status'],['Note'],['Saved by'],['Markups'],['']],rows)+
+  '<div class="body"><div class="note">Saved in this browser. A production deployment keeps versions in the database with the audit log. You can also copy a backup under Administration, Backup and restore.</div></div></section>';
+}
+function pTariffs(){
+  const t=S.tab.tariffs;let body='';
+  if(t==='rates'){
+    body='<section class="card"><header><div><h2>Tariff by call classification</h2><p>The dialing classifier gives each outbound call one classification. Select a row to edit it.</p></div></header><div id="tarOver">'+tarOverview()+'</div></section>'+
+    '<div class="grid g-eq">'+tarEditor()+'<section class="card"><header><div><h2>Price preview, '+DEST_NAME[S.tcls]+'</h2><p>What different call lengths cost and bill under this tariff</p></div></header><div id="tarPrev">'+tarPreview()+'</div>'+
+    '<div class="body"><div class="note">Example figures only. Enter the prices on your own provider bill, then set the markup the company wants to apply. The app does not depend on which provider carries the call.</div></div></section></div>'+tarSaveCard()+tarHistory();
+  } else if(t==='cls') body=classifierPage();
+  else body=simPage();
+  return '<div class="page">'+head('Tariffs','Set the provider cost and the company markup for each call classification. Save a change as a new version when prices change.')+tabs('tariffs',[['rates','Rates and markup'],['cls','Dialing classifier'],['sim','Costing simulator']])+body+'</div>';
+}
+function tarEdit(el){
+  const t=TARIFFS[S.tcls],k=el.dataset.k,g=el.dataset.g;let v=el.value;
+  if(k==='round')t.cost.round=v;
+  else{v=el.dataset.m==='1'?Math.max(0,toC(v)):Math.max(0,parseFloat(v)||0);
+    if(k==='subS')v=Math.max(1,Math.round(v));else if(k==='initS'||k==='minDur')v=Math.round(v);
+    if(g==='cost')t.cost[k]=v;else t[k]=v}
+  const p=$('#tarPrev'),o=$('#tarOver'),s=$('#tarStatus'),i=$('#tarImpact');
+  if(p)p.innerHTML=tarPreview();if(o)o.innerHTML=tarOverview();if(s)s.innerHTML=tarStatus();if(i)i.innerHTML=tarImpact();{const b=$('[data-act=tarsave]');if(b)b.disabled=!tarDirty()}
+}
+function clsResult(){
+  const c=S.cls,r=classify(c.num,{home:c.home,mode:c.mode,areas:S.areas}),col={LOCAL:'good',NDD:'info',MOBILE:'info',IDD:'info',TOLLFREE:'info',SPECIAL:'warn',INVALID:'crit'}[r.type];
+  return '<div class="result"><div><div class="lbl">Classification</div><div class="big">'+(DEST_NAME[r.type]||r.type).toUpperCase()+'</div></div><div style="min-width:0"><div class="lbl">Normalized digits</div><div class="mono" style="font-size:18px;overflow-wrap:anywhere">'+(esc(r.normalized)||'&mdash;')+'</div></div><span class="chip '+col+'">'+(r.type==='INVALID'?'Invalid':'Valid')+'</span></div>'+
+  '<div style="margin-top:12px;color:var(--fg-2)">'+esc(r.reason)+'.'+(r.type==='INVALID'?' An invalid number is not necessarily a failed call.':'')+'</div>'+(r.steps.length?'<ul style="margin:8px 0 0;padding-left:18px;color:var(--fg-3)">'+r.steps.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>':'');
+}
+function dirRows(){const q=(S.dirq||'').toLowerCase().trim();return S.areas.filter(a=>!q||(a.code+' '+a.name+' '+(a.covers||'')).toLowerCase().includes(q))}
+function dirOut(){
+  const L=dirRows();
+  return '<div class="tw" style="max-height:360px;overflow:auto;border-radius:0"><table><thead><tr><th>Area code</th><th>Area</th><th class="r">Subscriber digits</th><th>Status</th></tr></thead><tbody>'+
+  (L.length?L.map(a=>'<tr><td class="mono">'+esc(a.code)+'</td><td>'+esc(a.name)+(a.covers?'<small>'+esc(a.covers)+'</small>':'')+'</td><td class="r num">'+a.digits+'</td><td><span class="chip '+(a.custom?'info':'')+'">'+(a.custom?'Added here':'Reference')+'</span></td></tr>').join(''):'<tr><td colspan="4" class="empty">No area matches.</td></tr>')+'</tbody></table></div>';
+}
+function dirSection(){
+  return '<section class="card"><header><div><h2>Philippine area codes</h2><p>'+S.areas.length+' codes. The classifier uses them to tell local, national and invalid numbers apart.</p></div></header><div class="toolbar">'+fld('Find an area','<input type="search" id="dirQ" data-in="dirq" value="'+esc(S.dirq||'')+'" placeholder="Code, city or province">','flex:1')+'</div><div id="dirOut">'+dirOut()+'</div>'+
+  '<div class="body"><div class="note">Compiled from a public reference list that cites NTC Memorandum Order 10-10-2017. Metro Manila (02) numbers have 8 digits and every other area has 7. Check the list against the current NTC numbering plan before production, and add any special or small-carrier code below.</div></div>'+
+  '<div class="toolbar" style="border-top:1px solid var(--line);border-bottom:0">'+fld('Area code','<input type="text" id="acCode" placeholder="033" style="width:90px">')+fld('Area name','<input type="text" id="acName" placeholder="Iloilo">','flex:1')+fld('Digits','<input type="number" id="acDig" value="7" min="6" max="8" style="width:80px">')+'<button class="btn" data-act="addarea">Add area</button></div></section>';
+}
+function classifierPage(){
+  const c=S.cls,ex=[['982446888','Manila local'],['90321234567','Cebu NDD'],['909989448018','Mobile'],['90012121234567','IDD'],['91234567','Invalid in Manila']];
+  let pass=0;const rows=TESTS.map(t=>{const r=classify(t[1],{home:t[0]==='any'?'02':t[0],mode:'user',areas:AREAS0}),ok=r.type===t[2];if(ok)pass++;return '<tr><td>'+(t[0]==='any'?'Any':t[0]==='02'?'Manila (02)':'Cebu (032)')+'</td><td class="mono">'+t[1]+'</td><td>'+(DEST_NAME[t[2]]||t[2])+'</td><td>'+(DEST_NAME[r.type]||r.type)+'</td><td class="'+(ok?'pass':'fail')+'">'+(ok?'Pass':'Fail')+'</td></tr>'});
+  return '<div class="grid g-eq"><section class="card"><header><div><h2>Try a number</h2><p>Rules depend on the PBX home area and on whether the digits include the trunk access code</p></div></header><div class="body" style="display:flex;flex-direction:column;gap:14px">'+
+  '<div class="form-grid" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr))">'+fld('PBX home area',sel('clsHome','',S.areas.map(a=>[a.code,a.name+' ('+a.code+')']),c.home,'data-in="cls" data-k="home"'))+fld('Input source',sel('clsMode','',[['user','User-dialed (needs access code 9)'],['smdr','SMDR trunk digits (access code removed)']],c.mode,'data-in="cls" data-k="mode"'))+'</div>'+
+  fld('Dialed number','<input type="text" id="clsNum" inputmode="tel" autocomplete="off" data-in="cls" data-k="num" value="'+esc(c.num)+'" style="font-family:var(--mono);font-size:16px">')+
+  '<div class="actions">'+ex.map(e=>'<button class="btn sm" data-act="clsex" data-n="'+e[0]+'">'+e[1]+'</button>').join('')+'</div><div id="clsOut">'+clsResult()+'</div></div></section>'+
+  dirSection()+'</div>'+
+  '<section class="card"><header><div><h2>Supplied test cases</h2><p>Run live against the classifier on this page</p></div><span class="chip '+(pass===TESTS.length?'good':'crit')+'">'+pass+' of '+TESTS.length+' pass</span></header>'+tbl([['Home area'],['Dialed'],['Expected'],['Result'],['']],rows)+'</section>';
+}
+const simCost=()=>{const s=S.sim;return{initC:toC(s.initC),initS:ci(s.initS,60),subC:toC(s.subC),subS:ci(s.subS,10),conn:toC(s.conn),minCharge:toC(s.minC),round:s.round,minDur:1}};
+function simResult(){
+  const s=S.sim,x=priceCall(s.sec,simCost(),Math.max(0,parseFloat(s.mk)||0),toC(s.mkf));
+  return '<div class="result"><div><div class="lbl">Billed price</div><div class="big num">'+fmtPHP(x.price)+'</div></div><div><div class="lbl">Cost</div><div class="num" style="font-size:18px">'+fmtPHP(x.cost)+'</div></div><div><div class="lbl">Connected duration</div><div class="num" style="font-size:18px">'+fmtDur(s.sec)+' <span class="hint">('+s.sec+' s)</span></div></div></div>'+
+  '<div class="card flat" style="margin-top:14px"><div class="body"><div class="lbl" style="margin-bottom:8px">Calculation trace</div><div class="trace">'+x.trace.map(t=>'<div><span class="t">'+esc(t[0])+'</span><span class="num">'+esc(t[1])+'</span></div>').join('')+'</div></div></div>';
+}
+function simPage(){
+  const s=S.sim,n=(id,k,l,v,st)=>fld(l,'<input type="number" id="'+id+'" data-in="sim" data-k="'+k+'" value="'+v+'" min="0" step="'+(st||'0.01')+'">');
+  return '<div class="grid g-eq"><section class="card"><header><div><h2>Inputs</h2><p>Example rates. Money is calculated in whole centavos.</p></div></header><div class="body" style="display:flex;flex-direction:column;gap:14px">'+
+  fld('Start from a tariff',sel('simPre','',[['','Custom']].concat(TARIFF_CLASSES.map(k=>[k,DEST_NAME[k]])),'','data-in="simpre"'))+
+  '<div><div class="lbl">Connected duration: <b class="num" id="simDurLbl">'+fmtDur(s.sec)+'</b></div><input type="range" id="simSec" min="0" max="1800" step="1" value="'+s.sec+'" data-in="sim" data-k="sec" aria-label="Connected duration in seconds"></div>'+
+  '<div class="group-h" style="margin:0">Provider cost</div><div class="form-grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">'+n('simIC','initC','Initial charge (PHP)',s.initC)+n('simIS','initS','Initial interval (s)',s.initS,'1')+n('simSC','subC','Then per interval (PHP)',s.subC)+n('simSS','subS','Interval length (s)',s.subS,'1')+n('simCF','conn','Connection fee (PHP)',s.conn)+n('simMC','minC','Minimum charge (PHP)',s.minC)+'</div>'+
+  '<div class="actions" role="radiogroup" aria-label="Rounding mode"><label class="switch"><input type="radio" name="rnd" data-in="sim" data-k="round" value="up"'+(s.round==='up'?' checked':'')+'> Round up to interval</label><label class="switch"><input type="radio" name="rnd" data-in="sim" data-k="round" value="prop"'+(s.round==='prop'?' checked':'')+'> Proportional</label></div>'+
+  '<div class="group-h" style="margin:0">Company markup</div><div class="form-grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">'+n('simMK','mk','Markup (%)',s.mk,'0.5')+n('simMF','mkf','Fixed fee per call (PHP)',s.mkf)+'</div></div></section>'+
+  '<section class="card"><header><div><h2>Result</h2></div></header><div class="body" id="simOut">'+simResult()+'</div></section></div>';
+}
+/* ---------- Organization ---------- */
+S.orgq='';S.importMsg=null;
+const multiSite=()=>SITES.length>1;
+const maxEmpNum=()=>Math.max(100,...EMPLOYEES.map(e=>Number(String(e.id).slice(1))||0));
+const validDate=d=>/^\d{4}-\d{2}-\d{2}$/.test(d)&&!isNaN(Date.parse(d));
+function addEmployee(o){
+  const name=(o.name||'').trim(),ext=(o.ext||'').trim(),from=(o.from||'').trim();let dept=o.dept;
+  if(name.length<2)return 'Enter the employee name';
+  if(!/^\d{3,6}$/.test(ext))return 'Extension must be 3 to 6 digits';
+  if(!validDate(from))return 'Start date must be YYYY-MM-DD';
+  if(!siteById(o.site))return 'Unknown site';
+  const ex=extBy(o.site,ext);
+  if(ex){dept=ex.dept;const last=ex.owners[ex.owners.length-1];if(last&&!last.to&&last.from>=from)return 'Start date must be after '+last.from+', when the current holder of extension '+ext+' started'}
+  if(!deptBy(dept))return 'Choose a department';
+  const ev={t:'emp',id:'E'+(maxEmpNum()+1),name,site:o.site,ext,dept,from};
+  applyStaff(ev);STAFF_EV.push(ev);lsSet('staff',STAFF_EV);rebuildEmployees();refreshOwners();return null;
+}
+const siteField=(id,attr)=>multiSite()?fld('Site',sel(id,'',SITES.map(s=>[s.id,s.name]),SITES[0].id,attr||'')):'';
+const siteVal=id=>$('#'+id)?$('#'+id).value:SITES[0].id;
+function empForm(){
+  return '<section class="card"><header><div><h2>Add an employee</h2><p>Give them an extension. Enter an extension that is already in use to hand it over to this person.</p></div></header><div class="body" style="display:flex;flex-direction:column;gap:14px"><div class="form-grid">'+
+  fld('Full name','<input type="text" id="eName" autocomplete="off" placeholder="Juan Dela Cruz">')+siteField('eSite','data-in="empext"')+
+  fld('Extension','<input type="text" id="eExt" inputmode="numeric" list="extList" autocomplete="off" data-in="empext" placeholder="2021"><datalist id="extList">'+EXT.map(e=>'<option value="'+e.ext+'">').join('')+'</datalist>')+
+  fld('Department',sel('eDept','',DEPTS.map(d=>[d.name,d.name]),DEPTS[0].name,''))+
+  fld('Start date','<input type="text" id="eFrom" value="'+TODAY+'" placeholder="YYYY-MM-DD">')+'</div><div id="eHint" class="hint">A new extension number is created for you.</div><div class="actions"><button class="btn primary" data-act="empadd">Add employee</button></div></div></section>';
+}
+function importForm(){
+  const m=S.importMsg;
+  return '<section class="card"><header><div><h2>Import employees</h2><p>One per line: name, department, extension'+(multiSite()?', site':'')+'. The start date is today.</p></div></header><div class="body" style="display:flex;flex-direction:column;gap:12px"><textarea id="eCsv" rows="4" style="font-family:var(--mono);font-size:12.5px;width:100%" placeholder="Juan Dela Cruz, Sales, 2021&#10;Maria Santos, Finance, 2022"></textarea>'+
+  (m?'<div class="note '+(m.errs.length?'warn':'good')+'" style="flex-direction:column;gap:4px"><b>'+m.ok+' added'+(m.errs.length?', '+m.errs.length+' skipped':'')+'</b>'+m.errs.map(e=>'<span>'+esc(e)+'</span>').join('')+'</div>':'')+
+  '<div class="actions"><button class="btn" data-act="empimport">Import</button></div></div></section>';
+}
+function empRows(){
+  const q=S.orgq.toLowerCase(),L=EMPLOYEES.filter(e=>!q||[e.name,e.dept,e.ext,e.id].join(' ').toLowerCase().includes(q));
+  return tbl([['ID'],['Name'],['Department']].concat(multiSite()?[['Site']]:[]).concat([['Extension'],['Since'],['Status'],['']]),L.length?L.map(e=>'<tr><td class="mono">'+e.id+'</td><td>'+esc(e.name)+'</td><td>'+e.dept+'</td>'+(multiSite()?'<td>'+e.site+'</td>':'')+'<td class="mono">'+e.ext+'</td><td class="num">'+(e.from||'')+'</td><td><span class="chip '+(e.active?'good':'')+'">'+(e.active?'Active':'Left '+e.to)+'</span></td><td>'+(e.active?'<button class="btn sm" data-act="empleave" data-site="'+e.site+'" data-ext="'+e.ext+'">End assignment</button>':'')+'</td></tr>'):['<tr><td colspan="8" class="empty">No employees match.</td></tr>']);
+}
+function extRows(){
+  return tbl([['Extension']].concat(multiSite()?[['Site']]:[]).concat([['Department'],['Current holder'],['Since'],['']]),EXT.map(e=>{const o=e.owners[e.owners.length-1],has=o&&!o.to,prev=e.owners.length>1?e.owners[e.owners.length-2]:null,used=CALLS.some(c=>c.site===e.site&&c.ext===e.ext);
+    return '<tr><td class="mono">'+e.ext+'</td>'+(multiSite()?'<td>'+e.site+'</td>':'')+'<td>'+e.dept+'</td><td>'+(has?esc(o.name):'<span class="chip warn">Unassigned</span>')+(prev?'<small>Previously '+esc(prev.name)+' until '+prev.to+'. Earlier calls stay with them.</small>':'')+'</td><td class="num">'+(has?o.from:'')+'</td><td>'+(e.custom&&!used?'<button class="btn sm" data-act="extrm" data-site="'+e.site+'" data-ext="'+e.ext+'">Remove</button>':'')+'</td></tr>'}));
+}
+function pOrg(){
+  const t=S.tab.org;let body='';
+  if(t==='structure'){
+    const div=[...new Set(DEPTS.map(d=>d.div))];
+    body='<div class="grid g-eq top"><section class="card"><header><div><h2>Sites and controllers</h2></div></header><div class="body"><ul class="tree"><li><details open><summary><b>Demo Enterprise Inc.</b> <span class="hint">PHP, Asia/Manila</span></summary><ul class="nodes">'+SITES.map(s=>'<li><details open><summary>'+esc(s.name)+' <span class="hint">home area '+s.home+'</span></summary><ul class="nodes"><li class="lf">Controller '+esc(s.pbx)+' ('+esc(s.ip)+')</li><li class="lf">'+EXT.filter(e=>e.site===s.id).length+' extensions</li></ul></details></li>').join('')+'</ul></details></li></ul></div></section>'+
+    '<section class="card"><header><div><h2>Divisions and departments</h2></div></header><div class="body"><ul class="tree">'+div.map(d=>'<li><details open><summary><b>'+esc(d)+'</b></summary><ul class="nodes">'+DEPTS.filter(x=>x.div===d).map(x=>'<li class="lf">'+esc(x.name)+' <span class="hint">'+esc(x.cc)+', '+EXT.filter(e=>e.dept===x.name).length+' extensions</span></li>').join('')+'</ul></details></li>').join('')+'</ul></div></section></div>'+
+    '<section class="card"><header><div><h2>Add a department</h2><p>Departments receive chargebacks and appear in reports.</p></div></header><div class="body" style="display:flex;flex-direction:column;gap:14px"><div class="form-grid">'+
+    fld('Department name','<input type="text" id="dName" placeholder="Legal">')+fld('Division','<input type="text" id="dDiv" list="divList" placeholder="Corporate Services"><datalist id="divList">'+div.map(d=>'<option value="'+esc(d)+'">').join('')+'</datalist>')+fld('Cost center','<input type="text" id="dCc" placeholder="CC-140">')+'</div><div class="actions"><button class="btn primary" data-act="deptadd">Add department</button></div></div></section>';
+  } else if(t==='emp'){
+    body='<div class="grid g-eq">'+empForm()+importForm()+'</div><section class="card"><div class="toolbar">'+fld('Find an employee','<input type="search" id="orgQ" data-in="orgq" value="'+esc(S.orgq)+'" placeholder="Name, department or extension">','flex:1')+'</div><div id="orgOut">'+empRows()+'</div></section>';
+  } else if(t==='ext'){
+    body='<section class="card"><header><div><h2>Add an extension</h2><p>Create an extension without a holder. Assign it to an employee afterward.</p></div></header><div class="body" style="display:flex;flex-direction:column;gap:14px"><div class="form-grid">'+fld('Extension number','<input type="text" id="xNum" inputmode="numeric" placeholder="2030">')+siteField('xSite')+fld('Department',sel('xDept','',DEPTS.map(d=>[d.name,d.name]),DEPTS[0].name,''))+'</div><div class="actions"><button class="btn primary" data-act="extadd">Add extension</button></div></div></section>'+
+    '<section class="card"><header><div><h2>Extensions</h2><p>Ownership is effective-dated. Calls keep the holder at the time they were made.</p></div></header>'+extRows()+'</section>';
+  } else if(t==='trunks'){
+    body='<section class="card"><header><div><h2>Trunk groups</h2></div></header>'+tbl([['Group'],['Name'],['Type'],['Members']],TRUNKGROUPS.map(g=>'<tr><td class="mono">'+g.id+'</td><td>'+g.name+'</td><td><span class="chip">'+g.type+'</span></td><td>'+g.members+'</td></tr>'))+'</section>';
+  } else body='<section class="card"><header><div><h2>Account codes</h2></div></header>'+tbl([['Code'],['Description'],['Department']],ACCT.map(a=>'<tr><td class="mono">'+a.code+'</td><td>'+a.desc+'</td><td>'+a.dept+'</td></tr>'))+'</section>';
+  return '<div class="page">'+head('Organization','Employees, extensions and departments used to attribute calls and charge them back.')+tabs('org',[['structure','Structure'],['emp','Employees'],['ext','Extensions'],['trunks','Trunk groups'],['acct','Account codes']])+body+'</div>';
+}
+
+/* ---------- Reports ---------- */
+const TIER={P0:'Core',P1:'Standard',P2:'Advanced'};
+const REPORTS=[['Detailed Call Records','P0','call'],['Outbound Call Detail','P0','call',c=>c.dir==='Outbound'],['Inbound Call Detail','P0','call',c=>c.dir==='Inbound'],['Internal Call Detail','P0','call',c=>c.dir==='Internal'],['Unanswered and Failed Calls','P0','ext',c=>c.outcome!=='Answered'],['Extension Call Summary','P0','ext'],['Employee Call Summary','P0','emp'],['Department Accounting Summary','P0','dept'],['Call Cost by Destination Type','P0','dest',c=>c.dir==='Outbound'],['Daily Call Usage','P0','day'],['Monthly Call Accounting','P0','dept'],
+  ['Site Accounting Summary','P1','site'],['Margin by Destination Type','P1','dest',c=>c.dir==='Outbound'],['Trunk and Trunk Group Usage','P1','tg',c=>c.dir!=='Internal'],['Account Code Accounting','P1','acct',c=>!!c.acct],['Employee Division Accounting','P1','div'],['Hourly Call Distribution','P1','hour'],['Top Called Numbers','P1','num',c=>c.dir==='Outbound'],['Long Duration Calls','P1','call',c=>c.sec>=1800],['High Cost Calls','P1','call',c=>c.cost>=5000],['Unrated Call Report','P1','call',c=>c.billing==='Unrated'],
+  ['Toll Fraud Exception Report','P2','call',c=>c.hot],['Trunk Concurrency Analysis','P2','hour'],['Correlated Call Lifecycle','P2','call',c=>c.legs>1],['Custom Report Builder','P2','ext']];
+const GROUPS={ext:['Extension',c=>c.ext],emp:['Employee',c=>c.emp],dept:['Department',c=>c.dept],site:['Site',c=>siteById(c.site).name],dest:['Destination type',c=>DEST_NAME[c.ptype]||c.ptype],day:['Day',c=>niceDate(c.date)],hour:['Hour',c=>pad(c.hour)+':00'],tg:['Trunk group',c=>c.tg.id],acct:['Account code',c=>c.acct],div:['Division',c=>deptBy(c.dept).div],num:['Called number',c=>c.other],call:['Call',c=>c.callId]};
+S.prio='all';
+function runReport(){
+  const r=REPORTS.find(x=>x[0]===S.rep.sel),g=S.rep.group;let L=scoped();if(r[3])L=L.filter(r[3]);
+  if(g==='call'){const rows=L.slice().sort((a,b)=>a.ts<b.ts?1:-1).slice(0,60);return{h:['Time','Extension','Other party','Duration','Outcome','Cost','Billed price'],rows:rows.map(c=>[niceDate(c.date)+' '+c.time,c.ext+' '+c.emp,c.other,fmtDur(c.sec),c.outcome,fmtPHP(c.cost),fmtPHP(c.subCharge)]),n:L.length,foot:null}}
+  const m=[...groupBy(L,GROUPS[g][1])].map(([k,v])=>{const a=agg(v);return{k,n:a.n,ans:a.ans,talk:a.talk,cost:a.cost,sub:a.sub}});
+  m.sort((x,y)=>g==='day'||g==='hour'?(x.k<y.k?-1:1):y.cost-x.cost||y.n-x.n);
+  const t=m.reduce((a,x)=>({n:a.n+x.n,ans:a.ans+x.ans,talk:a.talk+x.talk,cost:a.cost+x.cost,sub:a.sub+x.sub}),{n:0,ans:0,talk:0,cost:0,sub:0});
+  const line=x=>[x.k,x.n,x.ans,fmtDur(x.talk),fmtPHP(x.cost),fmtPHP(x.sub),fmtPHP(x.sub-x.cost)];
+  return{h:[GROUPS[g][0],'Calls','Answered','Talk time','Cost','Billed price','Margin'],rows:m.map(line),n:L.length,foot:['Total',t.n,t.ans,fmtDur(t.talk),fmtPHP(t.cost),fmtPHP(t.sub),fmtPHP(t.sub-t.cost)]};
+}
+function repOut(){
+  const o=S.rep.run;if(!o)return '<div class="empty">Press Run report to see results for the selected date range and site.</div>';
+  const res=runReport();const right=i=>i>0&&res.h[0]!=='Time';
+  return '<div class="hint" style="margin-bottom:8px">'+esc(S.rep.sel)+', '+RANGE_LABEL[S.range]+'. '+res.n+' calls in scope'+(res.h[0]==='Time'?', showing up to 60.':'.')+'</div>'+
+   '<div class="tw" style="border:1px solid var(--line);border-radius:10px"><table><thead><tr>'+res.h.map((x,i)=>'<th class="'+(right(i)||(res.h[0]==='Time'&&(i===3||i>=5))?'r':'')+'">'+x+'</th>').join('')+'</tr></thead><tbody>'+(res.rows.length?res.rows.map(r=>'<tr>'+r.map((x,i)=>'<td class="'+(right(i)||(res.h[0]==='Time'&&(i===3||i>=5))?'r num':'')+'">'+esc(x)+'</td>').join('')+'</tr>').join(''):'<tr><td colspan="'+res.h.length+'" class="empty">No calls in scope for this report.</td></tr>')+'</tbody>'+(res.foot?'<tfoot><tr>'+res.foot.map((x,i)=>'<td class="'+(i?'r num':'')+'">'+esc(x)+'</td>').join('')+'</tr></tfoot>':'')+'</table></div><div class="actions" style="margin-top:12px"><button class="btn" data-act="repcsv">'+ico('copy',14)+'Copy CSV</button></div>';
+}
+function pReports(){
+  const list=REPORTS.filter(r=>S.prio==='all'||r[1]===S.prio);
+  return '<div class="page">'+head('Reports','Run any report against the current date range and site. Scheduling, Excel and PDF export are part of the production build.')+
+  '<div class="grid g-side"><section class="card" style="align-self:start"><header><div><h2>Report catalog</h2></div><div class="seg">'+[['all','All'],['P0','Core'],['P1','Standard'],['P2','Advanced']].map(p=>'<button aria-pressed="'+(S.prio===p[0])+'" data-act="prio" data-p="'+p[0]+'">'+p[1]+'</button>').join('')+'</div></header><div class="pbx-pick" style="max-height:520px;overflow:auto">'+list.map(r=>'<button data-act="repsel" data-n="'+esc(r[0])+'" aria-pressed="'+(S.rep.sel===r[0])+'"><span class="prio '+r[1].toLowerCase()+'">'+TIER[r[1]]+'</span><span>'+r[0]+'</span></button>').join('')+'</div></section>'+
+  '<div style="display:flex;flex-direction:column;gap:16px;min-width:0"><section class="card"><header><div><h2>'+esc(S.rep.sel)+'</h2><p>'+(TIER[(REPORTS.find(r=>r[0]===S.rep.sel)||[])[1]]||'')+' report</p></div></header><div class="body" style="display:flex;flex-direction:column;gap:14px"><div class="toolbar" style="padding:0;border:0">'+
+  fld('Group by',sel('repG','',Object.entries(GROUPS).map(([k,v])=>[k,v[0]]),S.rep.group,'data-in="repg"'))+'<div class="field"><span>Range and site</span><div style="padding:6px 0">'+RANGE_LABEL[S.range]+', '+(S.site==='all'?'all sites':siteById(S.site).name)+'</div></div><button class="btn primary" data-act="runrep">Run report</button></div><div id="repOut">'+repOut()+'</div></div></section>'+
+  '<section class="card"><header><div><h2>Scheduled reports</h2><p>Delivered by email through your SMTP server</p></div></header>'+tbl([['Report'],['Schedule'],['Recipients'],['Status']],[['Monthly Call Accounting','1st of month, 06:00','finance@example.com','Active'],['Daily Call Usage','Weekdays, 07:00','it-ops@example.com','Active'],['Unrated Call Report','Mondays, 08:00','billing@example.com','Paused']].map(r=>'<tr><td>'+r[0]+'</td><td>'+r[1]+'</td><td>'+r[2]+'</td><td><span class="chip '+(r[3]==='Active'?'good':'')+'">'+r[3]+'</span></td></tr>'))+'</section></div></div></div>';
+}
+const csvCell=x=>{x=String(x);return /[",\n]/.test(x)?'"'+x.replace(/"/g,'""')+'"':x};
+
+/* ---------- Alerts ---------- */
+function ruleCounts(){
+  const L=scoped(),r=S.rules,out={};
+  out.dur=L.filter(c=>c.sec>=r.dur.v*60).length;
+  out.cost=L.filter(c=>c.cost>=r.cost.v*100).length;
+  out.after=L.filter(c=>c.after&&c.dir==='Outbound').length;
+  const m=groupBy(L.filter(c=>c.dir==='Outbound'),c=>c.other);out.rep=[...m].filter(([k,v])=>v.length>=r.rep.v&&!/x/.test(k)).length;
+  out.dept=DEPTS.map(d=>({name:d.name,spend:L.filter(c=>c.dept===d.name).reduce((s,c)=>s+c.subCharge,0)}));
+  return out;
+}
+function rulesHTML(){
+  const r=S.rules,o=ruleCounts(),card=(k,t,desc,unit,extra)=>'<div class="card"><div class="body" style="display:flex;flex-direction:column;gap:10px"><div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start"><div><b>'+t+'</b><div class="hint">'+desc+'</div></div><label class="switch"><input type="checkbox" data-in="rule" data-k="'+k+'" data-f="on"'+(r[k].on?' checked':'')+' aria-label="Enable '+t+'"></label></div>'+
+   (unit?'<div class="actions">'+'<label class="field" style="width:130px"><span>'+unit+'</span><input type="number" min="1" data-in="rule" data-k="'+k+'" data-f="v" value="'+r[k].v+'"></label>'+'</div>':'')+
+   (extra||'')+'</div></div>';
+  const hit=(k,n)=>'<div class="actions" style="justify-content:space-between"><span class="chip '+(n?'warn':'good')+'">'+n+' matching '+(n===1?'call':'calls')+'</span>'+(n?'<button class="btn sm" data-act="ruleview" data-k="'+k+'">View calls</button>':'')+'</div>';
+  const lim=r.limit.v*100;
+  return '<div class="grid g-eq">'+card('dur','Excessive duration','Calls connected for at least this long','Minutes',hit('dur',o.dur))+card('cost','High-cost call','Calls costing at least this much','PHP',hit('cost',o.cost))+card('after','Outside business hours','Outbound calls before 07:00, after 20:00 or on weekends','',hit('after',o.after))+card('rep','Repeated destination','Same number called this many times','Calls',hit('rep',o.rep))+'</div>'+
+  card('limit','Department spending limit','Billed price in the selected range against a limit','Limit (PHP)','<div style="display:flex;flex-direction:column;gap:10px">'+o.dept.filter(d=>d.spend>0).map(d=>{const p=Math.min(100,d.spend/lim*100);return '<div><div style="display:flex;justify-content:space-between;font-size:13px"><span>'+d.name+'</span><span class="num">'+fmtPHP(d.spend)+' of '+fmtPHP(lim)+'</span></div><div class="prog"><i class="'+(d.spend>lim?'crit':p>80?'warn':'')+'" style="width:'+p+'%"></i></div></div>'}).join('')+'</div>');
+}
+function pAlerts(){
+  const t=S.tab.alerts,warn=LOG.filter(l=>l.lvl==='warn').length;
+  const feed='<div style="display:flex;flex-direction:column;gap:10px">'+LOG.map(l=>'<div class="note '+(l.lvl==='warn'?'warn':'')+'" style="align-items:center"><div style="flex:1;min-width:0"><b>'+l.title+'</b> <span class="hint" style="margin-left:6px">'+l.t+'</span><div>'+l.body+'</div></div><button class="btn sm" data-act="alertlink" data-link="'+l.link+'" '+(l.f?'data-billing="'+l.f.billing+'"':'')+'>Open</button></div>').join('')+'</div><div class="note">These are post-call alerts based on completed SMDR records. They flag activity after it ends and cannot block a call in progress.</div>';
+  return '<div class="page">'+head('Alerts',warn+' system alerts need attention. Call accounting rules evaluate the selected range and site.')+tabs('alerts',[['feed','System and collection'],['rules','Call accounting rules']])+(t==='feed'?feed:'<div id="rulesOut" style="display:flex;flex-direction:column;gap:16px">'+rulesHTML()+'</div>')+'</div>';
+}
+
+/* ---------- Call accounting ---------- */
+function decCalls(){return CALLS.filter(c=>c.date>='2026-12-01')}
+function acctRows(){
+  return DEPTS.map(d=>{const L=decCalls().filter(c=>c.dept===d.name&&c.billing==='Rated'),adj=S.adj.filter(a=>a.dept===d.name).reduce((s,a)=>s+a.amt,0);
+    const sub=L.reduce((s,c)=>s+c.subCharge,0);return{d,n:L.length,talk:L.reduce((s,c)=>s+c.sec,0),cost:L.reduce((s,c)=>s+c.cost,0),sub,adj,due:sub+adj,L}});
+}
+function stmtHTML(){
+  const r=acctRows().find(x=>x.d.name===S.stmt);if(!r)return '';
+  const cats=['LOCAL','NDD','MOBILE','IDD'].map(t=>{const x=r.L.filter(c=>c.ptype===t);return{t,n:x.length,talk:x.reduce((s,c)=>s+c.sec,0),sub:x.reduce((s,c)=>s+c.subCharge,0)}}).filter(x=>x.n);
+  const adjs=S.adj.filter(a=>a.dept===r.d.name);
+  return '<section class="card"><header><div><h2>Internal chargeback statement</h2><p>December 2026, 1 to 6 Dec (open). Not a tax invoice.</p></div><button class="btn sm" data-act="stmt" data-d="">Close</button></header><div class="body" style="display:flex;flex-direction:column;gap:14px">'+pairs([['Department',r.d.name],['Division',r.d.div],['Cost center',r.d.cc],['Billable calls',r.n]])+
+  tbl([['Category'],['Calls','r'],['Billable duration','r'],['Charge','r']],cats.map(c=>'<tr><td>'+chipType(c.t)+'</td><td class="r num">'+c.n+'</td><td class="r num">'+fmtDur(c.talk)+'</td><td class="r num">'+fmtPHP(c.sub)+'</td></tr>').concat(adjs.map(a=>'<tr><td>Adjustment: '+esc(a.reason)+'</td><td></td><td></td><td class="r num">'+(a.amt<0?'-':'')+fmtPHP(Math.abs(a.amt))+'</td></tr>')),{border:true,foot:'<tfoot><tr><td>Total due</td><td></td><td></td><td class="r num">'+fmtPHP(r.due)+'</td></tr></tfoot>'})+'</div></section>';
+}
+function rerateHTML(){
+  const rr=S.rerate||(S.rerate={dest:'MOBILE',mk:String(tariffAt(TODAY).tariffs.MOBILE.mkPct)}),t=tariffAt(TODAY).tariffs[rr.dest],mk=Math.max(0,parseFloat(rr.mk)||0);
+  const L=decCalls().filter(c=>c.ptype===rr.dest&&c.billing==='Rated');
+  const a=L.reduce((s,c)=>s+c.subCharge,0),b=L.reduce((s,c)=>s+c.cost+Math.round(c.cost*mk/100)+t.mkFix,0),d=b-a;
+  return '<div class="result"><div><div class="lbl">Billed now</div><div class="num" style="font-size:20px">'+fmtPHP(a)+'</div></div><div><div class="lbl">With new markup</div><div class="num" style="font-size:20px">'+fmtPHP(b)+'</div></div><div><div class="lbl">Change</div><span class="chip '+(d>0?'warn':d<0?'good':'')+'">'+(d>0?'+':d<0?'-':'')+fmtPHP(Math.abs(d))+'</span></div></div><div class="hint" style="margin-top:8px">'+L.length+' billed '+(DEST_NAME[rr.dest]||'')+' calls in the open period. Applying changes the tariff for these calls and writes an audit entry. Locked periods are untouched.</div><div class="actions" style="margin-top:10px"><button class="btn" data-act="applymk"'+(S.locked||!d?' disabled':'')+'>Apply '+mk+'% to '+(DEST_NAME[rr.dest]||'')+'</button></div>';
+}
+function pAccounting(){
+  const open=S.period==='2026-12',rows=acctRows(),T=rows.reduce((a,x)=>({n:a.n+x.n,talk:a.talk+x.talk,cost:a.cost+x.cost,sub:a.sub+x.sub,adj:a.adj+x.adj,due:a.due+x.due}),{n:0,talk:0,cost:0,sub:0,adj:0,due:0});
+  const locked=S.locked||!open;
+  let body='';
+  if(!open){body='<div class="note good">November 2026 was locked on 2 Dec 2026 and its statements were issued. Finalized periods never change when a tariff does. This demo holds call detail for December only.</div>'}
+  else{
+  body='<section class="card"><header><div><h2>Chargeback by department</h2><p>December 2026, 1 to 6 Dec. Cost against billed price, plus approved adjustments.</p></div>'+(locked?'<span class="chip">Locked</span>':S.lockAsk?'<span class="actions"><span class="hint">Lock December? Rates and adjustments become read-only.</span><button class="btn sm primary" data-act="lockok">Lock period</button><button class="btn sm" data-act="lockno">Cancel</button></span>':'<button class="btn" data-act="lockask">Lock period</button>')+'</header>'+
+  tbl([['Department'],['Cost center'],['Billable calls','r'],['Duration','r'],['Cost','r'],['Billed price','r'],['Adjustments','r'],['Total due','r'],['']],rows.map(r=>'<tr><td>'+r.d.name+'</td><td class="mono">'+r.d.cc+'</td><td class="r num">'+r.n+'</td><td class="r num">'+fmtDur(r.talk)+'</td><td class="r num">'+fmtPHP(r.cost)+'</td><td class="r num">'+fmtPHP(r.sub)+'</td><td class="r num">'+(r.adj<0?'-':'')+fmtPHP(Math.abs(r.adj))+'</td><td class="r num"><b>'+fmtPHP(r.due)+'</b></td><td><button class="btn sm" data-act="stmt" data-d="'+r.d.name+'">Statement</button></td></tr>'),{foot:'<tfoot><tr><td>Total</td><td></td><td class="r num">'+T.n+'</td><td class="r num">'+fmtDur(T.talk)+'</td><td class="r num">'+fmtPHP(T.cost)+'</td><td class="r num">'+fmtPHP(T.sub)+'</td><td class="r num">'+(T.adj<0?'-':'')+fmtPHP(Math.abs(T.adj))+'</td><td class="r num">'+fmtPHP(T.due)+'</td><td></td></tr></tfoot>'})+'</section>'+
+  stmtHTML()+
+  '<div class="grid g-eq"><section class="card"><header><div><h2>Adjustments</h2><p>Approved financial corrections</p></div></header>'+tbl([['Date'],['Department'],['Reason'],['Amount','r']],S.adj.map(a=>'<tr><td>'+a.date+'</td><td>'+a.dept+'</td><td>'+esc(a.reason)+'<small>'+a.by+'</small></td><td class="r num">'+(a.amt<0?'-':'')+fmtPHP(Math.abs(a.amt))+'</td></tr>'))+
+  '<div class="toolbar" style="border-top:1px solid var(--line);border-bottom:0">'+fld('Department',sel('adjD','',DEPTS.map(d=>[d.name,d.name]),'Sales',locked?'disabled':''))+fld('Amount (PHP, negative for credit)','<input type="number" id="adjA" step="0.01" placeholder="-50.00"'+(locked?' disabled':'')+'>')+fld('Reason','<input type="text" id="adjR" placeholder="Reason for the change"'+(locked?' disabled':'')+'>','flex:1;min-width:160px')+'<button class="btn" data-act="addadj"'+(locked?' disabled':'')+'>Add</button></div></section>'+
+  '<section class="card"><header><div><h2>Markup change preview</h2><p>See the effect of a new markup on billed price before applying it</p></div></header><div class="body" style="display:flex;flex-direction:column;gap:14px"><div class="form-grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">'+fld('Call type',sel('rrD','',[['LOCAL','Local'],['NDD','NDD'],['MOBILE','Mobile'],['IDD','IDD']],(S.rerate||{dest:'MOBILE'}).dest,'data-in="rerate" data-k="dest"'))+fld('New markup (%)','<input type="number" step="0.5" min="0" id="rrC" data-in="rerate" data-k="mk" value="'+(S.rerate?S.rerate.mk:tariffAt(TODAY).tariffs.MOBILE.mkPct)+'">')+'</div><div id="rrOut">'+rerateHTML()+'</div></div></section></div>';}
+  return '<div class="page">'+head('Call Accounting','Rating, chargebacks, billing periods and adjustments. Cost and billed price are kept separately.','<div class="seg">'+[['2026-12','December 2026 (open)'],['2026-11','November 2026 (locked)']].map(p=>'<button aria-pressed="'+(S.period===p[0])+'" data-act="period" data-p="'+p[0]+'">'+p[1]+'</button>').join('')+'</div>')+body+'</div>';
+}
+
+/* ---------- Administration ---------- */
+const CAPS=['View calls','Raw SMDR','Rates','Adjustments','Reports','PBX setup','Users','Audit log'];
+const ROLES=[['Super Administrator',[1,1,1,1,1,1,1,1]],['System Administrator',[1,1,0,0,1,1,0,1]],['Billing Administrator',[1,0,1,1,1,0,0,0]],['Department Manager',[1,0,0,0,1,0,0,0]],['Supervisor',[1,0,0,0,0,0,0,0]],['Auditor',[1,0,0,0,1,0,0,1]],['Report Viewer',[0,0,0,0,1,0,0,0]],['Employee',[1,0,0,0,0,0,0,0]]];
+const CHECKS=[['SMDR collection',['Connect to multiple MiVB controllers simultaneously','Capture records across TCP packet boundaries','Reconnect automatically after network failure','Preserve received records during database downtime','Resume pending processing after server reboot']],
+ ['Parser compatibility',['Validate 90, 101, 112, 120, 131 and 139 character profiles','Validate Extended Reporting Levels 1 and 2','Handle unknown records without losing raw data','Handle time changes, clock errors and year rollover']],
+ ['Call accounting accuracy',['Correctly distinguish inbound, outbound and internal calls','Correlate transfers and multi-controller calls','Prevent processing duplicates and double charging','Pass all supplied Philippine dialing test cases','Validate rate intervals, surcharges and effective dates','Preserve finalized billing periods during rate changes']],
+ ['Installation and operation',['Install on supported Ubuntu versions without Docker','Install on supported Debian versions without Docker','Automatically start services after installation','Automatically recover after server reboot','Successfully restore a database backup','Upgrade without losing historical call records']],
+ ['Security and reporting',['Enforce department-level and role-based access','Export accurate CSV, Excel and PDF reports','Deliver scheduled reports through SMTP','Audit configuration changes and billing adjustments']]];
+const WIZ=[['Enterprise basics','Set the enterprise name, time zone and currency.'],['Administrator account','Create the first administrator. There is no default password.'],['First controller','Add the first MiVoice Business controller.'],['Test port 1752','Confirm TCP reachability from this server.'],['Capture sample records','Capture records and confirm the parser profile.'],['Dialing context','Set the PBX home area code and dialing rules.'],['Tariffs and markup','Set the cost and markup for each call classification.'],['Test calls','Place inbound, outbound and internal sample calls.'],['Validate and finish','Check the call records and finish commissioning.']];
+function storHTML(){
+  const s=S.stor||(S.stor={rpd:20000,months:12,kib:3}),gib=s.rpd*30*s.months*s.kib/1024/1024;
+  return '<div class="result"><div><div class="lbl">Estimated call data</div><div class="big num">'+gib.toFixed(1)+' GiB</div></div><div><div class="lbl">With 50% working allowance</div><div class="num" style="font-size:20px">'+(gib*1.5).toFixed(1)+' GiB</div></div></div><div class="hint" style="margin-top:8px">'+(s.rpd*30*s.months).toLocaleString('en-PH')+' records at '+s.kib+' KiB each, 30-day months. Excludes the operating system, separate backups and exported reports. A planning figure, not a measurement.</div>';
+}
+function usersCards(){
+  const scopes=['All sites'].concat(SITES.map(s=>'Site: '+s.name),DEPTS.map(d=>'Department: '+d.name));
+  const rows=USERS.map(u=>'<tr><td>'+esc(u.name)+'<small>'+esc(u.email)+'</small></td><td>'+sel('ur-'+u.id,'',ROLES.map(r=>[r[0],r[0]]),u.role,'data-in="userrole" data-id="'+u.id+'" aria-label="Role for '+esc(u.name)+'"')+'</td><td>'+esc(u.scope)+'</td><td><span class="chip '+(u.mfa?'good':'warn')+'">'+(u.mfa?'On':'Off')+'</span></td><td>'+esc(u.last)+'</td><td>'+(S.udAsk===u.id?'<span class="actions" style="flex-wrap:nowrap"><button class="btn sm primary" data-act="userdelok" data-id="'+u.id+'">Remove</button><button class="btn sm" data-act="userdelno">Cancel</button></span>':'<button class="btn sm" data-act="userdel" data-id="'+u.id+'">Remove</button>')+'</td></tr>');
+  return '<section class="card"><header><div><h2>Users</h2><p>People who sign in to MiCAS. They are separate from employees, who are the people on extensions.</p></div></header>'+tbl([['Name'],['Role'],['Data scope'],['MFA'],['Last sign-in'],['']],rows)+'</section>'+
+  '<section class="card"><header><div><h2>Add a user</h2><p>The person receives an invitation. In production they choose a password and enrol MFA themselves. This demo sends no email.</p></div></header><div class="body" style="display:flex;flex-direction:column;gap:14px"><div class="form-grid">'+
+  fld('Full name','<input type="text" id="uName" placeholder="Maria Santos">')+fld('Email address','<input type="text" id="uEmail" inputmode="email" placeholder="maria.santos@example.com">')+fld('Role',sel('uRole','',ROLES.map(r=>[r[0],r[0]]),'Report Viewer',''))+fld('Data scope',sel('uScope','',scopes.map(x=>[x,x]),'All sites',''))+
+  '<div class="field"><span>Sign-in</span><label class="switch"><input type="checkbox" id="uMfa" checked> Require MFA</label></div></div><div class="actions"><button class="btn primary" data-act="useradd">Add user</button></div></div></section>';
+}
+function exportCfg(){return JSON.stringify({app:'smdr-insight',version:1,exportedAt:new Date().toISOString(),tariffVersions:TV,pbx:PBXCFG,staff:STAFF_EV,users:USERS,areas:S.areas.filter(a=>a.custom)},null,2)}
+function cfgTab(){
+  const x=S.areas.filter(a=>a.custom).length;
+  return '<section class="card"><header><div><h2>What is saved</h2><p>These settings are saved in this browser when you change them.</p></div></header>'+
+  tbl([['Setting'],['Saved','r']],[['Tariff versions',TV.length],['Sites added',PBXCFG.extra.length],['Staff changes (employees, extensions, departments)',STAFF_EV.length],['Users',USERS.length],['Area codes added',x]].map(r=>'<tr><td>'+r[0]+'</td><td class="r num">'+r[1]+'</td></tr>'))+
+  '<div class="body"><div class="note">Browser storage belongs to one person on one browser. To move settings to another browser, or keep a backup, copy the configuration below and restore it there. A production deployment stores all of this in the database and its audit log.</div></div></section>'+
+  '<div class="grid g-eq"><section class="card"><header><div><h2>Back up</h2></div></header><div class="body" style="display:flex;flex-direction:column;gap:12px"><div class="hint">Copies all saved settings as text. Keep it somewhere safe.</div><div class="actions"><button class="btn primary" data-act="cfgcopy">'+ico('copy',14)+'Copy configuration</button></div></div></section>'+
+  '<section class="card"><header><div><h2>Restore</h2></div></header><div class="body" style="display:flex;flex-direction:column;gap:12px"><textarea id="cfgIn" rows="4" style="font-family:var(--mono);font-size:12.5px;width:100%" placeholder="Paste a copied configuration here"></textarea><div class="actions"><button class="btn" data-act="cfgrestore">Restore and reload</button></div></div></section></div>'+
+  '<section class="card"><header><div><h2>Reset demo</h2><p>Removes everything saved in this browser and returns to the example setup.</p></div></header><div class="body"><div class="actions">'+(S.resetAsk?'<span class="hint">This deletes your saved tariffs, sites, staff and users.</span><button class="btn sm primary" data-act="cfgresetok">Reset everything</button><button class="btn sm" data-act="cfgresetno">Cancel</button>':'<button class="btn" data-act="cfgreset">Reset demo</button>')+'</div></div></section>';
+}
+function pAdmin(){
+  const t=S.tab.admin;let body='';
+  if(t==='users'){
+    body=usersCards()+
+    '<section class="card"><header><div><h2>Roles and permissions</h2><p>Numbers are masked for roles without raw record access, for example <span class="mono">0998****018</span></p></div></header>'+tbl([['Role']].concat(CAPS.map(c=>[c,'r'])).map(x=>[x[0],'']),ROLES.map(r=>'<tr><td>'+r[0]+'</td>'+r[1].map(v=>'<td>'+(v?'<span class="pass" aria-label="Allowed">&#10003;</span>':'<span style="color:var(--fg-3)" aria-label="Not allowed">&ndash;</span>')+'</td>').join('')+'</tr>'),{}).replace('<table>','<table class="matrix">')+'</section>';
+  } else if(t==='svc'){
+    const u=[['smdr-insight-collector','Persistent PBX TCP connections','3 days 4 h'],['smdr-insight-worker','Parsing, correlation and rating','3 days 4 h'],['smdr-insight-api','Backend API','3 days 4 h'],['smdr-insight-scheduler','Reports and background jobs','3 days 4 h'],['smdr-insight-backup.timer','Scheduled database backups','next 02:00'],['postgresql','Database server','12 days'],['nginx','Web frontend and HTTPS proxy','12 days']];
+    const dr=S.doctor;const checks=['systemd services','PostgreSQL connectivity','Storage availability','PBX connectivity','Migration status','File permissions','Application configuration'];
+    body='<section class="card"><header><div><h2>Services</h2><p>If the API stops, collection keeps running. If the database is down, the collector writes to its local spool.</p></div></header>'+tbl([['Unit'],['Function'],['State'],['Uptime']],u.map(r=>'<tr><td class="mono">'+r[0]+'</td><td>'+r[1]+'</td><td><span class="chip good">active</span></td><td>'+r[2]+'</td></tr>'))+'</section>'+
+    '<div class="grid g-eq"><section class="card"><header><div><h2>Doctor</h2><p>Mirrors <code>smdr-insight doctor</code>. Simulated in this demo.</p></div><button class="btn sm" data-act="doctor">Run checks</button></header><div class="body" id="docBox">'+(dr===null?'<div class="hint">Run the checks to see service, database, storage and PBX health.</div>':'<ul class="steps">'+checks.map((c,i)=>'<li class="'+(dr>i?'ok':dr===i?'run':'')+'"><span class="ic">'+(dr>i?'&#10003;':i+1)+'</span><div>'+c+'</div></li>').join('')+'</ul>')+'</div></section>'+
+    '<section class="card"><header><div><h2>Backups</h2><p>Daily for 14 days, weekly for 8 weeks, monthly for 12 months</p></div></header>'+tbl([['When'],['Contents'],['Size','r'],['Result']],[['6 Dec 02:00','Database, profiles, spool','1.8 GiB'],['5 Dec 02:00','Database, profiles, spool','1.8 GiB'],['4 Dec 02:00','Database, profiles, spool','1.7 GiB'],['30 Nov 02:00 (weekly)','Database, profiles, spool, reports','1.7 GiB']].map(r=>'<tr><td>'+r[0]+'</td><td>'+r[1]+'</td><td class="r num">'+r[2]+'</td><td><span class="chip good">OK</span></td></tr>'))+'</section></div>';
+  } else if(t==='cfg'){
+    body=cfgTab();
+  } else if(t==='stor'){
+    const s=S.stor||(S.stor={rpd:20000,months:12,kib:3});
+    body='<section class="card"><header><div><h2>Storage planner</h2><p>Size follows SMDR event volume and retention, not the number of extensions.</p></div></header><div class="body" style="display:flex;flex-direction:column;gap:16px"><div><div class="lbl">SMDR records per day: <b class="num" id="rpdLbl">'+s.rpd.toLocaleString('en-PH')+'</b></div><input type="range" id="stRpd" min="1000" max="200000" step="1000" value="'+s.rpd+'" data-in="stor" data-k="rpd" aria-label="SMDR records per day"></div><div class="form-grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">'+
+    fld('Retention',sel('stMo','',[[6,'6 months'],[12,'1 year'],[36,'3 years'],[60,'5 years']],s.months,'data-in="stor" data-k="months"'))+fld('Size per record',sel('stKb','',[[2,'2 KiB, compact'],[3,'3 KiB, moderate'],[5,'5 KiB, with indexes and traces']],s.kib,'data-in="stor" data-k="kib"'))+'</div><div id="storOut">'+storHTML()+'</div></div></section>';
+  } else {
+    const done=WIZ.filter((w,i)=>S.wiz[i]).length,all=CHECKS.reduce((a,g)=>a+g[1].length,0),ad=Object.values(S.checks).filter(Boolean).length;
+    body='<div class="grid g-eq"><section class="card"><header><div><h2>First-time setup</h2><p>'+done+' of '+WIZ.length+' steps done</p></div></header><div class="body"><div class="prog" style="margin-bottom:12px"><i style="width:'+done/WIZ.length*100+'%"></i></div><ul class="check-list">'+WIZ.map((w,i)=>'<li><label><input type="checkbox" data-in="wiz" data-i="'+i+'"'+(S.wiz[i]?' checked':'')+'><span><b style="font-weight:500">'+w[0]+'</b><br><span class="hint">'+w[1]+'</span></span></label></li>').join('')+'</ul></div></section>'+
+    '<section class="card"><header><div><h2>Acceptance checklist</h2><p id="adCount">'+ad+' of '+all+' checks passed</p></div><button class="btn sm" data-act="chkreset">Reset</button></header><div class="body"><div class="prog"><i id="adBar" style="width:'+ad/all*100+'%"></i></div>'+CHECKS.map((g,gi)=>'<div class="group-h">'+g[0]+'</div><ul class="check-list">'+g[1].map((x,xi)=>'<li><label><input type="checkbox" data-in="chk" data-i="'+gi+'-'+xi+'"'+(S.checks[gi+'-'+xi]?' checked':'')+'><span>'+x+'</span></label></li>').join('')+'</ul>').join('')+'</div></section></div>';
+  }
+  return '<div class="page">'+head('Administration','Users, permissions, services, backups, retention and commissioning.')+tabs('admin',[['users','Users and access'],['svc','Services and backups'],['stor','Storage planner'],['cfg','Backup and restore'],['comm','Commissioning']])+body+'</div>';
+}
+
+/* ===== Router, actions, boot ===== */
+const PAGES={dashboard:pDashboard,calls:pCalls,accounting:pAccounting,tariffs:pTariffs,pbx:pPbx,organization:pOrg,reports:pReports,alerts:pAlerts,inspector:pInspector,admin:pAdmin};
+function drawCharts(){drawDaily($('#chDaily'));drawHourly($('#chHourly'))}
+function syncTop(){
+  $$('#rangeSeg button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.r===S.range)));
+  const s=$('#siteSel');if(s){const m=SITES.length>1;s.hidden=!m;if(!m||(S.site!=='all'&&!siteById(S.site)))S.site='all';s.innerHTML='<option value="all">All sites</option>'+SITES.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name)+'</option>').join('');s.value=S.site}
+}
+function closeNav(){$('#nav').classList.remove('open');const sc=$('.nav-scrim');if(sc)sc.remove()}
+function render(top){
+  $('#view').innerHTML=PAGES[S.page]();
+  $$('#navLinks a').forEach(a=>{if(a.dataset.page===S.page)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')});
+  if(top)$('#content').scrollTop=0;
+  syncTop();closeNav();
+  if(S.page==='dashboard')requestAnimationFrame(drawCharts);
+  const fresh=S._last!==S.page;S._last=S.page;
+  if(fresh&&!(window.matchMedia&&matchMedia('(prefers-reduced-motion:reduce)').matches))animateIn();
+}
+function animateIn(){
+  const v=$('#view');v.classList.remove('enter');void v.offsetWidth;
+  [...v.querySelectorAll('.page-head,.tabs,.kpi,.card,.note')].slice(0,18).forEach((e,i)=>e.style.setProperty('--i',i));
+  v.classList.add('enter');clearTimeout(animateIn.t);animateIn.t=setTimeout(()=>v.classList.remove('enter'),1400);
+  v.querySelectorAll('.kpi .v').forEach(el=>{const t=el.textContent,m=t.match(/^([^\d:]*)(\d[\d,]*(?:\.\d+)?)([^:]*)$/);if(!m)return;
+    const num=parseFloat(m[2].replace(/,/g,'')),dec=(m[2].split('.')[1]||'').length,comma=m[2].includes(','),t0=performance.now();
+    const fmt=x=>{let s=x.toFixed(dec);if(comma){const p=s.split('.');p[0]=p[0].replace(/\B(?=(\d{3})+(?!\d))/g,',');s=p.join('.')}return m[1]+s+m[3]};
+    el.textContent=fmt(0);const step=n=>{const k=Math.min(1,(n-t0)/800),e=1-Math.pow(1-k,3);el.textContent=k<1?fmt(num*e):t;if(k<1)requestAnimationFrame(step)};requestAnimationFrame(step)});
+}
+function route(){const h=location.hash.slice(1);S.page=PAGES[h]?h:'dashboard';render(true)}
+function resetCalls(){S.calls=callsDefault()}
+function refocus(q){const n=$(q);if(n){n.focus();try{n.setSelectionRange(n.value.length,n.value.length)}catch(e){}}}
+const csvRows=(h,rows)=>[h].concat(rows).map(r=>r.map(csvCell).join(',')).join('\n');
+
+const ACT={
+  tab(el){S.tab[el.dataset.page]=el.dataset.tab;render()},
+  drill(el){const d=el.dataset;resetCalls();if(d.dir)S.calls.dir=d.dir;if(d.dest)S.calls.dest=d.dest;if(d.billing)S.calls.billing=d.billing;if(d.day){S.calls.day=d.day;S.range='7d'}
+    if(location.hash==='#calls')render();else location.hash='calls'},
+  open(el){openDrawer(el.dataset.id)},
+  close(){closeDrawer()},
+  dtab(el){S.drawer.tab=el.dataset.t;$('#drawer').innerHTML=drawerHTML()},
+  dir(el){S.calls.dir=el.dataset.d;S.calls.page=1;render()},
+  csort(el){const k=el.dataset.k;if(S.calls.sort===k)S.calls.desc=!S.calls.desc;else{S.calls.sort=k;S.calls.desc=true}updateCalls()},
+  cpage(el){S.calls.page+=Number(el.dataset.d);updateCalls()},
+  creset(){resetCalls();render()},
+  dropchip(el){const k=el.dataset.k;if(k==='day')S.calls.day='';if(k==='after')S.calls.after=false;S.calls.page=1;updateCalls()},
+  expopen(){S.exp=S.exp?null:'csv';const e=$('#expPanel');if(e)e.innerHTML=expHTML();const t=document.querySelector('[data-act=expopen][aria-expanded]');if(t)t.setAttribute('aria-expanded',!!S.exp)},
+  expfmt(el){S.exp=el.dataset.f;$('#expPanel').innerHTML=expHTML()},
+  expcopy(){copyText(expText(S.exp||'csv',filterCalls()))},
+  csv(){const L=filterCalls();copyText(csvRows(['Date','Time','Direction','Extension','Employee','Department','Other party','Type','Duration (s)','Outcome','Cost (PHP)','Billed price (PHP)','Call ID'],L.map(c=>[c.date,c.time,c.dir,c.ext,c.emp,c.dept,c.other,DEST_NAME[c.ptype]||c.ptype,c.sec,c.outcome,pes(c.cost),pes(c.subCharge),c.callId])))},
+  copy(el){copyText(el.dataset.text)},
+  inspect(el){S.insp=Number(el.dataset.id);S.tab.inspector='raw';closeDrawer()},
+  range(el){S.range=el.dataset.r;S.calls.page=1;render()},
+  theme(){const r=document.documentElement,cur=r.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'),nx=cur==='dark'?'light':'dark';r.dataset.theme=nx;store.set('theme',nx);if(S.page==='dashboard')drawCharts()},
+  collapse(){const a=$('#app');a.classList.toggle('collapsed');store.set('collapsed',a.classList.contains('collapsed'))},
+  menu(){const n=$('#nav');if(n.classList.contains('open')){closeNav();return}n.classList.add('open');const s=document.createElement('div');s.className='nav-scrim';s.dataset.act='navclose';document.body.appendChild(s)},
+  navclose(){closeNav()},
+  pbxsel(el){S.pbx=el.dataset.id;S.test=null;render()},
+  pbxnew(){S.addSite=true;render()},
+  pbxcancel(){S.addSite=false;render()},
+  pbxcreate(){
+    const v=id=>$('#'+id).value.trim(),name=v('nsName'),code=v('nsCode').toUpperCase(),pbx=v('nsPbx'),ip=v('nsIp'),port=Number(v('nsPort')),sys=v('nsSys');
+    if(!name||!pbx||!ip){toast('Enter the site name, PBX name and IP address');return}
+    if(!/^[A-Z0-9]{2,5}$/.test(code)){toast('Site code is 2 to 5 letters or digits');return}
+    if(SITES.some(s=>s.id===code)){toast('That site code is already used');return}
+    if(!(port>=1&&port<=65535)){toast('Port must be between 1 and 65535');return}
+    if(!/^\d{1,4}$/.test(sys)||SITES.some(s=>s.sysId===sys.padStart(3,'0'))){toast('Use a system identifier no other site uses');return}
+    const s={id:code,name,pbx,ip,port,sysId:sys.padStart(3,'0'),ver:v('nsVer'),home:v('nsHome'),profile:v('nsProf'),tz:v('nsTz'),access:v('nsAcc')||'9',mode:v('nsMode'),status:'new',since:'added just now',rate:'5 s',max:'60 s',last:'none yet',today:0,custom:true};
+    SITES.push(s);PBXCFG.extra=SITES.filter(x=>x.custom);lsSet('pbx',PBXCFG);S.pbx=code;S.addSite=false;render();toast(name+' added. Test the connection next.')},
+  savepbx(){const s=siteById(S.pbx),v=id=>$('#'+id).value.trim(),port=Number(v('pPort')),sys=v('pSys');
+    if(!v('pName')||!v('pSite')||!v('pIp')){toast('PBX name, site name and address are required');return}
+    if(!(port>=1&&port<=65535)){toast('Port must be between 1 and 65535');return}
+    if(SITES.some(x=>x!==s&&x.sysId===sys)){toast('Another site already uses that system identifier');return}
+    const f={pbx:v('pName'),name:v('pSite'),ip:v('pIp'),port,sysId:sys,ver:v('pVer'),profile:v('pProf'),tz:v('pTz'),home:v('pHome'),access:v('pAcc')||'9',mode:v('pMode'),rate:v('pRi'),max:v('pRm')};
+    Object.assign(s,f);if(s.custom)PBXCFG.extra=SITES.filter(x=>x.custom);else PBXCFG.edits[s.id]=f;lsSet('pbx',PBXCFG);render();toast('Saved '+s.name)},
+  pbxrm(){S.rmAsk=S.pbx;render()},pbxrmno(){S.rmAsk='';render()},
+  pbxrmok(){const i=SITES.findIndex(s=>s.id===S.rmAsk&&s.custom);if(i<0)return;const nm=SITES[i].name;SITES.splice(i,1);PBXCFG.extra=SITES.filter(x=>x.custom);lsSet('pbx',PBXCFG);S.rmAsk='';S.pbx=SITES[0].id;S.site='all';render();toast(nm+' removed')},
+  empadd(){const n=$('#eName').value.trim(),x=$('#eExt').value.trim(),e=addEmployee({name:n,site:siteVal('eSite'),ext:x,dept:$('#eDept').value,from:$('#eFrom').value});
+    if(e){toast(e);return}render();toast(n+' added on extension '+x)},
+  empleave(el){const ev={t:'leave',site:el.dataset.site,ext:el.dataset.ext,from:TODAY};applyStaff(ev);STAFF_EV.push(ev);lsSet('staff',STAFF_EV);rebuildEmployees();render();toast('Assignment ended. Extension '+ev.ext+' is now unassigned.')},
+  empimport(){const lines=$('#eCsv').value.split(/\r?\n/).map(l=>l.trim()).filter(Boolean),errs=[];let ok=0;
+    lines.forEach((l,i)=>{const p=l.split(/[,\t]/).map(x=>x.trim());if(i===0&&/^name$/i.test(p[0]))return;
+      const site=p[3]?(SITES.find(s=>s.id.toLowerCase()===p[3].toLowerCase()||s.name.toLowerCase()===p[3].toLowerCase())||{}).id:SITES[0].id;
+      if(!deptBy(p[1])){errs.push('Line '+(i+1)+': department "'+(p[1]||'')+'" does not exist');return}
+      const e=addEmployee({name:p[0],dept:p[1],ext:p[2],site,from:TODAY});if(e)errs.push('Line '+(i+1)+': '+e);else ok++});
+    S.importMsg={ok,errs};render();toast(ok+' employee'+(ok===1?'':'s')+' added'+(errs.length?', '+errs.length+' skipped':''))},
+  extadd(){const num=$('#xNum').value.trim(),site=siteVal('xSite'),dept=$('#xDept').value;
+    if(!/^\d{3,6}$/.test(num)){toast('Extension must be 3 to 6 digits');return}if(extBy(site,num)){toast('That extension already exists');return}
+    const ev={t:'ext',site,ext:num,dept};applyStaff(ev);STAFF_EV.push(ev);lsSet('staff',STAFF_EV);render();toast('Extension '+num+' added')},
+  extrm(el){const site=el.dataset.site,ext=el.dataset.ext,i=EXT.findIndex(e=>e.site===site&&e.ext===ext&&e.custom);if(i<0)return;
+    EXT.splice(i,1);STAFF_EV=STAFF_EV.filter(ev=>!(ev.site===site&&ev.ext===ext));lsSet('staff',STAFF_EV);rebuildEmployees();render();toast('Extension '+ext+' removed')},
+  deptadd(){const name=$('#dName').value.trim(),div=$('#dDiv').value.trim(),cc=$('#dCc').value.trim();
+    if(!name||!div||!cc){toast('Enter a name, division and cost center');return}if(deptBy(name)){toast('That department already exists');return}if(DEPTS.some(d=>d.cc===cc)){toast('That cost center is already used');return}
+    const ev={t:'dept',name,div,cc};applyStaff(ev);STAFF_EV.push(ev);lsSet('staff',STAFF_EV);render();toast('Department '+name+' added')},
+  useradd(){const name=$('#uName').value.trim(),email=$('#uEmail').value.trim();
+    if(name.length<2){toast('Enter the user\'s name');return}if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)){toast('Enter a valid email address');return}
+    if(USERS.some(u=>u.email.toLowerCase()===email.toLowerCase())){toast('A user with that email already exists');return}
+    USERS.push({id:'U'+Date.now().toString(36),name,email,role:$('#uRole').value,scope:$('#uScope').value,mfa:$('#uMfa').checked,last:'Never. Invitation pending'});lsSet('users',USERS);render();toast(name+' added. An invitation would be emailed.')},
+  userdel(el){S.udAsk=el.dataset.id;render()},userdelno(){S.udAsk='';render()},
+  userdelok(el){const u=USERS.find(x=>x.id===el.dataset.id);if(!u)return;if(u.role==='Super Administrator'&&USERS.filter(x=>x.role==='Super Administrator').length<2){toast('Keep at least one Super Administrator');S.udAsk='';render();return}
+    USERS=USERS.filter(x=>x.id!==u.id);lsSet('users',USERS);S.udAsk='';render();toast(u.name+' removed')},
+  tareff(el){$('#tarEff').value=el.dataset.d;$('#tarImpact').innerHTML=tarImpact()},
+  tarsave(){if(!tarDirty()){toast('There are no changes to save');return}
+    const eff=$('#tarEff').value.trim(),note=$('#tarNote').value.trim(),r=commitVersion(eff,note,TARIFFS);if(!r.ok){toast(r.msg);return}
+    render();toast('Version '+r.ver.id+(r.replaced?' updated':' saved')+', effective '+eff+(r.saved?'':'. Browser storage is blocked, so it will not survive a reload'))},
+  tardiscard(){loadDraft(TV.find(v=>v.id===TBASE)||TV[TV.length-1]);render();toast('Changes discarded')},
+  tarload(el){const v=TV.find(x=>x.id===Number(el.dataset.id));if(!v)return;loadDraft(v);render();toast('Version '+v.id+' loaded into the editor. Save it to make these prices current.')},
+  tarreset(){const d=defaultTariffs();TARIFF_CLASSES.forEach(k=>TARIFFS[k]=d[k]);render();toast('Draft reset to the example defaults. Save to keep it.')},
+  applymk(){if(S.locked)return;const rr=S.rerate;if(!rr)return;const base=clone(tariffAt(TODAY).tariffs);base[rr.dest].mkPct=Math.max(0,parseFloat(rr.mk)||0);
+    const r=commitVersion(PERIOD_START,'Markup for '+DEST_NAME[rr.dest]+' set to '+base[rr.dest].mkPct+'%',base);if(!r.ok){toast(r.msg);return}loadDraft(r.ver);render();toast('Version '+r.ver.id+' saved, effective '+PERIOD_START)},
+  cfgcopy(){copyText(exportCfg())},
+  cfgrestore(){let o;try{o=JSON.parse($('#cfgIn').value)}catch(e){toast('That is not valid configuration text');return}
+    if(!o||o.app!=='smdr-insight'||!Array.isArray(o.tariffVersions)||!o.tariffVersions.length){toast('That is not an MiCAS configuration');return}
+    lsSet('tv',o.tariffVersions);lsSet('pbx',o.pbx||{extra:[],edits:{}});lsSet('staff',o.staff||[]);lsSet('users',o.users||[]);lsSet('areasx',o.areas||[]);toast('Restored. Reloading');setTimeout(()=>location.reload(),600)},
+  cfgreset(){S.resetAsk=true;render()},cfgresetno(){S.resetAsk=false;render()},
+  cfgresetok(){['tv','pbx','staff','users','areasx','checks','wiz'].forEach(k=>{try{localStorage.removeItem('smdr.'+k)}catch(e){}});toast('Reset. Reloading');setTimeout(()=>location.reload(),600)},
+  addarea(){const code=$('#acCode').value.trim(),name=$('#acName').value.trim(),dg=Number($('#acDig').value);
+    if(!/^0\d{1,3}$/.test(code)||!name||!(dg>=6&&dg<=8)){toast('Enter a code starting with 0, a name, and 6 to 8 digits');return}
+    if(S.areas.find(a=>a.code===code)){toast('That area code already exists');return}
+    S.areas.push({code,name,covers:'',digits:dg,src:'Added here',verified:false,custom:true});lsSet('areasx',S.areas.filter(a=>a.custom));S.dirq='';render();toast('Area '+code+' added')},
+  testpbx(){S.test={site:S.pbx,step:0};const up=()=>{const e=$('#pbxStat'),s=siteById(S.pbx);if(e&&s)e.innerHTML=statHTML(s)};up();
+    const iv=setInterval(()=>{if(!S.test||S.page!=='pbx'||S.test.site!==S.pbx){clearInterval(iv);return}S.test.step++;up();if(S.test.step>=4)clearInterval(iv)},500)},
+  tcls(el){S.tcls=el.dataset.k;render()},
+  simload(el){const t=TARIFFS[el.dataset.dest],c=t.cost;S.sim=Object.assign(S.sim,{initC:pes(c.initC),initS:c.initS,subC:pes(c.subC),subS:c.subS,conn:pes(c.conn),minC:pes(c.minCharge),round:c.round,mk:String(t.mkPct),mkf:pes(t.mkFix)});S.tab.tariffs='sim';render()},
+  clsex(el){S.cls.num=el.dataset.n;S.cls.mode='user';if(el.dataset.n==='91234567')S.cls.home='02';render()},
+  prio(el){S.prio=el.dataset.p;render()},
+  repsel(el){const r=REPORTS.find(x=>x[0]===el.dataset.n);S.rep={sel:r[0],group:r[2],run:null};render()},
+  runrep(){S.rep.run=true;$('#repOut').innerHTML=repOut()},
+  repcsv(){const r=runReport();copyText(csvRows(r.h,r.rows.concat(r.foot?[r.foot]:[])))},
+  ruleview(el){const k=el.dataset.k,r=S.rules;resetCalls();
+    if(k==='dur')S.calls.minDur=r.dur.v*60;else if(k==='cost')S.calls.minCost=r.cost.v*100;else if(k==='after')S.calls.after=true;
+    else if(k==='rep'){const m=groupBy(scoped().filter(c=>c.dir==='Outbound'),c=>c.other);const hit=[...m].find(([n,v])=>v.length>=r.rep.v&&!/x/.test(n));if(hit){S.calls.field='party';S.calls.op='exact';S.calls.q=hit[0]}}
+    location.hash='calls'},
+  alertlink(el){const d=el.dataset;resetCalls();if(d.billing)S.calls.billing=d.billing;if(location.hash==='#'+d.link)render();else location.hash=d.link},
+  period(el){S.period=el.dataset.p;S.stmt='';render()},
+  lockask(){S.lockAsk=true;render()},lockno(){S.lockAsk=false;render()},lockok(){S.locked=true;S.lockAsk=false;render();toast('December 2026 locked')},
+  addadj(){const d=$('#adjD').value,a=toC($('#adjA').value),r=$('#adjR').value.trim();if(!a||!r){toast('Enter an amount and a reason');return}
+    S.adj.push({id:S.adj.length+1,dept:d,amt:a,reason:r,by:'Billing Admin',date:'6 Dec 2026'});render();toast('Adjustment added')},
+  stmt(el){S.stmt=el.dataset.d;render()},
+  doctor(){S.doctor=0;$('#docBox').innerHTML=docHTML();const iv=setInterval(()=>{if(S.page!=='admin'||S.tab.admin!=='svc'){clearInterval(iv);return}S.doctor++;const b=$('#docBox');if(b)b.innerHTML=docHTML();if(S.doctor>=7)clearInterval(iv)},450)},
+  chkreset(){S.checks={};store.set('checks',S.checks);render()},
+  streamtoggle(){S.stream.run=!S.stream.run;$('#streamBtn').textContent=S.stream.run?'Pause':'Resume'},
+  reproc(el){S.quar=S.quar.filter(q=>q.id!==el.dataset.id);render();toast('Queued for reprocessing. Results appear in Call Records.')}
+};
+function docHTML(){const checks=['systemd services','PostgreSQL connectivity','Storage availability','PBX connectivity','Migration status','File permissions','Application configuration'],dr=S.doctor;
+  return '<ul class="steps">'+checks.map((c,i)=>'<li class="'+(dr>i?'ok':dr===i?'run':'')+'"><span class="ic">'+(dr>i?'&#10003;':i+1)+'</span><div>'+c+(dr>i?(i===3?' <span class="hint">2 of 3 controllers reporting, 1 idle</span>':' <span class="hint">OK</span>'):'')+'</div></li>').join('')+'</ul>'}
+const IN={
+  callf(el){const k=el.dataset.k;let v=el.value;if(k==='minDur'||k==='minCost')v=Math.max(0,Number(v)||0);S.calls[k]=v;S.calls.page=1;updateCalls()},
+  site(el){S.site=el.value;S.calls.page=1;render()},
+  cls(el){S.cls[el.dataset.k]=el.value;$('#clsOut').innerHTML=clsResult()},
+  sim(el){const k=el.dataset.k;S.sim[k]=k==='vat'?el.checked:k==='sec'?Number(el.value):el.value;$('#simOut').innerHTML=simResult();$('#simDurLbl').textContent=fmtDur(S.sim.sec)},
+  simpre(el){const v=el.value;if(v){ACT.simload({dataset:{dest:v}});$('#simPre').value=v}},
+  rule(el){const k=el.dataset.k,f=el.dataset.f;S.rules[k][f]=f==='on'?el.checked:Math.max(1,Number(el.value)||1);$('#rulesOut').innerHTML=rulesHTML();if(f==='v')refocus('[data-in="rule"][data-k="'+k+'"][data-f="v"]')},
+  inspsel(el){S.insp=Number(el.value);render()},
+  rerate(el){S.rerate=S.rerate||{dest:'MOBILE',mk:String(TARIFFS.MOBILE.mkPct)};const k=el.dataset.k;S.rerate[k]=el.value;if(k==='dest'){S.rerate.mk=String(TARIFFS[el.value].mkPct);render()}else $('#rrOut').innerHTML=rerateHTML()},
+  tar(el){tarEdit(el)},
+  empext(){const site=siteVal('eSite'),ext=$('#eExt').value.trim(),e=extBy(site,ext),h=$('#eHint'),d=$('#eDept');
+    if(e){const o=e.owners[e.owners.length-1];d.value=e.dept;d.disabled=true;h.textContent='Extension '+ext+' exists in '+e.dept+(o&&!o.to?'. It is held by '+o.name+' and passes to the new employee on the start date.':'. It has no current holder.')}
+    else{d.disabled=false;h.textContent=ext?'Extension '+ext+' is new and will be created in the chosen department.':'A new extension number is created for you.'}},
+  userrole(el){const u=USERS.find(x=>x.id===el.dataset.id);if(!u)return;
+    if(u.role==='Super Administrator'&&el.value!=='Super Administrator'&&USERS.filter(x=>x.role==='Super Administrator').length<2){toast('Keep at least one Super Administrator');render();return}
+    u.role=el.value;lsSet('users',USERS);toast(u.name+' is now '+u.role)},
+  dirq(el){S.dirq=el.value;$('#dirOut').innerHTML=dirOut()},
+  tareff(){const i=$('#tarImpact');if(i)i.innerHTML=tarImpact()},
+
+  stor(el){S.stor[el.dataset.k]=Number(el.value);$('#storOut').innerHTML=storHTML();$('#rpdLbl').textContent=S.stor.rpd.toLocaleString('en-PH')},
+  wiz(el){const i=el.dataset.i;S.wiz[i]=el.checked;store.set('wiz',S.wiz);render();refocus('[data-in="wiz"][data-i="'+i+'"]')},
+  chk(el){S.checks[el.dataset.i]=el.checked;store.set('checks',S.checks);const all=CHECKS.reduce((a,g)=>a+g[1].length,0),n=Object.values(S.checks).filter(Boolean).length;$('#adCount').textContent=n+' of '+all+' checks passed';$('#adBar').style.width=(n/all*100)+'%'},
+  repg(el){S.rep.group=el.value;if(S.rep.run)$('#repOut').innerHTML=repOut()},
+  orgq(el){S.orgq=el.value;$('#orgOut').innerHTML=empRows()}
+};
+function boot(){
+  const th=store.get('theme',null);if(th)document.documentElement.dataset.theme=th;
+  if(store.get('collapsed',false))$('#app').classList.add('collapsed');
+  $('#navLinks').innerHTML=ROUTES.map(r=>'<a href="#'+r[0]+'" data-page="'+r[0]+'">'+ico(r[0])+'<span>'+esc(r[1])+'</span>'+(r[0]==='alerts'?'<span class="badge" aria-label="'+LOG.filter(l=>l.lvl==='warn').length+' alerts">'+LOG.filter(l=>l.lvl==='warn').length+'</span>':'')+'</a>').join('');
+  $('#siteSel').innerHTML='<option value="all">All sites</option>'+SITES.map(s=>'<option value="'+s.id+'">'+s.name+'</option>').join('');
+  document.addEventListener('click',e=>{const el=e.target.closest('[data-act]');if(!el||el.disabled)return;const f=ACT[el.dataset.act];if(f)f(el,e)});
+  document.addEventListener('input',e=>{const el=e.target.closest('[data-in]');if(el&&IN[el.dataset.in])IN[el.dataset.in](el,e)});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&S.drawer)closeDrawer();if(e.key==='Enter'&&e.target.matches&&e.target.matches('tr[data-act]'))e.target.click()});
+  document.addEventListener('mouseover',e=>{const tr=e.target.closest&&e.target.closest('tr[data-hl]');$$('#view .fx.on').forEach(x=>x.classList.remove('on'));if(tr){const f=$('#view .fx[data-key="'+tr.dataset.hl+'"]');if(f)f.classList.add('on')}});
+  let rz;window.addEventListener('resize',()=>{clearTimeout(rz);rz=setTimeout(()=>{if(S.page==='dashboard')drawCharts()},120)});
+  window.addEventListener('hashchange',route);
+  for(let i=0;i<12;i++)streamPush();
+  setInterval(()=>{if(S.page==='inspector'&&S.tab.inspector==='stream'&&S.stream.run){streamPush();const b=$('#streamBox');if(b){b.innerHTML=streamHTML();b.scrollTop=b.scrollHeight}}},2000);
+  route();
+}
+if(typeof document!=='undefined'&&document.getElementById&&document.getElementById('view'))boot();
+
+</script>

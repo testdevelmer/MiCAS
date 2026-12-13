@@ -1,0 +1,1417 @@
+import { isDepartmentScopedRole } from '../lib/permissions.ts';
+import {
+  ArrowRight,
+  Banknote,
+  BookOpen,
+  Calculator,
+  Download,
+  FileBarChart2,
+  FileText,
+  HelpCircle,
+  LayoutDashboard,
+  Network,
+  PhoneCall,
+  ScrollText,
+  Search,
+  Settings,
+  ShieldAlert,
+  ShieldCheck,
+  Terminal,
+  Users,
+  Wrench,
+  X,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { MIVB_SMDR_GOLDEN_RULES } from '../lib/mivbGuidelines.ts';
+import type { UserRole } from '../types/smdr.ts';
+
+export type HelpTargetModule =
+  | 'dashboard'
+  | 'calls'
+  | 'accounting'
+  | 'tariffs'
+  | 'pbx'
+  | 'organization'
+  | 'reports'
+  | 'alerts'
+  | 'inspector'
+  | 'audit'
+  | 'admin';
+
+interface HelpViewProps {
+  userRole: UserRole;
+  onNavigate: (tab: HelpTargetModule) => void;
+}
+
+type HelpSectionId =
+  | 'overview'
+  | 'modules'
+  | 'smdr'
+  | 'rating'
+  | 'billing'
+  | 'rbac'
+  | 'ops'
+  | 'faq';
+
+interface HelpSectionMeta {
+  id: HelpSectionId;
+  title: string;
+  summary: string;
+  keywords: string;
+}
+
+const HELP_SECTIONS: HelpSectionMeta[] = [
+  {
+    id: 'overview',
+    title: '01. Getting Started & Architecture',
+    summary: 'End-to-end call flow, first-time installation checklist, and workspace navigation.',
+    keywords: 'setup install bootstrap pipeline architecture tcp flow onboarding',
+  },
+  {
+    id: 'modules',
+    title: '02. Modules & Workspace Guide',
+    summary: 'Detailed walkthrough of every screen, tab, filter, and interactive drawer.',
+    keywords: 'dashboard call records accounting tariffs pbx organization reports alerts inspector audit admin',
+  },
+  {
+    id: 'smdr',
+    title: '03. MiVB SMDR Profiles & Parsing',
+    summary: 'All 8 SMDR formats (90–207 chars), Auto-Detect, and 36-field MiVB SMDR Options Guidelines.',
+    keywords:
+      'mitel mivb smdr 90 101 112 120 131 139 169 207 auto detect level1 level2 tcp 1752 quarantine transfer correlation options configuration guidelines golden rules meter pulses standardized call id network oli ani dnis mcd report transfers hot desk attendant',
+  },
+  {
+    id: 'rating',
+    title: '04. PH Numbering & Tariff Rating',
+    summary: 'Philippine NTC area codes, User vs SMDR digit modes, rating precedence, and VAT formulas.',
+    keywords: 'philippines ntc area code 02 032 082 ndd mobile idd toll free private tie trunk markup vat formula rounding',
+  },
+  {
+    id: 'billing',
+    title: '05. Billing Periods, Chargebacks & Alerts',
+    summary: 'Open vs locked accounting periods, adjustments, cost centers, and fraud monitoring rules.',
+    keywords: 'billing period lock adjustment chargeback cost center account code alert high cost after hours repeated destination spend limit',
+  },
+  {
+    id: 'rbac',
+    title: '06. Roles & Permissions (RBAC)',
+    summary: 'Access boundaries across all 8 operator roles, password management, and department isolation.',
+    keywords: 'rbac role super administrator system billing department manager supervisor auditor report viewer employee permissions password reset change',
+  },
+  {
+    id: 'ops',
+    title: '07. Audit Logs, Backups & Retention',
+    summary: 'Peer change tracking, database snapshots, verified restores, and automated .json.gz archival.',
+    keywords: 'audit logs other users export csv backup restore checkpoint sqlite quick_check diagnostics linux theme retention archival purge json gz',
+  },
+  {
+    id: 'faq',
+    title: '08. Troubleshooting & FAQ',
+    summary: 'Common diagnostic checks for UNRATED calls, INVALID digits, disconnected PBX, and locked periods.',
+    keywords: 'troubleshoot faq unrated invalid disconnected zero records employee attribution locked period',
+  },
+];
+
+const SMDR_PROFILE_ROWS = [
+  {
+    code: 'auto',
+    name: 'Auto-Detect (90–207 chars)',
+    length: 'Adaptive',
+    timeRes: 'HH:MM or HH:MM:SS',
+    extensions: '4 or 7 chars',
+    aniDnis: 'Auto (0, 10, or 20)',
+    callIds: 'When present',
+    bestFor: 'Default recommended profile — adapts per record including space-trimmed lines.',
+  },
+  {
+    code: 'standard_90',
+    name: 'Standard SMDR',
+    length: '90 chars',
+    timeRes: 'HH:MM',
+    extensions: '4 chars',
+    aniDnis: 'No',
+    callIds: 'No',
+    bestFor: 'Legacy MiVB setups with Extended Digit Length and ANI/DNIS disabled.',
+  },
+  {
+    code: 'extended_101',
+    name: 'Extended Digit Length',
+    length: '101 chars',
+    timeRes: 'HH:MM',
+    extensions: '7 chars',
+    aniDnis: 'No',
+    callIds: 'No',
+    bestFor: '7-digit directory numbers and extended answer delay without ANI/DNIS.',
+  },
+  {
+    code: 'standard_112',
+    name: 'Standard + ANI/DNIS',
+    length: '112 chars',
+    timeRes: 'HH:MM',
+    extensions: '4 chars',
+    aniDnis: '10 chars',
+    callIds: 'No',
+    bestFor: 'Inbound DID/caller delivery on standard 4-digit extension plans.',
+  },
+  {
+    code: 'extended_120',
+    name: 'Extended Digit + ANI/DNIS',
+    length: '120 chars',
+    timeRes: 'HH:MM',
+    extensions: '7 chars',
+    aniDnis: '10 chars',
+    callIds: 'No',
+    bestFor: '7-digit numbering with 10-char ANI/DNIS delivery.',
+  },
+  {
+    code: 'standard_131',
+    name: 'Standard + Call IDs',
+    length: '131 chars',
+    timeRes: 'HH:MM',
+    extensions: '4 chars',
+    aniDnis: '10 chars',
+    callIds: 'Yes (Call + Assoc ID)',
+    bestFor: 'Standard digit plans needing transfer correlation via Call IDs.',
+  },
+  {
+    code: 'extended_139',
+    name: 'Extended Digit + Call IDs',
+    length: '139 chars',
+    timeRes: 'HH:MM',
+    extensions: '7 chars',
+    aniDnis: '10 chars',
+    callIds: 'Yes (Call + Assoc ID)',
+    bestFor: '7-digit plans with Call IDs before Extended Reporting Level 1.',
+  },
+  {
+    code: 'level1_169',
+    name: 'Extended Reporting Level 1',
+    length: '169 chars',
+    timeRes: 'HH:MM:SS',
+    extensions: '7 chars',
+    aniDnis: '20 chars',
+    callIds: 'Yes + Network OLI',
+    bestFor: 'Second-resolution timestamps, 20-char ANI/DNIS, and clustered Network OLI.',
+  },
+  {
+    code: 'level2_207',
+    name: 'Extended Reporting Level 2',
+    length: '207 chars',
+    timeRes: 'HH:MM:SS',
+    extensions: '7 chars',
+    aniDnis: '20 chars',
+    callIds: 'Yes + OLI + Hot-Desk',
+    bestFor: 'Preferred production MiVB profile with Location IDs & External Hot-Desk data.',
+  },
+];
+
+const MODULE_GUIDE: Array<{
+  tab: HelpTargetModule;
+  title: string;
+  icon: typeof LayoutDashboard;
+  roles: string;
+  subTabs?: string[];
+  description: string;
+  keyActions: string[];
+}> = [
+  {
+    tab: 'dashboard',
+    title: 'Dashboard',
+    icon: LayoutDashboard,
+    roles: 'All signed-in roles',
+    description:
+      'Executive overview of telephony traffic, charges, hourly/daily trends, destination mix, department spend, top extensions, and real-time MiVB collector status.',
+    keyActions: [
+      'Switch date windows (All Time, Today, 7 Days, 30 Days) or filter globally by Site from the top bar.',
+      'Click KPI cards or destination bars to drill directly into pre-filtered Call Records.',
+      'Monitor active collector socket states, quarantine backlog, and open alerts.',
+    ],
+  },
+  {
+    tab: 'calls',
+    title: 'Call Records',
+    icon: PhoneCall,
+    roles: 'All signed-in roles (Department Manager & Employee scoped to own department)',
+    subTabs: ['All Calls', 'Unknown Extensions', 'Zero Usage'],
+    description:
+      'High-density correlated call log with Inbound/Outbound/Internal cards, independent Carrier Cost / Subscriber Subtotal / Total incl. Tax filters, Unknown Extensions & Zero Usage exception views (with site collection gap flags), and full rating calculation trace.',
+    keyActions: [
+      'Switch to Unknown Extensions to catch calls from unregistered or unassigned extensions on the call date, or Zero Usage to find quiet assigned extensions and distinguish collection gaps from genuine zero usage.',
+      'Filter independently by Carrier Cost, Subscriber Subtotal, and Total incl. Tax ranges alongside direction, destination, outcome, and multi-operator text search.',
+      'Click any row to open the Call Detail Drawer with all correlated SMDR legs, fixed-width fields, Tariff Version, Matched Rule, and step-by-step Charge Calculation.',
+    ],
+  },
+  {
+    tab: 'accounting',
+    title: 'Call Accounting',
+    icon: Calculator,
+    roles: 'Read: All · Write Periods / Adjustments / Markup: Super Admin & Billing Admin',
+    description:
+      'Departmental chargeback ledger, monthly accounting period control, cost-center billing, manual adjustments, subscriber markup modeling, and direct drill-through to exact underlying calls.',
+    keyActions: [
+      'Create monthly Billing Periods (YYYY-MM) and Lock closed months so historical rates and call charges cannot be altered retroactively.',
+      'Click any department’s Billable Calls, Total Due, Calls button, or Statement category row (Local, NDD, Mobile, IDD) to open the exact matching calls with tariff version, matched rule, and charge calculation.',
+      'Preview markup percentage changes per call category before applying updates to open-period calls.',
+    ],
+  },
+  {
+    tab: 'tariffs',
+    title: 'Tariff Plans',
+    icon: Banknote,
+    roles: 'Read: All · Write Plans / Rules / Versions: Super Admin & Billing Admin',
+    subTabs: ['Rates and markup', 'Dialing classifier', 'Costing simulator'],
+    description:
+      'Carrier-neutral rate management supporting effective-dated rate versions, regex digit matching, initial/subsequent intervals, rounding modes, and pre-publish impact previews.',
+    keyActions: [
+      'Create multiple Tariff Plans with custom VAT %, Local Calls Free/Billed policy, and effective-dated Rate Versions.',
+      'Preview how draft rate edits impact historical open-period calls before publishing a new version.',
+      'Test Philippine number classification (16-case verification suite) and simulate exact centavo charges in Costing Simulator.',
+    ],
+  },
+  {
+    tab: 'pbx',
+    title: 'PBX Systems',
+    icon: Network,
+    roles: 'Read: All · Configure / Test / Toggle: Super Admin & System Admin (Billing can assign plan)',
+    description:
+      'Manage Mitel MiVoice Business controllers, live TCP Port 1752 listeners, SMDR profile selection, reconnect backoff, and hourly ingestion health.',
+    keyActions: [
+      'Run Test TCP to verify network and firewall reachability to each MiVB controller on port 1752.',
+      'Inspect the 7-day × 24-hour Hourly Collection Coverage Heatmap to spot ingestion gaps or controller disconnects.',
+      'Set Parser Profile to Auto-Detect (90–207 chars) or pin a specific format, and link each controller to its NTC Home Area Code.',
+    ],
+  },
+  {
+    tab: 'organization',
+    title: 'Organization',
+    icon: Users,
+    roles: 'Read: All · Configure Structure / Extensions / Trunks: Super Admin & System Admin (Billing can manage Cost Centers & Account Codes)',
+    subTabs: ['Structure & Sites', 'Employees & Import', 'Extensions & History', 'PH Numbering & Classifier', 'Trunks & Account Codes'],
+    description:
+      'Enterprise profile, multi-site hierarchy, departments, cost centers, employees, effective-dated extension assignments, Philippine NTC area codes, SIP trunk groups, and account codes.',
+    keyActions: [
+      'Map detected SMDR Trunk IDs (such as T001) to Public SIP/PRI Trunk Groups (with optional tariff overrides) or Private Tie-Trunks (always FREE).',
+      'Assign Extensions to Employees with effective dates so re-assigning a desk phone preserves historical call attribution.',
+      'Bulk import employees via CSV and configure billable vs non-billable Account Codes for client/project billing.',
+    ],
+  },
+  {
+    tab: 'reports',
+    title: 'Reports',
+    icon: FileBarChart2,
+    roles: 'All signed-in roles (Department-scoped roles receive own-department data; Schedules writable by Super/System/Billing Admin)',
+    subTabs: ['Summary', 'Usage View', 'Cost View'],
+    description:
+      '25-report enterprise reporting catalog with Usage View (volume & talk time by site, trunk, and destination), Cost View (carrier cost, internal charge, and VAT), and shared 1-to-1 call reconciliation drill-down.',
+    keyActions: [
+      'Switch any report—including Department Accounting Summary and Outbound Call Detail—between Summary, Usage View (telecom), and Cost View (finance).',
+      'Click any Site, Trunk / Route, Destination, or combined breakdown row in either Usage or Cost view to drill into the exact same underlying call records.',
+      'Save filtered reports and columns, compare periods, and review scheduled exports and delivery attempts.',
+    ],
+  },
+  {
+    tab: 'alerts',
+    title: 'Alerts',
+    icon: ShieldAlert,
+    roles: 'View: All · Acknowledge: Super/System/Billing Admin, Dept Manager, Supervisor · Edit Rules: Super/System/Billing Admin',
+    description:
+      'Automated toll-fraud and telephony anomaly detection evaluating live SMDR streams and historical open-period metrics.',
+    keyActions: [
+      'Tune thresholds (in PHP, Minutes, or Call Count) and enable/disable rules for High-Cost, Long Duration, IDD, After-Hours, Repeated Destination, and Department Spend Limit.',
+      'Jump directly from any alert rule or event to the matching filtered Call Records.',
+      'Acknowledge individual events or clear all open alerts for a site.',
+    ],
+  },
+  {
+    tab: 'inspector',
+    title: 'SMDR Inspector',
+    icon: Terminal,
+    roles: 'View: Users with organization-wide access · Import & Reprocess Quarantine: Super Admin & System Admin',
+    subTabs: ['Live Verification', 'Raw Records', 'Quarantine Queue', 'Historical Import', 'Profile Offset Map'],
+    description:
+      'Low-level fixed-width SMDR diagnostic workbench for inspecting raw ASCII records, byte offsets, live TCP stream lines, and malformed record recovery.',
+    keyActions: [
+      'Use Live Verification during a test call to compare the raw TCP capture with its stored parser result and check the controller connection state.',
+      'Inspect any captured line against an interactive character ruler to highlight exact MiVB field offsets.',
+      'Review quarantined lines in Quarantine Queue, switch to Auto-Detect or a target profile, and batch reprocess them into rated calls.',
+      'Import historical MiVB SMDR logs via file upload or pasted capture.',
+    ],
+  },
+  {
+    tab: 'audit',
+    title: 'Audit Logs',
+    icon: ScrollText,
+    roles: 'Super Administrator, System Administrator, Auditor',
+    description:
+      'Dedicated accountability ledger tracking sign-ins, configuration updates, tariff edits, billing locks, user changes, and exports across all operators.',
+    keyActions: [
+      'Switch to Other Users Only to isolate actions made by colleagues separate from your own session.',
+      'Toggle Changes Only (Hide Logins) to focus strictly on configuration, data, and billing modifications.',
+      'Filter by specific operator, module category, date range, or text search, and export up to 5,000 events as CSV.',
+    ],
+  },
+  {
+    tab: 'admin',
+    title: 'Administration',
+    icon: Settings,
+    roles: 'Super Administrator, System Administrator, Auditor (User mutations restricted to Super Administrator)',
+    subTabs: ['Users & Access', 'Appearance', 'System & Backups', 'Commissioning'],
+    description:
+      'Operator RBAC management, admin password resets, UI glass/solid appearance controls, SQLite health diagnostics, database backups, automated data retention & archival, and MiVB go-live checklists.',
+    keyActions: [
+      'Create operator accounts across 8 roles, reset operator passwords (revoking older sessions immediately), and activate/deactivate access safely.',
+      'Configure Automated Data Retention & Archival to preview impact, archive historical records to .json.gz bundles, and prune excess .db backups while protecting open billing periods.',
+      'Use the Commissioning checklist and 36-field MiVB SMDR Options Configuration Guidelines during PBX cutover.',
+    ],
+  },
+];
+
+const RBAC_ROWS: Array<{
+  role: string;
+  scope: string;
+  callsReports: string;
+  accountingTariffs: string;
+  pbxOrg: string;
+  auditAdmin: string;
+}> = [
+  {
+    role: 'Super Administrator',
+    scope: 'Enterprise-wide',
+    callsReports: 'All sites · Preview & export',
+    accountingTariffs: 'Full write (plans, versions, locks, markup)',
+    pbxOrg: 'Full write (controllers, sites, trunks, extensions)',
+    auditAdmin: 'Full access + Create/toggle users & Super Admins',
+  },
+  {
+    role: 'System Administrator',
+    scope: 'Enterprise-wide',
+    callsReports: 'All sites · Preview & export',
+    accountingTariffs: 'Re-rate open calls & edit alert rules',
+    pbxOrg: 'Full write (controllers, SMDR import, trunks, org)',
+    auditAdmin: 'Audit Logs + System, Backups & Theme (no user mutations)',
+  },
+  {
+    role: 'Billing Administrator',
+    scope: 'Enterprise-wide',
+    callsReports: 'All sites · Preview, export & schedules',
+    accountingTariffs: 'Full write (tariffs, periods, locks, adjustments, markup)',
+    pbxOrg: 'Assign PBX/trunk tariff plans, cost centers & account codes',
+    auditAdmin: 'No access',
+  },
+  {
+    role: 'Department Manager',
+    scope: 'Assigned Department only',
+    callsReports: 'Own department calls, summaries & reports',
+    accountingTariffs: 'View own department chargebacks',
+    pbxOrg: 'Read-only directory & numbering',
+    auditAdmin: 'Acknowledge own-dept alerts only · No Admin/Audit access',
+  },
+  {
+    role: 'Supervisor',
+    scope: 'Enterprise-wide',
+    callsReports: 'All sites · Preview & export',
+    accountingTariffs: 'Read-only',
+    pbxOrg: 'Read-only',
+    auditAdmin: 'Acknowledge alerts · No Admin/Audit access',
+  },
+  {
+    role: 'Auditor',
+    scope: 'Enterprise-wide (Read-Only)',
+    callsReports: 'All sites · Read, preview & export',
+    accountingTariffs: 'Read-only inspection',
+    pbxOrg: 'Read-only inspection',
+    auditAdmin: 'Read-only Audit Logs + CSV export + Admin System diagnostics',
+  },
+  {
+    role: 'Report Viewer',
+    scope: 'Enterprise-wide (Read-Only)',
+    callsReports: 'All sites · Preview & export reports',
+    accountingTariffs: 'Read-only',
+    pbxOrg: 'Read-only',
+    auditAdmin: 'No access',
+  },
+  {
+    role: 'Employee',
+    scope: 'Assigned Department only',
+    callsReports: 'Own department calls & reports only',
+    accountingTariffs: 'Read-only (own department)',
+    pbxOrg: 'Read-only',
+    auditAdmin: 'No access',
+  },
+];
+
+const FAQ_ITEMS: Array<{ q: string; symptom: string; fix: string }> = [
+  {
+    q: 'Why are outbound answered calls showing as UNRATED?',
+    symptom: 'Calls appear in Call Records with direction OUTBOUND and outcome ANSWERED, but billing_status is UNRATED.',
+    fix: 'Verify the call’s destination type (LOCAL, NDD, MOBILE, IDD) has an enabled pattern rule in the active Rate Version of the resolved Tariff Plan, and check if the dialed number was marked INVALID due to wrong Home Area Code or digit length. Once fixed, run Re-rate Open Calls in Call Accounting or Tariff Plans.',
+  },
+  {
+    q: 'Why are local or domestic calls marked INVALID in classification?',
+    symptom: 'Destination shows INVALID with a reason mentioning missing trunk access code or wrong subscriber length.',
+    fix: 'Check Organization / PBX Systems settings: (1) Metro Manila (02) expects 8 subscriber digits while provincial Philippine area codes (032, 082, etc.) expect 7 digits. (2) Set Digit Input Mode to SMDR Trunk Digits when the MiVB strips the trunk access digit (e.g. 9) before outputting SMDR, or User Dialed if raw dialed digits still include the leading 9.',
+  },
+  {
+    q: 'Why do private inter-office tie-trunk calls show zero cost (₱0.00)?',
+    symptom: 'Calls routed over a trunk mapped to a Private Tie-Trunk group are marked FREE even when dialing external-looking digits.',
+    fix: 'This is intentional. Any SMDR trunk mapped to a Trunk Group with type = Private (Tie-Trunk / Inter-PBX) is automatically rated FREE (₱0.00) across live ingestion, tariff previews, version publishes, and markup updates so internal corporate tie lines never inflate carrier charges.',
+  },
+  {
+    q: 'Why is an extension call not attributed to the new employee?',
+    symptom: 'Recent or older calls show Site Name instead of an employee, or show the previous owner.',
+    fix: 'Extension assignments in Organization -> Extensions & History are effective-dated. Assign the extension with an Effective From date earlier than the call timestamps you want attributed, or check that the extension exists on the exact PBX controller that recorded the call.',
+  },
+  {
+    q: 'Why does a PBX controller show Disconnected or 0 records received?',
+    symptom: 'PBX Systems shows status disconnected/error or empty 24-hour coverage cells.',
+    fix: 'Use Test TCP in PBX Systems to verify the Linux host can reach the MiVB IP on TCP port 1752 (check firewall/VLAN ACLs). On the MiVoice Business controller, verify SMDR Port Enabled = Yes, SMDR Real Time Reporting = Yes, and SMDR File Transfer = No.',
+  },
+  {
+    q: 'Why cannot past-month call charges or tariff versions be modified?',
+    symptom: 'Re-rating or publishing a rate version backdated to an earlier month returns a conflict notice.',
+    fix: 'Once a monthly Billing Period is set to Locked in Call Accounting, its calls and effective dates are frozen for audit integrity. Use an effective date after the latest locked period end date.',
+  },
+  {
+    q: 'How do I check only configuration or billing changes made by other administrators?',
+    symptom: 'Audit logs contain many routine sign-in events from your own session.',
+    fix: 'Open Audit Logs, select Other Users Only in the scope switcher, and toggle Changes Only (Hide Logins). You can further filter by Operator, Module (Tariffs, Users, PBX, Accounting, etc.), date range, or export the filtered trail to CSV.',
+  },
+];
+
+export function HelpView({ userRole, onNavigate }: HelpViewProps) {
+  const [activeSection, setActiveSection] = useState<HelpSectionId>('overview');
+  const [search, setSearch] = useState('');
+  const [guidelineFilter, setGuidelineFilter] = useState<'all' | 'required' | 'disable' | 'optional'>('all');
+  const [guidelineSearch, setGuidelineSearch] = useState('');
+
+  const canAccessAdminAudit =
+    userRole === 'Super Administrator' || userRole === 'System Administrator' || userRole === 'Auditor';
+
+  const normalizedQuery = search.trim().toLowerCase();
+
+  const matchingSections = useMemo(() => {
+    if (!normalizedQuery) return HELP_SECTIONS;
+    return HELP_SECTIONS.filter(
+      (s) =>
+        s.title.toLowerCase().includes(normalizedQuery) ||
+        s.summary.toLowerCase().includes(normalizedQuery) ||
+        s.keywords.toLowerCase().includes(normalizedQuery)
+    );
+  }, [normalizedQuery]);
+
+  const filteredModules = useMemo(() => {
+    const modules = MODULE_GUIDE.filter((module) => module.tab !== 'inspector' || !isDepartmentScopedRole(userRole));
+    if (!normalizedQuery) return modules;
+    return modules.filter(
+      (m) =>
+        m.title.toLowerCase().includes(normalizedQuery) ||
+        m.description.toLowerCase().includes(normalizedQuery) ||
+        m.keyActions.some((a) => a.toLowerCase().includes(normalizedQuery)) ||
+        (m.subTabs?.some((st) => st.toLowerCase().includes(normalizedQuery)) ?? false)
+    );
+  }, [normalizedQuery, userRole]);
+
+  const filteredFaqs = useMemo(() => {
+    if (!normalizedQuery) return FAQ_ITEMS;
+    return FAQ_ITEMS.filter(
+      (f) =>
+        f.q.toLowerCase().includes(normalizedQuery) ||
+        f.symptom.toLowerCase().includes(normalizedQuery) ||
+        f.fix.toLowerCase().includes(normalizedQuery)
+    );
+  }, [normalizedQuery]);
+
+  const effectiveGuidelineQuery = (guidelineSearch.trim() || search.trim()).toLowerCase();
+  const filteredGuidelines = useMemo(() => {
+    return MIVB_SMDR_GOLDEN_RULES.filter((row) => {
+      if (guidelineFilter === 'required') {
+        if (!row.requiredVal || row.requiredVal === 'No') return false;
+      } else if (guidelineFilter === 'disable') {
+        if (row.requiredVal !== 'No') return false;
+      } else if (guidelineFilter === 'optional') {
+        if (row.requiredVal !== '') return false;
+      }
+      if (!effectiveGuidelineQuery) return true;
+      return (
+        row.field.toLowerCase().includes(effectiveGuidelineQuery) ||
+        row.requiredVal.toLowerCase().includes(effectiveGuidelineQuery) ||
+        row.notes.toLowerCase().includes(effectiveGuidelineQuery)
+      );
+    });
+  }, [guidelineFilter, effectiveGuidelineQuery]);
+
+  const requiredGuidelineCount = MIVB_SMDR_GOLDEN_RULES.filter((r) => r.requiredVal && r.requiredVal !== 'No').length;
+  const disableGuidelineCount = MIVB_SMDR_GOLDEN_RULES.filter((r) => r.requiredVal === 'No').length;
+  const optionalGuidelineCount = MIVB_SMDR_GOLDEN_RULES.filter((r) => r.requiredVal === '').length;
+
+  function canOpenModule(tab: HelpTargetModule): boolean {
+    if (tab === 'inspector') return !isDepartmentScopedRole(userRole);
+    if (tab === 'admin' || tab === 'audit') return canAccessAdminAudit;
+    return true;
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Header + Search Bar */}
+      <div className="glass-panel p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="min-w-0 max-w-2xl">
+          <div className="flex items-center gap-2 text-xs font-semibold text-teal-700 dark:text-teal-300">
+            <BookOpen className="w-4 h-4 shrink-0" />
+            <span>MiCAS Documentation &amp; Operations Manual</span>
+          </div>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100 mt-1">
+            Application Help &amp; System Reference
+          </h1>
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+            Complete reference covering Mitel MiVoice Business TCP SMDR ingestion, auto-detection (90–207 chars), Philippine NTC classification, tariff rating formulas, chargebacks, RBAC, audit trails, and commissioning.
+          </p>
+        </div>
+
+        <div className="relative w-full sm:w-80 shrink-0">
+          <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => {
+              const next = e.target.value;
+              setSearch(next);
+              const q = next.trim().toLowerCase();
+              if (q) {
+                const matches = HELP_SECTIONS.filter(
+                  (s) =>
+                    s.title.toLowerCase().includes(q) ||
+                    s.summary.toLowerCase().includes(q) ||
+                    s.keywords.toLowerCase().includes(q)
+                );
+                if (matches.length > 0 && !matches.some((m) => m.id === activeSection)) {
+                  setActiveSection(matches[0].id);
+                }
+              }
+            }}
+            placeholder="Search help topics, SMDR, tariffs, RBAC..."
+            aria-label="Search help topics"
+            className="glass-input w-full pl-9 pr-8 py-2 text-xs"
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              aria-label="Clear help search"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main Split: Left Topic Rail + Right Content Viewport */}
+      <div className="grid grid-cols-1 lg:grid-cols-[260px_1fr] gap-4 items-start">
+        <nav
+          aria-label="Help chapters"
+          className="glass-panel p-2.5 space-y-1 lg:sticky lg:top-20"
+        >
+          {HELP_SECTIONS.map((sec) => {
+            const active = activeSection === sec.id;
+            const matched = !normalizedQuery || matchingSections.some((m) => m.id === sec.id);
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                aria-current={active ? 'location' : undefined}
+                onClick={() => setActiveSection(sec.id)}
+                className={`w-full text-left px-3 py-2 rounded-[11px] text-xs transition-colors ${
+                  active
+                    ? 'nav-item-active text-slate-950 dark:text-white font-semibold'
+                    : matched
+                    ? 'text-slate-700 dark:text-slate-300 hover:bg-white/55 dark:hover:bg-white/8 font-medium'
+                    : 'text-slate-400 dark:text-slate-500 hover:bg-white/35 dark:hover:bg-white/5'
+                }`}
+              >
+                <div className="truncate">{sec.title}</div>
+                <div className="text-[11px] font-normal text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                  {sec.summary}
+                </div>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="space-y-4 min-w-0">
+          {normalizedQuery && (
+            <div className="glass-panel p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-900 dark:text-slate-100">
+                  Search matches for &ldquo;{search.trim()}&rdquo;
+                </span>
+                <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                  {matchingSections.length} chapter(s) · {filteredModules.length} module(s) · {filteredGuidelines.length} MiVB option(s) · {filteredFaqs.length} FAQ(s)
+                </span>
+              </div>
+              {matchingSections.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {matchingSections.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => setActiveSection(s.id)}
+                      className={`px-2.5 py-1 text-xs rounded-lg border transition-colors ${
+                        activeSection === s.id
+                          ? 'bg-teal-600 text-white border-teal-600 font-semibold'
+                          : 'glass-btn-secondary text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {s.title}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 01. Getting Started & Architecture */}
+          {activeSection === 'overview' && (
+            <div className="space-y-4">
+              <section className="glass-panel p-5 space-y-3">
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  01. How MiCAS Works End-to-End
+                </h2>
+                <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                  MiCAS collects fixed-width Station Message Detail Recording (SMDR) streams from Mitel MiVoice Business (MiVB) controllers, preserves raw lines in an on-disk spool, correlates multi-leg transfers into logical calls, normalizes and classifies destinations using Philippine NTC numbering rules, rates outbound calls to the centavo, and produces departmental chargebacks, fraud alerts, audit trails, and on-demand reports.
+                </p>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+                  {[
+                    {
+                      step: 'Step 1 · Capture & Spool',
+                      detail:
+                        'TCP Collector connects to each MiVB on Port 1752 (or imports files), buffers TCP fragments cleanly, auto-detects 90–207 char profiles, and writes raw records before parsing.',
+                    },
+                    {
+                      step: 'Step 2 · Correlate & Classify',
+                      detail:
+                        'Multi-leg transfers stitch via Call ID + Associated Call ID per controller. Calling/Called/DNIS determine INBOUND, OUTBOUND, or INTERNAL, and PH NTC rules classify LOCAL, NDD, MOBILE, IDD, or TOLL_FREE.',
+                    },
+                    {
+                      step: 'Step 3 · Rate, Bill & Audit',
+                      detail:
+                        'Trunk Group -> Controller -> Enterprise tariff hierarchy calculates base cost, markup, fixed fee, and VAT. Results feed Billing Periods, Alerts, 25 Reports, and Audit Logs.',
+                    },
+                  ].map((item) => (
+                    <div key={item.step} className="glass-subsurface rounded-[14px] p-3.5 space-y-1">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">{item.step}</div>
+                      <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">{item.detail}</p>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              <section className="glass-panel p-5 space-y-3">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Production Commissioning Order (Fresh Install)
+                </h3>
+                <ol className="space-y-2 text-xs text-slate-700 dark:text-slate-300 list-decimal list-inside">
+                  <li>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">First-Run Setup:</span> Claim the initial Super Administrator account, set Company Name, MiVB Site Location, NTC Home Area Code (e.g., <span className="font-mono">02</span> NCR or <span className="font-mono">032</span> Cebu), controller IP/port, and optionally clear sample data for a clean cutover.
+                  </li>
+                  <li>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">MiVB Options &amp; TCP Probe:</span> Enable MiVB SMDR Port, Real Time Reporting, Extended Level 1 &amp; 2, 24-Hr Time, and Standardized Call IDs. Verify reachability with <span className="font-medium">Test TCP</span> in PBX Systems.
+                  </li>
+                  <li>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">Map Trunks &amp; Account Codes:</span> In Organization &rarr; Trunks &amp; Account Codes, assign detected SMDR Trunk IDs (<span className="font-mono">T001</span>, etc.) to Public SIP/PRI Trunk Groups or Private Tie-Trunks, and register client/project Account Codes.
+                  </li>
+                  <li>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">Verify Tariff Plans &amp; Extensions:</span> Confirm Local Calls Free/Billed policy, NDD/Mobile/IDD rates, and effective-dated Extension-to-Employee mappings.
+                  </li>
+                  <li>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">Open Billing Period &amp; Roles:</span> Open the current <span className="font-mono">YYYY-MM</span> billing period in Call Accounting and create operator accounts in Administration &rarr; Users &amp; Access.
+                  </li>
+                </ol>
+                <div className="flex flex-wrap gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('pbx')}
+                    className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold"
+                  >
+                    <span>Open PBX Systems</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('organization')}
+                    className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
+                  >
+                    <span>Configure Organization &amp; Trunks</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* 02. Modules & Workspace Guide */}
+          {activeSection === 'modules' && (
+            <div className="space-y-3">
+              <div className="glass-panel p-4 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                    02. Application Modules &amp; Controls
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Every sidebar workspace, sub-tab, and role boundary across MiCAS.
+                  </p>
+                </div>
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  {filteredModules.length} module(s)
+                </span>
+              </div>
+
+              {filteredModules.length === 0 ? (
+                <div className="glass-panel p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No modules matched your search query.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {filteredModules.map((mod) => {
+                    const Icon = mod.icon;
+                    const accessible = canOpenModule(mod.tab);
+                    return (
+                      <div key={mod.tab} className="glass-panel p-4 flex flex-col justify-between gap-3">
+                        <div className="space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="w-7 h-7 rounded-lg bg-slate-900/5 dark:bg-white/10 flex items-center justify-center shrink-0">
+                                <Icon className="w-3.5 h-3.5 text-teal-700 dark:text-teal-300" />
+                              </span>
+                              <div className="min-w-0">
+                                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                  {mod.title}
+                                </h3>
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                  {mod.roles}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+
+                          {mod.subTabs && (
+                            <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                              <span className="font-medium text-slate-800 dark:text-slate-200">Tabs: </span>
+                              {mod.subTabs.join(' · ')}
+                            </div>
+                          )}
+
+                          <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                            {mod.description}
+                          </p>
+
+                          <ul className="space-y-1 text-xs text-slate-600 dark:text-slate-400 list-disc list-inside">
+                            {mod.keyActions.map((act) => (
+                              <li key={act}>{act}</li>
+                            ))}
+                          </ul>
+                        </div>
+
+                        <div className="pt-2 border-t border-slate-200/60 dark:border-white/10 flex items-center justify-between">
+                          {accessible ? (
+                            <button
+                              type="button"
+                              onClick={() => onNavigate(mod.tab)}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-300 hover:underline"
+                            >
+                              <span>Open {mod.title}</span>
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Restricted to System Admin / Auditor
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 03. MiVB SMDR Profiles & Parsing */}
+          {activeSection === 'smdr' && (
+            <div className="space-y-4">
+              <section className="glass-panel p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                      03. Mitel MiVB SMDR Format Profiles (90–207 Chars)
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                      Supports Auto-Detect across eight fixed-width record lengths and the MiVB Native Standard layout, including records trimmed of trailing spaces during TCP transmission or text file export.
+                    </p>
+                  </div>
+                  {!isDepartmentScopedRole(userRole) && <button
+                    type="button"
+                    onClick={() => onNavigate('inspector')}
+                    className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
+                  >
+                    <span>Open SMDR Inspector</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>}
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
+                      <tr>
+                        <th className="text-left px-3 py-2 font-medium">Profile</th>
+                        <th className="text-left px-3 py-2 font-medium">Length</th>
+                        <th className="text-left px-3 py-2 font-medium">Start Time</th>
+                        <th className="text-left px-3 py-2 font-medium">Party Width</th>
+                        <th className="text-left px-3 py-2 font-medium">ANI / DNIS</th>
+                        <th className="text-left px-3 py-2 font-medium">Call IDs</th>
+                        <th className="text-left px-3 py-2 font-medium">Usage Notes</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
+                      {SMDR_PROFILE_ROWS.map((row) => (
+                        <tr key={row.code} className="hover:bg-white/40 dark:hover:bg-white/5 align-top">
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            <div className="font-semibold text-slate-900 dark:text-slate-100">{row.name}</div>
+                            <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">{row.code}</div>
+                          </td>
+                          <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap">{row.length}</td>
+                          <td className="px-3 py-2 font-mono whitespace-nowrap">{row.timeRes}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">{row.extensions}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">{row.aniDnis}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">{row.callIds}</td>
+                          <td className="px-3 py-2 text-slate-600 dark:text-slate-400 min-w-[200px]">{row.bestFor}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section className="glass-panel p-5 space-y-3">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Call Correlation, Quarantine &amp; Recommended MiVB Flags
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-slate-700 dark:text-slate-300">
+                  <div className="glass-subsurface rounded-[14px] p-3.5 space-y-1.5">
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      Multi-Leg Transfer Stitching &amp; Isolation
+                    </div>
+                    <p className="leading-relaxed text-slate-600 dark:text-slate-400">
+                      When <span className="font-medium text-slate-800 dark:text-slate-200">Standardized Call ID Format</span> and <span className="font-medium text-slate-800 dark:text-slate-200">MCD – Report Transfers = All</span> are active, transferred legs sharing a Call ID / Associated Call ID are stitched into one logical call per PBX controller. If an internal transfer leg later bridges out over an IDD/PSTN trunk, the correlated call automatically promotes, re-rates, and evaluates IDD/toll alerts without duplicating alerts.
+                    </p>
+                  </div>
+                  <div className="glass-subsurface rounded-[14px] p-3.5 space-y-1.5">
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      Calendar Validation &amp; Quarantine Recovery
+                    </div>
+                    <p className="leading-relaxed text-slate-600 dark:text-slate-400">
+                      Every incoming record undergoes strict date validation (rejecting impossible calendar dates such as <span className="font-mono">02/30</span> or non-leap <span className="font-mono">02/29</span>) and duplicate checksum protection. Malformed lines land in the Quarantine Queue inside SMDR Inspector where you can inspect field byte positions and batch reprocess them once fixed.
+                    </p>
+                  </div>
+                </div>
+              </section>
+
+              <section className="glass-panel overflow-hidden">
+                <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <FileText className="w-4 h-4 text-teal-700 dark:text-teal-300 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        MiVoice Business SMDR Options Configuration Guidelines
+                      </h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                        MiVB Platform Golden Rules Settings · Document Version 1.0 · Complete 36-field SMDR Options baseline
+                      </p>
+                    </div>
+                  </div>
+                  <a
+                    href="/assets/aistudio/SMDR_Options_MIVB_bc501d60.pdf"
+                    download="SMDR_Options_MIVB.pdf"
+                    className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download Reference PDF</span>
+                  </a>
+                </div>
+
+                <div className="px-5 py-3 border-b border-[var(--glass-line)] glass-subsurface space-y-3">
+                  <div className="glass-notice px-3.5 py-2.5 rounded-[12px] text-xs text-slate-800 dark:text-slate-200 leading-relaxed">
+                    <span className="font-semibold">Live TCP Collector Note:</span> When collecting real-time SMDR directly over TCP port{' '}
+                    <span className="font-mono font-semibold">1752</span> with MiCAS, set{' '}
+                    <span className="font-semibold">SMDR Real Time Reporting</span> to{' '}
+                    <span className="font-semibold text-emerald-700 dark:text-emerald-300">Yes</span> alongside{' '}
+                    <span className="font-semibold">SMDR Port Enabled = Yes</span> and{' '}
+                    <span className="font-semibold">SMDR Extended Reporting Level 1 &amp; 2 = Yes</span>, and assign a unique{' '}
+                    <span className="font-semibold">System Identification</span> (<span className="font-mono">0–999</span>). Keep{' '}
+                    <span className="font-semibold">Report Meter Pulses</span> and{' '}
+                    <span className="font-semibold">SMDR Meter Unit Per Station</span> disabled (<span className="font-semibold">No</span>) to prevent trailing zeros or malformed fixed-width fields.
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                    <div className="glass-seg" role="group" aria-label="Filter MiVB SMDR options">
+                      {(
+                        [
+                          ['all', `All (${MIVB_SMDR_GOLDEN_RULES.length})`],
+                          ['required', `Required / Conditional (${requiredGuidelineCount})`],
+                          ['disable', `Keep No (${disableGuidelineCount})`],
+                          ['optional', `Optional (${optionalGuidelineCount})`],
+                        ] as const
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          aria-pressed={guidelineFilter === id}
+                          onClick={() => setGuidelineFilter(id)}
+                          className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="relative w-full sm:w-72">
+                      <Search className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={guidelineSearch}
+                        onChange={(e) => setGuidelineSearch(e.target.value)}
+                        placeholder="Filter MiVB field name or note..."
+                        aria-label="Filter MiVB SMDR options"
+                        className="glass-input w-full pl-8 pr-7 py-1.5 rounded-[11px] text-xs"
+                      />
+                      {guidelineSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setGuidelineSearch('')}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                          aria-label="Clear MiVB option filter"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
+                      <tr>
+                        <th className="text-left px-4 py-2.5 font-medium w-10">#</th>
+                        <th className="text-left px-4 py-2.5 font-medium min-w-[260px]">Field Name</th>
+                        <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">Default Value</th>
+                        <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">Required Value</th>
+                        <th className="text-left px-4 py-2.5 font-medium min-w-[300px]">MCX Notes &amp; Guidance</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--glass-line)]">
+                      {filteredGuidelines.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
+                            No MiVB SMDR options match the current filter.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredGuidelines.map((row) => {
+                          const rowNum = MIVB_SMDR_GOLDEN_RULES.indexOf(row) + 1;
+                          const reqClass =
+                            row.requiredVal === 'No'
+                              ? 'text-amber-700 dark:text-amber-300 font-semibold'
+                              : row.requiredVal === 'No/Yes'
+                                ? 'text-sky-700 dark:text-sky-300 font-semibold'
+                                : row.requiredVal
+                                  ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                                  : 'text-slate-400 dark:text-slate-500';
+                          return (
+                            <tr key={row.field} className="hover:bg-[var(--glass-hover)] align-top">
+                              <td className="px-4 py-2.5 font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                {rowNum}
+                              </td>
+                              <td className="px-4 py-2.5 font-semibold text-slate-900 dark:text-slate-100">
+                                {row.field}
+                              </td>
+                              <td className="px-4 py-2.5 font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                                {row.defaultVal || '—'}
+                              </td>
+                              <td className={`px-4 py-2.5 font-mono whitespace-nowrap ${reqClass}`}>
+                                {row.requiredVal || '—'}
+                              </td>
+                              <td className="px-4 py-2.5 text-slate-700 dark:text-slate-300 leading-relaxed">
+                                {row.notes || <span className="text-slate-400 dark:text-slate-500">—</span>}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* 04. PH Numbering & Tariff Rating */}
+          {activeSection === 'rating' && (
+            <div className="space-y-4">
+              <section className="glass-panel p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                      04. Philippine Numbering Classification &amp; Rating Engine
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                      Compliant with Philippine NTC 8-digit Metro Manila (<span className="font-mono">02</span>) and 7-digit provincial numbering across 37+ active area codes.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('tariffs')}
+                    className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
+                  >
+                    <span>Open Tariff Plans</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                  <div className="glass-subsurface rounded-[14px] p-3.5 space-y-1.5">
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      Dialing Modes (User Dialed vs SMDR Trunk Digits)
+                    </div>
+                    <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                      <span className="font-medium text-slate-800 dark:text-slate-200">User Dialed:</span> Expects the configured Trunk Access Code (default <span className="font-mono">9</span>) at the start and strips it before classification.<br />
+                      <span className="font-medium text-slate-800 dark:text-slate-200">SMDR Trunk Digits:</span> Handles ARS-stripped digits directly and normalizes <span className="font-mono">+63</span> / <span className="font-mono">0063</span> prefixes into domestic <span className="font-mono">0</span>-prefixed numbers.
+                    </p>
+                  </div>
+                  <div className="glass-subsurface rounded-[14px] p-3.5 space-y-1.5">
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      Destination Categories &amp; Zero-Rating Rules
+                    </div>
+                    <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                      Numbers match in priority order: <span className="font-mono">SPECIAL_SERVICE</span> (<span className="font-mono">911, 117, 143, 122, 166</span>) &rarr; <span className="font-mono">TOLL_FREE</span> (<span className="font-mono">1800...</span>) &rarr; <span className="font-mono">IDD</span> (<span className="font-mono">00...</span>) &rarr; <span className="font-mono">MOBILE</span> (11-digit <span className="font-mono">09XXXXXXXXX</span>) &rarr; <span className="font-mono">LOCAL</span> (matches PBX home area) or <span className="font-mono">NDD</span> (other PH NTC area code). Internal, Private Tie-Trunk, Unanswered, and standard Inbound calls are rated <span className="font-mono font-semibold">FREE (₱0.00)</span>.
+                    </p>
+                  </div>
+                </div>
+              </section>
+
+              <section className="glass-panel p-5 space-y-3">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Tariff Hierarchy &amp; Exact Centavo Rating Formula
+                </h3>
+                <div className="text-xs text-slate-700 dark:text-slate-300 space-y-2">
+                  <div>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">1. Tariff Plan Resolution Priority: </span>
+                    Assigned <span className="font-medium">SIP Trunk Group Tariff Plan</span> &rarr; <span className="font-medium">PBX Controller Default Plan</span> &rarr; <span className="font-medium">Enterprise Default Plan</span> (overridden immediately to <span className="font-mono">FREE</span> if the trunk group type is <span className="font-mono">private</span>).
+                  </div>
+                  <div>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">2. Base Cost Calculation: </span>
+                    If duration &ge; <span className="font-mono">minDurationSec</span>, add <span className="font-mono">connectionFee + initialCharge</span> for the first <span className="font-mono">initialIntervalSec</span>. Any remaining seconds divide by <span className="font-mono">subsequentIntervalSec</span> using either <span className="font-mono">ceil</span> (whole-interval rounding) or <span className="font-mono">proportional</span> (exact rational rounding), then enforce <span className="font-mono">minimumCharge</span> floor.
+                  </div>
+                  <div>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">3. Subscriber Charge &amp; VAT: </span>
+                    <span className="font-mono">subscriberCharge = round(baseCost &times; (100 + markupPct) / 100) + fixedFee</span>, followed by <span className="font-mono">tax = round(subscriberCharge &times; taxPct / 100)</span>.
+                  </div>
+                </div>
+
+                <div className="glass-subsurface rounded-[14px] p-3.5 text-xs space-y-1">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    Worked Example (135s Mobile Call · 60s/60s @ ₱6.50 · 20% Markup · ₱1.00 Fixed Fee · 12% VAT)
+                  </div>
+                  <div className="font-mono text-slate-600 dark:text-slate-300 tabular-nums leading-relaxed">
+                    Initial 60s = ₱6.50 · Remaining 75s = ceil(75/60) = 2 intervals &times; ₱6.50 = ₱13.00 &rarr; Base Cost = ₱19.50<br />
+                    Markup 20% = ₱3.90 + ₱1.00 fixed fee &rarr; Subscriber Charge = ₱24.40 · VAT (12%) = ₱2.93 &rarr; Total Incl. VAT = ₱27.33
+                  </div>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* 05. Billing Periods, Chargebacks & Alerts */}
+          {activeSection === 'billing' && (
+            <div className="space-y-4">
+              <section className="glass-panel p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                      05. Billing Periods, Cost Centers &amp; Chargebacks
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                      Financial controls that protect closed monthly statements while allowing live re-rating of open periods.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('accounting')}
+                    className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
+                  >
+                    <span>Open Call Accounting</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                  <div className="glass-subsurface rounded-[14px] p-3.5 space-y-1.5">
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">Open vs Locked Periods</div>
+                    <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                      Re-rating, markup bulk updates, and backdated tariff versions only recalculate calls in <span className="font-medium text-slate-800 dark:text-slate-200">Open</span> periods. Once a month-end statement is reconciled and <span className="font-medium text-slate-800 dark:text-slate-200">Locked</span>, historical call charges and adjustments cannot be overwritten.
+                    </p>
+                  </div>
+                  <div className="glass-subsurface rounded-[14px] p-3.5 space-y-1.5">
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">Account Codes &amp; Adjustments</div>
+                    <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                      Dialed MiVB Account Codes link calls case-insensitively to projects, client matters, and Cost Centers (<span className="font-medium text-slate-800 dark:text-slate-200">Billable</span> vs <span className="font-medium text-slate-800 dark:text-slate-200">Non-Billable</span>). Billing Administrators can also post positive or negative manual Adjustments with an audit reason.
+                    </p>
+                  </div>
+                </div>
+              </section>
+
+              <section className="glass-panel p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Automated Toll-Fraud &amp; Exception Alert Rules
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('alerts')}
+                    className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
+                  >
+                    <span>Open Alerts</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
+                      <tr>
+                        <th className="text-left px-3 py-2 font-medium">Alert Rule</th>
+                        <th className="text-left px-3 py-2 font-medium">Trigger Condition</th>
+                        <th className="text-left px-3 py-2 font-medium">Configurable Unit</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
+                      {[
+                        ['High-Cost Single Call', 'Subscriber charge meets or exceeds threshold.', 'PHP'],
+                        ['Long Duration Call', 'Call talk duration meets or exceeds threshold.', 'Minutes'],
+                        ['International IDD Call', 'Any correlated outbound call classified as IDD.', 'Toggle On/Off'],
+                        ['After-Hours Outbound Call', 'Outbound call placed on Sat/Sun or before 07:00 / from 20:00 onward.', 'Toggle On/Off'],
+                        ['Repeated Destination', 'Same normalized outbound destination dialed >= N times.', 'Call count (>= 2)'],
+                        ['Department Spend Limit', 'Department total subscriber spend exceeds budget limit.', 'PHP'],
+                        ['Unrated Call Exception', 'Answered outbound call has no matching enabled tariff rule.', 'Automatic'],
+                      ].map(([rule, cond, unit]) => (
+                        <tr key={rule}>
+                          <td className="px-3 py-2 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">{rule}</td>
+                          <td className="px-3 py-2 text-slate-600 dark:text-slate-400">{cond}</td>
+                          <td className="px-3 py-2 font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">{unit}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* 06. Roles & Permissions (RBAC) */}
+          {activeSection === 'rbac' && (
+            <section className="glass-panel p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                    06. Role-Based Access Control (RBAC) Matrix
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                    Permissions are enforced server-side on every API route. Your signed-in role is <span className="font-semibold text-slate-900 dark:text-slate-100">{userRole}</span>.
+                  </p>
+                </div>
+                {canAccessAdminAudit && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('admin')}
+                    className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
+                  >
+                    <span>Manage Users</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
+                    <tr>
+                      <th className="text-left px-3 py-2 font-medium">Role</th>
+                      <th className="text-left px-3 py-2 font-medium">Data Scope</th>
+                      <th className="text-left px-3 py-2 font-medium">Calls &amp; Reports</th>
+                      <th className="text-left px-3 py-2 font-medium">Accounting &amp; Tariffs</th>
+                      <th className="text-left px-3 py-2 font-medium">PBX &amp; Organization</th>
+                      <th className="text-left px-3 py-2 font-medium">Audit &amp; Admin</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
+                    {RBAC_ROWS.map((r) => {
+                      const isCurrent = r.role === userRole;
+                      return (
+                        <tr
+                          key={r.role}
+                          className={isCurrent ? 'bg-teal-500/10 dark:bg-teal-400/10' : 'hover:bg-white/40 dark:hover:bg-white/5'}
+                        >
+                          <td className="px-3 py-2.5 whitespace-nowrap">
+                            <span className="font-semibold text-slate-900 dark:text-slate-100">{r.role}</span>
+                            {isCurrent && (
+                              <span className="ml-1.5 text-[11px] font-medium text-teal-700 dark:text-teal-300">
+                                (Your Role)
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 whitespace-nowrap text-slate-700 dark:text-slate-300">{r.scope}</td>
+                          <td className="px-3 py-2.5 text-slate-600 dark:text-slate-400">{r.callsReports}</td>
+                          <td className="px-3 py-2.5 text-slate-600 dark:text-slate-400">{r.accountingTariffs}</td>
+                          <td className="px-3 py-2.5 text-slate-600 dark:text-slate-400">{r.pbxOrg}</td>
+                          <td className="px-3 py-2.5 text-slate-600 dark:text-slate-400">{r.auditAdmin}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="glass-subsurface rounded-[14px] p-3.5 text-xs text-slate-600 dark:text-slate-400 space-y-1.5">
+                <div>
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">Fail-Closed Department Scoping: </span>
+                  Accounts with the <span className="font-medium">Department Manager</span> or <span className="font-medium">Employee</span> role require an assigned Department. If unassigned, queries fail closed (0 call records and 403 on individual call/report artifacts) to prevent cross-department data exposure.
+                </div>
+                <div>
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">Self-Service Password Change &amp; Admin Reset: </span>
+                  Every signed-in user can rotate their own password anytime via <span className="font-medium text-slate-800 dark:text-slate-200">Change Password</span> in the sidebar footer. Super Administrators can also reset any operator password in Administration &rarr; Users &amp; Access. Both actions increment the account token version so older sessions on other browsers are signed out immediately.
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* 07. Audit Logs, Backups & Operations */}
+          {activeSection === 'ops' && (
+            <div className="space-y-4">
+              <section className="glass-panel p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+                    <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                      07. Audit Trails, Backups &amp; System Health
+                    </h2>
+                  </div>
+                  {canAccessAdminAudit && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('audit')}
+                        className="glass-btn-secondary px-3 py-1.5 text-xs font-medium"
+                      >
+                        Open Audit Logs
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('admin')}
+                        className="glass-btn-secondary px-3 py-1.5 text-xs font-medium"
+                      >
+                        Open Administration
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                  <div className="glass-subsurface rounded-[14px] p-3.5 space-y-1.5">
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      Audit Logs &amp; Peer Change Tracking
+                    </div>
+                    <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                      Every login, user creation/deactivation, tariff/rate-version edit, billing lock, PBX modification, trunk/account mapping, SMDR import, report export, and backup restore is stamped with UTC time, username, action, entity type, and change summary. In <span className="font-medium text-slate-800 dark:text-slate-200">Audit Logs</span>, click <span className="font-medium text-slate-800 dark:text-slate-200">Other Users Only</span> + <span className="font-medium text-slate-800 dark:text-slate-200">Changes Only</span> to review actions made by other administrators, or export CSV.
+                    </p>
+                  </div>
+                  <div className="glass-subsurface rounded-[14px] p-3.5 space-y-1.5">
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      SQLite Snapshots &amp; Verified Database Restore
+                    </div>
+                    <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                      In Administration &rarr; System &amp; Backups, you can create consistent SQLite snapshots, download <span className="font-mono">.db</span> archives, or upload a backup to restore. Before replacing the live database, the server validates SQLite header + <span className="font-mono">quick_check</span> + required schema tables, writes an automatic pre-restore checkpoint, and rolls back automatically if replacement fails.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="glass-subsurface rounded-[14px] p-3.5 text-xs space-y-1.5">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    Automated Data Retention &amp; Compressed Archival (.json.gz)
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                    In Administration &rarr; System &amp; Backups, configure day-based retention thresholds for Raw SMDR lines, Logical Call Records, Alerts &amp; PBX Events, Audit Logs, and maximum retained <span className="font-mono">.db</span> snapshots. Run <span className="font-medium text-slate-800 dark:text-slate-200">Preview Impact</span> anytime to check counts before purging. Calls belonging to <span className="font-medium text-slate-800 dark:text-slate-200">Open</span> billing periods are always skipped and preserved, and when <span className="font-medium text-slate-800 dark:text-slate-200">Archive to .json.gz Before Purge</span> is enabled, rows are written to downloadable gzipped JSON bundles before deletion.
+                  </p>
+                </div>
+
+                <div className="glass-subsurface rounded-[14px] p-3.5 text-xs space-y-1">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    System Diagnostics &amp; Commissioning Reference
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                    Run <span className="font-medium text-slate-800 dark:text-slate-200">Run System Check</span> inside Administration &rarr; System &amp; Backups to verify SQLite integrity (<span className="font-mono">quick_check=ok</span>, WAL journal mode), writable spool/backup/archive/export directories, active TCP collectors, unresolved SMDR quarantine count, and open billing periods. The <span className="font-medium text-slate-800 dark:text-slate-200">Commissioning</span> tab tracks your 5-step go-live wizard, acceptance sign-offs, and searchable Mitel MiVB SMDR Golden Rules.
+                  </p>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* 08. Troubleshooting & FAQ */}
+          {activeSection === 'faq' && (
+            <div className="space-y-3">
+              <div className="glass-panel p-4 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Wrench className="w-4 h-4 text-teal-700 dark:text-teal-300" />
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                      08. Troubleshooting &amp; Frequently Asked Questions
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                      Diagnostic steps for common SMDR, classification, billing, and connectivity symptoms.
+                    </p>
+                  </div>
+                </div>
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  {filteredFaqs.length} topic(s)
+                </span>
+              </div>
+
+              {filteredFaqs.length === 0 ? (
+                <div className="glass-panel p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No FAQ entries matched your search query.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {filteredFaqs.map((item) => (
+                    <div key={item.q} className="glass-panel p-4 space-y-1.5">
+                      <div className="flex items-start gap-2">
+                        <HelpCircle className="w-4 h-4 text-teal-700 dark:text-teal-300 shrink-0 mt-0.5" />
+                        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{item.q}</h3>
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 pl-6">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">Symptom: </span>
+                        {item.symptom}
+                      </div>
+                      <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-300 pl-6">
+                        <span className="font-medium text-slate-900 dark:text-slate-100">Resolution: </span>
+                        {item.fix}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

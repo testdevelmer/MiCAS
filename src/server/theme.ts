@@ -1,0 +1,90 @@
+import { db } from './db.ts';
+
+export type UiDesignStyle = 'console' | 'glass' | 'solid';
+export type UiColorMode = 'light' | 'dark';
+export type UiAccentHue = 'teal' | 'sky' | 'indigo' | 'emerald';
+
+export interface UiThemeSettings {
+  designStyle: UiDesignStyle;
+  colorMode: UiColorMode;
+  glassBlurPx: number;
+  glassTintPct: number;
+  accentHue: UiAccentHue;
+  updatedAt: string | null;
+}
+
+export const DEFAULT_UI_THEME: UiThemeSettings = {
+  designStyle: 'console',
+  colorMode: 'dark',
+  glassBlurPx: 18,
+  glassTintPct: 72,
+  accentHue: 'teal',
+  updatedAt: null,
+};
+
+export const ACCENT_HEX_MAP: Record<UiAccentHue, { primary: string; hover: string; softLight: string; softDark: string }> = {
+  teal: { primary: '#0f766e', hover: '#115e59', softLight: '#ccfbf1', softDark: '#134e4a' },
+  sky: { primary: '#0369a1', hover: '#075985', softLight: '#e0f2fe', softDark: '#0c4a6e' },
+  indigo: { primary: '#4338ca', hover: '#3730a3', softLight: '#e0e7ff', softDark: '#312e81' },
+  emerald: { primary: '#047857', hover: '#065f46', softLight: '#d1fae5', softDark: '#064e3b' },
+};
+
+export function getUiThemeSettings(): UiThemeSettings {
+  const rows = db
+    .prepare("SELECT key, value, updated_at FROM system_settings WHERE key LIKE 'ui_%'")
+    .all() as Array<{ key: string; value: string; updated_at: string }>;
+
+  const map = new Map<string, { value: string; updatedAt: string }>();
+  let latestUpdated: string | null = null;
+  for (const r of rows) {
+    map.set(r.key, { value: r.value, updatedAt: r.updated_at });
+    if (!latestUpdated || r.updated_at > latestUpdated) {
+      latestUpdated = r.updated_at;
+    }
+  }
+
+  const style = map.get('ui_design_style')?.value;
+  const designStyle = style === 'solid' || style === 'glass' ? style : DEFAULT_UI_THEME.designStyle;
+  const mode = map.get('ui_color_mode')?.value;
+  const colorMode = mode === 'light' ? 'light' : DEFAULT_UI_THEME.colorMode;
+  const rawBlur = Number(map.get('ui_glass_blur')?.value);
+  const glassBlurPx = Number.isFinite(rawBlur) ? Math.min(32, Math.max(8, Math.round(rawBlur))) : DEFAULT_UI_THEME.glassBlurPx;
+  const rawTint = Number(map.get('ui_glass_tint')?.value);
+  const glassTintPct = Number.isFinite(rawTint) ? Math.min(92, Math.max(45, Math.round(rawTint))) : DEFAULT_UI_THEME.glassTintPct;
+  const hueVal = map.get('ui_accent_hue')?.value;
+  const accentHue: UiAccentHue =
+    hueVal === 'sky' || hueVal === 'indigo' || hueVal === 'emerald' ? hueVal : 'teal';
+
+  return {
+    designStyle,
+    colorMode,
+    glassBlurPx,
+    glassTintPct,
+    accentHue,
+    updatedAt: latestUpdated,
+  };
+}
+
+export function saveUiThemeSettings(partial: Partial<Omit<UiThemeSettings, 'updatedAt'>>): UiThemeSettings {
+  const current = getUiThemeSettings();
+  const next: Omit<UiThemeSettings, 'updatedAt'> = {
+    designStyle: partial.designStyle ?? current.designStyle,
+    colorMode: partial.colorMode ?? current.colorMode,
+    glassBlurPx: partial.glassBlurPx !== undefined ? Math.min(32, Math.max(8, Math.round(partial.glassBlurPx))) : current.glassBlurPx,
+    glassTintPct: partial.glassTintPct !== undefined ? Math.min(92, Math.max(45, Math.round(partial.glassTintPct))) : current.glassTintPct,
+    accentHue: partial.accentHue ?? current.accentHue,
+  };
+
+  const upsert = db.prepare(
+    "INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))"
+  );
+  db.transaction(() => {
+    upsert.run('ui_design_style', next.designStyle);
+    upsert.run('ui_color_mode', next.colorMode);
+    upsert.run('ui_glass_blur', String(next.glassBlurPx));
+    upsert.run('ui_glass_tint', String(next.glassTintPct));
+    upsert.run('ui_accent_hue', next.accentHue);
+  })();
+
+  return getUiThemeSettings();
+}

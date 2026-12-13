@@ -1,0 +1,9 @@
+[Unit]
+Description=MiCAS Daily Database Backup
+
+[Service]
+Type=oneshot
+User=smdr-insight
+Group=smdr-insight
+EnvironmentFile=-/etc/smdr-insight/secrets.env
+ExecStart=/opt/smdr-insight/app/scripts/backup.sh

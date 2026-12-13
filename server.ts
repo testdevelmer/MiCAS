@@ -1,0 +1,204 @@
+import 'dotenv/config';
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { hasAdminUser } from './src/server/auth.ts';
+import { db, initSchema } from './src/server/db.ts';
+import { startRetentionScheduler, stopRetentionScheduler } from './src/server/retention.ts';
+import { startReportScheduler, stopReportScheduler } from './src/server/report-scheduler.ts';
+import { apiRouter } from './src/server/routes.ts';
+import { seedInitialData } from './src/server/seed.ts';
+import { smdrCollector } from './src/server/smdr/collector.ts';
+import { startSmdrSimulator, stopSmdrSimulator } from './src/server/smdr/simulator.ts';
+
+async function bootstrapServer() {
+  const production = process.env.NODE_ENV === 'production';
+  const host = process.env.SMDR_HTTP_HOST?.trim() || (production ? '127.0.0.1' : '0.0.0.0');
+  const port = Number(process.env.PORT || 3000);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error('PORT must be an integer between 0 and 65535.');
+  }
+
+  const distDir = path.resolve(process.cwd(), 'dist');
+  const indexHtmlPath = path.join(distDir, 'index.html');
+  if (production && !fs.existsSync(indexHtmlPath)) {
+    throw new Error('Production frontend build is missing. Run "npm run build" before starting MiCAS.');
+  }
+
+  initSchema();
+  if (production && !hasAdminUser() && (process.env.SMDR_BOOTSTRAP_TOKEN?.trim().length ?? 0) < 24) {
+    throw new Error('Set SMDR_BOOTSTRAP_TOKEN to a random setup token of at least 24 characters before creating the first administrator.');
+  }
+  seedInitialData();
+  try {
+    db.pragma('wal_checkpoint(TRUNCATE)');
+  } catch {
+    // Non-fatal if another connection holds a read snapshot
+  }
+
+  const walCheckpointTimer = setInterval(() => {
+    try {
+      db.pragma('wal_checkpoint(PASSIVE)');
+    } catch {
+      // Ignore transient busy errors
+    }
+  }, 60_000);
+  walCheckpointTimer.unref();
+
+  const simulatorEnabled = process.env.SMDR_ENABLE_SIMULATOR;
+  if (simulatorEnabled === 'true' || (!production && simulatorEnabled !== 'false')) {
+    await startSmdrSimulator();
+  }
+  smdrCollector.startAll();
+  startRetentionScheduler();
+  startReportScheduler();
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 'loopback');
+
+  // Security headers compatible with embedded iframes (never set X-Frame-Options)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
+
+  app.use(express.json({ limit: '4mb' }));
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+  app.use('/api/v1', apiRouter);
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found' });
+  });
+
+  if (production) {
+    const assetsDir = path.join(distDir, 'assets');
+    const aistudioAssetsDir = path.join(assetsDir, 'aistudio');
+
+    if (fs.existsSync(aistudioAssetsDir)) {
+      app.use('/assets/aistudio', express.static(aistudioAssetsDir, { maxAge: '1d' }));
+    }
+    if (fs.existsSync(assetsDir)) {
+      app.use('/assets', express.static(assetsDir, { maxAge: '1y', immutable: true }));
+    }
+    app.use(express.static(distDir, { index: false }));
+    app.get('*', (req, res) => {
+      if (
+        req.path.startsWith('/assets/') ||
+        req.path.startsWith('/src/assets/') ||
+        /\.(js|css|map|png|jpe?g|gif|webp|svg|ico|pdf|woff2?|ttf|eot|json)$/i.test(req.path)
+      ) {
+        res.status(404).json({ error: 'Static asset not found' });
+        return;
+      }
+      if (!fs.existsSync(indexHtmlPath)) {
+        res.status(503).json({
+          error: 'Production frontend build is missing. Run "npm run build" before starting in production mode.',
+        });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.sendFile(indexHtmlPath);
+    });
+  } else {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false, ws: false },
+      appType: 'spa',
+    });
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (result?.code) {
+          res
+            .type('application/javascript')
+            .send(
+              result.code.replace(
+                'transport.connect(createHMRHandler(handleMessage));',
+                '/* HMR WebSocket disabled */'
+              )
+            );
+          return;
+        }
+      } catch {
+        // Fall back to default Vite middleware
+      }
+      next();
+    });
+    app.use(vite.middlewares);
+  }
+
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      if (err instanceof SyntaxError && 'body' in err) {
+        res.status(400).json({ error: 'Invalid JSON request body.' });
+        return;
+      }
+      const errObj = err as { name?: string; code?: string; message?: string; status?: number };
+      if (errObj?.name === 'MulterError') {
+        const message =
+          errObj.code === 'LIMIT_FILE_SIZE'
+            ? 'Uploaded file exceeds the allowed upload size limit.'
+            : errObj.message || 'File upload failed.';
+        res.status(400).json({ error: message });
+        return;
+      }
+      const status = typeof errObj?.status === 'number' && errObj.status >= 400 ? errObj.status : 500;
+      console.error('Unhandled server error on', req.method, req.originalUrl, err);
+      res.status(status).json({
+        error: status >= 500 ? 'Internal server error' : errObj?.message || 'Request failed',
+      });
+    }
+  );
+
+  const httpServer = app.listen(port, host, () => {
+    const address = httpServer.address();
+    const listeningPort = address && typeof address === 'object' ? address.port : port;
+    console.log(`MiCAS server listening on ${host}:${listeningPort}`);
+  });
+
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    clearInterval(walCheckpointTimer);
+    stopRetentionScheduler();
+    stopReportScheduler();
+    smdrCollector.stopAll();
+    stopSmdrSimulator();
+    httpServer.close(() => {
+      try {
+        db.pragma('wal_checkpoint(TRUNCATE)');
+      } catch {
+        // Ignore checkpoint error during shutdown
+      }
+      try {
+        db.close();
+      } catch {
+        // Ignore if already closed
+      }
+      process.exit(0);
+    });
+    httpServer.closeAllConnections?.();
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+
+bootstrapServer().catch((err) => {
+  console.error('Failed to start MiCAS:', err);
+  process.exit(1);
+});

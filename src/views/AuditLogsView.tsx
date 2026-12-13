@@ -1,0 +1,528 @@
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Filter,
+  RefreshCw,
+  ScrollText,
+  Search,
+  ShieldCheck,
+  UserCheck,
+  Users,
+  X,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { apiDownload, apiFetch, formatTimestamp } from '../lib/api.ts';
+import type { AuditLogActorOption, AuditLogEntry, AuditLogResponse } from '../types/smdr.ts';
+
+interface AuditLogsViewProps {
+  currentUsername: string;
+}
+
+type AuditScope = 'all' | 'others' | 'mine';
+
+const CATEGORY_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'all', label: 'All Modules' },
+  { value: 'users', label: 'Users & Access' },
+  { value: 'tariffs', label: 'Tariff Plans & Rates' },
+  { value: 'accounting', label: 'Call Accounting' },
+  { value: 'pbx', label: 'PBX & SMDR' },
+  { value: 'organization', label: 'Organization & Trunks' },
+  { value: 'reports', label: 'Reports & Schedules' },
+  { value: 'alerts', label: 'Alerts & Rules' },
+  { value: 'system', label: 'System & Backups' },
+  { value: 'auth', label: 'Sign-In & Setup' },
+];
+
+export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
+  const [items, setItems] = useState<AuditLogEntry[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [summary, setSummary] = useState<AuditLogResponse['summary']>({
+    totalEvents: 0,
+    otherUsersEvents: 0,
+    changeEvents: 0,
+    otherUsersChangeEvents: 0,
+    distinctActors: 0,
+  });
+  const [actors, setActors] = useState<AuditLogActorOption[]>([]);
+
+  const [scope, setScope] = useState<AuditScope>('all');
+  const [selectedUser, setSelectedUser] = useState('all');
+  const [category, setCategory] = useState('all');
+  const [excludeLogins, setExcludeLogins] = useState(false);
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+
+  const [loading, setLoading] = useState(true);
+  const [summaryLoaded, setSummaryLoaded] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const loadSeqRef = useRef(0);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  function buildFilterQuery(targetPage?: number) {
+    const qs = new URLSearchParams({
+      scope,
+      category,
+    });
+    if (targetPage !== undefined) {
+      qs.set('page', String(targetPage));
+      qs.set('limit', '30');
+    }
+    if (selectedUser !== 'all') qs.set('username', selectedUser);
+    if (excludeLogins) qs.set('excludeLogins', '1');
+    if (startDate) qs.set('startDate', startDate);
+    if (endDate) qs.set('endDate', endDate);
+    if (debouncedSearch.trim()) qs.set('search', debouncedSearch.trim());
+    return qs;
+  }
+
+  async function loadAuditLogs(targetPage = page) {
+    const seq = ++loadSeqRef.current;
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const qs = buildFilterQuery(targetPage);
+      const res = await apiFetch<AuditLogResponse>(`/api/v1/audit-logs?${qs}`);
+      if (seq !== loadSeqRef.current) return;
+      setItems(res.items);
+      setTotal(res.total);
+      setPage(res.page);
+      setSummary(res.summary);
+      setActors(res.actors);
+      setSummaryLoaded(true);
+    } catch (err) {
+      if (seq !== loadSeqRef.current) return;
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load audit logs');
+    } finally {
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  }
+
+  useEffect(() => {
+    loadAuditLogs(1);
+  }, [scope, selectedUser, category, excludeLogins, startDate, endDate, debouncedSearch]);
+
+  async function handleExportCsv() {
+    setExporting(true);
+    setErrorMsg('');
+    try {
+      const qs = buildFilterQuery();
+      const stamp = new Date().toISOString().slice(0, 10);
+      await apiDownload(`/api/v1/audit-logs/export?${qs}`, `smdr-audit-logs-${stamp}.csv`);
+      await loadAuditLogs(page);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to export audit logs');
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  function handleResetFilters() {
+    setScope('all');
+    setSelectedUser('all');
+    setCategory('all');
+    setExcludeLogins(false);
+    setStartDate('');
+    setEndDate('');
+    setSearch('');
+    setDebouncedSearch('');
+  }
+
+  const totalPages = Math.max(1, Math.ceil(total / 30));
+  const hasFilters =
+    scope !== 'all' ||
+    selectedUser !== 'all' ||
+    category !== 'all' ||
+    excludeLogins ||
+    startDate !== '' ||
+    endDate !== '' ||
+    search.trim() !== '';
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Audit Logs</h1>
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+            Track configuration, billing, user access, and system changes made by other operators and your current session ({currentUsername}).
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => loadAuditLogs(page)}
+            disabled={loading}
+            className="glass-btn-secondary p-2 shrink-0 disabled:opacity-60"
+            title="Refresh audit logs"
+            aria-label="Refresh audit logs"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={exporting || total === 0}
+            className="glass-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{exporting ? 'Exporting...' : 'Export CSV'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Summary Metrics Strip */}
+      {loading && !summaryLoaded ? (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+          {[1, 2, 3, 4].map((n) => (
+            <div key={n} className="glass-panel p-4 h-24 animate-pulse" />
+          ))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <button
+            type="button"
+            onClick={() => {
+              setScope('others');
+              setExcludeLogins(true);
+              setSelectedUser('all');
+            }}
+            className={`glass-panel p-4 text-left transition-all cursor-pointer ${
+              scope === 'others' && excludeLogins
+                ? 'ring-2 ring-teal-500/75 dark:ring-teal-400/75'
+                : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+              <span className="font-medium truncate">Changes by Other Users</span>
+              <UserCheck className="w-4 h-4 text-teal-700 dark:text-teal-300 shrink-0" />
+            </div>
+            <div className="mt-2 text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
+              {summary.otherUsersChangeEvents.toLocaleString()}
+            </div>
+            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              {summary.otherUsersEvents.toLocaleString()} total events incl. logins
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setScope('all');
+              setExcludeLogins(true);
+            }}
+            className={`glass-panel p-4 text-left transition-all cursor-pointer ${
+              scope === 'all' && excludeLogins
+                ? 'ring-2 ring-teal-500/75 dark:ring-teal-400/75'
+                : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+              <span className="font-medium truncate">All Config &amp; Data Changes</span>
+              <ShieldCheck className="w-4 h-4 text-sky-700 dark:text-sky-300 shrink-0" />
+            </div>
+            <div className="mt-2 text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
+              {summary.changeEvents.toLocaleString()}
+            </div>
+            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Excludes sign-in sessions
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setScope('all');
+              setExcludeLogins(false);
+            }}
+            className={`glass-panel p-4 text-left transition-all cursor-pointer ${
+              scope === 'all' && !excludeLogins
+                ? 'ring-2 ring-teal-500/75 dark:ring-teal-400/75'
+                : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+              <span className="font-medium truncate">Total Recorded Events</span>
+              <ScrollText className="w-4 h-4 text-indigo-700 dark:text-indigo-300 shrink-0" />
+            </div>
+            <div className="mt-2 text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
+              {summary.totalEvents.toLocaleString()}
+            </div>
+            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Matching date &amp; module filters
+            </div>
+          </button>
+
+          <div className="glass-panel p-4">
+            <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+              <span className="font-medium truncate">Active Operators</span>
+              <Users className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0" />
+            </div>
+            <div className="mt-2 text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
+              {summary.distinctActors.toLocaleString()}
+            </div>
+            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Distinct accounts in scope
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Filter Bar */}
+      <div className="glass-panel p-4 space-y-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="glass-seg">
+            {(
+              [
+                ['others', 'Other Users Only'],
+                ['all', 'All Users'],
+                ['mine', 'My Activity'],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                aria-pressed={scope === val}
+                onClick={() => {
+                  setScope(val);
+                  if (val === 'others' || val === 'mine') {
+                    setSelectedUser('all');
+                  }
+                }}
+                className="glass-seg-btn text-slate-700 dark:text-slate-300 whitespace-nowrap"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            aria-pressed={excludeLogins}
+            onClick={() => setExcludeLogins((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] border transition-colors whitespace-nowrap ${
+              excludeLogins
+                ? 'bg-teal-600 text-white border-teal-600'
+                : 'glass-btn-secondary text-slate-700 dark:text-slate-300'
+            }`}
+          >
+            <Filter className="w-3.5 h-3.5" />
+            <span>Changes Only (Hide Logins)</span>
+          </button>
+
+          <div className="relative flex-1 min-w-[220px]">
+            <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  if (debouncedSearch !== search) {
+                    setDebouncedSearch(search);
+                  } else {
+                    loadAuditLogs(1);
+                  }
+                }
+              }}
+              placeholder="Search action, target, username, or change details..."
+              className="glass-input w-full pl-9 pr-8 py-1.5 text-xs"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                aria-label="Clear audit search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <select
+            value={selectedUser}
+            onChange={(e) => {
+              const nextUser = e.target.value;
+              setSelectedUser(nextUser);
+              if (nextUser !== 'all') {
+                setScope('all');
+              }
+            }}
+            aria-label="Filter by operator"
+            className="glass-input px-2.5 py-1.5 text-xs"
+          >
+            <option value="all">All Operators</option>
+            {actors.map((a) => (
+              <option key={a.username} value={a.username}>
+                {a.fullName ? `${a.fullName} (${a.username})` : a.username}
+                {a.isOtherUser ? '' : ' (You)'} · {a.eventCount}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+            aria-label="Filter by module category"
+            className="glass-input px-2.5 py-1.5 text-xs"
+          >
+            {CATEGORY_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
+            <span>From</span>
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              aria-label="Audit log start date"
+              className="glass-input px-2 py-1 text-xs font-mono"
+            />
+            <span>To</span>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              aria-label="Audit log end date"
+              className="glass-input px-2 py-1 text-xs font-mono"
+            />
+          </div>
+
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="glass-btn-secondary px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ml-auto"
+            >
+              Reset All
+            </button>
+          )}
+        </div>
+      </div>
+
+      {errorMsg && (
+        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Audit Event Table */}
+      <div className="glass-panel overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
+              <tr>
+                <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">Timestamp (UTC)</th>
+                <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">Operator</th>
+                <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">Action &amp; Target</th>
+                <th className="text-left px-4 py-2.5 font-medium">Change Details</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
+              {loading && items.length === 0 ? (
+                [1, 2, 3, 4, 5].map((n) => (
+                  <tr key={n}>
+                    <td colSpan={4} className="px-4 py-3">
+                      <div className="h-5 rounded-lg bg-slate-200/60 dark:bg-white/10 animate-pulse" />
+                    </td>
+                  </tr>
+                ))
+              ) : items.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
+                    <div>No audit events matched your active filters.</div>
+                    {hasFilters && (
+                      <button
+                        type="button"
+                        onClick={handleResetFilters}
+                        className="mt-2 text-teal-700 dark:text-teal-300 font-medium hover:underline"
+                      >
+                        Clear active filters
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ) : (
+                items.map((log) => (
+                  <tr key={log.id} className="hover:bg-white/45 dark:hover:bg-white/5 transition-colors align-top">
+                    <td className="px-4 py-2.5 font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300">
+                      <div>{formatTimestamp(log.created_at)}</div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">#{log.id}</div>
+                    </td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">
+                      <div className="font-medium text-slate-900 dark:text-slate-100">
+                        {log.actor_full_name || log.username}
+                        {!log.is_other_user && (
+                          <span className="ml-1.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">(You)</span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                        <span className={log.is_other_user ? 'text-teal-700 dark:text-teal-300 font-medium' : ''}>
+                          {log.username}
+                        </span>
+                        {log.actor_role ? ` · ${log.actor_role}` : ''}
+                      </div>
+                    </td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">
+                      <div className="font-mono font-semibold text-slate-900 dark:text-slate-100">{log.action}</div>
+                      <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400">
+                        {log.entity_type}
+                        {log.entity_id ? ` · #${log.entity_id}` : ''}
+                      </div>
+                    </td>
+                    <td className="px-4 py-2.5 text-slate-700 dark:text-slate-300 min-w-[260px]">
+                      {log.details}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+          <span className="tabular-nums">
+            Showing {items.length} of {total.toLocaleString()} audit events · Page {page} of {totalPages}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={page <= 1}
+              onClick={() => loadAuditLogs(page - 1)}
+              className="glass-btn-secondary p-1.5 disabled:opacity-40"
+              aria-label="Previous audit page"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={page >= totalPages}
+              onClick={() => loadAuditLogs(page + 1)}
+              className="glass-btn-secondary p-1.5 disabled:opacity-40"
+              aria-label="Next audit page"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

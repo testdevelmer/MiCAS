@@ -1,0 +1,562 @@
+import fs from 'fs';
+import path from 'path';
+import zlib from 'zlib';
+import { logAudit } from './auth.ts';
+import { ARCHIVES_DIR, BACKUPS_DIR, db, isDatabaseRestoreInProgress } from './db.ts';
+
+export interface DataRetentionPolicy {
+  enabled: boolean;
+  rawRecordsDays: number;
+  callRecordsDays: number;
+  eventsAndAlertsDays: number;
+  auditLogsDays: number;
+  backupRetentionCount: number;
+  archiveBeforePurge: boolean;
+  lastRunAt: string | null;
+  lastRunSummary: string | null;
+}
+
+export interface DataRetentionPreview {
+  checkedAt: string;
+  policy: DataRetentionPolicy;
+  counts: {
+    rawRecords: number;
+    callLegs: number;
+    callRecords: number;
+    skippedOpenPeriodCalls: number;
+    parseErrors: number;
+    pbxEvents: number;
+    acknowledgedAlerts: number;
+    auditLogs: number;
+    backupsToPrune: number;
+  };
+  totalDatabaseRows: number;
+}
+
+export interface DataRetentionRunResult {
+  executedAt: string;
+  archiveFileName: string | null;
+  archiveSizeBytes: number;
+  purged: {
+    rawRecords: number;
+    callLegs: number;
+    callRecords: number;
+    parseErrors: number;
+    pbxEvents: number;
+    acknowledgedAlerts: number;
+    auditLogs: number;
+    backupsPruned: number;
+  };
+  skippedOpenPeriodCalls: number;
+  summary: string;
+}
+
+const SETTINGS_KEY = 'data_retention_policy';
+
+export const DEFAULT_DATA_RETENTION_POLICY: DataRetentionPolicy = {
+  enabled: false,
+  rawRecordsDays: 90,
+  callRecordsDays: 0,
+  eventsAndAlertsDays: 180,
+  auditLogsDays: 0,
+  backupRetentionCount: 14,
+  archiveBeforePurge: true,
+  lastRunAt: null,
+  lastRunSummary: null,
+};
+
+function clampDays(value: unknown, fallback: number, minNonZero: number, max = 3650): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  const rounded = Math.trunc(num);
+  if (rounded <= 0) return 0;
+  return Math.max(minNonZero, Math.min(max, rounded));
+}
+
+function clampBackupCount(value: unknown, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  const rounded = Math.trunc(num);
+  if (rounded <= 0) return 0;
+  return Math.max(3, Math.min(365, rounded));
+}
+
+export function normalizeRetentionPolicy(
+  input: Partial<DataRetentionPolicy> | null | undefined,
+  base: DataRetentionPolicy = DEFAULT_DATA_RETENTION_POLICY
+): DataRetentionPolicy {
+  const src = input ?? {};
+  return {
+    enabled: typeof src.enabled === 'boolean' ? src.enabled : base.enabled,
+    rawRecordsDays: clampDays(src.rawRecordsDays, base.rawRecordsDays, 7),
+    callRecordsDays: clampDays(src.callRecordsDays, base.callRecordsDays, 30),
+    eventsAndAlertsDays: clampDays(src.eventsAndAlertsDays, base.eventsAndAlertsDays, 7),
+    auditLogsDays: clampDays(src.auditLogsDays, base.auditLogsDays, 90),
+    backupRetentionCount: clampBackupCount(src.backupRetentionCount, base.backupRetentionCount),
+    archiveBeforePurge:
+      typeof src.archiveBeforePurge === 'boolean' ? src.archiveBeforePurge : base.archiveBeforePurge,
+    lastRunAt: typeof src.lastRunAt === 'string' || src.lastRunAt === null ? src.lastRunAt : base.lastRunAt,
+    lastRunSummary:
+      typeof src.lastRunSummary === 'string' || src.lastRunSummary === null
+        ? src.lastRunSummary
+        : base.lastRunSummary,
+  };
+}
+
+export function getDataRetentionPolicy(): DataRetentionPolicy {
+  try {
+    const row = db.prepare('SELECT value FROM system_settings WHERE key = ?').get(SETTINGS_KEY) as
+      | { value: string }
+      | undefined;
+    if (!row?.value) return { ...DEFAULT_DATA_RETENTION_POLICY };
+    const parsed = JSON.parse(row.value) as Partial<DataRetentionPolicy>;
+    return normalizeRetentionPolicy(parsed, DEFAULT_DATA_RETENTION_POLICY);
+  } catch {
+    return { ...DEFAULT_DATA_RETENTION_POLICY };
+  }
+}
+
+export function saveDataRetentionPolicy(patch: Partial<DataRetentionPolicy>): DataRetentionPolicy {
+  const current = getDataRetentionPolicy();
+  const next = normalizeRetentionPolicy(patch, current);
+  db.prepare("INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))").run(
+    SETTINGS_KEY,
+    JSON.stringify(next)
+  );
+  return next;
+}
+
+export function listArchiveFiles(): Array<{ fileName: string; sizeBytes: number; createdAt: string }> {
+  if (!fs.existsSync(ARCHIVES_DIR)) return [];
+  return fs
+    .readdirSync(ARCHIVES_DIR)
+    .filter((f) => f.endsWith('.json.gz') || f.endsWith('.json'))
+    .map((fileName) => {
+      const fullPath = path.resolve(ARCHIVES_DIR, fileName);
+      if (!fullPath.startsWith(ARCHIVES_DIR + path.sep)) return null;
+      const st = fs.statSync(fullPath);
+      return {
+        fileName,
+        sizeBytes: st.size,
+        createdAt: st.mtime.toISOString(),
+      };
+    })
+    .filter((x): x is { fileName: string; sizeBytes: number; createdAt: string } => x !== null)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+function listBackupsToPrune(retainCount: number): string[] {
+  if (retainCount <= 0 || !fs.existsSync(BACKUPS_DIR)) return [];
+  const files = fs
+    .readdirSync(BACKUPS_DIR)
+    .filter((f) => f.endsWith('.db'))
+    .map((fileName) => {
+      const fullPath = path.resolve(BACKUPS_DIR, fileName);
+      if (!fullPath.startsWith(BACKUPS_DIR + path.sep)) return null;
+      const st = fs.statSync(fullPath);
+      return { fileName, fullPath, mtimeMs: st.mtimeMs };
+    })
+    .filter((x): x is { fileName: string; fullPath: string; mtimeMs: number } => x !== null)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  if (files.length <= retainCount) return [];
+  return files.slice(retainCount).map((f) => f.fullPath);
+}
+
+function cutoffSqlTimestamp(days: number, now = Date.now()): string {
+  const dt = new Date(now - days * 86_400_000);
+  return dt.toISOString().replace('T', ' ').slice(0, 19);
+}
+
+interface EligibleRetentionIds {
+  rawRecordIds: number[];
+  callLegIds: number[];
+  logicalCallIds: number[];
+  skippedOpenPeriodCalls: number;
+  parseErrorIds: number[];
+  pbxEventIds: number[];
+  acknowledgedAlertIds: number[];
+  auditLogIds: number[];
+  backupsToPrune: string[];
+}
+
+function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): EligibleRetentionIds {
+  let rawRecordIds: number[] = [];
+  if (policy.rawRecordsDays > 0) {
+    const cutoff = cutoffSqlTimestamp(policy.rawRecordsDays, now);
+    rawRecordIds = (
+      db
+        .prepare("SELECT id FROM raw_smdr_records WHERE substr(replace(received_at, 'T', ' '), 1, 19) < ?")
+        .all(cutoff) as Array<{ id: number }>
+    ).map((r) => r.id);
+
+  }
+
+  let logicalCallIds: number[] = [];
+  let skippedOpenPeriodCalls = 0;
+  if (policy.callRecordsDays > 0) {
+    const cutoff = cutoffSqlTimestamp(policy.callRecordsDays, now);
+    logicalCallIds = (
+      db
+        .prepare(
+          `SELECT lc.id
+           FROM logical_calls lc
+           WHERE substr(replace(lc.started_at, 'T', ' '), 1, 19) < ?
+             AND NOT EXISTS (
+               SELECT 1 FROM billing_periods bp
+               WHERE bp.status = 'open'
+                 AND (
+                   bp.id = lc.billing_period_id
+                   OR (substr(lc.started_at, 1, 10) >= bp.start_date AND substr(lc.started_at, 1, 10) <= bp.end_date)
+                 )
+             )`
+        )
+        .all(cutoff) as Array<{ id: number }>
+    ).map((r) => r.id);
+
+    skippedOpenPeriodCalls = (
+      db
+        .prepare(
+          `SELECT COUNT(*) as c
+           FROM logical_calls lc
+           WHERE substr(replace(lc.started_at, 'T', ' '), 1, 19) < ?
+             AND EXISTS (
+               SELECT 1 FROM billing_periods bp
+               WHERE bp.status = 'open'
+                 AND (
+                   bp.id = lc.billing_period_id
+                   OR (substr(lc.started_at, 1, 10) >= bp.start_date AND substr(lc.started_at, 1, 10) <= bp.end_date)
+                 )
+             )`
+        )
+        .get(cutoff) as { c: number }
+    ).c;
+  }
+
+  const callLegIds = [
+    ...selectByForeignColumn<{ id: number }>('call_legs', 'logical_call_id', logicalCallIds, 'id'),
+    ...selectByForeignColumn<{ id: number }>('call_legs', 'raw_record_id', rawRecordIds, 'id', 'logical_call_id IS NULL'),
+  ].map((leg) => leg.id);
+
+  let parseErrorIds: number[] = [];
+  let pbxEventIds: number[] = [];
+  let acknowledgedAlertIds: number[] = [];
+  if (policy.eventsAndAlertsDays > 0) {
+    const cutoff = cutoffSqlTimestamp(policy.eventsAndAlertsDays, now);
+    parseErrorIds = (
+      db
+        .prepare(
+          "SELECT id FROM smdr_parse_errors WHERE resolved = 1 AND substr(replace(COALESCE(resolved_at, created_at), 'T', ' '), 1, 19) < ?"
+        )
+        .all(cutoff) as Array<{ id: number }>
+    ).map((r) => r.id);
+
+    pbxEventIds = (
+      db
+        .prepare("SELECT id FROM pbx_connection_events WHERE substr(replace(occurred_at, 'T', ' '), 1, 19) < ?")
+        .all(cutoff) as Array<{ id: number }>
+    ).map((r) => r.id);
+
+    acknowledgedAlertIds = (
+      db
+        .prepare(
+          "SELECT id FROM alert_events WHERE acknowledged = 1 AND substr(replace(COALESCE(acknowledged_at, created_at), 'T', ' '), 1, 19) < ?"
+        )
+        .all(cutoff) as Array<{ id: number }>
+    ).map((r) => r.id);
+  }
+
+  let auditLogIds: number[] = [];
+  if (policy.auditLogsDays > 0) {
+    const cutoff = cutoffSqlTimestamp(policy.auditLogsDays, now);
+    auditLogIds = (
+      db
+        .prepare("SELECT id FROM audit_logs WHERE substr(replace(created_at, 'T', ' '), 1, 19) < ?")
+        .all(cutoff) as Array<{ id: number }>
+    ).map((r) => r.id);
+  }
+
+  const backupsToPrune = listBackupsToPrune(policy.backupRetentionCount);
+
+  return {
+    rawRecordIds,
+    callLegIds,
+    logicalCallIds,
+    skippedOpenPeriodCalls,
+    parseErrorIds,
+    pbxEventIds,
+    acknowledgedAlertIds,
+    auditLogIds,
+    backupsToPrune,
+  };
+}
+
+export function previewDataRetention(
+  policyOverride?: Partial<DataRetentionPolicy>,
+  now = Date.now()
+): DataRetentionPreview {
+  const base = getDataRetentionPolicy();
+  const policy = policyOverride ? normalizeRetentionPolicy(policyOverride, base) : base;
+  const eligible = collectEligibleIds(policy, now);
+  const totalDatabaseRows =
+    eligible.rawRecordIds.length +
+    eligible.logicalCallIds.length +
+    eligible.callLegIds.length +
+    eligible.parseErrorIds.length +
+    eligible.pbxEventIds.length +
+    eligible.acknowledgedAlertIds.length +
+    eligible.auditLogIds.length;
+
+  return {
+    checkedAt: new Date(now).toISOString(),
+    policy,
+    counts: {
+      rawRecords: eligible.rawRecordIds.length,
+      callLegs: eligible.callLegIds.length,
+      callRecords: eligible.logicalCallIds.length,
+      skippedOpenPeriodCalls: eligible.skippedOpenPeriodCalls,
+      parseErrors: eligible.parseErrorIds.length,
+      pbxEvents: eligible.pbxEventIds.length,
+      acknowledgedAlerts: eligible.acknowledgedAlertIds.length,
+      auditLogs: eligible.auditLogIds.length,
+      backupsToPrune: eligible.backupsToPrune.length,
+    },
+    totalDatabaseRows,
+  };
+}
+
+const SQLITE_CHUNK_SIZE = 400;
+
+function selectRowsByIds(table: string, ids: number[]): unknown[] {
+  if (ids.length === 0) return [];
+  const rows: unknown[] = [];
+  for (let i = 0; i < ids.length; i += SQLITE_CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + SQLITE_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(',');
+    rows.push(...db.prepare(`SELECT * FROM ${table} WHERE id IN (${placeholders})`).all(...chunk));
+  }
+  return rows;
+}
+
+function selectByForeignColumn<T = unknown>(
+  table: string, column: string, fkIds: number[], projection = '*', condition = '1=1'
+): T[] {
+  if (fkIds.length === 0) return [];
+  const rows: T[] = [];
+  for (let i = 0; i < fkIds.length; i += SQLITE_CHUNK_SIZE) {
+    const chunk = fkIds.slice(i, i + SQLITE_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(',');
+    rows.push(...db.prepare(`SELECT ${projection} FROM ${table} WHERE ${column} IN (${placeholders}) AND ${condition}`).all(...chunk) as T[]);
+  }
+  return rows;
+}
+
+function deleteRowsByIds(table: string, ids: number[]): number {
+  if (ids.length === 0) return 0;
+  let totalChanges = 0;
+  for (let i = 0; i < ids.length; i += SQLITE_CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + SQLITE_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(',');
+    const res = db.prepare(`DELETE FROM ${table} WHERE id IN (${placeholders})`).run(...chunk);
+    totalChanges += res.changes;
+  }
+  return totalChanges;
+}
+
+let retentionRunInProgress = false;
+
+export function runDataRetention(options?: {
+  triggeredBy?: string;
+  policyOverride?: Partial<DataRetentionPolicy>;
+  now?: number;
+}): DataRetentionRunResult {
+  if (retentionRunInProgress) {
+    throw new Error('A data retention and archival job is already running.');
+  }
+  retentionRunInProgress = true;
+  try {
+    const now = options?.now ?? Date.now();
+    const executedAt = new Date(now).toISOString();
+    const actor = options?.triggeredBy || 'scheduler';
+    const currentPolicy = getDataRetentionPolicy();
+    const policy = options?.policyOverride
+      ? normalizeRetentionPolicy(options.policyOverride, currentPolicy)
+      : currentPolicy;
+
+    const eligible = collectEligibleIds(policy, now);
+    const totalRows =
+      eligible.rawRecordIds.length +
+      eligible.logicalCallIds.length +
+      eligible.callLegIds.length +
+      eligible.parseErrorIds.length +
+      eligible.pbxEventIds.length +
+      eligible.acknowledgedAlertIds.length +
+      eligible.auditLogIds.length;
+
+    let archiveFileName: string | null = null;
+    let archiveSizeBytes = 0;
+
+    if (policy.archiveBeforePurge && totalRows > 0) {
+      fs.mkdirSync(ARCHIVES_DIR, { recursive: true });
+      const stamp = executedAt.replace(/[:.]/g, '-');
+      archiveFileName = `smdr-archive-${stamp}.json.gz`;
+      const destPath = path.resolve(ARCHIVES_DIR, archiveFileName);
+      if (!destPath.startsWith(ARCHIVES_DIR + path.sep)) {
+        throw new Error('Invalid archive destination path');
+      }
+
+      const callLegs = selectRowsByIds('call_legs', eligible.callLegIds);
+      const callCharges = selectByForeignColumn('call_charges', 'logical_call_id', eligible.logicalCallIds);
+      const linkedParseErrors = selectByForeignColumn('smdr_parse_errors', 'raw_record_id', eligible.rawRecordIds);
+
+      const archiveDoc = {
+        format: 'smdr-insight-archive-v1',
+        archivedAt: executedAt,
+        triggeredBy: actor,
+        policy,
+        counts: {
+          rawRecords: eligible.rawRecordIds.length,
+          callLegs: callLegs.length,
+          callRecords: eligible.logicalCallIds.length,
+          callCharges: callCharges.length,
+          parseErrors: eligible.parseErrorIds.length,
+          pbxEvents: eligible.pbxEventIds.length,
+          acknowledgedAlerts: eligible.acknowledgedAlertIds.length,
+          auditLogs: eligible.auditLogIds.length,
+        },
+        tables: {
+          raw_smdr_records: selectRowsByIds('raw_smdr_records', eligible.rawRecordIds),
+          call_legs: callLegs,
+          logical_calls: selectRowsByIds('logical_calls', eligible.logicalCallIds),
+          call_charges: callCharges,
+          smdr_parse_errors: selectRowsByIds('smdr_parse_errors', eligible.parseErrorIds),
+          linked_smdr_parse_errors: linkedParseErrors,
+          pbx_connection_events: selectRowsByIds('pbx_connection_events', eligible.pbxEventIds),
+          alert_events: selectRowsByIds('alert_events', eligible.acknowledgedAlertIds),
+          audit_logs: selectRowsByIds('audit_logs', eligible.auditLogIds),
+        },
+      };
+
+      const gzBuffer = zlib.gzipSync(Buffer.from(JSON.stringify(archiveDoc), 'utf8'));
+      const tmpPath = `${destPath}.tmp`;
+      try {
+        fs.writeFileSync(tmpPath, gzBuffer);
+        fs.renameSync(tmpPath, destPath);
+        archiveSizeBytes = fs.statSync(destPath).size;
+        if (archiveSizeBytes === 0) {
+          throw new Error('Archive file verification failed (empty output).');
+        }
+      } catch (err) {
+        try {
+          fs.rmSync(tmpPath, { force: true });
+        } catch {
+          // Ignore temp cleanup error
+        }
+        throw err;
+      }
+    }
+
+    let purgedRaw = 0;
+    let purgedCalls = 0;
+    let purgedErrors = 0;
+    let purgedPbxEvents = 0;
+    let purgedAlerts = 0;
+    let purgedAudits = 0;
+
+    if (totalRows > 0) {
+      db.transaction(() => {
+        purgedErrors = deleteRowsByIds('smdr_parse_errors', eligible.parseErrorIds);
+        purgedPbxEvents = deleteRowsByIds('pbx_connection_events', eligible.pbxEventIds);
+        purgedAlerts = deleteRowsByIds('alert_events', eligible.acknowledgedAlertIds);
+        deleteRowsByIds('call_legs', eligible.callLegIds);
+        purgedRaw = deleteRowsByIds('raw_smdr_records', eligible.rawRecordIds);
+        purgedCalls = deleteRowsByIds('logical_calls', eligible.logicalCallIds);
+        purgedAudits = deleteRowsByIds('audit_logs', eligible.auditLogIds);
+      })();
+    }
+
+    let backupsPruned = 0;
+    for (const backupPath of eligible.backupsToPrune) {
+      const resolved = path.resolve(backupPath);
+      if (!resolved.startsWith(BACKUPS_DIR + path.sep)) continue;
+      if (fs.existsSync(resolved)) {
+        fs.rmSync(resolved, { force: true });
+        backupsPruned++;
+      }
+    }
+
+    const summary =
+      totalRows === 0 && backupsPruned === 0
+        ? 'No eligible records or excess backups met the retention cutoff.'
+        : `Purged ${purgedRaw} raw SMDR, ${eligible.callLegIds.length} legs, ${purgedCalls} calls, ${purgedErrors} errors, ${purgedPbxEvents} events, ${purgedAlerts} alerts, ${purgedAudits} audit rows; pruned ${backupsPruned} backup(s)${
+            archiveFileName ? ` (archived to ${archiveFileName})` : ''
+          }.`;
+
+    saveDataRetentionPolicy({
+      lastRunAt: executedAt,
+      lastRunSummary: summary,
+    });
+
+    logAudit(actor, 'RUN_DATA_RETENTION', 'system_settings', 'data_retention_policy', summary);
+
+    return {
+      executedAt,
+      archiveFileName,
+      archiveSizeBytes,
+      purged: {
+        rawRecords: purgedRaw,
+        callLegs: eligible.callLegIds.length,
+        callRecords: purgedCalls,
+        parseErrors: purgedErrors,
+        pbxEvents: purgedPbxEvents,
+        acknowledgedAlerts: purgedAlerts,
+        auditLogs: purgedAudits,
+        backupsPruned,
+      },
+      skippedOpenPeriodCalls: eligible.skippedOpenPeriodCalls,
+      summary,
+    };
+  } finally {
+    retentionRunInProgress = false;
+  }
+}
+
+let retentionTimer: ReturnType<typeof setInterval> | null = null;
+let retentionInitialTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function startRetentionScheduler(): void {
+  if (retentionTimer) return;
+  const checkAndRun = () => {
+    if (isDatabaseRestoreInProgress()) return;
+    try {
+      const policy = getDataRetentionPolicy();
+      if (!policy.enabled) return;
+      if (policy.lastRunAt) {
+        const lastMs = Date.parse(policy.lastRunAt);
+        if (Number.isFinite(lastMs) && Date.now() - lastMs < 24 * 60 * 60 * 1000) {
+          return;
+        }
+      }
+      runDataRetention({ triggeredBy: 'scheduler' });
+    } catch (err) {
+      console.error('[Retention] Scheduled archival run failed:', err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  // Run initial check 60s after boot, then hourly
+  retentionInitialTimer = setTimeout(checkAndRun, 60_000);
+  retentionInitialTimer.unref();
+  retentionTimer = setInterval(checkAndRun, 60 * 60 * 1000);
+  retentionTimer.unref();
+}
+
+export function stopRetentionScheduler(): void {
+  if (retentionInitialTimer) {
+    clearTimeout(retentionInitialTimer);
+    retentionInitialTimer = null;
+  }
+  if (retentionTimer) {
+    clearInterval(retentionTimer);
+    retentionTimer = null;
+  }
+}
