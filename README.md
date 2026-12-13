@@ -6,15 +6,17 @@ MiCAS is an enterprise call accounting, real-time SMDR collection, Philippine di
 
 ## Web UI Overview
 
-| Executive Telemetry Dashboard | Call Records & Inbound / Outbound / Internal Summary |
-| :---: | :---: |
-| ![Executive Telemetry Dashboard](docs/screenshots/dashboard-overview.jpg) | ![Call Records Summary](docs/screenshots/call-records.jpg) |
-| **Real-time KPIs, hourly volume/cost trends, destination mix, and MiVB collector status** | **Interactive Inbound, Outbound & Internal summary cards with multi-field search and leg inspection** |
+The screenshots show MiCAS with sample call data.
 
-| Tariff Plans & Philippine Rate Matrix | Administration, Backups & Automated Data Retention |
-| :---: | :---: |
-| ![Tariff Plans & Rate Matrix](docs/screenshots/accounting-tariffs.jpg) | ![Administration & Automated Retention](docs/screenshots/admin-retention.jpg) |
-| **Carrier-neutral tariff plans, effective-dated rate versions, VAT modeling & costing simulator** | **Live System Doctor, verified `.db` backup/restore, `.json.gz` retention archival & RBAC controls** |
+| Operations Dashboard | Call Records |
+| :--- | :--- |
+| ![MiCAS operations dashboard](docs/screenshots/dashboard-overview.jpg) | ![MiCAS call records](docs/screenshots/call-records.jpg) |
+| Call activity, carrier cost, internal charges, and collector health | Direction summaries, call filters, and rated records |
+
+| Tariff Plans | Administration & Data Retention |
+| :--- | :--- |
+| ![MiCAS tariff plans and price preview](docs/screenshots/accounting-tariffs.jpg) | ![MiCAS data retention and archive settings](docs/screenshots/admin-retention.jpg) |
+| Carrier rates, markup, VAT, and price previews | Automatic retention policy, archive settings, and dry-run impact preview |
 
 ### Key Enterprise Capabilities
 
