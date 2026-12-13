@@ -32,17 +32,17 @@ MiCAS runs as one Node.js process with a persistent SQLite data directory. The p
 
 ### Native Ubuntu or Debian service
 
-Clone the private repository using an account or deploy key with access, then run the installer from the checkout.
+Run this one command on a fresh Ubuntu or Debian server with systemd and sudo access. The [installer](scripts/install.sh) downloads MiCAS from GitHub over HTTPS. You can run the command without a GitHub account or SSH key.
 
 ```bash
-git clone git@github.com:testdevelmer/MiCAS.git
-cd MiCAS
-sudo bash scripts/install.sh --domain micas.example.com
+sudo apt-get update && sudo apt-get install -y ca-certificates curl && (micas_installer="$(mktemp)" && trap 'rm -f -- "$micas_installer"' EXIT && curl -fsSL --retry 3 https://raw.githubusercontent.com/testdevelmer/MiCAS/main/scripts/install.sh -o "$micas_installer" && sudo bash "$micas_installer" --repo https://github.com/testdevelmer/MiCAS.git --branch main)
 ```
 
-The installer builds the committed source, installs a systemd service and daily backup timer, and configures Nginx. It keeps the database at `/var/lib/smdr-insight` and generates startup secrets in the root-only file `/etc/smdr-insight/secrets.env`. The Nginx template uses a locally generated certificate. Replace it with a certificate trusted by your clients before production access.
+If you already have a checkout, run `sudo bash scripts/install.sh` from its root.
 
-Use `--no-nginx` to manage your own HTTPS proxy to the loopback listener, `--port` to change the internal port, or `--repo` to build from a Git URL accessible to the installer. To upgrade a checkout, run `git pull --ff-only` with your GitHub credentials and then `sudo bash scripts/install.sh --upgrade`. The existing database and secrets are preserved. The installer verifies startup through `/api/v1/health` during installation.
+The installer downloads Node.js and npm when needed, installs the native build tools and locked npm dependencies, and builds MiCAS. It configures Nginx, the systemd service, and daily SQLite backups, then checks the service and prints the web URL. It keeps the database at `/var/lib/smdr-insight` and creates the first-run setup token in the root-only file `/etc/smdr-insight/secrets.env`. For production HTTPS, replace the Nginx template's locally generated certificate with one trusted by your clients.
+
+Rerun the same command to install the latest commit while preserving the data, setup secrets, and internal port. Append `--domain micas.example.com`, `--port 3100`, or `--no-nginx` after `--branch main` inside the final parentheses to set a hostname, change the port, or use your own proxy. Repeat your hostname and proxy options on upgrades.
 
 ### Build and run without systemd
 

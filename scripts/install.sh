@@ -12,7 +12,7 @@ export DEBIAN_FRONTEND=noninteractive
 DEFAULT_REPO_URL="https://github.com/testdevelmer/MiCAS.git"
 REPO_URL="${SMDR_REPO_URL:-}"
 REPO_BRANCH="${SMDR_BRANCH:-}"
-APP_PORT="${PORT:-3000}"
+APP_PORT="${PORT:-}"
 SERVER_DOMAIN="${SMDR_DOMAIN:-}"
 ENABLE_NGINX=1
 
@@ -26,16 +26,16 @@ usage() {
   cat <<'EOF'
 MiCAS Native Ubuntu / Debian Installer
 
-From an authenticated checkout of the private repository:
+From the MiCAS checkout:
   sudo bash scripts/install.sh
 
-Or install from a Git URL accessible by the service installer:
-  sudo bash scripts/install.sh --repo <authenticated-git-url>
+Or download the public MiCAS source from GitHub during installation:
+  sudo bash install.sh --repo https://github.com/testdevelmer/MiCAS.git --branch main
 
 Options:
   --repo <url>      GitHub repository URL to clone (HTTPS or SSH)
   --branch <name>   Git branch or tag to install (defaults to repository default branch)
-  --port <port>     Internal Node.js port (default: 3000)
+  --port <port>     Internal Node.js port (existing port, or 3000 on a fresh install)
   --domain <host>   Server hostname/domain for Nginx & TLS SAN (default: auto-detected)
   --no-nginx        Skip Nginx and keep MiCAS on loopback for a separately managed proxy
   --upgrade         Rebuild from the current checkout or --repo while keeping the database and secrets
@@ -45,20 +45,17 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --repo)
-      REPO_URL="${2:-}"
-      shift 2
-      ;;
-    --branch)
-      REPO_BRANCH="${2:-}"
-      shift 2
-      ;;
-    --port)
-      APP_PORT="${2:-3000}"
-      shift 2
-      ;;
-    --domain)
-      SERVER_DOMAIN="${2:-}"
+    --repo|--branch|--port|--domain)
+      if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
+        echo "ERROR: $1 requires a value." >&2
+        exit 2
+      fi
+      case "$1" in
+        --repo) REPO_URL="$2" ;;
+        --branch) REPO_BRANCH="$2" ;;
+        --port) APP_PORT="$2" ;;
+        --domain) SERVER_DOMAIN="$2" ;;
+      esac
       shift 2
       ;;
     --no-nginx)
@@ -97,6 +94,15 @@ if ! grep -qiE "ubuntu|debian" <<< "${ID:-} ${ID_LIKE:-}"; then
   exit 1
 fi
 
+if [[ ! -d /run/systemd/system ]] || ! command -v systemctl >/dev/null 2>&1; then
+  echo "ERROR: The native installer requires a running systemd instance." >&2
+  exit 1
+fi
+
+if [[ -z "${APP_PORT}" && -r "${ETC_DIR}/secrets.env" ]]; then
+  APP_PORT="$(sed -nE "s/^PORT[[:space:]]*=[[:space:]]*['\"]?([0-9]+)['\"]?[[:space:]]*$/\1/p" "${ETC_DIR}/secrets.env" | tail -n 1)"
+fi
+APP_PORT="${APP_PORT:-3000}"
 if ! [[ "${APP_PORT}" =~ ^[0-9]{1,5}$ ]] || (( 10#${APP_PORT} < 1 || 10#${APP_PORT} > 65535 )); then
   echo "ERROR: Invalid port number '${APP_PORT}'." >&2
   exit 1
@@ -129,7 +135,7 @@ echo "===================================================================="
 echo " MiCAS Installer"
 echo " OS:           ${PRETTY_NAME:-Ubuntu/Debian} ($(dpkg --print-architecture))"
 if [[ -n "${REPO_URL}" ]]; then
-  echo " Source:       GitHub (${REPO_URL}${REPO_BRANCH:+ @ ${REPO_BRANCH}})"
+  echo " Source:       Git repository${REPO_BRANCH:+ (ref: ${REPO_BRANCH})}"
 else
   echo " Source:       Local checkout (${LOCAL_SRC_DIR})"
 fi
@@ -149,8 +155,6 @@ APT_PACKAGES=(
   git
   build-essential
   python3
-  make
-  g++
   sqlite3
   libsqlite3-dev
   openssl
@@ -165,19 +169,31 @@ apt-get install -y "${APT_PACKAGES[@]}"
 # ------------------------------------------------------------------------------
 # Step 2: Ensure the build and SQLite runtime have a supported Node.js version
 # ------------------------------------------------------------------------------
-if ! command -v node >/dev/null 2>&1 || ! node -e '
-  const [major, minor] = process.versions.node.split(".").map(Number);
-  process.exit(major > 22 || (major === 22 && minor >= 12) ? 0 : 1);
-'; then
-  echo "[2/6] Installing Node.js 22 LTS from NodeSource..."
-  curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+node_runtime_ready() {
+  command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 &&
+    node -e '
+      const [major, minor] = process.versions.node.split(".").map(Number);
+      process.exit(major > 22 || (major === 22 && minor >= 12) ? 0 : 1);
+    ' && npm --version >/dev/null 2>&1
+}
+
+if ! node_runtime_ready; then
+  echo "[2/6] Installing Node.js 22 LTS and npm from NodeSource..."
+  (
+    setup_script="$(mktemp /tmp/micas-node-setup.XXXXXX)"
+    trap 'rm -f -- "$setup_script"' EXIT
+    curl --fail --silent --show-error --location --retry 3 \
+      --output "$setup_script" https://deb.nodesource.com/setup_22.x
+    bash "$setup_script"
+  )
   apt-get install -y nodejs
+  hash -r
 else
-  echo "[2/6] Node.js $(node -v) meets the minimum requirement (v22.12)."
+  echo "[2/6] Node.js and npm already meet the build requirements."
 fi
 
-if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
-  echo "ERROR: Node.js or npm failed to install cleanly." >&2
+if ! node_runtime_ready; then
+  echo "ERROR: Node.js 22.12 or newer and npm must both be available. Check the NodeSource APT output and PATH." >&2
   exit 1
 fi
 echo "      Using node $(node -v) and npm $(npm -v)"
@@ -198,12 +214,12 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ -n "${REPO_URL}" ]]; then
-  echo "[3/6] Cloning MiCAS from ${REPO_URL}..."
+  echo "[3/6] Cloning MiCAS..."
   TMP_CLONE_DIR="$(mktemp -d /tmp/smdr-insight-src.XXXXXX)"
   if [[ -n "${REPO_BRANCH}" ]]; then
-    git clone --depth 1 --branch "${REPO_BRANCH}" "${REPO_URL}" "${TMP_CLONE_DIR}"
+    git clone --depth 1 --branch "${REPO_BRANCH}" -- "${REPO_URL}" "${TMP_CLONE_DIR}"
   else
-    git clone --depth 1 "${REPO_URL}" "${TMP_CLONE_DIR}"
+    git clone --depth 1 -- "${REPO_URL}" "${TMP_CLONE_DIR}"
   fi
   SRC_DIR="${TMP_CLONE_DIR}"
 else
@@ -356,7 +372,12 @@ systemctl enable --now smdr-insight.service smdr-insight-backup.timer
 
 HEALTH_OK=0
 for _ in $(seq 1 20); do
-  if curl -fsS "http://127.0.0.1:${APP_PORT}/api/v1/health" >/dev/null 2>&1; then
+  if systemctl is-active --quiet smdr-insight.service &&
+    curl --fail --silent --max-time 2 "http://127.0.0.1:${APP_PORT}/api/v1/health" |
+      "$NODE_BIN" -e '
+        const health = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+        process.exit(health.service === "micas" && health.status === "ok" ? 0 : 1);
+      ' 2>/dev/null; then
     HEALTH_OK=1
     break
   fi
