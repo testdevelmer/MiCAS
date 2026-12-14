@@ -448,6 +448,11 @@ export default function App() {
             </button>
           </div>
         </div>
+        {!collapsed && (
+          <p className="px-3.5 pb-2.5 text-center text-[10px] app-muted">
+            Develop by: elmertech.work
+          </p>
+        )}
       </>
     );
   }
