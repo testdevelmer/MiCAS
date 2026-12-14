@@ -1334,8 +1334,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   const profileOptions = pbxData.profiles ?? [
     { code: 'auto', name: 'Auto-Detect (90–207 chars)', recordLength: 0 },
+    { code: 'mivb_level2_207', name: 'MiVB Native Extended Level 2 (207 chars)', recordLength: 207 },
     { code: 'level2_207', name: 'Extended Reporting Level 2 (207 chars)', recordLength: 207 },
     { code: 'level1_169', name: 'Extended Reporting Level 1 (169 chars)', recordLength: 169 },
+    { code: 'mivb_standard_90', name: 'MiVB Native Standard (90 chars)', recordLength: 90 },
     { code: 'standard_90', name: 'Standard SMDR (90 chars)', recordLength: 90 },
   ];
 

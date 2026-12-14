@@ -213,6 +213,24 @@ export function SmdrInspectorView({
     }
   }
 
+  async function handleReprocessAllOpen() {
+    const openIds = errors.filter((e) => !e.resolved).map((e) => e.id);
+    if (openIds.length === 0) return;
+    setNotice('');
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ resolved: number; stillFailing: number }>('/api/v1/smdr/reprocess', {
+        method: 'POST',
+        body: JSON.stringify({ errorIds: openIds, overrideProfileCode: reprocessProfile }),
+      });
+      setNotice(`Batch reprocess complete: ${res.resolved} resolved, ${res.stillFailing} still failing.`);
+      loadData();
+      onAlertsChanged?.();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Batch reprocessing failed');
+    }
+  }
+
   async function handleCopyRaw(text: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -415,7 +433,7 @@ export function SmdrInspectorView({
                   const ruler = buildByteRuler(raw.length);
                   return (
                     <div className="raw-smdr-block">
-                      <div className="text-slate-400 dark:text-slate-500 select-none text-[10px] leading-tight">
+                      <div className="text-slate-400 dark:text-slate-500 select-none leading-tight">
                         <div>{ruler.tens}</div>
                         <div>{ruler.ones}</div>
                       </div>
@@ -490,7 +508,7 @@ export function SmdrInspectorView({
                 </button>
               )}
             </div>
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="text-slate-600 dark:text-slate-400">
                 {canManageSmdr ? 'Reprocess Profile:' : 'Profile Spec:'}
               </span>
@@ -506,6 +524,16 @@ export function SmdrInspectorView({
                   </option>
                 ))}
               </select>
+              {canManageSmdr && unresolvedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleReprocessAllOpen}
+                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[11px] font-medium whitespace-nowrap"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Reprocess All Open ({unresolvedCount})</span>
+                </button>
+              )}
             </div>
           </div>
           <div className="divide-y divide-[var(--glass-line)] text-xs">

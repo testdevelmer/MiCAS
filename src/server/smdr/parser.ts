@@ -87,7 +87,7 @@ function parseDateAndTime(
   let minute = 0;
   let second = 0;
   const tMatch24 = /^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(tTrim);
-  const tMatch12 = /^(\d{2}):(\d{2})([APap])$/.exec(tTrim);
+  const tMatch12 = /^(\d{2}):(\d{2})(?::(\d{2}))?([APap])$/.exec(tTrim);
   if (tMatch24) {
     hour = Number(tMatch24[1]);
     minute = Number(tMatch24[2]);
@@ -96,7 +96,8 @@ function parseDateAndTime(
     hour = Number(tMatch12[1]);
     if (hour < 1 || hour > 12) return null;
     minute = Number(tMatch12[2]);
-    const meridiem = tMatch12[3].toUpperCase();
+    second = tMatch12[3] ? Number(tMatch12[3]) : 0;
+    const meridiem = tMatch12[4].toUpperCase();
     if (meridiem === 'P' && hour < 12) hour += 12;
     if (meridiem === 'A' && hour === 12) hour = 0;
   } else {
@@ -139,14 +140,20 @@ const MIN_TRIMMED_LENGTH: Record<string, number> = {
   extended_139: 121,
   level1_169: 102,
   level2_207: 170,
+  mivb_level2_207: 72,
 };
 
 function isValidTimeSlice(timeStr: string, requireSeconds: boolean): boolean {
   const tTrim = timeStr.trim();
   if (requireSeconds) {
-    const m = /^(\d{2}):(\d{2}):(\d{2})$/.exec(tTrim);
-    if (!m) return false;
-    return Number(m[1]) <= 23 && Number(m[2]) <= 59 && Number(m[3]) <= 59;
+    const m24 = /^(\d{2}):(\d{2}):(\d{2})$/.exec(tTrim);
+    if (m24) return Number(m24[1]) <= 23 && Number(m24[2]) <= 59 && Number(m24[3]) <= 59;
+    const m12 = /^(\d{2}):(\d{2}):(\d{2})([APap])$/.exec(tTrim);
+    if (m12) {
+      const h = Number(m12[1]);
+      return h >= 1 && h <= 12 && Number(m12[2]) <= 59 && Number(m12[3]) <= 59;
+    }
+    return false;
   }
   const m24 = /^(\d{2}):(\d{2})$/.exec(tTrim);
   if (m24) return Number(m24[1]) <= 23 && Number(m24[2]) <= 59;
@@ -289,7 +296,15 @@ export function selectParserProfile(
   const looksLikeNativeStandard = len === nativeStandard.recordLength && rawLine[13] === ' ' &&
     (configuredProfileCode === nativeStandard.code || /^[0-9]{2}:/.test(rawLine.slice(14, 17)) ||
       /[Pp]/.test(rawLine[12] ?? ''));
-  const exactFallback = looksLikeNativeStandard ? nativeStandard : allProfiles.find((p) => p.recordLength === len);
+  const nativeLevel2 = SMDR_PROFILES.mivb_level2_207;
+  const looksLikeNativeLevel2 = len === nativeLevel2.recordLength && rawLine[16] === ' ' &&
+    (configuredProfileCode === nativeLevel2.code || /^\d{4}:/.test(rawLine.slice(17, 22)) ||
+      rawLine[27] === ' ');
+  const exactFallback = looksLikeNativeStandard
+    ? nativeStandard
+    : looksLikeNativeLevel2
+      ? nativeLevel2
+      : allProfiles.find((p) => p.recordLength === len);
   if (exactFallback) {
     return {
       profile: exactFallback,

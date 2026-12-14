@@ -1,7 +1,7 @@
 import { buildSampleCallSet } from '../src/server/smdr/simulator.ts';
 import { describe, expect, it } from 'vitest';
 import { MIVB_SMDR_GOLDEN_RULES } from '../src/lib/mivbGuidelines.ts';
-import { classifyPhilippineNumber, DEFAULT_PH_AREA_CODES } from '../src/server/smdr/classifier.ts';
+import { classifyCallLeg, classifyPhilippineNumber, DEFAULT_PH_AREA_CODES } from '../src/server/smdr/classifier.ts';
 import { cleanTelnetAndLineEndings, parseSmdrRecord } from '../src/server/smdr/parser.ts';
 import { encodeFixedWidthRecord, SMDR_PROFILES } from '../src/server/smdr/profiles.ts';
 import { calculateChargeFromRule, rateClassifiedCall } from '../src/server/smdr/rating.ts';
@@ -22,7 +22,7 @@ describe('Fixed-Width SMDR Parser Engine (All 8 MiVB Formats)', () => {
 
     for (const code of profileCodes) {
       const profile = SMDR_PROFILES[code];
-      const isLevel1Or2 = code === 'level1_169' || code === 'level2_207';
+      const isLevel1Or2 = code === 'level1_169' || code === 'level2_207' || code === 'mivb_level2_207';
       const raw = encodeFixedWidthRecord(code, {
         long_call_flag: ' ',
         date: '12/05',
@@ -78,6 +78,108 @@ describe('Fixed-Width SMDR Parser Engine (All 8 MiVB Formats)', () => {
     columns.splice(16, 1, '-');
     expect(parseSmdrRecord(columns.join(''), 'auto', receivedAt)).toMatchObject({
       ok: false, profileCode: 'mivb_standard_90', errorCode: 'INVALID_DURATION',
+    });
+  });
+
+  it('decodes live 207-char MiVB Extended Level 2 internal and outbound captures including trimmed lines and mismatched controller defaults', () => {
+    const liveInternalRaw =
+      ' 12/14 16:53:02  0000:02:47 1001    0004 3400                      I 3400                                  001'.padEnd(
+        207,
+        ' '
+      );
+    expect(liveInternalRaw.length).toBe(207);
+
+    const receivedAt = new Date('2026-12-14T09:00:00Z');
+    for (const [record, configured] of [
+      [liveInternalRaw, 'auto'],
+      [liveInternalRaw, 'mivb_standard_90'],
+      [liveInternalRaw, 'level2_207'],
+      [liveInternalRaw, 'mivb_level2_207'],
+      [liveInternalRaw.trimEnd(), 'auto'],
+      [liveInternalRaw.trimEnd(), 'mivb_standard_90'],
+    ]) {
+      const parsed = parseSmdrRecord(record, configured, receivedAt);
+      expect(parsed).toMatchObject({
+        ok: true,
+        profileCode: 'mivb_level2_207',
+        startedAtIso: '2026-12-14T16:53:02.000Z',
+        durationSec: 167,
+        callingParty: '1001',
+        timeToAnswerSec: 4,
+        dialedDigits: '3400',
+        completionStatus: 'I',
+        calledParty: '3400',
+        systemId: '001',
+      });
+    }
+
+    const classified = classifyCallLeg({
+      callingParty: '1001',
+      calledParty: '3400',
+      dialedDigits: '3400',
+      ani: null,
+      completionStatus: 'I',
+      durationSec: 167,
+      homeAreaCode: '02',
+      trunkAccessCode: '9',
+      digitInputMode: 'smdr',
+      areaCodes: DEFAULT_PH_AREA_CODES,
+    });
+    expect(classified).toMatchObject({
+      direction: 'INTERNAL',
+      destinationType: 'PRIVATE_NETWORK',
+      outcome: 'ANSWERED',
+    });
+
+    const nativeOutbound = encodeFixedWidthRecord('mivb_level2_207', {
+      long_call_flag: ' ',
+      date: '12/14',
+      start_time: '04:53:02P',
+      duration: '0000:05:15',
+      calling_party: '1001',
+      time_to_answer: '0003',
+      dialed_digits: '09175550199',
+      completion_status: 'A',
+      called_party: 'T001',
+      transfer_flag: 'T',
+      third_party: '1002',
+      account_code: '4455',
+      system_id: '001',
+      ani: '0288101001',
+      dnis: '88102000',
+      call_identifier: 'A0010042',
+      call_sequence_id: '1',
+      associated_call_id: 'A0010041',
+      calling_location: 'QC-1',
+      called_location: 'PSTN',
+    });
+    expect(parseSmdrRecord(nativeOutbound, 'auto', receivedAt)).toMatchObject({
+      ok: true,
+      profileCode: 'mivb_level2_207',
+      startedAtIso: '2026-12-14T16:53:02.000Z',
+      durationSec: 315,
+      callingParty: '1001',
+      calledParty: 'T001',
+      trunkNumber: 'T001',
+      dialedDigits: '09175550199',
+      transferFlag: 'T',
+      thirdParty: '1002',
+      accountCode: '4455',
+      systemId: '001',
+      ani: '0288101001',
+      dnis: '88102000',
+      callIdentifier: 'A0010042',
+      callSequenceId: '1',
+      associatedCallId: 'A0010041',
+      callingLocation: 'QC-1',
+      calledLocation: 'PSTN',
+    });
+
+    const corruptDuration = liveInternalRaw.slice(0, 17) + '0000:--:47' + liveInternalRaw.slice(27);
+    expect(parseSmdrRecord(corruptDuration, 'auto', receivedAt)).toMatchObject({
+      ok: false,
+      profileCode: 'mivb_level2_207',
+      errorCode: 'INVALID_DURATION',
     });
   });
 
@@ -189,7 +291,7 @@ describe('Fixed-Width SMDR Parser Engine (All 8 MiVB Formats)', () => {
   it('automatically detects every MiVB SMDR format from standard_90 (90 chars) to level2_207 (207 chars) in auto mode', () => {
     const profileCodes = Object.keys(SMDR_PROFILES);
     for (const code of profileCodes) {
-      const isLevel1Or2 = code === 'level1_169' || code === 'level2_207';
+      const isLevel1Or2 = code === 'level1_169' || code === 'level2_207' || code === 'mivb_level2_207';
       const raw = encodeFixedWidthRecord(code, {
         long_call_flag: ' ',
         date: '12/05',

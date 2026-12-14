@@ -201,7 +201,17 @@ const SMDR_PROFILE_ROWS = [
     extensions: '7 chars',
     aniDnis: '20 chars',
     callIds: 'Yes + OLI + Hot-Desk',
-    bestFor: 'Preferred production MiVB profile with Location IDs & External Hot-Desk data.',
+    bestFor: 'Preferred simulator / synthetic Level 2 profile with Location IDs & Hot-Desk data.',
+  },
+  {
+    code: 'mivb_level2_207',
+    name: 'MiVB Native Extended Level 2',
+    length: '207 chars',
+    timeRes: 'HH:MM:SS',
+    extensions: '7 chars',
+    aniDnis: '20 / 10 chars',
+    callIds: 'Yes + TBCT + Hot-Desk',
+    bestFor: 'Native MiVoice Business DIS 207-char stream (HHHH:MM:SS duration, Digits Dialed before Called Party).',
   },
 ];
 
