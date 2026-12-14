@@ -194,7 +194,11 @@ apiRouter.get('/health', (_req, res) => {
       status: 'degraded',
       service: 'micas',
       timestamp: new Date().toISOString(),
-      error: err instanceof Error ? err.message : 'Database check failed',
+      error: process.env.NODE_ENV === 'production'
+        ? 'Database readiness check failed'
+        : err instanceof Error
+          ? err.message
+          : 'Database check failed',
     });
   }
 });

@@ -42,6 +42,7 @@ class DatabaseIntegrityError extends Error {}
 function configureVerifiedDatabase(targetPath: string): Database.Database {
   const instance = new Database(targetPath);
   try {
+    instance.pragma('busy_timeout = 5000');
     const check = instance.pragma('quick_check', { simple: true });
     if (check !== 'ok') {
       throw new DatabaseIntegrityError(`SQLite integrity check returned: ${String(check)}`);
