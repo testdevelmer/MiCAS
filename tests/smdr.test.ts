@@ -181,6 +181,188 @@ describe('Fixed-Width SMDR Parser Engine (All 8 MiVB Formats)', () => {
       profileCode: 'mivb_level2_207',
       errorCode: 'INVALID_DURATION',
     });
+
+    const trimmedCorrupt = corruptDuration.trimEnd();
+    expect(parseSmdrRecord(trimmedCorrupt, 'auto', receivedAt)).toMatchObject({
+      ok: false,
+      profileCode: 'mivb_level2_207',
+      errorCode: 'INVALID_DURATION',
+    });
+  });
+
+  it('parses and classifies all 6 real captured MiVB internal, inbound, and outbound SMDR records', () => {
+    const receivedAt = new Date('2026-02-04T14:00:00Z');
+    const liveSamples = [
+      {
+        name: 'Internal call with % long-call flag',
+        raw: '%02/04 13:13:16  0000:16:38 7411    0003 7406                      I 7406                                  010',
+        expectedParse: {
+          callingParty: '7411',
+          calledParty: '7406',
+          dialedDigits: '7406',
+          durationSec: 998,
+          timeToAnswerSec: 3,
+          longCallFlag: true,
+          completionStatus: 'I',
+          systemId: '010',
+        },
+        expectedClass: {
+          direction: 'INTERNAL',
+          destinationType: 'PRIVATE_NETWORK',
+          outcome: 'ANSWERED',
+          normalizedDigits: '7406',
+        },
+      },
+      {
+        name: 'Inbound mobile call (09151058860 -> 4216 across T1 -> T3 with blank completion)',
+        raw: ' 02/04 13:26:52  0000:04:12 T1      0001 09151058860 4216            T3                                    010   09151058860          4216               K0100293 A',
+        expectedParse: {
+          callingParty: 'T1',
+          calledParty: 'T3',
+          dialedDigits: '09151058860 4216',
+          ani: '09151058860',
+          dnis: '4216',
+          durationSec: 252,
+          timeToAnswerSec: 1,
+          completionStatus: 'A',
+          callIdentifier: 'K0100293',
+          callSequenceId: 'A',
+          systemId: '010',
+        },
+        expectedClass: {
+          direction: 'INBOUND',
+          destinationType: 'MOBILE',
+          outcome: 'ANSWERED',
+          normalizedDigits: '09151058860',
+        },
+      },
+      {
+        name: 'Outbound local call #1 (8602 -> T1 with 8602 89817000)',
+        raw: ' 02/04 13:26:19  0000:03:12 8602         8602 89817000             A T1                                    010   108602                                  I0104333 A ',
+        expectedParse: {
+          callingParty: '8602',
+          calledParty: 'T1',
+          dialedDigits: '8602 89817000',
+          ani: '108602',
+          durationSec: 192,
+          completionStatus: 'A',
+          callIdentifier: 'I0104333',
+          callSequenceId: 'A',
+          systemId: '010',
+        },
+        expectedClass: {
+          direction: 'OUTBOUND',
+          destinationType: 'LOCAL',
+          outcome: 'ANSWERED',
+          normalizedDigits: '89817000',
+        },
+      },
+      {
+        name: 'Outbound local call #2 (5520 -> T1 with 5520 88027001)',
+        raw: ' 02/04 13:23:55  0000:00:09 5520         5520 88027001             A T1                                    010   105520                                  I0104123 A',
+        expectedParse: {
+          callingParty: '5520',
+          calledParty: 'T1',
+          dialedDigits: '5520 88027001',
+          ani: '105520',
+          durationSec: 9,
+          completionStatus: 'A',
+          callIdentifier: 'I0104123',
+          callSequenceId: 'A',
+          systemId: '010',
+        },
+        expectedClass: {
+          direction: 'OUTBOUND',
+          destinationType: 'LOCAL',
+          outcome: 'ANSWERED',
+          normalizedDigits: '88027001',
+        },
+      },
+      {
+        name: 'Inbound local call (0287141420 -> 4216 across T1 -> T3, blank DNIS column)',
+        raw: ' 02/04 13:19:58  0000:03:33 T1           0287141420 4216           A T3                                    010   0287141420                              G0104351 B',
+        expectedParse: {
+          callingParty: 'T1',
+          calledParty: 'T3',
+          dialedDigits: '0287141420 4216',
+          ani: '0287141420',
+          dnis: null,
+          durationSec: 213,
+          completionStatus: 'A',
+          callIdentifier: 'G0104351',
+          callSequenceId: 'B',
+          systemId: '010',
+        },
+        expectedClass: {
+          direction: 'INBOUND',
+          destinationType: 'LOCAL',
+          outcome: 'ANSWERED',
+          normalizedDigits: '0287141420',
+        },
+      },
+      {
+        name: 'Outbound mobile call (8012 -> T3 with 8012 09551932863)',
+        raw: ' 02/04 13:26:26  0000:00:02 8012         8012 09551932863          A T3                                    010   108012                                  M0100278 A',
+        expectedParse: {
+          callingParty: '8012',
+          calledParty: 'T3',
+          dialedDigits: '8012 09551932863',
+          ani: '108012',
+          durationSec: 2,
+          completionStatus: 'A',
+          callIdentifier: 'M0100278',
+          callSequenceId: 'A',
+          systemId: '010',
+        },
+        expectedClass: {
+          direction: 'OUTBOUND',
+          destinationType: 'MOBILE',
+          outcome: 'ANSWERED',
+          normalizedDigits: '09551932863',
+        },
+      },
+    ];
+
+    for (const sample of liveSamples) {
+      for (const variant of [sample.raw, sample.raw.padEnd(207, ' ')]) {
+        const parsed = parseSmdrRecord(variant, 'auto', receivedAt);
+        expect(parsed.ok, `${sample.name} (len=${variant.length})`).toBe(true);
+        expect(parsed.profileCode, sample.name).toBe('mivb_level2_207');
+        expect(parsed).toMatchObject(sample.expectedParse);
+
+        const classified = classifyCallLeg({
+          callingParty: parsed.callingParty!,
+          calledParty: parsed.calledParty!,
+          dialedDigits: parsed.dialedDigits ?? null,
+          ani: parsed.ani ?? null,
+          dnis: parsed.dnis ?? null,
+          completionStatus: parsed.completionStatus!,
+          durationSec: parsed.durationSec ?? 0,
+          homeAreaCode: '02',
+          trunkAccessCode: '9',
+          digitInputMode: 'smdr',
+          areaCodes: DEFAULT_PH_AREA_CODES,
+        });
+        expect(classified, sample.name).toMatchObject(sample.expectedClass);
+      }
+    }
+
+    // Tandem trunk-to-trunk transit calls without inbound caller/DID signature still classify as TRANSIT
+    const transit = classifyCallLeg({
+      callingParty: 'T001',
+      calledParty: 'T002',
+      dialedDigits: '0321234567',
+      ani: '2001',
+      dnis: null,
+      completionStatus: 'A',
+      durationSec: 90,
+      homeAreaCode: '02',
+      trunkAccessCode: '9',
+      digitInputMode: 'smdr',
+      areaCodes: DEFAULT_PH_AREA_CODES,
+    });
+    expect(transit.direction).toBe('TRANSIT');
+    expect(transit.destinationType).toBe('PRIVATE_NETWORK');
   });
 
   it('strips Telnet IAC bytes and handles Dec/Jan year rollover', () => {

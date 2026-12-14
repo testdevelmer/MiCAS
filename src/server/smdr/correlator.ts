@@ -238,6 +238,7 @@ export function processAndCorrelateParsedLeg(params: {
     calledParty: parsed.calledParty ?? 'UNKNOWN',
     dialedDigits: parsed.dialedDigits ?? null,
     ani: parsed.ani ?? null,
+    dnis: parsed.dnis ?? null,
     completionStatus: parsed.completionStatus ?? 'A',
     durationSec,
     homeAreaCode: params.homeAreaCode,
@@ -294,9 +295,19 @@ export function processAndCorrelateParsedLeg(params: {
     }) as typeof logicalCall;
   }
 
+  const dialedTokens = (parsed.dialedDigits ?? '').trim().split(/\s+/).filter(Boolean);
+  const inboundDnisExt =
+    parsed.dnis?.trim() ||
+    (dialedTokens.length >= 2 && /^\d{3,7}$/.test(dialedTokens[1]) && (!parsed.ani || dialedTokens[0] === parsed.ani.trim())
+      ? dialedTokens[1]
+      : '');
   const primaryExt =
     classification.direction === 'INBOUND'
-      ? parsed.calledParty ?? ''
+      ? (!/^[TXC]/i.test(parsed.calledParty ?? '') && parsed.calledParty) ||
+        (!/^[TXC]/i.test(parsed.thirdParty ?? '') && parsed.thirdParty) ||
+        inboundDnisExt ||
+        parsed.calledParty ||
+        ''
       : /^[TXC]/i.test(parsed.callingParty ?? '')
       ? parsed.thirdParty || parsed.calledParty || ''
       : parsed.callingParty ?? '';

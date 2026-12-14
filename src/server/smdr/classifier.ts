@@ -290,11 +290,43 @@ export function getSmdrOutcome(completionStatus: string | null, durationSec: num
   return 'ANSWERED';
 }
 
+function isInternalExtensionToken(value: string): boolean {
+  return /^\d{3,7}$/.test(value.trim());
+}
+
+function isLikelyExternalNumber(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  const digits = trimmed.replace(/[^0-9]/g, '');
+  if (!digits) return false;
+  return trimmed.startsWith('+') || digits.startsWith('00') || digits.length >= 7;
+}
+
+function extractOutboundDialedDigits(
+  dialedDigits: string,
+  callingParty: string,
+  trunkAccessCode: string
+): string {
+  const tokens = dialedDigits.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length >= 2) {
+    const first = tokens[0];
+    const rest = tokens.slice(1).join('');
+    if (first === callingParty.trim()) {
+      return rest;
+    }
+    if (tokens.length === 2 && isInternalExtensionToken(first) && first !== trunkAccessCode && isLikelyExternalNumber(tokens[1])) {
+      return tokens[1];
+    }
+  }
+  return dialedDigits;
+}
+
 export function classifyCallLeg(params: {
   callingParty: string;
   calledParty: string;
   dialedDigits: string | null;
   ani: string | null;
+  dnis?: string | null;
   completionStatus: string;
   durationSec: number;
   homeAreaCode: string;
@@ -309,10 +341,28 @@ export function classifyCallLeg(params: {
 
   const outcome = getSmdrOutcome(params.completionStatus, params.durationSec);
 
+  const aniClean = params.ani?.trim() ?? '';
+  const dnisClean = params.dnis?.trim() ?? '';
+  const dialedTokens = (params.dialedDigits ?? '').trim().split(/\s+/).filter(Boolean);
+
   // Step 1: Classify direction from SMDR call fields & trunk mappings BEFORE numbering classification
   let direction: CallDirection = 'UNKNOWN';
   if (callingIsTrunk && calledIsTrunk) {
-    direction = 'TRANSIT';
+    const hasMatchedAniAndExt =
+      dialedTokens.length >= 2 &&
+      isLikelyExternalNumber(dialedTokens[0]) &&
+      isInternalExtensionToken(dialedTokens[1]) &&
+      (!aniClean || dialedTokens[0] === aniClean);
+    const hasInboundDnisAndAni =
+      Boolean(dnisClean) &&
+      isInternalExtensionToken(dnisClean) &&
+      (!aniClean || isLikelyExternalNumber(aniClean));
+    const hasAniOnly =
+      Boolean(aniClean) &&
+      isLikelyExternalNumber(aniClean) &&
+      (dialedTokens.length === 0 || (dialedTokens.length === 1 && dialedTokens[0] === aniClean));
+
+    direction = hasMatchedAniAndExt || hasInboundDnisAndAni || hasAniOnly ? 'INBOUND' : 'TRANSIT';
   } else if (!callingIsTrunk && calledIsTrunk) {
     direction = params.isPrivateTieTrunk ? 'INTERNAL' : 'OUTBOUND';
   } else if (callingIsTrunk && !calledIsTrunk) {
@@ -349,7 +399,11 @@ export function classifyCallLeg(params: {
   }
 
   if (direction === 'INBOUND') {
-    const callerNum = params.ani || params.dialedDigits || '';
+    const callerFromDialed =
+      dialedTokens.length >= 2 && isLikelyExternalNumber(dialedTokens[0]) && isInternalExtensionToken(dialedTokens[1])
+        ? dialedTokens[0]
+        : params.dialedDigits ?? '';
+    const callerNum = aniClean || callerFromDialed;
     if (!callerNum) {
       return {
         direction: 'INBOUND',
@@ -378,7 +432,9 @@ export function classifyCallLeg(params: {
   }
 
   if (direction === 'OUTBOUND') {
-    const numberToClassify = params.dialedDigits || '';
+    const numberToClassify = params.dialedDigits
+      ? extractOutboundDialedDigits(params.dialedDigits, params.callingParty, params.trunkAccessCode)
+      : '';
     if (!numberToClassify) {
       return {
         direction: 'OUTBOUND',

@@ -46,14 +46,16 @@ interface ControllerOption {
 }
 
 function buildByteRuler(length: number) {
+  let hundreds = '';
   let tens = '';
   let ones = '';
   const total = Math.max(length, 60);
   for (let i = 0; i < total; i++) {
+    hundreds += i >= 100 && i % 10 === 0 ? String(Math.floor(i / 100) % 10) : ' ';
     tens += i % 10 === 0 ? String(Math.floor(i / 10) % 10) : ' ';
     ones += String(i % 10);
   }
-  return { tens, ones };
+  return { hundreds: total >= 100 ? hundreds : '', tens, ones };
 }
 
 export function SmdrInspectorView({
@@ -72,7 +74,8 @@ export function SmdrInspectorView({
   const [rawRecords, setRawRecords] = useState<RawRecord[]>([]);
   const [profiles, setProfiles] = useState<ProfileSpec[]>([]);
   const [controllers, setControllers] = useState<ControllerOption[]>([]);
-  const [selectedProfile, setSelectedProfile] = useState('level2_207');
+  const [selectedProfile, setSelectedProfile] = useState('mivb_level2_207');
+  const [rawInspectProfile, setRawInspectProfile] = useState<string>('');
   const [reprocessProfile, setReprocessProfile] = useState('auto');
   const [selectedRawId, setSelectedRawId] = useState<number | null>(null);
   const [hoverField, setHoverField] = useState<string | null>(null);
@@ -243,8 +246,13 @@ export function SmdrInspectorView({
 
   const activeSpec = profiles.find((p) => p.code === selectedProfile) ?? profiles[0] ?? null;
   const selectedRaw = rawRecords.find((r) => r.id === selectedRawId) ?? rawRecords[0] ?? null;
+  const selectedRawError = selectedRaw
+    ? errors.find((e) => e.raw_record_id === selectedRaw.id && !e.resolved) ?? null
+    : null;
+  const inspectProfileCode =
+    rawInspectProfile || selectedRaw?.detected_profile || selectedProfile;
   const inspectSpec =
-    profiles.find((p) => p.code === (selectedRaw?.detected_profile || selectedProfile)) ?? activeSpec;
+    profiles.find((p) => p.code === inspectProfileCode) ?? activeSpec;
   const hoveredSpec = inspectSpec?.fields.find((f) => f.name === hoverField) ?? null;
 
   if (subTab !== 'stream' && loading && profiles.length === 0) {
@@ -378,6 +386,7 @@ export function SmdrInspectorView({
                       type="button"
                       onClick={() => {
                         setSelectedRawId(r.id);
+                        setRawInspectProfile('');
                         setHoverField(null);
                       }}
                       style={selected ? { backgroundColor: 'var(--accent-soft)' } : undefined}
@@ -418,15 +427,52 @@ export function SmdrInspectorView({
                       {formatTimestamp(selectedRaw.received_at)}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleCopyRaw(selectedRaw.raw_text)}
-                    className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px]"
-                  >
-                    {copiedRaw ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedRaw ? 'Copied' : 'Copy Raw Line'}</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Inspect raw capture using profile"
+                      value={inspectSpec?.code ?? ''}
+                      onChange={(e) => {
+                        setRawInspectProfile(e.target.value);
+                        setHoverField(null);
+                      }}
+                      className="glass-input px-2.5 py-1.5 text-xs rounded-[11px]"
+                    >
+                      {profiles.map((p) => (
+                        <option key={p.code} value={p.code}>
+                          Layout: {p.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyRaw(selectedRaw.raw_text)}
+                      className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px]"
+                    >
+                      {copiedRaw ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedRaw ? 'Copied' : 'Copy Raw Line'}</span>
+                    </button>
+                  </div>
                 </div>
+
+                {selectedRawError && (
+                  <div className="glass-subsurface border border-amber-500/30 rounded-[12px] px-3 py-2 text-xs text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      <strong>{selectedRawError.error_code}:</strong> {selectedRawError.error_message}
+                    </span>
+                    {inspectSpec?.code !== 'mivb_level2_207' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRawInspectProfile('mivb_level2_207');
+                          setHoverField(null);
+                        }}
+                        className="glass-btn-secondary px-2.5 py-1 text-[11px] font-medium rounded-[9px]"
+                      >
+                        Preview MiVB Native Level 2
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {(() => {
                   const raw = selectedRaw.raw_text;
@@ -434,6 +480,7 @@ export function SmdrInspectorView({
                   return (
                     <div className="raw-smdr-block">
                       <div className="text-slate-400 dark:text-slate-500 select-none leading-tight">
+                        {ruler.hundreds && <div>{ruler.hundreds}</div>}
                         <div>{ruler.tens}</div>
                         <div>{ruler.ones}</div>
                       </div>

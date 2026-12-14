@@ -140,7 +140,7 @@ const MIN_TRIMMED_LENGTH: Record<string, number> = {
   extended_139: 121,
   level1_169: 102,
   level2_207: 170,
-  mivb_level2_207: 72,
+  mivb_level2_207: 70,
 };
 
 function isValidTimeSlice(timeStr: string, requireSeconds: boolean): boolean {
@@ -297,7 +297,15 @@ export function selectParserProfile(
     (configuredProfileCode === nativeStandard.code || /^[0-9]{2}:/.test(rawLine.slice(14, 17)) ||
       /[Pp]/.test(rawLine[12] ?? ''));
   const nativeLevel2 = SMDR_PROFILES.mivb_level2_207;
-  const looksLikeNativeLevel2 = len === nativeLevel2.recordLength && rawLine[16] === ' ' &&
+  const looksLikeNativeLevel2 =
+    (len === nativeLevel2.recordLength ||
+      (len >= MIN_TRIMMED_LENGTH.mivb_level2_207 &&
+        len < nativeLevel2.recordLength &&
+        rawLine[6] === ' ' &&
+        rawLine[27] === ' ' &&
+        /^\d{2}\/\d{2}$/.test(rawLine.slice(1, 6)) &&
+        /^\d{2}:\d{2}:\d{2}/.test(rawLine.slice(7, 15)))) &&
+    rawLine[16] === ' ' &&
     (configuredProfileCode === nativeLevel2.code || /^\d{4}:/.test(rawLine.slice(17, 22)) ||
       rawLine[27] === ' ');
   const exactFallback = looksLikeNativeStandard
@@ -306,13 +314,14 @@ export function selectParserProfile(
       ? nativeLevel2
       : allProfiles.find((p) => p.recordLength === len);
   if (exactFallback) {
+    const trimmedSuffix = len < exactFallback.recordLength ? `; trimmed from ${exactFallback.recordLength}` : '';
     return {
       profile: exactFallback,
       reason: isAuto
-        ? `Detected ${exactFallback.code} by record length (${len} chars)`
+        ? `Detected ${exactFallback.code} by record layout (${len} chars${trimmedSuffix})`
         : exactFallback.code === configuredProfileCode
-          ? `Matched configured profile ${exactFallback.code} (${len} chars)`
-          : `Auto-selected ${exactFallback.code} (${len} chars); differs from controller default (${configuredProfileCode})`,
+          ? `Matched configured profile ${exactFallback.code} (${len} chars${trimmedSuffix})`
+          : `Auto-selected ${exactFallback.code} (${len} chars${trimmedSuffix}); differs from controller default (${configuredProfileCode})`,
     };
   }
 

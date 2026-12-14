@@ -4178,6 +4178,135 @@ describe('Deep Dive Audit Fixes', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('recovers quarantined MiVB Native Level 2 records via auto reprocess and correlates live inbound DID and outbound prefixed digits', () => {
+    const siteId = (db.prepare('SELECT id FROM sites ORDER BY id LIMIT 1').get() as { id: number }).id;
+    const planId = (db.prepare('SELECT id FROM tariff_plans WHERE is_default = 1 LIMIT 1').get() as { id: number }).id;
+    const pbxId = Number(
+      db
+        .prepare(
+          `INSERT INTO pbx_systems (
+            site_id, name, ip_address, smdr_port, system_id, software_version, parser_profile,
+            home_area_code, trunk_access_code, digit_input_mode, default_tariff_plan_id, collection_enabled, status
+          ) VALUES (?, 'Live MiVB Regression', '192.168.87.231', 1752, '010', '10.6', 'auto', '02', '9', 'smdr', ?, 0, 'disabled')`
+        )
+        .run(siteId, planId).lastInsertRowid
+    );
+
+    const capture16Raw =
+      ' 12/14 16:53:02  0000:02:47 1001    0004 3400                      I 3400                                  001'.padEnd(
+        207,
+        ' '
+      );
+    const inboundMobileRaw =
+      ' 02/04 13:26:52  0000:04:12 T1      0001 09151058860 4216            T3                                    010   09151058860          4216               K0100293 A';
+    const outboundMobileRaw =
+      ' 02/04 13:26:26  0000:00:02 8012         8012 09551932863          A T3                                    010   108012                                  M0100278 A';
+
+    const createdRawIds: number[] = [];
+    const createdCallIds: number[] = [];
+    let qErrId = 0;
+
+    try {
+      // Simulate Capture #16 originally quarantined under level2_207 before reprocessing with auto
+      const qRawId = Number(
+        db
+          .prepare(
+            "INSERT INTO raw_smdr_records (pbx_id, received_at, source_type, raw_text, record_length, detected_profile, parse_status) VALUES (?, '2026-12-14T08:55:51.000Z', 'tcp', ?, ?, 'level2_207', 'quarantined')"
+          )
+          .run(pbxId, capture16Raw, capture16Raw.length).lastInsertRowid
+      );
+      createdRawIds.push(qRawId);
+      qErrId = Number(
+        db
+          .prepare(
+            "INSERT INTO smdr_parse_errors (raw_record_id, pbx_id, error_code, error_message, raw_text, record_length, resolved) VALUES (?, ?, 'INVALID_DURATION', ?, ?, ?, 0)"
+          )
+          .run(qRawId, pbxId, "Invalid call duration '0000:02' at fixed offsets.", capture16Raw, capture16Raw.length)
+          .lastInsertRowid
+      );
+
+      const reprocess = reprocessQuarantinedRecords([qErrId], 'auto');
+      expect(reprocess).toEqual({ resolved: 1, stillFailing: 0 });
+      const recoveredRaw = db
+        .prepare('SELECT parse_status, detected_profile FROM raw_smdr_records WHERE id = ?')
+        .get(qRawId) as { parse_status: string; detected_profile: string };
+      expect(recoveredRaw).toEqual({ parse_status: 'parsed', detected_profile: 'mivb_level2_207' });
+
+      const recoveredCall = db
+        .prepare('SELECT id, direction, destination_type, extension_number, total_duration_sec FROM logical_calls WHERE pbx_id = ?')
+        .get(pbxId) as { id: number; direction: string; destination_type: string; extension_number: string; total_duration_sec: number };
+      expect(recoveredCall).toMatchObject({
+        direction: 'INTERNAL',
+        destination_type: 'PRIVATE_NETWORK',
+        extension_number: '1001',
+        total_duration_sec: 167,
+      });
+      createdCallIds.push(recoveredCall.id);
+
+      // Correlate Inbound Mobile across T1 -> T3 with DID 4216 and Outbound Mobile with calling_party prefix
+      for (const rawText of [inboundMobileRaw, outboundMobileRaw]) {
+        const rawId = Number(
+          db
+            .prepare(
+              "INSERT INTO raw_smdr_records (pbx_id, received_at, source_type, raw_text, record_length, parse_status) VALUES (?, '2026-02-04T14:00:00.000Z', 'tcp', ?, ?, 'parsed')"
+            )
+            .run(pbxId, rawText, rawText.length).lastInsertRowid
+        );
+        createdRawIds.push(rawId);
+        const parsed = parseSmdrRecord(rawText, 'auto', new Date('2026-02-04T14:00:00.000Z'));
+        expect(parsed.ok).toBe(true);
+        const corr = processAndCorrelateParsedLeg({
+          rawRecordId: rawId,
+          pbxId,
+          siteId,
+          homeAreaCode: '02',
+          trunkAccessCode: '9',
+          digitInputMode: 'smdr',
+          parsed,
+        });
+        expect(corr.logicalCallId).toBeGreaterThan(0);
+        createdCallIds.push(corr.logicalCallId!);
+      }
+
+      const inboundRow = db
+        .prepare('SELECT direction, destination_type, extension_number, normalized_number, billing_status FROM logical_calls WHERE id = ?')
+        .get(createdCallIds[1]) as Record<string, unknown>;
+      expect(inboundRow).toMatchObject({
+        direction: 'INBOUND',
+        destination_type: 'MOBILE',
+        extension_number: '4216',
+        normalized_number: '09151058860',
+        billing_status: 'FREE',
+      });
+
+      const outboundRow = db
+        .prepare('SELECT direction, destination_type, extension_number, normalized_number, billing_status, base_cost_centavos FROM logical_calls WHERE id = ?')
+        .get(createdCallIds[2]) as Record<string, unknown>;
+      expect(outboundRow).toMatchObject({
+        direction: 'OUTBOUND',
+        destination_type: 'MOBILE',
+        extension_number: '8012',
+        normalized_number: '09551932863',
+        billing_status: 'RATED',
+        base_cost_centavos: 650,
+      });
+    } finally {
+      if (createdCallIds.length > 0) {
+        const placeholders = createdCallIds.map(() => '?').join(',');
+        db.prepare(`DELETE FROM alert_events WHERE logical_call_id IN (${placeholders})`).run(...createdCallIds);
+        db.prepare(`DELETE FROM call_charges WHERE logical_call_id IN (${placeholders})`).run(...createdCallIds);
+        db.prepare(`DELETE FROM call_legs WHERE logical_call_id IN (${placeholders})`).run(...createdCallIds);
+        db.prepare(`DELETE FROM logical_calls WHERE id IN (${placeholders})`).run(...createdCallIds);
+      }
+      if (qErrId) db.prepare('DELETE FROM smdr_parse_errors WHERE id = ?').run(qErrId);
+      if (createdRawIds.length > 0) {
+        const placeholders = createdRawIds.map(() => '?').join(',');
+        db.prepare(`DELETE FROM raw_smdr_records WHERE id IN (${placeholders})`).run(...createdRawIds);
+      }
+      db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(pbxId);
+    }
+  });
 });
 
 

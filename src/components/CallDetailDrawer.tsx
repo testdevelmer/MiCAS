@@ -100,9 +100,11 @@ interface CallDetail {
 
 function buildRuler(length: number): string {
   const len = Math.max(length, 80);
+  let hundreds = '';
   let tens = '';
   let ones = '';
   for (let i = 0; i < len; i++) {
+    hundreds += i >= 100 && i % 10 === 0 ? String(Math.floor(i / 100) % 10) : ' ';
     if (i % 10 === 0) {
       tens += String(Math.floor(i / 10) % 10);
     } else if (i % 5 === 0) {
@@ -112,7 +114,7 @@ function buildRuler(length: number): string {
     }
     ones += String(i % 10);
   }
-  return `${tens}\n${ones}`;
+  return len >= 100 ? `${hundreds}\n${tens}\n${ones}` : `${tens}\n${ones}`;
 }
 
 export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDrawerProps) {
