@@ -105,7 +105,6 @@ function readStoredSiteFilter(): string {
 export default function App() {
   const [authStatus, setAuthStatus] = useState<{
     needsBootstrap: boolean;
-    bootstrapTokenRequired?: boolean;
     envPasscodeActive: boolean;
     enterpriseName: string;
     pbxLocation?: string;
@@ -178,7 +177,6 @@ export default function App() {
   const refreshAuthStatus = useCallback(() => {
     return apiFetch<{
       needsBootstrap: boolean;
-      bootstrapTokenRequired?: boolean;
       envPasscodeActive: boolean;
       enterpriseName: string;
       pbxLocation?: string;
@@ -348,7 +346,6 @@ export default function App() {
     return (
       <AuthGate
         needsBootstrap={authStatus.needsBootstrap}
-        bootstrapTokenRequired={authStatus.bootstrapTokenRequired}
         envPasscodeActive={authStatus.envPasscodeActive}
         enterpriseName={authStatus.enterpriseName}
         defaultPbxLocation={authStatus.pbxLocation}

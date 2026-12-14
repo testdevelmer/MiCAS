@@ -48,9 +48,9 @@ curl -fsSL https://raw.githubusercontent.com/testdevelmer/MiCAS/main/scripts/ins
 
 If `curl` is not installed yet on a minimal server image, run `sudo apt-get update && sudo apt-get install -y curl` first. If you already have a local checkout, run `sudo bash scripts/install.sh` from its root.
 
-The installer downloads Node.js and npm when needed, installs the native build tools and locked npm dependencies, and builds MiCAS. It configures Nginx, the systemd service, and daily SQLite backups, then checks the service and prints the web URL. It keeps the database at `/var/lib/smdr-insight` and creates the first-run setup token in the root-only file `/etc/smdr-insight/secrets.env`. For production HTTPS, replace the Nginx template's locally generated certificate with one trusted by your clients.
+The installer downloads Node.js and npm when needed, installs the native build tools and locked npm dependencies, and builds MiCAS. It configures Nginx, the systemd service, and daily SQLite backups, then checks the service and prints the web URL. It keeps the database at `/var/lib/smdr-insight` and stores the session secret in `/etc/smdr-insight/secrets.env`. For production HTTPS, replace the Nginx template's locally generated certificate with one trusted by your clients.
 
-Rerun the same one-line command anytime to upgrade to the latest commit while preserving the database, setup secrets, and internal port. Repeat `--domain`, `--port`, or `--no-nginx` options when upgrading if customized.
+Rerun the same one-line command anytime to upgrade to the latest commit while preserving the database, secrets, and internal port. Repeat `--domain`, `--port`, or `--no-nginx` options when upgrading if customized.
 
 ### Build and run without systemd
 
@@ -63,7 +63,7 @@ chmod 600 .env
 npm start
 ```
 
-Before running `npm start`, set `SMDR_SESSION_SECRET` and `SMDR_BOOTSTRAP_TOKEN` in `.env` to two independent values generated with `openssl rand -hex 32`. Set `SMDR_DATA_DIR` to an existing or creatable, persistent directory writable by the service user. MiCAS listens on `127.0.0.1:3000` by default. Set `SMDR_HTTP_HOST` and `PORT` when your deployment supplies its own network boundary and reverse proxy.
+Before running `npm start`, set `SMDR_SESSION_SECRET` in `.env` using `openssl rand -hex 32`. Set `SMDR_DATA_DIR` to an existing or creatable, persistent directory writable by the service user. MiCAS listens on `127.0.0.1:3000` by default. Set `SMDR_HTTP_HOST` and `PORT` when your deployment supplies its own network boundary and reverse proxy.
 
 ## Local Development
 
@@ -87,7 +87,7 @@ To submit email through your mail relay, set `SMDR_REPORT_SENDMAIL` to a sendmai
 
 After installation, open the MiCAS HTTPS address and complete the setup wizard.
 
-1. Enter the server's `SMDR_BOOTSTRAP_TOKEN` (on native installs, inspect with `sudo grep SMDR_BOOTSTRAP_TOKEN /etc/smdr-insight/secrets.env`) and create the **Super Administrator** account.
+1. Create the **Super Administrator** account directly on first launch.
 2. Enter your **Company Name** and the **MiVoice Business Location** and **IP Address**. The default MiVB SMDR port is `1752`.
 3. Enable collection for the configured controller under **PBX Systems** and confirm an actual capture in **SMDR Inspector → Live Verification**. Review the starter tariff rules before using reports for billing.
 

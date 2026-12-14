@@ -221,7 +221,7 @@ apiRouter.get('/auth/status', (_req, res) => {
 
   res.json({
     needsBootstrap,
-    bootstrapTokenRequired: needsBootstrap && process.env.NODE_ENV === 'production',
+    bootstrapTokenRequired: false,
     envPasscodeActive: envConfigured,
     enterpriseName: uncommissionedFreshSetup ? '' : (enterprise?.name || 'MiCAS'),
     pbxLocation: uncommissionedFreshSetup ? '' : (primarySite?.name || 'Manila HQ'),
@@ -267,16 +267,6 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
     return;
   }
   const production = process.env.NODE_ENV === 'production';
-  if (production) {
-    const expected = process.env.SMDR_BOOTSTRAP_TOKEN?.trim() ?? '';
-    const provided = req.body?.setupToken;
-    const hash = (value: string) => crypto.createHash('sha256').update(value).digest();
-    if (expected.length < 24 || typeof provided !== 'string' || provided.length > 1024 ||
-        !crypto.timingSafeEqual(hash(provided.trim()), hash(expected))) {
-      res.status(403).json({ error: 'Enter the setup token configured on the MiCAS server.' });
-      return;
-    }
-  }
   const schema = z.object({
     username: z.string().trim().min(3).max(40),
     fullName: z.string().trim().min(2).max(80),

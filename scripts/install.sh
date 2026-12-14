@@ -326,7 +326,6 @@ main() {
       umask 077
       cat > "${ETC_DIR}/secrets.env" <<EOF
 SMDR_SESSION_SECRET=$(openssl rand -hex 32)
-SMDR_BOOTSTRAP_TOKEN=$(openssl rand -hex 32)
 SMDR_DATA_DIR=${DATA_DIR}
 SMDR_ENABLE_SIMULATOR=false
 PORT=${APP_PORT}
@@ -338,9 +337,6 @@ EOF
       sed -i "s/^PORT=.*/PORT=${APP_PORT}/" "${ETC_DIR}/secrets.env"
     else
       printf '\nPORT=%s\n' "${APP_PORT}" >> "${ETC_DIR}/secrets.env"
-    fi
-    if ! grep -q '^SMDR_BOOTSTRAP_TOKEN=.' "${ETC_DIR}/secrets.env"; then
-      printf '\nSMDR_BOOTSTRAP_TOKEN=%s\n' "$(openssl rand -hex 32)" >> "${ETC_DIR}/secrets.env"
     fi
   fi
 
@@ -450,7 +446,7 @@ EOF
   echo " Service status:  sudo systemctl status smdr-insight"
   echo " Config file:     ${ETC_DIR}/secrets.env"
   echo " Data dir:        ${DATA_DIR}"
-  echo " Bootstrap token: sudo grep SMDR_BOOTSTRAP_TOKEN ${ETC_DIR}/secrets.env"
+  echo " First-time setup: open the URL above to claim your Super Administrator account."
   echo "===================================================================="
 }
 

@@ -99,7 +99,6 @@ function inferAreaCodeFromLocation(location: string): string | null {
 
 interface AuthGateProps {
   needsBootstrap: boolean;
-  bootstrapTokenRequired?: boolean;
   envPasscodeActive: boolean;
   enterpriseName: string;
   defaultPbxLocation?: string;
@@ -113,7 +112,6 @@ interface AuthGateProps {
 
 export function AuthGate({
   needsBootstrap,
-  bootstrapTokenRequired = false,
   envPasscodeActive,
   enterpriseName,
   defaultPbxLocation,
@@ -136,7 +134,6 @@ export function AuthGate({
   const [pbxIpAddress, setPbxIpAddress] = useState(defaultPbxIpAddress || '192.168.10.10');
   const [pbxSmdrPort, setPbxSmdrPort] = useState(String(defaultPbxSmdrPort || 1752));
   const [clearSampleCalls, setClearSampleCalls] = useState(false);
-  const [setupToken, setSetupToken] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
@@ -145,11 +142,6 @@ export function AuthGate({
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError('');
-
-    if (mode === 'bootstrap' && bootstrapTokenRequired && !setupToken.trim()) {
-      setError('Enter the server setup token.');
-      return;
-    }
 
     if (mode === 'bootstrap' && password !== confirmPassword) {
       setError('Passwords do not match.');
@@ -177,7 +169,6 @@ export function AuthGate({
               pbxHomeAreaCode,
               pbxIpAddress,
               pbxSmdrPort: Number(pbxSmdrPort) || 1752,
-              setupToken: bootstrapTokenRequired ? setupToken : undefined,
               clearSampleCalls,
             }),
           }
@@ -343,19 +334,17 @@ export function AuthGate({
                 <p className="text-[11px] text-slate-600 dark:text-slate-400">
                   MiVoice Business controllers typically stream SMDR on TCP port 1752.
                 </p>
-                {!bootstrapTokenRequired && (
-                  <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none pt-0.5">
-                    <input
-                      type="checkbox"
-                      checked={clearSampleCalls}
-                      onChange={(e) => setClearSampleCalls(e.target.checked)}
-                      className="mt-0.5 rounded"
-                    />
-                    <span>
-                      Start clean for production (clear sample calls, demo departments, employees, extensions, and trunks while keeping tariff plans &amp; area codes)
-                    </span>
-                  </label>
-                )}
+                <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none pt-0.5">
+                  <input
+                    type="checkbox"
+                    checked={clearSampleCalls}
+                    onChange={(e) => setClearSampleCalls(e.target.checked)}
+                    className="mt-0.5 rounded"
+                  />
+                  <span>
+                    Start clean for production (clear sample calls, demo departments, employees, extensions, and trunks while keeping tariff plans &amp; area codes)
+                  </span>
+                </label>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -387,20 +376,6 @@ export function AuthGate({
                 </div>
               </div>
             </>
-          )}
-
-          {mode === 'bootstrap' && bootstrapTokenRequired && (
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Server setup token
-              <input
-                autoComplete="off"
-                type="password"
-                required
-                value={setupToken}
-                onChange={(event) => setSetupToken(event.target.value)}
-                className="glass-input mt-1 block w-full px-3 py-2 text-sm rounded-xl"
-              />
-            </label>
           )}
 
           <div>

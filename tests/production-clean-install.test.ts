@@ -83,7 +83,6 @@ describe('Brand-New Production Install Clean Seeding', () => {
     const baseUrl = `http://127.0.0.1:${port}/api/v1`;
 
     vi.stubEnv('NODE_ENV', 'production');
-    vi.stubEnv('SMDR_BOOTSTRAP_TOKEN', 'test-only-initial-setup-token');
     vi.stubEnv('ADMIN_PASSCODE', 'test-only-demo-passcode');
     try {
       // Fresh uncommissioned install must present blank company name and MiVB location for setup
@@ -98,7 +97,7 @@ describe('Brand-New Production Install Clean Seeding', () => {
         pbxSmdrPort: number;
       };
       expect(preStatus.needsBootstrap).toBe(true);
-      expect(preStatus.bootstrapTokenRequired).toBe(true);
+      expect(preStatus.bootstrapTokenRequired).toBe(false);
       expect(preStatus).toMatchObject({ envPasscodeActive: false });
       expect(preStatus.enterpriseName).toBe('');
       expect(preStatus.pbxLocation).toBe('');
@@ -126,14 +125,15 @@ describe('Brand-New Production Install Clean Seeding', () => {
       expect((await postJson('/auth/login', {
         username: 'admin', password: 'test-only-demo-passcode',
       })).status).toBe(401);
-      expect((await postJson('/auth/bootstrap', setup)).status).toBe(403);
-      expect((await postJson('/auth/bootstrap', { ...setup, setupToken: 'wrong-token' })).status).toBe(403);
       expect(countOf('users')).toBe(0);
 
-      const bootRes = await postJson('/auth/bootstrap', { ...setup, setupToken: 'test-only-initial-setup-token' });
+      const bootRes = await postJson('/auth/bootstrap', setup);
       expect(bootRes.status).toBe(201);
       const bootJson = (await bootRes.json()) as { token: string; user: { role: string } };
       expect(bootJson.user.role).toBe('Super Administrator');
+
+      // Once claimed, subsequent bootstrap attempts must fail closed
+      expect((await postJson('/auth/bootstrap', setup)).status).toBe(409);
 
       const postStatusRes = await fetch(`${baseUrl}/auth/status`);
       expect(postStatusRes.status).toBe(200);

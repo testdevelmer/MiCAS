@@ -26,9 +26,6 @@ async function bootstrapServer() {
   }
 
   initSchema();
-  if (production && !hasAdminUser() && (process.env.SMDR_BOOTSTRAP_TOKEN?.trim().length ?? 0) < 24) {
-    throw new Error('Set SMDR_BOOTSTRAP_TOKEN to a random setup token of at least 24 characters before creating the first administrator.');
-  }
   seedInitialData();
   try {
     db.pragma('wal_checkpoint(TRUNCATE)');
