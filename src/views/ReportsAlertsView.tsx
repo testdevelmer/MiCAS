@@ -328,6 +328,7 @@ export function ReportsAlertsView({
   const catalogSectionRef = useRef<HTMLElement | null>(null);
   const previewRequest = useRef(0);
   const historyRequest = useRef(0);
+  const drillRequestRef = useRef(0);
   const [catalogHeight, setCatalogHeight] = useState<number | null>(null);
 
   const numericSiteId = siteFilter !== 'all' ? Number(siteFilter) : undefined;
@@ -461,6 +462,7 @@ export function ReportsAlertsView({
   }
 
   async function openReconciliationDrilldown(filter: ReportDrillFilter, title: string, trunkLabel = '', page = 1) {
+    const requestId = ++drillRequestRef.current;
     setDrillFilter(filter);
     setDrillTitle(title);
     setDrillTrunkLabel(trunkLabel);
@@ -482,11 +484,13 @@ export function ReportsAlertsView({
           limit: 25,
         }),
       });
-      setDrillData(res);
+      if (requestId === drillRequestRef.current) setDrillData(res);
     } catch (err) {
-      setDrillError(err instanceof Error ? err.message : 'Failed to load reconciliation calls');
+      if (requestId === drillRequestRef.current) {
+        setDrillError(err instanceof Error ? err.message : 'Failed to load reconciliation calls');
+      }
     } finally {
-      setDrillLoading(false);
+      if (requestId === drillRequestRef.current) setDrillLoading(false);
     }
   }
 

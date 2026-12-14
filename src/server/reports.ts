@@ -269,8 +269,11 @@ export function buildReportWhereClause(
     params.push(filters.startDate);
   }
   if (filters.endDate) {
-    where.push('lc.started_at < ?');
-    params.push(new Date(Date.parse(filters.endDate) + 86400000).toISOString().slice(0, 10));
+    const endMs = Date.parse(filters.endDate);
+    if (Number.isFinite(endMs)) {
+      where.push('lc.started_at < ?');
+      params.push(new Date(endMs + 86400000).toISOString().slice(0, 10));
+    }
   }
   if (filters.siteId) {
     where.push('lc.site_id = ?');

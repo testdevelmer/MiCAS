@@ -24,7 +24,7 @@ import {
   verifyToken,
   type UserRole,
 } from './auth.ts';
-import { ARCHIVES_DIR, BACKUPS_DIR, db, DB_PATH, IMPORTS_DIR, REPORTS_DIR, restoreDatabaseFromBackupFile, isDatabaseRestoreInProgress, runDatabaseTask, SPOOL_DIR } from './db.ts';
+import { ARCHIVES_DIR, BACKUPS_DIR, db, DB_PATH, hasActiveDatabaseTasks, IMPORTS_DIR, REPORTS_DIR, restoreDatabaseFromBackupFile, isDatabaseRestoreInProgress, runDatabaseTask, SPOOL_DIR, validateBackupDatabaseFile } from './db.ts';
 import {
   getDataRetentionPolicy,
   listArchiveFiles,
@@ -2179,9 +2179,7 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
     for (const c of calls) {
       const ctx = resolveTrunkAndPlanForCall(c, true);
       if (ctx.isPrivateTieTrunk) {
-        db.prepare(
-          "UPDATE logical_calls SET billing_status = 'FREE', base_cost_centavos = 0, subscriber_charge_centavos = 0, tax_centavos = 0 WHERE id = ?"
-        ).run(c.id);
+        enforcePrivateTieTrunkFree(c.id, c.billable_duration_sec);
         rerated++;
         continue;
       }
@@ -3436,6 +3434,68 @@ function resolveTrunkAndPlanForCall(
   return { isPrivateTieTrunk: false, effectiveTrunkGroupId, planId };
 }
 
+function enforcePrivateTieTrunkFree(callId: number, durationSec = 0): boolean {
+  const current = db
+    .prepare('SELECT billing_status, base_cost_centavos, subscriber_charge_centavos, tax_centavos FROM logical_calls WHERE id = ?')
+    .get(callId) as
+    | { billing_status: string; base_cost_centavos: number; subscriber_charge_centavos: number; tax_centavos: number }
+    | undefined;
+  const latestCharge = db
+    .prepare(
+      `SELECT digit_pattern_id, base_cost_centavos, subscriber_charge_centavos, tax_centavos
+       FROM call_charges WHERE logical_call_id = ? ORDER BY id DESC LIMIT 1`
+    )
+    .get(callId) as
+    | { digit_pattern_id: number | null; base_cost_centavos: number; subscriber_charge_centavos: number; tax_centavos: number }
+    | undefined;
+
+  const callNeedsUpdate =
+    !current ||
+    current.billing_status !== 'FREE' ||
+    current.base_cost_centavos !== 0 ||
+    current.subscriber_charge_centavos !== 0 ||
+    current.tax_centavos !== 0;
+  const chargeNeedsUpdate =
+    Boolean(latestCharge) &&
+    (latestCharge!.digit_pattern_id !== null ||
+      latestCharge!.base_cost_centavos !== 0 ||
+      latestCharge!.subscriber_charge_centavos !== 0 ||
+      latestCharge!.tax_centavos !== 0);
+
+  if (!callNeedsUpdate && !chargeNeedsUpdate) return false;
+
+  db.prepare(
+    "UPDATE logical_calls SET billing_status = 'FREE', base_cost_centavos = 0, subscriber_charge_centavos = 0, tax_centavos = 0 WHERE id = ?"
+  ).run(callId);
+  db.prepare(
+    `INSERT INTO call_charges (logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id,
+       base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json)
+     VALUES (?, NULL, NULL, NULL, 0, 0, 0, ?)`
+  ).run(
+    callId,
+    JSON.stringify({
+      status: 'FREE',
+      reason: 'Private tie-trunk calls are zero-rated',
+      matchedPatternId: null,
+      matchedRateName: null,
+      matchedPattern: null,
+      durationSec,
+      initialChargeCentavos: 0,
+      subsequentUnits: '0',
+      subsequentChargeCentavos: 0,
+      connectionFeeCentavos: 0,
+      baseSubtotalCentavos: 0,
+      subscriberChargeCentavos: 0,
+      taxPercent: 0,
+      taxCentavos: 0,
+      totalBaseWithTaxCentavos: 0,
+      totalSubscriberWithTaxCentavos: 0,
+      traceSteps: [['Billing', 'Private tie-trunk calls are zero-rated']],
+    })
+  );
+  return true;
+}
+
 apiRouter.post('/tariffs/impact-preview', requireAuth, (req, res) => {
   const schema = z.object({
     tariffPlanId: z.number().int().positive(),
@@ -3654,10 +3714,10 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
         p.connectionFeeCentavos,
         p.minimumChargeCentavos,
         p.minDurationSec,
-        Math.round(p.subscriberMarkupPct),
+        p.subscriberMarkupPct,
         p.fixedFeeCentavos,
         p.roundingMode,
-        Math.round(p.taxPercent),
+        p.taxPercent,
         p.enabled ? 1 : 0
       );
     }
@@ -3725,9 +3785,7 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
       for (const c of calls) {
         const ctx = resolveTrunkAndPlanForCall(c, true);
         if (ctx.isPrivateTieTrunk) {
-          db.prepare(
-            "UPDATE logical_calls SET billing_status = 'FREE', base_cost_centavos = 0, subscriber_charge_centavos = 0, tax_centavos = 0 WHERE id = ?"
-          ).run(c.id);
+          if (enforcePrivateTieTrunkFree(c.id, c.billable_duration_sec)) rerated++;
           continue;
         }
         if (ctx.planId !== tariffPlanId) continue;
@@ -4121,6 +4179,7 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
   const calls = db
     .prepare(
       `SELECT lc.id, lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.tax_centavos,
+              COALESCE(dp.fixed_fee_centavos, 0) as fixed_fee_centavos,
               COALESCE(dp.tax_percent, tp.tax_percent, ?) as tax_percent
        FROM logical_calls lc
        LEFT JOIN (
@@ -4147,6 +4206,7 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
     base_cost_centavos: number;
     subscriber_charge_centavos: number;
     tax_centavos: number;
+    fixed_fee_centavos: number;
     tax_percent: number;
   }>;
 
@@ -4158,7 +4218,7 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
   for (const c of calls) {
     currentSubtotalCentavos += c.subscriber_charge_centavos;
     currentTaxCentavos += c.tax_centavos;
-    const nextSub = Math.round((c.base_cost_centavos * (100 + newMarkupPct)) / 100);
+    const nextSub = Math.round((c.base_cost_centavos * (100 + newMarkupPct)) / 100) + c.fixed_fee_centavos;
     const nextTax = Math.round((nextSub * c.tax_percent) / 100);
     projectedSubtotalCentavos += nextSub;
     projectedTaxCentavos += nextTax;
@@ -4277,9 +4337,7 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
     for (const c of calls) {
       const ctx = resolveTrunkAndPlanForCall(c, true);
       if (ctx.isPrivateTieTrunk) {
-        db.prepare(
-          "UPDATE logical_calls SET billing_status = 'FREE', base_cost_centavos = 0, subscriber_charge_centavos = 0, tax_centavos = 0 WHERE id = ?"
-        ).run(c.id);
+        if (enforcePrivateTieTrunkFree(c.id, c.billable_duration_sec)) rerated++;
         continue;
       }
       const planId = ctx.planId;
@@ -5054,6 +5112,12 @@ apiRouter.delete('/organization/trunks/:id', requireAuth, requireRole('System Ad
            SELECT lc.id FROM logical_calls lc
            LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
            WHERE COALESCE(bp.status, 'open') = 'open'
+             AND NOT EXISTS (
+               SELECT 1 FROM billing_periods bp_lock
+               WHERE bp_lock.status = 'locked'
+                 AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
+                 AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
+             )
          )`
     ).run(existing.pbx_id, existing.trunk_identifier.trim().toUpperCase());
     db.prepare('DELETE FROM trunks WHERE id = ?').run(id);
@@ -5103,6 +5167,12 @@ apiRouter.post('/organization/account-codes', requireAuth, requireRole('System A
                SELECT lc.id FROM logical_calls lc
                LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
                WHERE COALESCE(bp.status, 'open') = 'open'
+                 AND NOT EXISTS (
+                   SELECT 1 FROM billing_periods bp_lock
+                   WHERE bp_lock.status = 'locked'
+                     AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
+                     AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
+                 )
              )`
         )
         .run(costCenterId, cleanCode);
@@ -5168,6 +5238,12 @@ apiRouter.put('/organization/account-codes/:id', requireAuth, requireRole('Syste
                SELECT lc.id FROM logical_calls lc
                LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
                WHERE COALESCE(bp.status, 'open') = 'open'
+                 AND NOT EXISTS (
+                   SELECT 1 FROM billing_periods bp_lock
+                   WHERE bp_lock.status = 'locked'
+                     AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
+                     AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
+                 )
              )`
         )
         .run(costCenterId, cleanCode, existing.code, existing.cost_center_id ?? -1);
@@ -5183,6 +5259,12 @@ apiRouter.put('/organization/account-codes/:id', requireAuth, requireRole('Syste
                SELECT lc.id FROM logical_calls lc
                LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
                WHERE COALESCE(bp.status, 'open') = 'open'
+                 AND NOT EXISTS (
+                   SELECT 1 FROM billing_periods bp_lock
+                   WHERE bp_lock.status = 'locked'
+                     AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
+                     AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
+                 )
              )`
         )
         .run(cleanCode, existing.code, existing.cost_center_id);
@@ -5761,9 +5843,18 @@ apiRouter.post('/reports/compare', requireAuth, (req, res) => {
 apiRouter.get('/reports/saved', requireAuth, (req, res) => {
   const rows = db.prepare('SELECT id, name, report_type, filters_json FROM saved_reports WHERE owner_id = ? ORDER BY name, id')
     .all(req.user!.id) as Array<{ id: number; name: string; report_type: string; filters_json: string }>;
-  res.json({ reports: rows.map(({ id, name, report_type, filters_json }) => ({
-    id, name, reportType: report_type, filters: JSON.parse(filters_json),
-  })) });
+  res.json({ reports: rows.map(({ id, name, report_type, filters_json }) => {
+    let filters: Record<string, unknown> = {};
+    try {
+      const parsedFilters = JSON.parse(filters_json || '{}');
+      if (parsedFilters && typeof parsedFilters === 'object' && !Array.isArray(parsedFilters)) {
+        filters = parsedFilters as Record<string, unknown>;
+      }
+    } catch {
+      filters = {};
+    }
+    return { id, name, reportType: report_type, filters };
+  }) });
 });
 
 apiRouter.post('/reports/saved', requireAuth, (req, res) => {
@@ -5787,6 +5878,10 @@ apiRouter.post('/reports/saved', requireAuth, (req, res) => {
 
 apiRouter.delete('/reports/saved/:id', requireAuth, (req, res) => {
   const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid saved report ID.' });
+    return;
+  }
   const result = db.prepare('DELETE FROM saved_reports WHERE id = ? AND owner_id = ?').run(id, req.user!.id);
   res.status(result.changes ? 200 : 404).json(result.changes ? { ok: true } : { error: 'Saved report not found.' });
 });
@@ -6104,6 +6199,10 @@ apiRouter.post('/reports/schedules', requireAuth, manageReportSchedules, (req, r
 
 apiRouter.put('/reports/schedules/:id', requireAuth, manageReportSchedules, (req, res) => {
   const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid report schedule ID.' });
+    return;
+  }
   const existing = db.prepare('SELECT id, name, enabled, frequency, recipients FROM report_schedules WHERE id = ?')
     .get(id) as { id: number; name: string; enabled: number; frequency: string; recipients: string } | undefined;
   if (!existing) {
@@ -6150,14 +6249,31 @@ apiRouter.put('/reports/schedules/:id', requireAuth, manageReportSchedules, (req
 
 apiRouter.get('/reports/schedules/:id/runs', requireAuth, manageReportSchedules, (req, res) => {
   const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid report schedule ID.' });
+    return;
+  }
   const rows = db.prepare(`SELECT * FROM report_schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT 100`)
     .all(id) as Array<{ delivery_json: string; [key: string]: unknown }>;
-  res.json({ runs: rows.map(({ delivery_json, ...row }) => ({ ...row, deliveries: JSON.parse(delivery_json) })) });
+  res.json({ runs: rows.map(({ delivery_json, ...row }) => {
+    let deliveries: unknown[] = [];
+    try {
+      const parsedDeliveries = JSON.parse(delivery_json || '[]');
+      if (Array.isArray(parsedDeliveries)) deliveries = parsedDeliveries;
+    } catch {
+      deliveries = [];
+    }
+    return { ...row, deliveries };
+  }) });
 });
 
 apiRouter.post('/reports/schedules/:id/run', requireAuth, manageReportSchedules, asyncHandler(async (req, res) => {
   const id = parsePositiveInt(req.params.id);
-  const runId = id ? await runReportSchedule(id, true) : null;
+  if (!id) {
+    res.status(400).json({ error: 'Invalid report schedule ID.' });
+    return;
+  }
+  const runId = await runReportSchedule(id, true);
   if (!runId) {
     res.status(400).json({ error: 'Activate the schedule before executing it.' });
     return;
@@ -6831,8 +6947,20 @@ apiRouter.post(
         return;
       }
 
-      if (backupRestoreInProgress) {
-        res.status(409).json({ error: 'A database restore is already in progress.' });
+      if (backupRestoreInProgress || isDatabaseRestoreInProgress() || hasActiveDatabaseTasks()) {
+        res.status(409).json({ error: 'Wait for active database restores, backups, report exports, or scheduled deliveries to finish.' });
+        return;
+      }
+
+      try {
+        validateBackupDatabaseFile(resolvedUpload);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to validate uploaded database backup.';
+        const isValidationErr =
+          msg.includes('not a valid SQLite') ||
+          msg.includes('integrity verification failed') ||
+          msg.includes('missing required MiCAS tables');
+        res.status(isValidationErr ? 400 : 400).json({ error: msg });
         return;
       }
 

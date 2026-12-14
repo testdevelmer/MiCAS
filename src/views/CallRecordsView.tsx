@@ -1728,14 +1728,22 @@ export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilt
               <input
                 type="date"
                 value={startDate || zeroPeriod.start}
-                onChange={(e) => setStartDate(e.target.value)}
+                onChange={(e) => {
+                  const nextStart = e.target.value;
+                  setStartDate(nextStart);
+                  if (nextStart && !endDate && zeroPeriod.end) setEndDate(zeroPeriod.end);
+                }}
                 className="glass-input px-2 py-1 text-xs font-mono"
               />
               <span>To</span>
               <input
                 type="date"
                 value={endDate || zeroPeriod.end}
-                onChange={(e) => setEndDate(e.target.value)}
+                onChange={(e) => {
+                  const nextEnd = e.target.value;
+                  setEndDate(nextEnd);
+                  if (nextEnd && !startDate && zeroPeriod.start) setStartDate(zeroPeriod.start);
+                }}
                 className="glass-input px-2 py-1 text-xs font-mono"
               />
             </div>

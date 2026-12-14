@@ -104,11 +104,17 @@ async function executeReportSchedule(scheduleId: number, manual: boolean, now: D
 
   const zone = scheduleTimezone();
   const period = getReportSchedulePeriod(cadence, now, zone, manual);
-  const activated = new Intl.DateTimeFormat('sv-SE', {
-    timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-  }).format(new Date(schedule.activated_at.replace(' ', 'T') + 'Z'));
-  if (!manual && activated > period.dueAt) return null;
+  const activatedRaw = schedule.activated_at.includes('T')
+    ? schedule.activated_at
+    : `${schedule.activated_at.replace(' ', 'T')}Z`;
+  const activatedDate = new Date(activatedRaw);
+  const activated = Number.isFinite(activatedDate.getTime())
+    ? new Intl.DateTimeFormat('sv-SE', {
+        timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+      }).format(activatedDate)
+    : '';
+  if (!manual && activated && activated > period.dueAt) return null;
   const claim = db.prepare(
     `INSERT OR IGNORE INTO report_schedule_runs (schedule_id, run_key, start_date, end_date) VALUES (?, ?, ?, ?)`
   ).run(schedule.id, manual ? randomUUID() : period.startDate, period.startDate, period.endDate);
@@ -117,7 +123,15 @@ async function executeReportSchedule(scheduleId: number, manual: boolean, now: D
 
   const deliveries: Array<{ recipient: string; status: string; at: string; error?: string }> = [];
   try {
-    const filters = JSON.parse(schedule.filters_json) as ReportFilterInput;
+    let filters: ReportFilterInput = {};
+    try {
+      const parsedFilters = JSON.parse(schedule.filters_json || '{}');
+      if (parsedFilters && typeof parsedFilters === 'object' && !Array.isArray(parsedFilters)) {
+        filters = parsedFilters as ReportFilterInput;
+      }
+    } catch {
+      filters = {};
+    }
     const job = await writeReportExportFile({
       reportType: schedule.report_type, format: schedule.format,
       filters: { ...filters, startDate: period.startDate, endDate: period.endDate },
@@ -126,7 +140,12 @@ async function executeReportSchedule(scheduleId: number, manual: boolean, now: D
     db.prepare("UPDATE report_schedule_runs SET status = 'exported', job_id = ? WHERE id = ?").run(job.jobId, id);
     const recipients = reportRecipients(schedule.recipients);
     if (!recipients) throw new Error('The schedule has invalid recipient addresses.');
-    const file = await readFile(path.join(REPORTS_DIR, job.fileName));
+    const reportsRoot = path.resolve(REPORTS_DIR);
+    const safePath = path.resolve(reportsRoot, path.basename(job.fileName));
+    if (!safePath.startsWith(reportsRoot + path.sep)) {
+      throw new Error('Invalid report export file path.');
+    }
+    const file = await readFile(safePath);
     for (const recipient of recipients) {
       try {
         const status = await submitReportMail(recipient, schedule.name, job.fileName, file);

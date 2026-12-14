@@ -24,7 +24,7 @@ import { buildReportDataset, escapeCsvCell, writeReportExportFile } from '../src
 import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 import { processAndCorrelateParsedLeg } from '../src/server/smdr/correlator.ts';
-import { smdrCollector } from '../src/server/smdr/collector.ts';
+import { reprocessQuarantinedRecords, smdrCollector } from '../src/server/smdr/collector.ts';
 import { parseSmdrRecord } from '../src/server/smdr/parser.ts';
 import { encodeFixedWidthRecord } from '../src/server/smdr/profiles.ts';
 
@@ -3909,6 +3909,277 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
     }
   });
 });
+
+describe('Deep Dive Audit Fixes', () => {
+  it('syncs call_charges for private tie-trunks, keeps decimal tariff rates, includes fixed_fee in markup-preview, and hardens report/backup/quarantine paths', async () => {
+    initSchema();
+    seedInitialData();
+
+    const suffix = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}/api/v1`;
+
+    const siteId = Number(
+      db
+        .prepare("INSERT INTO sites (enterprise_id, name, site_code, home_area_code, timezone) VALUES (1, ?, ?, '02', 'Asia/Manila')")
+        .run(`Audit Site ${suffix}`, `AUD${suffix.slice(-5)}`).lastInsertRowid
+    );
+    const pbxId = Number(
+      db
+        .prepare(
+          `INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, software_version, parser_profile, home_area_code, collection_enabled, status, last_record_at)
+           VALUES (?, ?, '127.0.0.1', 1752, ?, '10.6', 'level2_207', '02', 0, 'disabled', datetime('now'))`
+        )
+        .run(siteId, `Audit PBX ${suffix}`, `A${suffix.slice(-5)}`).lastInsertRowid
+    );
+    const sysUser = `aud_sys_${suffix}`;
+    const sysId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, password_hash, active) VALUES (?, 'Audit Sys', 'as@example.com', 'System Administrator', ?, 1)")
+        .run(sysUser, hashPassword('AuditSys!2026')).lastInsertRowid
+    );
+    const billUser = `aud_bill_${suffix}`;
+    const billId = Number(
+      db
+        .prepare("INSERT INTO users (username, full_name, email, role, password_hash, active) VALUES (?, 'Audit Bill', 'ab@example.com', 'Billing Administrator', ?, 1)")
+        .run(billUser, hashPassword('AuditBill!2026')).lastInsertRowid
+    );
+    const sysToken = signToken({ id: sysId, username: sysUser, fullName: 'Audit Sys', email: 'as@example.com', role: 'System Administrator', departmentId: null });
+    const billToken = signToken({ id: billId, username: billUser, fullName: 'Audit Bill', email: 'ab@example.com', role: 'Billing Administrator', departmentId: null });
+
+    const planId = Number(
+      db
+        .prepare("INSERT INTO tariff_plans (name, description, currency, local_calls_free, tax_percent, is_default) VALUES (?, 'Audit Carrier', 'PHP', 1, 12, 0)")
+        .run(`Audit Plan ${suffix}`).lastInsertRowid
+    );
+    const rvId = Number(
+      db
+        .prepare("INSERT INTO rate_versions (tariff_plan_id, version_name, effective_from, is_active, note, created_by) VALUES (?, 'Version 1', '2026-12-01', 1, 'init', ?)")
+        .run(planId, billUser).lastInsertRowid
+    );
+    const patId = Number(
+      db
+        .prepare(
+          `INSERT INTO digit_patterns (
+            rate_version_id, rate_name, call_type, pattern, priority,
+            initial_charge_centavos, initial_interval_sec, subsequent_charge_centavos, subsequent_interval_sec,
+            connection_fee_centavos, minimum_charge_centavos, min_duration_sec, subscriber_markup_pct, fixed_fee_centavos,
+            rounding_mode, time_band, tax_percent, enabled
+          ) VALUES (?, 'Audit Mobile', 'MOBILE', '^09', 100, 500, 60, 500, 60, 0, 0, 0, 10, 250, 'ceil', 'all', 12, 1)`
+        )
+        .run(rvId).lastInsertRowid
+    );
+    const pubGroupId = Number(
+      db
+        .prepare("INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type, channel_count, tariff_plan_id) VALUES (?, 'PUBAUD', 'Public Audit', 'public', 10, ?)")
+        .run(pbxId, planId).lastInsertRowid
+    );
+    const privGroupId = Number(
+      db
+        .prepare("INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type, channel_count, tariff_plan_id) VALUES (?, 'TIEAUD', 'Tie Audit', 'private', 10, NULL)")
+        .run(pbxId).lastInsertRowid
+    );
+    const pubTrunkId = Number(
+      db
+        .prepare("INSERT INTO trunks (pbx_id, trunk_group_id, trunk_identifier) VALUES (?, ?, 'T100')")
+        .run(pbxId, pubGroupId).lastInsertRowid
+    );
+    const privTrunkId = Number(
+      db
+        .prepare("INSERT INTO trunks (pbx_id, trunk_group_id, trunk_identifier) VALUES (?, ?, 'T999')")
+        .run(pbxId, privGroupId).lastInsertRowid
+    );
+
+    const periodId = Number(
+      db
+        .prepare("INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES (?, '2026-12-01', '2026-12-31', 'open')")
+        .run(`2026-12-AUD-${suffix.slice(-4)}`).lastInsertRowid
+    );
+
+    // 1. Fixed-fee call for markup-preview + tie-trunk call previously rated with stale call_charges row
+    const ratedCallId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+            correlation_key, pbx_id, site_id, trunk_group_id, trunk_identifier, billing_period_id,
+            started_at, ended_at, total_duration_sec, billable_duration_sec, direction, destination_type, outcome,
+            billing_status, calling_party, called_party, dialed_digits, normalized_number,
+            base_cost_centavos, subscriber_charge_centavos, tax_centavos
+          ) VALUES (?, ?, ?, ?, 'T100', ?, '2026-12-05T10:00:00Z', '2026-12-05T10:01:00Z', 60, 60, 'OUTBOUND', 'MOBILE', 'ANSWERED', 'RATED', '1001', '09171234567', '09171234567', '09171234567', 500, 800, 96)`
+        )
+        .run(`aud-rated-${suffix}`, pbxId, siteId, pubGroupId, periodId).lastInsertRowid
+    );
+    db.prepare(
+      `INSERT INTO call_charges (logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id, base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json)
+       VALUES (?, ?, ?, ?, 500, 800, 96, '{}')`
+    ).run(ratedCallId, planId, rvId, patId);
+
+    const tieCallId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+            correlation_key, pbx_id, site_id, trunk_group_id, trunk_identifier, billing_period_id,
+            started_at, ended_at, total_duration_sec, billable_duration_sec, direction, destination_type, outcome,
+            billing_status, calling_party, called_party, dialed_digits, normalized_number,
+            base_cost_centavos, subscriber_charge_centavos, tax_centavos
+          ) VALUES (?, ?, ?, ?, 'T999', ?, '2026-12-05T10:05:00Z', '2026-12-05T10:06:00Z', 60, 60, 'OUTBOUND', 'MOBILE', 'ANSWERED', 'RATED', '1002', '09171234568', '09171234568', '09171234568', 500, 575, 69)`
+        )
+        .run(`aud-tie-${suffix}`, pbxId, siteId, privGroupId, periodId).lastInsertRowid
+    );
+    db.prepare(
+      `INSERT INTO call_charges (logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id, base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json)
+       VALUES (?, ?, ?, ?, 500, 575, 69, '{"matchedRateName":"Audit Mobile"}')`
+    ).run(tieCallId, planId, rvId, patId);
+
+    const savedRepId = Number(
+      db
+        .prepare("INSERT INTO saved_reports (owner_id, name, report_type, filters_json) VALUES (?, ?, 'detailed_calls', '{corrupted-json')")
+        .run(billId, `Corrupted ${suffix}`).lastInsertRowid
+    );
+
+    const badRawId = Number(
+      db
+        .prepare("INSERT INTO raw_smdr_records (pbx_id, source_type, raw_text, record_length, detected_profile, parse_status) VALUES (?, 'tcp', 'NOT_A_VALID_SMDR_RECORD', 23, 'level2_207', 'quarantined')")
+        .run(pbxId).lastInsertRowid
+    );
+    const badErrId = Number(
+      db
+        .prepare("INSERT INTO smdr_parse_errors (raw_record_id, pbx_id, error_code, error_message, raw_text, record_length, resolved) VALUES (?, ?, 'OLD_CODE', 'old msg', 'NOT_A_VALID_SMDR_RECORD', 23, 0)")
+        .run(badRawId, pbxId).lastInsertRowid
+    );
+
+    const badBackupPath = path.join('/tmp', `not-sqlite-${suffix}.db`);
+    fs.writeFileSync(badBackupPath, 'definitely not sqlite content', 'utf8');
+
+    const stopSpy = vi.spyOn(smdrCollector, 'stopAll');
+
+    try {
+      // A. markup-preview includes fixed_fee_centavos (500 * 1.2 + 250 = 850, tax = 102 -> total 952)
+      const previewRes = await fetch(`${baseUrl}/accounting/markup-preview`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${billToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ periodId, callType: 'MOBILE', newMarkupPct: 20 }),
+      });
+      expect(previewRes.status).toBe(200);
+      const previewJson = (await previewRes.json()) as { projectedSubtotalCentavos: number; projectedTaxCentavos: number };
+      expect(previewJson.projectedSubtotalCentavos).toBeGreaterThanOrEqual(850);
+      expect(previewJson.projectedTaxCentavos).toBeGreaterThanOrEqual(102);
+
+      // B. POST /tariffs/versions preserves fractional subscriberMarkupPct & taxPercent AND syncs tie-trunk call_charges + rerated
+      const verRes = await fetch(`${baseUrl}/tariffs/versions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${billToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tariffPlanId: planId,
+          effectiveFrom: '2026-12-01',
+          note: 'Decimal check',
+          patterns: [
+            {
+              rateName: 'Audit Mobile Decimal',
+              callType: 'MOBILE',
+              pattern: '^09',
+              priority: 100,
+              initialChargeCentavos: 500,
+              initialIntervalSec: 60,
+              subsequentChargeCentavos: 500,
+              subsequentIntervalSec: 60,
+              connectionFeeCentavos: 0,
+              minimumChargeCentavos: 0,
+              minDurationSec: 0,
+              subscriberMarkupPct: 12.5,
+              fixedFeeCentavos: 250,
+              roundingMode: 'ceil',
+              taxPercent: 12.5,
+              enabled: true,
+            },
+          ],
+        }),
+      });
+      expect(verRes.status).toBe(201);
+      const verJson = (await verRes.json()) as { versionId: number; rerated: number };
+      expect(verJson.rerated).toBeGreaterThanOrEqual(2);
+      const storedPat = db
+        .prepare('SELECT subscriber_markup_pct, tax_percent FROM digit_patterns WHERE rate_version_id = ? LIMIT 1')
+        .get(verJson.versionId) as { subscriber_markup_pct: number; tax_percent: number };
+      expect(storedPat.subscriber_markup_pct).toBe(12.5);
+      expect(storedPat.tax_percent).toBe(12.5);
+
+      const latestTieCharge = db
+        .prepare('SELECT digit_pattern_id, base_cost_centavos, subscriber_charge_centavos, tax_centavos FROM call_charges WHERE logical_call_id = ? ORDER BY id DESC LIMIT 1')
+        .get(tieCallId) as { digit_pattern_id: number | null; base_cost_centavos: number; subscriber_charge_centavos: number; tax_centavos: number };
+      expect(latestTieCharge).toEqual({
+        digit_pattern_id: null,
+        base_cost_centavos: 0,
+        subscriber_charge_centavos: 0,
+        tax_centavos: 0,
+      });
+
+      // C. Report ID validation (400) & malformed saved filters_json resilience
+      const savedListRes = await fetch(`${baseUrl}/reports/saved`, {
+        headers: { Authorization: `Bearer ${billToken}` },
+      });
+      expect(savedListRes.status).toBe(200);
+      const savedListJson = (await savedListRes.json()) as { reports: Array<{ id: number; filters: Record<string, unknown> }> };
+      expect(savedListJson.reports.find((r) => r.id === savedRepId)?.filters).toEqual({});
+
+      expect((await fetch(`${baseUrl}/reports/saved/abc`, { method: 'DELETE', headers: { Authorization: `Bearer ${billToken}` } })).status).toBe(400);
+      expect((await fetch(`${baseUrl}/reports/schedules/abc`, { method: 'PUT', headers: { Authorization: `Bearer ${billToken}`, 'Content-Type': 'application/json' }, body: '{}' })).status).toBe(400);
+      expect((await fetch(`${baseUrl}/reports/schedules/abc/runs`, { headers: { Authorization: `Bearer ${billToken}` } })).status).toBe(400);
+      expect((await fetch(`${baseUrl}/reports/schedules/abc/run`, { method: 'POST', headers: { Authorization: `Bearer ${billToken}` } })).status).toBe(400);
+
+      // D. Invalid backup upload returns 400 WITHOUT stopping collectors
+      const form = new FormData();
+      form.append('backup', new Blob([fs.readFileSync(badBackupPath)]), 'bad-backup.db');
+      const restoreRes = await fetch(`${baseUrl}/admin/backups/restore`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sysToken}` },
+        body: form,
+      });
+      expect(restoreRes.status).toBe(400);
+      expect(stopSpy).not.toHaveBeenCalled();
+
+      // E. Quarantine reprocess failure updates error_code / error_message & detected_profile
+      const reprocessRes = reprocessQuarantinedRecords([badErrId], 'mivb_standard_90');
+      expect(reprocessRes.stillFailing).toBe(1);
+      const updatedErr = db.prepare('SELECT error_code, error_message FROM smdr_parse_errors WHERE id = ?').get(badErrId) as {
+        error_code: string;
+        error_message: string;
+      };
+      const updatedRaw = db.prepare('SELECT detected_profile FROM raw_smdr_records WHERE id = ?').get(badRawId) as {
+        detected_profile: string;
+      };
+      expect(updatedErr.error_code).not.toBe('OLD_CODE');
+      expect(updatedErr.error_message).not.toBe('old msg');
+      expect(updatedRaw.detected_profile).toBe('mivb_standard_90');
+    } finally {
+      stopSpy.mockRestore();
+      fs.rmSync(badBackupPath, { force: true });
+      db.prepare('DELETE FROM smdr_parse_errors WHERE id = ?').run(badErrId);
+      db.prepare('DELETE FROM raw_smdr_records WHERE id = ?').run(badRawId);
+      db.prepare('DELETE FROM saved_reports WHERE id = ?').run(savedRepId);
+      db.prepare('DELETE FROM call_charges WHERE logical_call_id IN (?, ?)').run(ratedCallId, tieCallId);
+      db.prepare('DELETE FROM logical_calls WHERE id IN (?, ?)').run(ratedCallId, tieCallId);
+      db.prepare('DELETE FROM billing_periods WHERE id = ?').run(periodId);
+      db.prepare('DELETE FROM trunks WHERE id IN (?, ?)').run(pubTrunkId, privTrunkId);
+      db.prepare('DELETE FROM trunk_groups WHERE id IN (?, ?)').run(pubGroupId, privGroupId);
+      db.prepare('DELETE FROM digit_patterns WHERE rate_version_id IN (SELECT id FROM rate_versions WHERE tariff_plan_id = ?)').run(planId);
+      db.prepare('DELETE FROM rate_versions WHERE tariff_plan_id = ?').run(planId);
+      db.prepare('DELETE FROM tariff_plans WHERE id = ?').run(planId);
+      db.prepare('DELETE FROM audit_logs WHERE username IN (?, ?)').run(sysUser, billUser);
+      db.prepare('DELETE FROM users WHERE id IN (?, ?)').run(sysId, billId);
+      db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(pbxId);
+      db.prepare('DELETE FROM sites WHERE id = ?').run(siteId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
 
 
 

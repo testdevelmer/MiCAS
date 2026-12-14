@@ -230,6 +230,17 @@ export function reprocessQuarantinedRecords(
       })();
       resolved++;
     } else {
+      db.transaction(() => {
+        db.prepare('UPDATE raw_smdr_records SET detected_profile = ? WHERE id = ?').run(
+          parsed.profileCode ?? profileToUse,
+          errRow.raw_record_id
+        );
+        db.prepare('UPDATE smdr_parse_errors SET error_code = ?, error_message = ? WHERE id = ?').run(
+          parsed.errorCode ?? 'PARSE_ERROR',
+          parsed.errorMessage ?? 'SMDR record could not be parsed.',
+          errRow.id
+        );
+      })();
       stillFailing++;
     }
   }
@@ -363,6 +374,7 @@ class SmdrCollectorManager {
         }
       };
 
+      const MAX_LINE_BUFFER_CHARS = 65536;
       socket.on('data', (chunk: Buffer) => {
         if (state.stopped || !db.open) return;
         state.buffer += chunk.toString('latin1');
@@ -370,6 +382,10 @@ class SmdrCollectorManager {
         const lines = state.buffer.split(/[\r\n]/);
         state.buffer = lines.pop() ?? '';
         for (const line of lines) persistLine(line);
+        if (state.buffer.length > MAX_LINE_BUFFER_CHARS) {
+          persistLine(state.buffer);
+          state.buffer = '';
+        }
       });
 
       socket.on('end', () => {

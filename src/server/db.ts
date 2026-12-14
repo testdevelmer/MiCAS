@@ -975,6 +975,10 @@ export function isDatabaseRestoreInProgress(): boolean {
   return restoreInProgress;
 }
 
+export function hasActiveDatabaseTasks(): boolean {
+  return activeDatabaseTasks > 0;
+}
+
 export async function runDatabaseTask<T>(task: () => Promise<T>): Promise<T> {
   if (restoreInProgress) throw Object.assign(new Error('A database restore is in progress.'), { status: 409 });
   activeDatabaseTasks++;
