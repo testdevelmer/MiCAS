@@ -26,7 +26,7 @@ describe('IP Phone Login State Machine & Visual Mapping', () => {
 
     expect(LED_STATE_MAP.INITIALIZING.tone).toBe('amber');
     expect(LED_STATE_MAP.STANDBY.tone).toBe('green');
-    expect(LED_STATE_MAP.OFF_HOOK.tone).toBe('teal');
+    expect(LED_STATE_MAP.OFF_HOOK.tone).toBe('burgundy');
     expect(LED_STATE_MAP.AUTHENTICATING.tone).toBe('amber');
     expect(LED_STATE_MAP.AUTHENTICATED.tone).toBe('green');
     expect(LED_STATE_MAP.AUTHENTICATION_FAILED.tone).toBe('red');

@@ -34,11 +34,11 @@ export function PhoneHandset({
         onMouseLeave={() => onHoverChange(false)}
         aria-pressed={offHook}
         aria-label={offHook ? 'Place handset on hook' : 'Pick up handset'}
-        className="group relative flex items-center justify-between w-full px-4 py-2.5 rounded-2xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#009C9C]"
+        className="group relative flex items-center justify-between w-full px-4 py-2.5 rounded-2xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         style={{
           background: 'linear-gradient(180deg, #2D333C 0%, #1D2228 60%, #15191E 100%)',
           boxShadow: offHook
-            ? '0 10px 22px -6px rgba(0, 156, 156, 0.35), inset 0 1px 0 rgba(255,255,255,0.16)'
+            ? '0 10px 22px -6px rgba(190, 18, 60, 0.40), inset 0 1px 0 rgba(255,255,255,0.16)'
             : '0 6px 14px -4px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255,255,255,0.12)',
         }}
         animate={
@@ -64,7 +64,7 @@ export function PhoneHandset({
         <span
           className={`text-[11px] font-medium px-2 py-0.5 rounded-md transition-colors ${
             offHook
-              ? 'bg-[#009C9C]/25 text-[#5EEAD4]'
+              ? 'bg-[#be123c]/30 text-[#fda4af]'
               : 'bg-white/5 text-slate-400 group-hover:text-slate-200'
           }`}
         >
@@ -82,7 +82,7 @@ export function PhoneHandset({
       onMouseLeave={() => onHoverChange(false)}
       aria-pressed={offHook}
       aria-label={offHook ? 'Place handset on hook' : 'Pick up handset'}
-      className="relative w-[118px] sm:w-[126px] h-[392px] sm:h-[422px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#009C9C] rounded-[34px] select-none"
+      className="relative w-[118px] sm:w-[126px] h-[392px] sm:h-[422px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] rounded-[34px] select-none"
       initial={reducedMotion ? false : { y: -14, opacity: 0.4 }}
       animate={
         reducedMotion
@@ -146,7 +146,7 @@ export function PhoneHandset({
         </defs>
 
         <g filter="url(#handset-drop)">
-          {/* Main ergonomic sculpted handset silhouette: flared earpiece top, waisted grip, flared mouthpiece bottom */}
+          {/* Main ergonomic sculpted handset silhouette */}
           <path
             d="
               M 65 8
@@ -167,7 +167,7 @@ export function PhoneHandset({
               Z
             "
             fill="url(#handset-body)"
-            stroke={offHook ? '#14B8A6' : hovered ? '#475569' : '#2C323B'}
+            stroke={offHook ? '#fb7185' : hovered ? '#64748b' : '#2C323B'}
             strokeWidth={offHook ? '1.6' : '1.1'}
           />
 

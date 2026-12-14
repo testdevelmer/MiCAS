@@ -212,7 +212,6 @@ export function PhoneTouchscreen({
 
   const usernameInputRef = useRef<HTMLInputElement>(null);
 
-  // When the user switches between bootstrap and login, preserve sensible username defaults
   useEffect(() => {
     if (mode === 'bootstrap' && !username.trim()) {
       setUsername('admin');
@@ -220,7 +219,6 @@ export function PhoneTouchscreen({
     setShowForgotHelp(false);
   }, [mode]);
 
-  // Lifting the handset off-hook naturally focuses the Username field
   useEffect(() => {
     if (offHook) {
       usernameInputRef.current?.focus();
@@ -287,14 +285,14 @@ export function PhoneTouchscreen({
 
   return (
     <div className="relative flex-1 min-w-0 rounded-[20px] bg-[#0B0E12] p-[5px] shadow-[inset_0_2px_8px_rgba(0,0,0,0.85),0_1px_0_rgba(255,255,255,0.08)]">
-      {/* Recessed crisp LCD touchscreen panel */}
+      {/* Recessed touchscreen LCD matching the logged-in MiCAS light/dark glass theme */}
       <motion.div
-        className={`relative rounded-[16px] bg-white text-[#0F172A] px-5 py-4 sm:px-8 sm:py-6 flex flex-col justify-between overflow-hidden ${
+        className={`relative rounded-[16px] bg-white/95 dark:bg-[#160c13]/95 text-slate-900 dark:text-slate-100 px-5 py-4 sm:px-8 sm:py-6 flex flex-col justify-between overflow-hidden ${
           mode === 'bootstrap' ? 'max-h-[78vh] overflow-y-auto' : 'min-h-[420px] sm:min-h-[448px]'
         }`}
         style={{
           boxShadow:
-            'inset 0 1px 0 rgba(255,255,255,0.9), inset 0 -10px 24px rgba(15,23,42,0.03), 0 0 28px rgba(0, 156, 156, 0.08)',
+            'inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -10px 24px rgba(24,10,20,0.04), 0 0 28px rgba(136, 19, 55, 0.10)',
         }}
         initial={reducedMotion ? false : { opacity: 0.2 }}
         animate={
@@ -311,10 +309,10 @@ export function PhoneTouchscreen({
             : { duration: 0.55, ease: 'easeOut' }
         }
       >
-        {/* Subtle glass reflection sheen across top-left LCD corner */}
+        {/* Subtle glass reflection sheen across top-left corner */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -top-12 -left-12 w-64 h-44 rotate-[-16deg] bg-gradient-to-b from-slate-100/60 via-white/10 to-transparent"
+          className="pointer-events-none absolute -top-12 -left-12 w-64 h-44 rotate-[-16deg] bg-gradient-to-b from-white/55 via-white/10 to-transparent dark:from-white/[0.06] dark:via-white/[0.01]"
         />
 
         {/* Connected confirmation screen overlay */}
@@ -330,7 +328,7 @@ export function PhoneTouchscreen({
 
           {/* MiCAS emblem + animated audio waveform + wordmark */}
           <div className="flex items-center gap-3 mb-5">
-            <div className="w-10 h-10 rounded-xl shrink-0 grid place-items-center bg-[#EDF3F7] border border-slate-200/80 shadow-xs">
+            <div className="w-10 h-10 rounded-xl shrink-0 grid place-items-center border border-[var(--accent-soft-border)] bg-[var(--accent-soft)] shadow-sm">
               <img
                 src="/micas.png"
                 alt=""
@@ -347,32 +345,32 @@ export function PhoneTouchscreen({
             />
 
             <div className="min-w-0">
-              <h1 className="text-xl sm:text-[22px] font-bold tracking-tight text-[#0F172A] font-display leading-none">
+              <h1 className="text-xl sm:text-[22px] font-bold tracking-tight text-slate-900 dark:text-slate-100 font-display leading-none">
                 MiCAS
               </h1>
-              <p className="text-[11px] text-slate-500 mt-1 truncate">
+              <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 truncate">
                 Mitel MiVoice Business Call Accounting
               </p>
             </div>
           </div>
 
           {mode === 'bootstrap' ? (
-            <div className="mb-4 p-3 rounded-xl bg-[#EDF3F7] border border-[#009C9C]/25">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#0F172A] mb-1">
-                <ShieldCheck className="w-4 h-4 text-[#009C9C] shrink-0" aria-hidden="true" />
+            <div className="mb-4 p-3 rounded-xl glass-notice">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100 mb-1">
+                <ShieldCheck className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0" aria-hidden="true" />
                 <span>First-Time Administrator &amp; MiVB Setup</span>
               </div>
-              <p className="text-[11px] text-slate-600 leading-relaxed">
+              <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
                 Configure your company profile, primary MiVoice Business IP &amp; location, and Super Administrator credentials to commission this server.
               </p>
             </div>
           ) : (
             <div className="mb-4">
-              <h2 className="text-xl font-bold tracking-tight text-[#0F172A] font-display">
+              <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100 font-display">
                 Sign in{enterpriseName ? ` to ${enterpriseName}` : ''}
               </h2>
               {envPasscodeActive && (
-                <p className="text-xs text-slate-500 mt-1">
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
                   Server configured with ADMIN_PASSCODE environment credentials.
                 </p>
               )}
@@ -382,7 +380,7 @@ export function PhoneTouchscreen({
           {mode === 'login' && sessionNotice && !error && (
             <div
               role="status"
-              className="mb-3.5 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2"
+              className="mb-3.5 text-xs text-amber-800 dark:text-amber-200 bg-amber-500/15 border border-amber-400/40 rounded-xl px-3 py-2"
             >
               {sessionNotice}
             </div>
@@ -396,14 +394,14 @@ export function PhoneTouchscreen({
           >
             {mode === 'bootstrap' && (
               <>
-                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
-                  <div className="text-xs font-semibold text-slate-800">
+                <div className="glass-subsurface border rounded-xl p-3 space-y-2.5">
+                  <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                     Company &amp; MiVoice Business Endpoint
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
                         Company Name
                       </label>
                       <input
@@ -417,11 +415,11 @@ export function PhoneTouchscreen({
                           setEntName(e.target.value);
                         }}
                         placeholder="e.g. Acme Holdings Corp."
-                        className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-[#0F172A] placeholder:text-slate-400 focus:outline-none focus-visible:outline-none focus:border-[#009C9C] focus:ring-2 focus:ring-[#009C9C]/20"
+                        className="glass-input w-full px-3 py-2 text-xs rounded-xl"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
                         MiVoice Business Location
                       </label>
                       <input
@@ -440,13 +438,13 @@ export function PhoneTouchscreen({
                           }
                         }}
                         placeholder="e.g. Manila HQ or Cebu Branch"
-                        className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-[#0F172A] placeholder:text-slate-400 focus:outline-none focus-visible:outline-none focus:border-[#009C9C] focus:ring-2 focus:ring-[#009C9C]/20"
+                        className="glass-input w-full px-3 py-2 text-xs rounded-xl"
                       />
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
                       Location PH Area Code (Local vs. NDD Classification)
                     </label>
                     <select
@@ -457,7 +455,7 @@ export function PhoneTouchscreen({
                         setAreaCodeTouched(true);
                         setPbxHomeAreaCode(e.target.value);
                       }}
-                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-[#0F172A] focus:outline-none focus-visible:outline-none focus:border-[#009C9C] focus:ring-2 focus:ring-[#009C9C]/20"
+                      className="glass-input w-full px-3 py-2 text-xs rounded-xl"
                     >
                       {availableAreaCodes.map((a) => (
                         <option key={a.area_code} value={a.area_code}>
@@ -469,7 +467,7 @@ export function PhoneTouchscreen({
 
                   <div className="grid grid-cols-3 gap-2.5">
                     <div className="col-span-2">
-                      <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
                         MiVoice Business IP Address
                       </label>
                       <input
@@ -483,11 +481,11 @@ export function PhoneTouchscreen({
                           setPbxIpAddress(e.target.value);
                         }}
                         placeholder="e.g. 192.168.10.10"
-                        className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 bg-white text-[#0F172A] focus:outline-none focus-visible:outline-none focus:border-[#009C9C] focus:ring-2 focus:ring-[#009C9C]/20"
+                        className="glass-input w-full px-3 py-2 text-xs font-mono rounded-xl"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
                         SMDR Port
                       </label>
                       <input
@@ -502,21 +500,21 @@ export function PhoneTouchscreen({
                           bumpActivity();
                           setPbxSmdrPort(e.target.value);
                         }}
-                        className="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-lg border border-slate-300 bg-white text-[#0F172A] focus:outline-none focus-visible:outline-none focus:border-[#009C9C] focus:ring-2 focus:ring-[#009C9C]/20"
+                        className="glass-input w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl"
                       />
                     </div>
                   </div>
 
-                  <p className="text-[11px] text-slate-500">
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
                     MiVoice Business controllers typically stream SMDR on TCP port 1752.
                   </p>
 
-                  <label className="flex items-start gap-2 text-[11px] text-slate-600 cursor-pointer select-none pt-0.5">
+                  <label className="flex items-start gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer select-none pt-0.5">
                     <input
                       type="checkbox"
                       checked={clearSampleCalls}
                       onChange={(e) => setClearSampleCalls(e.target.checked)}
-                      className="mt-0.5 rounded accent-[#009C9C]"
+                      className="mt-0.5 rounded accent-[var(--accent-primary)]"
                     />
                     <span>
                       Start clean for production (clear sample calls, demo departments, employees, extensions, and trunks while keeping tariff plans &amp; area codes)
@@ -526,7 +524,7 @@ export function PhoneTouchscreen({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
                       Full Name
                     </label>
                     <input
@@ -540,11 +538,11 @@ export function PhoneTouchscreen({
                         setFullName(e.target.value);
                       }}
                       placeholder="e.g. Juan Dela Cruz"
-                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-[#0F172A] focus:outline-none focus-visible:outline-none focus:border-[#009C9C] focus:ring-2 focus:ring-[#009C9C]/20"
+                      className="glass-input w-full px-3 py-2 text-xs rounded-xl"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
                       Email
                     </label>
                     <input
@@ -558,7 +556,7 @@ export function PhoneTouchscreen({
                         setEmail(e.target.value);
                       }}
                       placeholder="e.g. admin@company.com"
-                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white text-[#0F172A] focus:outline-none focus-visible:outline-none focus:border-[#009C9C] focus:ring-2 focus:ring-[#009C9C]/20"
+                      className="glass-input w-full px-3 py-2 text-xs rounded-xl"
                     />
                   </div>
                 </div>
@@ -569,13 +567,13 @@ export function PhoneTouchscreen({
             <div>
               <label
                 htmlFor="micas-login-username"
-                className="block text-xs font-semibold text-slate-700 mb-1.5"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
               >
                 Username
               </label>
               <div className="relative">
                 <User
-                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400"
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-slate-500"
                   aria-hidden="true"
                 />
                 <input
@@ -594,7 +592,7 @@ export function PhoneTouchscreen({
                     setUsername(e.target.value);
                   }}
                   placeholder="Enter username"
-                  className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-lg border border-slate-300 bg-white text-[#0F172A] placeholder:text-slate-400 transition-all focus:outline-none focus-visible:outline-none focus:border-[#009C9C] focus:ring-3 focus:ring-[#009C9C]/20 disabled:bg-slate-50 disabled:text-slate-500"
+                  className="glass-input w-full pl-9 pr-3.5 py-2.5 text-sm rounded-xl placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
                 />
               </div>
             </div>
@@ -604,13 +602,13 @@ export function PhoneTouchscreen({
               <div>
                 <label
                   htmlFor="micas-login-password"
-                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
                 >
                   Password
                 </label>
                 <div className="relative">
                   <Lock
-                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400"
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-slate-500"
                     aria-hidden="true"
                   />
                   <input
@@ -628,13 +626,13 @@ export function PhoneTouchscreen({
                       setPassword(e.target.value);
                     }}
                     placeholder={mode === 'bootstrap' ? 'Minimum 8 characters' : 'Enter password'}
-                    className="w-full pl-9 pr-10 py-2.5 text-sm rounded-lg border border-slate-300 bg-white text-[#0F172A] placeholder:text-slate-400 transition-all focus:outline-none focus-visible:outline-none focus:border-[#009C9C] focus:ring-3 focus:ring-[#009C9C]/20 disabled:bg-slate-50 disabled:text-slate-500"
+                    className="glass-input w-full pl-9 pr-10 py-2.5 text-sm rounded-xl placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((prev) => !prev)}
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 transition-colors cursor-pointer"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-[var(--dashboard-accent)] transition-colors cursor-pointer"
                   >
                     {showPassword ? (
                       <EyeOff className="w-4 h-4" aria-hidden="true" />
@@ -649,13 +647,13 @@ export function PhoneTouchscreen({
                 <div>
                   <label
                     htmlFor="micas-login-confirm-password"
-                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
                   >
                     Confirm Password
                   </label>
                   <div className="relative">
                     <Lock
-                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400"
+                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-slate-500"
                       aria-hidden="true"
                     />
                     <input
@@ -673,13 +671,13 @@ export function PhoneTouchscreen({
                         setConfirmPassword(e.target.value);
                       }}
                       placeholder="Repeat password"
-                      className="w-full pl-9 pr-10 py-2.5 text-sm rounded-lg border border-slate-300 bg-white text-[#0F172A] placeholder:text-slate-400 transition-all focus:outline-none focus-visible:outline-none focus:border-[#009C9C] focus:ring-3 focus:ring-[#009C9C]/20 disabled:bg-slate-50 disabled:text-slate-500"
+                      className="glass-input w-full pl-9 pr-10 py-2.5 text-sm rounded-xl placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
                     />
                     <button
                       type="button"
                       onClick={() => setShowConfirmPassword((prev) => !prev)}
                       aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 transition-colors cursor-pointer"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-[var(--dashboard-accent)] transition-colors cursor-pointer"
                     >
                       {showConfirmPassword ? (
                         <EyeOff className="w-4 h-4" aria-hidden="true" />
@@ -695,7 +693,7 @@ export function PhoneTouchscreen({
             {/* Remember username + Forgot password assistance (login mode) */}
             {mode === 'login' && (
               <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
-                <label className="inline-flex items-center gap-2 text-slate-600 cursor-pointer select-none">
+                <label className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-400 cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={rememberUsername}
@@ -704,7 +702,7 @@ export function PhoneTouchscreen({
                       setRememberUsername(checked);
                       persistRememberedUsername(username, checked);
                     }}
-                    className="w-4 h-4 rounded border-slate-300 accent-[#009C9C] cursor-pointer"
+                    className="w-4 h-4 rounded border-slate-300 accent-[var(--accent-primary)] cursor-pointer"
                   />
                   <span>Remember username</span>
                 </label>
@@ -712,7 +710,7 @@ export function PhoneTouchscreen({
                 <button
                   type="button"
                   onClick={() => setShowForgotHelp((prev) => !prev)}
-                  className="text-xs font-medium text-[#007D80] hover:text-[#009C9C] hover:underline cursor-pointer"
+                  className="text-xs font-medium text-[var(--dashboard-accent)] hover:underline cursor-pointer"
                 >
                   Forgot password?
                 </button>
@@ -722,12 +720,17 @@ export function PhoneTouchscreen({
             {mode === 'login' && showForgotHelp && (
               <div
                 role="note"
-                className="flex items-start gap-2 rounded-lg border border-[#009C9C]/25 bg-[#EDF3F7] px-3 py-2 text-[11px] text-slate-600"
+                className="flex items-start gap-2 rounded-xl glass-notice px-3 py-2 text-[11px] text-slate-700 dark:text-slate-300"
               >
-                <HelpCircle className="w-3.5 h-3.5 text-[#009C9C] shrink-0 mt-0.5" aria-hidden="true" />
+                <HelpCircle
+                  className="w-3.5 h-3.5 text-[var(--dashboard-accent)] shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
                 <span>
                   Contact your MiCAS Super Administrator to reset your credentials under{' '}
-                  <strong className="font-semibold text-slate-800">Admin &rarr; Users</strong>.
+                  <strong className="font-semibold text-slate-900 dark:text-slate-100">
+                    Administration &rarr; Users
+                  </strong>.
                 </span>
               </div>
             )}
@@ -737,10 +740,10 @@ export function PhoneTouchscreen({
               <div
                 role="alert"
                 aria-live="assertive"
-                className={`flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-xs border ${
+                className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-xs border ${
                   isConnError
-                    ? 'bg-amber-50 border-amber-300 text-amber-800'
-                    : 'bg-red-50 border-red-200 text-red-700'
+                    ? 'bg-amber-500/15 border-amber-400/40 text-amber-800 dark:text-amber-200'
+                    : 'bg-red-500/15 border-red-400/40 text-red-700 dark:text-red-300'
                 }`}
               >
                 <div className="flex items-center gap-2 min-w-0">
@@ -748,7 +751,7 @@ export function PhoneTouchscreen({
                     <OfflinePhoneBadge />
                   ) : (
                     <>
-                      <AlertCircle className="w-4 h-4 shrink-0 text-red-500" aria-hidden="true" />
+                      <AlertCircle className="w-4 h-4 shrink-0 text-red-500 dark:text-red-400" aria-hidden="true" />
                       <span>{error}</span>
                     </>
                   )}
@@ -758,7 +761,7 @@ export function PhoneTouchscreen({
                   <button
                     type="button"
                     onClick={() => void executeSubmit()}
-                    className="inline-flex items-center gap-1 shrink-0 font-semibold text-amber-900 hover:text-amber-700 underline cursor-pointer"
+                    className="inline-flex items-center gap-1 shrink-0 font-semibold text-amber-900 dark:text-amber-200 hover:underline cursor-pointer"
                   >
                     <RefreshCw className="w-3 h-3" aria-hidden="true" />
                     <span>Retry</span>
@@ -768,22 +771,16 @@ export function PhoneTouchscreen({
             )}
 
             {isConnError && (
-              <p className="text-[11px] text-slate-500">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {error} Verify the MiCAS service is running and try again.
               </p>
             )}
 
-            {/* Primary Teal Sign In / Setup CTA */}
+            {/* Primary Burgundy Sign In / Setup CTA */}
             <button
               type="submit"
               disabled={submitting}
-              className="w-full py-2.5 px-4 rounded-lg text-sm font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer transition-all disabled:opacity-70 disabled:cursor-not-allowed shadow-[0_6px_16px_-4px_rgba(0,156,156,0.45)] hover:brightness-105 active:translate-y-[0.5px]"
-              style={{
-                background:
-                  phoneState === 'AUTHENTICATING'
-                    ? 'linear-gradient(135deg, #007D80 0%, #006669 100%)'
-                    : 'linear-gradient(135deg, #009C9C 0%, #007D80 100%)',
-              }}
+              className="glass-btn-primary w-full py-2.5 px-4 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-65 disabled:cursor-not-allowed whitespace-nowrap"
             >
               {phoneState === 'AUTHENTICATING' ? (
                 <>
@@ -802,7 +799,7 @@ export function PhoneTouchscreen({
               <button
                 type="button"
                 onClick={() => onModeChange(mode === 'bootstrap' ? 'login' : 'bootstrap')}
-                className="w-full text-xs text-slate-500 hover:text-[#0F172A] pt-1 cursor-pointer transition-colors"
+                className="w-full text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 pt-1 cursor-pointer transition-colors"
               >
                 {mode === 'bootstrap' ? 'Already have an account? Sign in' : 'Back to first-time setup'}
               </button>

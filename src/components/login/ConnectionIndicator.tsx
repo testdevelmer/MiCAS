@@ -32,48 +32,50 @@ export function ConnectionIndicator({
   const isOffline = phoneState === 'CONNECTION_FAILED';
 
   return (
-    <div className="flex items-center justify-between text-[11px] text-slate-500 pb-3 mb-3 border-b border-slate-200/80 select-none">
+    <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 pb-3 mb-3 border-b border-[var(--glass-line)] select-none">
       <div className="flex items-center gap-2">
         {isOffline ? (
-          <span className="inline-flex items-center gap-1 font-medium text-amber-600">
+          <span className="inline-flex items-center gap-1 font-medium text-amber-600 dark:text-amber-400">
             <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Offline</span>
           </span>
         ) : isConnecting ? (
-          <span className="inline-flex items-center gap-1 font-medium text-amber-600">
+          <span className="inline-flex items-center gap-1 font-medium text-amber-600 dark:text-amber-400">
             <PhoneCall className="w-3.5 h-3.5 animate-pulse" aria-hidden="true" />
             <span>Connecting...</span>
           </span>
         ) : isConnected ? (
-          <span className="inline-flex items-center gap-1 font-medium text-emerald-600">
+          <span className="inline-flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
             <SignalHigh className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Connected</span>
           </span>
         ) : isOffHook ? (
-          <span className="inline-flex items-center gap-1 font-medium text-[#007D80]">
+          <span className="inline-flex items-center gap-1 font-medium text-[var(--dashboard-accent)]">
             <PhoneCall className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Off Hook</span>
           </span>
         ) : (
-          <span className="inline-flex items-center gap-1 text-slate-500">
-            <SignalHigh className="w-3.5 h-3.5 text-[#009C9C]" aria-hidden="true" />
-            <span className="font-medium text-slate-600">VoIP Ready</span>
+          <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300">
+            <SignalHigh className="w-3.5 h-3.5 text-[var(--dashboard-accent)]" aria-hidden="true" />
+            <span className="font-medium">VoIP Ready</span>
           </span>
         )}
       </div>
 
       <div className="flex items-center gap-2.5">
-        <span className="font-mono tabular-nums text-[11px] text-slate-500">{clockText}</span>
+        <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+          {clockText}
+        </span>
         <button
           type="button"
           onClick={onToggleSound}
           aria-pressed={soundEnabled}
           aria-label={soundEnabled ? 'Mute phone audio cues' : 'Enable phone audio cues'}
           title={soundEnabled ? 'Mute phone audio cues' : 'Enable phone audio cues'}
-          className="p-1 rounded-md text-slate-400 hover:text-[#007D80] hover:bg-slate-100 transition-colors cursor-pointer"
+          className="p-1 rounded-md text-slate-400 hover:text-[var(--dashboard-accent)] hover:bg-[var(--accent-soft)] transition-colors cursor-pointer"
         >
           {soundEnabled ? (
-            <Volume2 className="w-3.5 h-3.5 text-[#009C9C]" aria-hidden="true" />
+            <Volume2 className="w-3.5 h-3.5 text-[var(--dashboard-accent)]" aria-hidden="true" />
           ) : (
             <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
           )}
@@ -85,7 +87,7 @@ export function ConnectionIndicator({
 
 export function OfflinePhoneBadge() {
   return (
-    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700">
+    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-300">
       <PhoneOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
       <span>Server unreachable</span>
     </span>

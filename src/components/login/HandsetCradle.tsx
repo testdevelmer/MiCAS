@@ -24,17 +24,17 @@ export function HandsetCradle({
         style={{
           background: 'linear-gradient(160deg, #101318 0%, #171B21 55%, #11151A 100%)',
           boxShadow: glowActive
-            ? 'inset 0 8px 20px rgba(0,0,0,0.85), inset 0 0 0 1px rgba(0,156,156,0.42), 0 0 24px rgba(0,156,156,0.18)'
+            ? 'inset 0 8px 20px rgba(0,0,0,0.85), inset 0 0 0 1px rgba(190,18,60,0.52), 0 0 24px rgba(136,19,55,0.28)'
             : 'inset 0 8px 20px rgba(0,0,0,0.85), inset 0 1px 0 rgba(255,255,255,0.06), 0 1px 0 rgba(255,255,255,0.08)',
         }}
       >
-        {/* Subtle teal cradle backlight when handset is hovered or lifted */}
+        {/* Subtle burgundy cradle backlight when handset is hovered or lifted */}
         <motion.div
           aria-hidden="true"
           className="pointer-events-none absolute inset-2 rounded-[22px]"
           style={{
             background:
-              'radial-gradient(circle at 50% 50%, rgba(0,156,156,0.22) 0%, rgba(0,156,156,0.04) 55%, transparent 80%)',
+              'radial-gradient(circle at 50% 50%, rgba(190,18,60,0.24) 0%, rgba(136,19,55,0.06) 55%, transparent 80%)',
           }}
           animate={
             reducedMotion
@@ -70,7 +70,7 @@ export function HandsetCradle({
         >
           <span
             className={`block mx-auto mt-1 w-2 h-1 rounded-full ${
-              offHook ? 'bg-[#14B8A6] shadow-[0_0_6px_#14B8A6]' : 'bg-slate-600'
+              offHook ? 'bg-[#fb7185] shadow-[0_0_6px_#fb7185]' : 'bg-slate-600'
             }`}
           />
         </motion.div>

@@ -10,7 +10,7 @@ interface StatusLEDProps {
 const TONE_COLORS: Record<LedTone, { core: string; glow: string }> = {
   amber: { core: '#F59E0B', glow: 'rgba(245, 158, 11, 0.78)' },
   green: { core: '#22C55E', glow: 'rgba(34, 197, 94, 0.78)' },
-  teal: { core: '#14B8A6', glow: 'rgba(20, 184, 166, 0.82)' },
+  burgundy: { core: '#E11D48', glow: 'rgba(225, 29, 72, 0.84)' },
   red: { core: '#EF4444', glow: 'rgba(239, 68, 68, 0.85)' },
 };
 

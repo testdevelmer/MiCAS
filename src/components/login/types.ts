@@ -8,7 +8,7 @@ export type PhoneAuthState =
   | 'AUTHENTICATION_FAILED'
   | 'CONNECTION_FAILED';
 
-export type LedTone = 'amber' | 'green' | 'teal' | 'red';
+export type LedTone = 'amber' | 'green' | 'burgundy' | 'red';
 
 export interface LedVisualState {
   tone: LedTone;
@@ -19,7 +19,7 @@ export interface LedVisualState {
 export const LED_STATE_MAP: Record<PhoneAuthState, LedVisualState> = {
   INITIALIZING: { tone: 'amber', label: 'Powering on', pulse: 'boot' },
   STANDBY: { tone: 'green', label: 'Ready', pulse: 'slow' },
-  OFF_HOOK: { tone: 'teal', label: 'Off hook', pulse: 'blink' },
+  OFF_HOOK: { tone: 'burgundy', label: 'Off hook', pulse: 'blink' },
   INPUT_FOCUSED: { tone: 'green', label: 'Active input', pulse: 'slow' },
   AUTHENTICATING: { tone: 'amber', label: 'Connecting', pulse: 'fast' },
   AUTHENTICATED: { tone: 'green', label: 'Connected', pulse: 'solid' },

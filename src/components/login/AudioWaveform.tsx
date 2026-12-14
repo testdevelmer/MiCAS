@@ -8,7 +8,7 @@ interface AudioWaveformProps {
   pageVisible: boolean;
 }
 
-// Symmetric 9-bar vertical capsule profile echoing the reference VoIP waveform emblem
+// Symmetric 9-bar vertical capsule profile echoing VoIP carrier bars
 const BAR_HEIGHTS = [10, 18, 28, 20, 34, 22, 29, 17, 10];
 
 export function AudioWaveform({
@@ -52,8 +52,8 @@ export function AudioWaveform({
           : isConnected
             ? '#22C55E'
             : idx % 2 === 0
-              ? '#009C9C'
-              : '#14B8A6';
+              ? 'var(--dashboard-accent, #881337)'
+              : 'var(--accent-gradient-end, #be123c)';
 
         return (
           <motion.span
