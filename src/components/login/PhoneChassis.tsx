@@ -1,6 +1,5 @@
 import { motion } from 'motion/react';
 import { useState, type MouseEvent, type ReactNode } from 'react';
-import { CoiledCable } from './CoiledCable.tsx';
 import { HandsetCradle } from './HandsetCradle.tsx';
 import { PhoneHandset } from './PhoneHandset.tsx';
 import { StatusLED } from './StatusLED.tsx';
@@ -57,7 +56,7 @@ export function PhoneChassis({
         className="hidden md:block absolute -top-2.5 left-6 w-[178px] h-7 rounded-t-[28px] bg-[#21252B] border-t border-x border-white/10 shadow-[0_-4px_12px_rgba(0,0,0,0.22)]"
       />
 
-      {/* Main matte charcoal-black IP desk phone chassis */}
+      {/* Main matte charcoal-black wireless IP desk phone chassis */}
       <div
         className="relative rounded-[28px] sm:rounded-[34px] p-4 sm:p-5 md:p-6 overflow-visible"
         style={{
@@ -107,7 +106,7 @@ export function PhoneChassis({
           </div>
         </div>
 
-        {/* Desktop & tablet two-column hardware shell: Left Handset Cradle + Right Touchscreen */}
+        {/* Desktop & tablet two-column hardware shell: Left Wireless Handset Dock + Right Touchscreen */}
         <div className="relative z-10 flex flex-col md:flex-row items-stretch gap-5 md:pt-4">
           <div className="hidden md:flex flex-col items-center justify-center w-[166px] lg:w-[178px] shrink-0">
             <HandsetCradle
@@ -129,15 +128,6 @@ export function PhoneChassis({
 
           {/* Right touchscreen bezel + display */}
           <div className="flex-1 min-w-0 flex items-stretch">{children}</div>
-        </div>
-
-        {/* Physical coiled cord looping naturally below bottom-left of chassis on desktop/tablet */}
-        <div className="hidden md:block absolute -bottom-[70px] left-[2px] pointer-events-none z-0">
-          <CoiledCable
-            offHook={offHook}
-            hovered={hovered}
-            reducedMotion={reducedMotion}
-          />
         </div>
       </div>
     </motion.div>

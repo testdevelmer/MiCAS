@@ -61,7 +61,7 @@ export function AuthGate({
   }
 
   return (
-    <div className="relative min-h-screen w-full overflow-x-hidden flex items-center justify-center px-4 pt-8 pb-14 sm:px-6 md:pt-10 md:pb-24">
+    <div className="relative min-h-screen w-full overflow-x-hidden flex items-center justify-center px-4 py-8 sm:px-6 sm:py-10">
       <AnimatedBackground
         phoneState={auth.phoneState}
         reducedMotion={reducedMotion}
@@ -121,7 +121,7 @@ export function AuthGate({
           />
         </PhoneChassis>
 
-        <p className="mt-10 md:mt-20 text-[11px] text-slate-500 dark:text-slate-400 text-center select-none">
+        <p className="mt-6 text-[11px] text-slate-500 dark:text-slate-400 text-center select-none">
           Develop by: elmertech.work
         </p>
       </motion.main>

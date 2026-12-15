@@ -51,8 +51,11 @@ export function HandsetCradle({
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute left-2.5 right-2.5 bottom-[54px] h-16 rounded-2xl border border-white/[0.06] bg-[#1A1F26]/90 shadow-[inset_0_2px_6px_rgba(0,0,0,0.75)]"
-        />
+          className="pointer-events-none absolute left-2.5 right-2.5 bottom-[54px] h-16 rounded-2xl border border-white/[0.06] bg-[#1A1F26]/90 shadow-[inset_0_2px_6px_rgba(0,0,0,0.75)] flex items-end justify-center pb-2.5 gap-2"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-amber-300/50 border border-black/70" />
+          <span className="w-1.5 h-1.5 rounded-full bg-amber-300/50 border border-black/70" />
+        </div>
 
         {/* Hookswitch plunger visible cleanly when handset is lifted Off Hook */}
         <motion.div
