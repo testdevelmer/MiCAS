@@ -1048,11 +1048,14 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
       res.status(400).json({ error: 'Invalid extensionNumber query parameter' });
       return;
     }
-    if (req.query.extensionNumber === '') {
+    const cleanExtFilter = req.query.extensionNumber.trim();
+    if (cleanExtFilter === '') {
       baseWhere.push("COALESCE(lc.extension_number, '') = ''");
     } else {
-      baseWhere.push('lc.extension_number = ?');
-      baseParams.push(req.query.extensionNumber);
+      baseWhere.push(
+        "TRIM(COALESCE(NULLIF(TRIM(lc.extension_number), ''), CASE WHEN lc.direction = 'INBOUND' THEN lc.called_party ELSE lc.calling_party END, '')) = ?"
+      );
+      baseParams.push(cleanExtFilter);
     }
   }
   if (req.query.siteId !== undefined && req.query.siteId !== '') {
@@ -1135,6 +1138,15 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     );
   }
 
+  const callExtExpr =
+    "TRIM(COALESCE(NULLIF(TRIM(lc.extension_number), ''), CASE WHEN lc.direction = 'INBOUND' THEN lc.called_party ELSE lc.calling_party END, ''))";
+  const resolvedExtSql =
+    `CASE WHEN UPPER(${callExtExpr}) IN ('SYSTEM', 'UNKNOWN') OR ${callExtExpr} GLOB '[TtXxCc][0-9]*' THEN NULL ELSE NULLIF(${callExtExpr}, '') END`;
+  const effectiveEmpNameSql =
+    `COALESCE((SELECT e_eff.full_name FROM extensions ext_eff JOIN extension_assignments ea_eff ON ea_eff.extension_id = ext_eff.id JOIN employees e_eff ON e_eff.id = ea_eff.employee_id WHERE ext_eff.pbx_id = lc.pbx_id AND TRIM(ext_eff.extension_number) = ${callExtExpr} AND ea_eff.effective_from <= substr(lc.started_at, 1, 10) AND (ea_eff.effective_to IS NULL OR ea_eff.effective_to >= substr(lc.started_at, 1, 10)) ORDER BY ea_eff.effective_from DESC, ea_eff.id DESC LIMIT 1), emp.full_name)`;
+  const effectiveDeptNameSql =
+    `COALESCE((SELECT d_eff.name FROM extensions ext_eff JOIN extension_assignments ea_eff ON ea_eff.extension_id = ext_eff.id JOIN employees e_eff ON e_eff.id = ea_eff.employee_id JOIN departments d_eff ON d_eff.id = e_eff.department_id WHERE ext_eff.pbx_id = lc.pbx_id AND TRIM(ext_eff.extension_number) = ${callExtExpr} AND ea_eff.effective_from <= substr(lc.started_at, 1, 10) AND (ea_eff.effective_to IS NULL OR ea_eff.effective_to >= substr(lc.started_at, 1, 10)) ORDER BY ea_eff.effective_from DESC, ea_eff.id DESC LIMIT 1), d.name)`;
+
   if (typeof req.query.search === 'string' && req.query.search.trim()) {
     const rawTerm = req.query.search.trim();
     const searchField = typeof req.query.searchField === 'string' ? req.query.searchField : 'any';
@@ -1152,13 +1164,13 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
             : `%${rawTerm}%`;
 
     if (searchField === 'ext') {
-      baseWhere.push(`(COALESCE(lc.extension_number, '') ${matchOp} OR lc.calling_party ${matchOp})`);
-      baseParams.push(matchVal, matchVal);
+      baseWhere.push(`(${callExtExpr} ${matchOp} OR lc.calling_party ${matchOp} OR (lc.direction = 'INTERNAL' AND lc.called_party ${matchOp}))`);
+      baseParams.push(matchVal, matchVal, matchVal);
     } else if (searchField === 'party') {
       baseWhere.push(`(lc.called_party ${matchOp} OR COALESCE(lc.dialed_digits, '') ${matchOp} OR COALESCE(lc.normalized_number, '') ${matchOp})`);
       baseParams.push(matchVal, matchVal, matchVal);
     } else if (searchField === 'emp') {
-      baseWhere.push(`COALESCE(emp.full_name, '') ${matchOp}`);
+      baseWhere.push(`COALESCE(${effectiveEmpNameSql}, '') ${matchOp}`);
       baseParams.push(matchVal);
     } else if (searchField === 'acct') {
       baseWhere.push(`COALESCE(lc.account_code, '') ${matchOp}`);
@@ -1168,9 +1180,9 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
       baseParams.push(matchVal);
     } else {
       baseWhere.push(
-        `(lc.calling_party ${matchOp} OR lc.called_party ${matchOp} OR COALESCE(lc.dialed_digits, '') ${matchOp} OR COALESCE(lc.normalized_number, '') ${matchOp} OR COALESCE(lc.call_identifier, '') ${matchOp} OR COALESCE(lc.account_code, '') ${matchOp} OR COALESCE(emp.full_name, '') ${matchOp})`
+        `(lc.calling_party ${matchOp} OR lc.called_party ${matchOp} OR COALESCE(lc.extension_number, '') ${matchOp} OR COALESCE(lc.dialed_digits, '') ${matchOp} OR COALESCE(lc.normalized_number, '') ${matchOp} OR COALESCE(lc.call_identifier, '') ${matchOp} OR COALESCE(lc.account_code, '') ${matchOp} OR COALESCE(${effectiveEmpNameSql}, '') ${matchOp})`
       );
-      baseParams.push(matchVal, matchVal, matchVal, matchVal, matchVal, matchVal, matchVal);
+      baseParams.push(matchVal, matchVal, matchVal, matchVal, matchVal, matchVal, matchVal, matchVal);
     }
   }
 
@@ -1277,7 +1289,27 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   const items = db
     .prepare(
       `SELECT lc.*, p.name as pbx_name, s.name as site_name,
-              emp.full_name as employee_name, d.name as department_name,
+              ${resolvedExtSql} as resolved_extension,
+              ${effectiveEmpNameSql} as employee_name,
+              ${effectiveDeptNameSql} as department_name,
+              (SELECT e_cp.full_name
+               FROM extensions ext_cp
+               JOIN extension_assignments ea_cp ON ea_cp.extension_id = ext_cp.id
+               JOIN employees e_cp ON e_cp.id = ea_cp.employee_id
+               WHERE ext_cp.pbx_id = lc.pbx_id
+                 AND TRIM(ext_cp.extension_number) = TRIM(lc.calling_party)
+                 AND ea_cp.effective_from <= substr(lc.started_at, 1, 10)
+                 AND (ea_cp.effective_to IS NULL OR ea_cp.effective_to >= substr(lc.started_at, 1, 10))
+               ORDER BY ea_cp.effective_from DESC, ea_cp.id DESC LIMIT 1) as calling_employee_name,
+              (SELECT e_cd.full_name
+               FROM extensions ext_cd
+               JOIN extension_assignments ea_cd ON ea_cd.extension_id = ext_cd.id
+               JOIN employees e_cd ON e_cd.id = ea_cd.employee_id
+               WHERE ext_cd.pbx_id = lc.pbx_id
+                 AND TRIM(ext_cd.extension_number) = TRIM(lc.called_party)
+                 AND ea_cd.effective_from <= substr(lc.started_at, 1, 10)
+                 AND (ea_cd.effective_to IS NULL OR ea_cd.effective_to >= substr(lc.started_at, 1, 10))
+               ORDER BY ea_cd.effective_from DESC, ea_cd.id DESC LIMIT 1) as called_employee_name,
               tg.name as trunk_group_name, tg.group_code as trunk_group_code,
               ac.description as account_code_description, ac.billable as account_code_billable,
               (SELECT tp.name FROM call_charges ch LEFT JOIN tariff_plans tp ON tp.id = ch.tariff_plan_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as tariff_plan_name,
@@ -1371,10 +1403,28 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
       return;
     }
 
+    const extCandidatesCte = `
+      WITH ext_candidates AS (
+        SELECT lc.id as call_id, lc.pbx_id, lc.site_id, lc.department_id, lc.started_at,
+               lc.total_duration_sec, lc.subscriber_charge_centavos, lc.calling_party, lc.called_party,
+               lc.dialed_digits, lc.direction, ${callExtExpr} as candidate_ext
+        FROM logical_calls lc
+        UNION ALL
+        SELECT lc.id as call_id, lc.pbx_id, lc.site_id, lc.department_id, lc.started_at,
+               lc.total_duration_sec, lc.subscriber_charge_centavos, lc.calling_party, lc.called_party,
+               lc.dialed_digits, lc.direction, TRIM(lc.called_party) as candidate_ext
+        FROM logical_calls lc
+        WHERE lc.direction = 'INTERNAL'
+          AND TRIM(COALESCE(lc.called_party, '')) != ''
+          AND TRIM(lc.called_party) != ${callExtExpr}
+      )
+    `;
+
+    const candExpr = 'lc.candidate_ext';
     const baseWhere: string[] = [
-      `${callExtExpr} != ''`,
-      `UPPER(${callExtExpr}) NOT IN ('SYSTEM', 'UNKNOWN')`,
-      `${callExtExpr} NOT GLOB '[TtXxCc][0-9]*'`,
+      `${candExpr} != ''`,
+      `UPPER(${candExpr}) NOT IN ('SYSTEM', 'UNKNOWN')`,
+      `${candExpr} NOT GLOB '[TtXxCc][0-9]*'`,
     ];
     const baseParams: unknown[] = [];
 
@@ -1393,7 +1443,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     if (search) {
       const q = `%${search}%`;
       baseWhere.push(
-        `(${callExtExpr} LIKE ? OR lc.calling_party LIKE ? OR lc.called_party LIKE ? OR COALESCE(lc.dialed_digits, '') LIKE ? OR p.name LIKE ?)`
+        `(${candExpr} LIKE ? OR lc.calling_party LIKE ? OR lc.called_party LIKE ? OR COALESCE(lc.dialed_digits, '') LIKE ? OR p.name LIKE ?)`
       );
       baseParams.push(q, q, q, q, q);
     }
@@ -1406,19 +1456,20 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
       }
     }
 
-    const missingDirCond = `NOT EXISTS (SELECT 1 FROM extensions ext WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${callExtExpr})`;
-    const unassignedOnDateCond = `EXISTS (SELECT 1 FROM extensions ext WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${callExtExpr}) AND NOT EXISTS (SELECT 1 FROM extensions ext JOIN extension_assignments ea ON ea.extension_id = ext.id WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${callExtExpr} AND ea.effective_from <= substr(lc.started_at, 1, 10) AND (ea.effective_to IS NULL OR ea.effective_to >= substr(lc.started_at, 1, 10)))`;
+    const missingDirCond = `NOT EXISTS (SELECT 1 FROM extensions ext WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${candExpr})`;
+    const unassignedOnDateCond = `EXISTS (SELECT 1 FROM extensions ext WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${candExpr}) AND NOT EXISTS (SELECT 1 FROM extensions ext JOIN extension_assignments ea ON ea.extension_id = ext.id WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${candExpr} AND ea.effective_from <= substr(lc.started_at, 1, 10) AND (ea.effective_to IS NULL OR ea.effective_to >= substr(lc.started_at, 1, 10)))`;
 
     const allUnknownCond = `(${missingDirCond} OR (${unassignedOnDateCond}))`;
     const baseWhereSql = [...baseWhere, allUnknownCond].join(' AND ');
 
     const aggRow = db
       .prepare(
-        `SELECT COUNT(*) as totalCalls,
+        `${extCandidatesCte}
+         SELECT COUNT(*) as totalCalls,
                 COALESCE(SUM(CASE WHEN ${missingDirCond} THEN 1 ELSE 0 END), 0) as missingDirectoryCalls,
                 COALESCE(SUM(CASE WHEN ${missingDirCond} THEN 0 ELSE 1 END), 0) as unassignedOnDateCalls,
-                COUNT(DISTINCT lc.pbx_id || ':' || ${callExtExpr}) as distinctExtensions
-         FROM logical_calls lc
+                COUNT(DISTINCT lc.pbx_id || ':' || ${candExpr}) as distinctExtensions
+         FROM ext_candidates lc
          JOIN pbx_systems p ON p.id = lc.pbx_id
          WHERE ${baseWhereSql}`
       )
@@ -1440,8 +1491,9 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     const total = (
       db
         .prepare(
-          `SELECT COUNT(*) as cnt
-           FROM logical_calls lc
+          `${extCandidatesCte}
+           SELECT COUNT(*) as cnt
+           FROM ext_candidates lc
            JOIN pbx_systems p ON p.id = lc.pbx_id
            WHERE ${whereSql}`
         )
@@ -1450,22 +1502,23 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
 
     const summaryByExtension = db
       .prepare(
-        `SELECT lc.pbx_id as pbxId,
+        `${extCandidatesCte}
+         SELECT lc.pbx_id as pbxId,
                 p.name as pbxName,
                 s.name as siteName,
-                ${callExtExpr} as extensionNumber,
+                ${candExpr} as extensionNumber,
                 CASE WHEN ${missingDirCond} THEN 'missing_directory' ELSE 'unassigned_on_date' END as exceptionCode,
                 CASE WHEN ${missingDirCond} THEN 'Missing from directory' ELSE 'No active assignment on call date' END as exceptionReason,
-                (SELECT ext.label FROM extensions ext WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${callExtExpr} LIMIT 1) as directoryLabel,
+                (SELECT ext.label FROM extensions ext WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${candExpr} LIMIT 1) as directoryLabel,
                 COUNT(*) as callCount,
                 COALESCE(SUM(lc.total_duration_sec), 0) as totalDurationSec,
                 COALESCE(SUM(lc.subscriber_charge_centavos), 0) as subscriberChargeCentavos,
                 MAX(lc.started_at) as lastSeenAt
-         FROM logical_calls lc
+         FROM ext_candidates lc
          JOIN pbx_systems p ON p.id = lc.pbx_id
          JOIN sites s ON s.id = lc.site_id
          WHERE ${whereSql}
-         GROUP BY lc.pbx_id, ${callExtExpr}, exceptionCode
+         GROUP BY lc.pbx_id, ${candExpr}, exceptionCode
          ORDER BY callCount DESC, lastSeenAt DESC
          LIMIT 50`
       )
@@ -1473,27 +1526,29 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
 
     const items = db
       .prepare(
-        `SELECT lc.*, p.name as pbx_name, s.name as site_name,
+        `${extCandidatesCte}
+         SELECT logical.*, p.name as pbx_name, s.name as site_name,
                 emp.full_name as employee_name, d.name as department_name,
                 tg.name as trunk_group_name, tg.group_code as trunk_group_code,
-                ${callExtExpr} as resolved_extension,
+                ${candExpr} as resolved_extension,
                 CASE WHEN ${missingDirCond} THEN 'missing_directory' ELSE 'unassigned_on_date' END as exception_code,
                 CASE WHEN ${missingDirCond} THEN 'Missing from directory' ELSE 'No active assignment on call date' END as exception_reason,
-                (SELECT ext.label FROM extensions ext WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${callExtExpr} LIMIT 1) as directory_label,
+                (SELECT ext.label FROM extensions ext WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${candExpr} LIMIT 1) as directory_label,
                 (SELECT e2.full_name || ' (' || ea2.effective_from || ' to ' || COALESCE(ea2.effective_to, 'present') || ')'
                  FROM extensions ext2
                  JOIN extension_assignments ea2 ON ea2.extension_id = ext2.id
                  JOIN employees e2 ON e2.id = ea2.employee_id
-                 WHERE ext2.pbx_id = lc.pbx_id AND TRIM(ext2.extension_number) = ${callExtExpr}
+                 WHERE ext2.pbx_id = lc.pbx_id AND TRIM(ext2.extension_number) = ${candExpr}
                  ORDER BY ea2.effective_from DESC LIMIT 1) as nearest_assignment
-         FROM logical_calls lc
-         JOIN pbx_systems p ON p.id = lc.pbx_id
-         JOIN sites s ON s.id = lc.site_id
-         LEFT JOIN employees emp ON emp.id = lc.employee_id
-         LEFT JOIN departments d ON d.id = lc.department_id
-         LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
+         FROM ext_candidates lc
+         JOIN logical_calls logical ON logical.id = lc.call_id
+         JOIN pbx_systems p ON p.id = logical.pbx_id
+         JOIN sites s ON s.id = logical.site_id
+         LEFT JOIN employees emp ON emp.id = logical.employee_id
+         LEFT JOIN departments d ON d.id = logical.department_id
+         LEFT JOIN trunk_groups tg ON tg.id = logical.trunk_group_id
          WHERE ${whereSql}
-         ORDER BY lc.started_at DESC, lc.id DESC
+         ORDER BY logical.started_at DESC, logical.id DESC
          LIMIT ? OFFSET ?`
       )
       .all(...baseParams, limit, offset);
@@ -1807,10 +1862,58 @@ apiRouter.get('/calls/:id', requireAuth, (req, res) => {
     res.status(400).json({ error: 'Invalid call record ID.' });
     return;
   }
+  const callExtExpr =
+    "TRIM(COALESCE(NULLIF(TRIM(lc.extension_number), ''), CASE WHEN lc.direction = 'INBOUND' THEN lc.called_party ELSE lc.calling_party END, ''))";
+  const resolvedExtSql =
+    `CASE WHEN UPPER(${callExtExpr}) IN ('SYSTEM', 'UNKNOWN') OR ${callExtExpr} GLOB '[TtXxCc][0-9]*' THEN NULL ELSE NULLIF(${callExtExpr}, '') END`;
   const call = db
     .prepare(
       `SELECT lc.*, p.name as pbx_name, p.parser_profile, s.name as site_name,
-              emp.full_name as employee_name, d.name as department_name, cc.code as cost_center_code,
+              ${resolvedExtSql} as resolved_extension,
+              COALESCE(
+                (SELECT e_eff.full_name
+                 FROM extensions ext_eff
+                 JOIN extension_assignments ea_eff ON ea_eff.extension_id = ext_eff.id
+                 JOIN employees e_eff ON e_eff.id = ea_eff.employee_id
+                 WHERE ext_eff.pbx_id = lc.pbx_id
+                   AND TRIM(ext_eff.extension_number) = ${callExtExpr}
+                   AND ea_eff.effective_from <= substr(lc.started_at, 1, 10)
+                   AND (ea_eff.effective_to IS NULL OR ea_eff.effective_to >= substr(lc.started_at, 1, 10))
+                 ORDER BY ea_eff.effective_from DESC, ea_eff.id DESC LIMIT 1),
+                emp.full_name
+              ) as employee_name,
+              COALESCE(
+                (SELECT d_eff.name
+                 FROM extensions ext_eff
+                 JOIN extension_assignments ea_eff ON ea_eff.extension_id = ext_eff.id
+                 JOIN employees e_eff ON e_eff.id = ea_eff.employee_id
+                 JOIN departments d_eff ON d_eff.id = e_eff.department_id
+                 WHERE ext_eff.pbx_id = lc.pbx_id
+                   AND TRIM(ext_eff.extension_number) = ${callExtExpr}
+                   AND ea_eff.effective_from <= substr(lc.started_at, 1, 10)
+                   AND (ea_eff.effective_to IS NULL OR ea_eff.effective_to >= substr(lc.started_at, 1, 10))
+                 ORDER BY ea_eff.effective_from DESC, ea_eff.id DESC LIMIT 1),
+                d.name
+              ) as department_name,
+              (SELECT e_cp.full_name
+               FROM extensions ext_cp
+               JOIN extension_assignments ea_cp ON ea_cp.extension_id = ext_cp.id
+               JOIN employees e_cp ON e_cp.id = ea_cp.employee_id
+               WHERE ext_cp.pbx_id = lc.pbx_id
+                 AND TRIM(ext_cp.extension_number) = TRIM(lc.calling_party)
+                 AND ea_cp.effective_from <= substr(lc.started_at, 1, 10)
+                 AND (ea_cp.effective_to IS NULL OR ea_cp.effective_to >= substr(lc.started_at, 1, 10))
+               ORDER BY ea_cp.effective_from DESC, ea_cp.id DESC LIMIT 1) as calling_employee_name,
+              (SELECT e_cd.full_name
+               FROM extensions ext_cd
+               JOIN extension_assignments ea_cd ON ea_cd.extension_id = ext_cd.id
+               JOIN employees e_cd ON e_cd.id = ea_cd.employee_id
+               WHERE ext_cd.pbx_id = lc.pbx_id
+                 AND TRIM(ext_cd.extension_number) = TRIM(lc.called_party)
+                 AND ea_cd.effective_from <= substr(lc.started_at, 1, 10)
+                 AND (ea_cd.effective_to IS NULL OR ea_cd.effective_to >= substr(lc.started_at, 1, 10))
+               ORDER BY ea_cd.effective_from DESC, ea_cd.id DESC LIMIT 1) as called_employee_name,
+              cc.code as cost_center_code,
               tg.name as trunk_group_name, tg.group_code as trunk_group_code,
               ac.description as account_code_description, ac.billable as account_code_billable
        FROM logical_calls lc
@@ -4436,11 +4539,16 @@ apiRouter.get('/organization', requireAuth, (_req, res) => {
     .all();
   const employees = db
     .prepare(
-      `SELECT e.*, d.name as department_name, cc.code as cost_center_code, s.name as site_name
+      `SELECT e.*, d.name as department_name, cc.code as cost_center_code, s.name as site_name,
+              (SELECT ext.id FROM extension_assignments ea JOIN extensions ext ON ext.id = ea.extension_id WHERE ea.employee_id = e.id AND ea.effective_to IS NULL ORDER BY ea.id DESC LIMIT 1) as active_extension_id,
+              (SELECT ext.extension_number FROM extension_assignments ea JOIN extensions ext ON ext.id = ea.extension_id WHERE ea.employee_id = e.id AND ea.effective_to IS NULL ORDER BY ea.id DESC LIMIT 1) as active_extension,
+              (SELECT ext.pbx_id FROM extension_assignments ea JOIN extensions ext ON ext.id = ea.extension_id WHERE ea.employee_id = e.id AND ea.effective_to IS NULL ORDER BY ea.id DESC LIMIT 1) as active_pbx_id,
+              (SELECT ea.effective_from FROM extension_assignments ea WHERE ea.employee_id = e.id AND ea.effective_to IS NULL ORDER BY ea.id DESC LIMIT 1) as active_effective_from
        FROM employees e
        LEFT JOIN departments d ON d.id = e.department_id
        LEFT JOIN cost_centers cc ON cc.id = e.cost_center_id
-       LEFT JOIN sites s ON s.id = e.site_id`
+       LEFT JOIN sites s ON s.id = e.site_id
+       ORDER BY e.full_name ASC, e.id ASC`
     )
     .all();
   const extensions = db
@@ -5329,15 +5437,96 @@ apiRouter.post('/organization/area-codes', requireAuth, requireRole('System Admi
   res.status(201).json({ ok: true });
 });
 
+function resolveDefaultEffectiveFrom(extensionId: number, pbxId: number, extensionNumber: string): string {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const priorAssign = db
+    .prepare('SELECT id FROM extension_assignments WHERE extension_id = ? LIMIT 1')
+    .get(extensionId) as { id: number } | undefined;
+  if (priorAssign) {
+    return todayIso;
+  }
+  const earliestOpenCall = db
+    .prepare(
+      `SELECT MIN(substr(lc.started_at, 1, 10)) as min_date
+       FROM logical_calls lc
+       LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
+       WHERE lc.pbx_id = ?
+         AND TRIM(COALESCE(NULLIF(TRIM(lc.extension_number), ''), CASE WHEN lc.direction = 'INBOUND' THEN lc.called_party ELSE lc.calling_party END, '')) = ?
+         AND COALESCE(bp.status, 'open') = 'open'`
+    )
+    .get(pbxId, extensionNumber.trim()) as { min_date: string | null } | undefined;
+  if (earliestOpenCall?.min_date && earliestOpenCall.min_date < todayIso) {
+    return earliestOpenCall.min_date;
+  }
+  return todayIso;
+}
+
+function syncOpenCallsForExtension(pbxId: number, extensionNumber: string): number {
+  const cleanExt = extensionNumber.trim();
+  if (!cleanExt) return 0;
+  const openCalls = db
+    .prepare(
+      `SELECT lc.id, substr(lc.started_at, 1, 10) as call_date, lc.account_code
+       FROM logical_calls lc
+       LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
+       WHERE lc.pbx_id = ?
+         AND TRIM(COALESCE(NULLIF(TRIM(lc.extension_number), ''), CASE WHEN lc.direction = 'INBOUND' THEN lc.called_party ELSE lc.calling_party END, '')) = ?
+         AND COALESCE(bp.status, 'open') = 'open'
+         AND NOT EXISTS (
+           SELECT 1 FROM billing_periods bp_lock
+           WHERE bp_lock.status = 'locked'
+             AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
+             AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
+         )`
+    )
+    .all(pbxId, cleanExt) as Array<{ id: number; call_date: string; account_code: string | null }>;
+
+  let updated = 0;
+  const ownerLookup = db.prepare(
+    `SELECT emp.id as employee_id, emp.department_id, emp.cost_center_id
+     FROM extensions ext
+     JOIN extension_assignments ea ON ea.extension_id = ext.id
+     JOIN employees emp ON emp.id = ea.employee_id
+     WHERE ext.pbx_id = ? AND TRIM(ext.extension_number) = ?
+       AND ea.effective_from <= ?
+       AND (ea.effective_to IS NULL OR ea.effective_to >= ?)
+     ORDER BY ea.effective_from DESC, ea.id DESC LIMIT 1`
+  );
+  const acLookup = db.prepare('SELECT cost_center_id FROM account_codes WHERE LOWER(TRIM(code)) = LOWER(TRIM(?)) LIMIT 1');
+  const updateCall = db.prepare(
+    'UPDATE logical_calls SET employee_id = ?, department_id = ?, cost_center_id = ? WHERE id = ?'
+  );
+
+  for (const call of openCalls) {
+    const owner = ownerLookup.get(pbxId, cleanExt, call.call_date, call.call_date) as
+      | { employee_id: number; department_id: number | null; cost_center_id: number | null }
+      | undefined;
+    let acCostCenterId: number | null = null;
+    if (call.account_code && call.account_code.trim()) {
+      const acRow = acLookup.get(call.account_code) as { cost_center_id: number | null } | undefined;
+      acCostCenterId = acRow?.cost_center_id ?? null;
+    }
+    const info = updateCall.run(
+      owner?.employee_id ?? null,
+      owner?.department_id ?? null,
+      acCostCenterId ?? owner?.cost_center_id ?? null,
+      call.id
+    );
+    updated += info.changes;
+  }
+  return updated;
+}
+
 apiRouter.post('/organization/employees', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
-    employeeCode: z.string().min(2).max(30),
-    fullName: z.string().min(2).max(80),
-    email: z.string().email().optional().or(z.literal('')),
+    employeeCode: z.string().trim().min(2).max(30),
+    fullName: z.string().trim().min(2).max(80),
+    email: z.string().trim().email().optional().or(z.literal('')),
     departmentId: z.number().int().positive().nullable(),
     siteId: z.number().int().positive(),
     pbxId: z.number().int().positive().optional(),
-    extensionNumber: z.string().min(3).max(10).optional(),
+    extensionNumber: z.string().trim().min(2).max(16).optional(),
+    effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -5345,7 +5534,7 @@ apiRouter.post('/organization/employees', requireAuth, requireRole('System Admin
     return;
   }
   const d = parsed.data;
-  if (db.prepare('SELECT id FROM employees WHERE employee_code = ?').get(d.employeeCode.trim())) {
+  if (db.prepare('SELECT id FROM employees WHERE LOWER(TRIM(employee_code)) = LOWER(?)').get(d.employeeCode.trim())) {
     res.status(409).json({ error: `Employee code "${d.employeeCode.trim()}" already exists.` });
     return;
   }
@@ -5368,23 +5557,242 @@ apiRouter.post('/organization/employees', requireAuth, requireRole('System Admin
         .run(d.employeeCode.trim(), d.fullName.trim(), d.email || null, d.departmentId, d.siteId).lastInsertRowid
     );
     if (d.pbxId && d.extensionNumber) {
+      const cleanExt = d.extensionNumber.trim();
       const extRow = db
         .prepare('SELECT id FROM extensions WHERE pbx_id = ? AND extension_number = ?')
-        .get(d.pbxId, d.extensionNumber.trim()) as { id: number } | undefined;
+        .get(d.pbxId, cleanExt) as { id: number } | undefined;
       const extId = extRow
         ? extRow.id
         : Number(
             db
               .prepare("INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, ?, ?, 'station')")
-              .run(d.pbxId, d.extensionNumber.trim(), d.fullName.trim()).lastInsertRowid
+              .run(d.pbxId, cleanExt, d.fullName.trim()).lastInsertRowid
           );
-      db.prepare("UPDATE extension_assignments SET effective_to = date('now') WHERE extension_id = ? AND effective_to IS NULL").run(extId);
-      db.prepare("INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, date('now'))").run(extId, newId);
+      const effFrom = d.effectiveFrom || resolveDefaultEffectiveFrom(extId, d.pbxId, cleanExt);
+      db.prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE extension_id = ? AND effective_to IS NULL").run(
+        effFrom,
+        extId
+      );
+      db.prepare('INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, ?)').run(
+        extId,
+        newId,
+        effFrom
+      );
+      syncOpenCallsForExtension(d.pbxId, cleanExt);
     }
     return newId;
   })();
   logAudit(req.user!.username, 'CREATE_EMPLOYEE', 'employees', empId, `${d.fullName} (${d.employeeCode})`);
   res.status(201).json({ id: empId });
+});
+
+apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Administrator'), (req, res) => {
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid employee ID.' });
+    return;
+  }
+  const existing = db.prepare('SELECT id, employee_code, full_name FROM employees WHERE id = ?').get(id) as
+    | { id: number; employee_code: string; full_name: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Employee not found.' });
+    return;
+  }
+  const schema = z.object({
+    employeeCode: z.string().trim().min(2).max(30),
+    fullName: z.string().trim().min(2).max(80),
+    email: z.string().trim().email().optional().or(z.literal('')).or(z.null()),
+    departmentId: z.number().int().positive().nullable(),
+    costCenterId: z.number().int().positive().nullable().optional(),
+    siteId: z.number().int().positive(),
+    pbxId: z.number().int().positive().nullable().optional(),
+    extensionNumber: z.string().trim().max(16).optional().or(z.literal('')).or(z.null()),
+    effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),
+  });
+  const parsed = schema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid employee payload' });
+    return;
+  }
+  const d = parsed.data;
+  const cleanCode = d.employeeCode.trim();
+  const cleanName = d.fullName.trim();
+  const cleanExt = d.extensionNumber === undefined ? undefined : (d.extensionNumber ?? '').trim();
+  if (cleanExt !== undefined && cleanExt !== '' && cleanExt.length < 2) {
+    res.status(400).json({ error: 'Extension number must be at least 2 characters.' });
+    return;
+  }
+  if (db.prepare('SELECT id FROM employees WHERE LOWER(TRIM(employee_code)) = LOWER(?) AND id != ?').get(cleanCode, id)) {
+    res.status(409).json({ error: `Employee code "${cleanCode}" is already assigned to another employee.` });
+    return;
+  }
+  if (!db.prepare('SELECT id FROM sites WHERE id = ?').get(d.siteId)) {
+    res.status(404).json({ error: 'Target enterprise site not found.' });
+    return;
+  }
+  if (d.departmentId !== null && !db.prepare('SELECT id FROM departments WHERE id = ?').get(d.departmentId)) {
+    res.status(404).json({ error: 'Selected department not found.' });
+    return;
+  }
+  if (d.costCenterId !== undefined && d.costCenterId !== null && !db.prepare('SELECT id FROM cost_centers WHERE id = ?').get(d.costCenterId)) {
+    res.status(404).json({ error: 'Selected cost center not found.' });
+    return;
+  }
+  if (cleanExt && d.pbxId && !db.prepare('SELECT id FROM pbx_systems WHERE id = ?').get(d.pbxId)) {
+    res.status(404).json({ error: 'Selected PBX controller not found.' });
+    return;
+  }
+  if (cleanExt && !d.pbxId) {
+    res.status(400).json({ error: 'Select a PBX controller for the extension.' });
+    return;
+  }
+
+  let syncedCalls = 0;
+  db.transaction(() => {
+    const costCenterUpdate =
+      d.costCenterId !== undefined
+        ? d.costCenterId
+        : (db.prepare('SELECT cost_center_id FROM employees WHERE id = ?').get(id) as { cost_center_id: number | null } | undefined)
+            ?.cost_center_id ?? null;
+
+    db.prepare(
+      'UPDATE employees SET employee_code = ?, full_name = ?, email = ?, department_id = ?, cost_center_id = ?, site_id = ? WHERE id = ?'
+    ).run(cleanCode, cleanName, d.email ? d.email.trim() : null, d.departmentId, costCenterUpdate, d.siteId, id);
+
+    // Sync department_id on open-period calls attributed to this employee
+    const deptSync = db
+      .prepare(
+        `UPDATE logical_calls
+         SET department_id = ?
+         WHERE employee_id = ?
+           AND id IN (
+             SELECT lc.id FROM logical_calls lc
+             LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
+             WHERE COALESCE(bp.status, 'open') = 'open'
+               AND NOT EXISTS (
+                 SELECT 1 FROM billing_periods bp_lock
+                 WHERE bp_lock.status = 'locked'
+                   AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
+                   AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
+               )
+           )`
+      )
+      .run(d.departmentId, id);
+    syncedCalls += deptSync.changes;
+
+    if (cleanExt !== undefined) {
+      const currentAssigns = db
+        .prepare(
+          `SELECT ea.id as assign_id, ea.extension_id, ea.effective_from, ext.pbx_id, ext.extension_number
+           FROM extension_assignments ea
+           JOIN extensions ext ON ext.id = ea.extension_id
+           WHERE ea.employee_id = ? AND ea.effective_to IS NULL`
+        )
+        .all(id) as Array<{
+        assign_id: number;
+        extension_id: number;
+        effective_from: string;
+        pbx_id: number;
+        extension_number: string;
+      }>;
+
+      if (cleanExt === '') {
+        if (currentAssigns.length > 0) {
+          const todayIso = new Date().toISOString().slice(0, 10);
+          db.prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE employee_id = ? AND effective_to IS NULL").run(
+            todayIso,
+            id
+          );
+          for (const cur of currentAssigns) {
+            syncedCalls += syncOpenCallsForExtension(cur.pbx_id, cur.extension_number);
+          }
+        }
+      } else if (d.pbxId) {
+        const extRow = db
+          .prepare('SELECT id FROM extensions WHERE pbx_id = ? AND extension_number = ?')
+          .get(d.pbxId, cleanExt) as { id: number } | undefined;
+        const targetExtId = extRow
+          ? extRow.id
+          : Number(
+              db
+                .prepare("INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, ?, ?, 'station')")
+                .run(d.pbxId, cleanExt, cleanName).lastInsertRowid
+            );
+        const alreadyAssigned = currentAssigns.find((a) => a.extension_id === targetExtId);
+        const explicitEff = d.effectiveFrom?.trim() || '';
+        if (alreadyAssigned && currentAssigns.length === 1) {
+          if (explicitEff && explicitEff !== alreadyAssigned.effective_from) {
+            db.prepare('UPDATE extension_assignments SET effective_from = ? WHERE id = ?').run(explicitEff, alreadyAssigned.assign_id);
+            syncedCalls += syncOpenCallsForExtension(d.pbxId, cleanExt);
+          }
+        } else {
+          const effFrom = explicitEff || resolveDefaultEffectiveFrom(targetExtId, d.pbxId, cleanExt);
+          db.prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE employee_id = ? AND effective_to IS NULL").run(
+            effFrom,
+            id
+          );
+          db.prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE extension_id = ? AND effective_to IS NULL").run(
+            effFrom,
+            targetExtId
+          );
+          db.prepare('INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, ?)').run(
+            targetExtId,
+            id,
+            effFrom
+          );
+          for (const cur of currentAssigns) {
+            syncedCalls += syncOpenCallsForExtension(cur.pbx_id, cur.extension_number);
+          }
+          syncedCalls += syncOpenCallsForExtension(d.pbxId, cleanExt);
+        }
+      }
+    }
+  })();
+
+  logAudit(req.user!.username, 'UPDATE_EMPLOYEE', 'employees', id, `Updated employee ${cleanName} (${cleanCode})`);
+  res.json({ ok: true, syncedCalls });
+});
+
+apiRouter.delete('/organization/employees/:id', requireAuth, requireRole('System Administrator'), (req, res) => {
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid employee ID.' });
+    return;
+  }
+  const existing = db.prepare('SELECT id, employee_code, full_name FROM employees WHERE id = ?').get(id) as
+    | { id: number; employee_code: string; full_name: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Employee not found.' });
+    return;
+  }
+  db.transaction(() => {
+    const affectedExtensions = db
+      .prepare(
+        `SELECT DISTINCT ext.pbx_id, ext.extension_number
+         FROM extension_assignments ea
+         JOIN extensions ext ON ext.id = ea.extension_id
+         WHERE ea.employee_id = ?`
+      )
+      .all(id) as Array<{ pbx_id: number; extension_number: string }>;
+
+    db.prepare('UPDATE logical_calls SET employee_id = NULL WHERE employee_id = ?').run(id);
+    db.prepare('UPDATE billing_adjustments SET employee_id = NULL WHERE employee_id = ?').run(id);
+    db.prepare('DELETE FROM employees WHERE id = ?').run(id);
+
+    for (const ext of affectedExtensions) {
+      syncOpenCallsForExtension(ext.pbx_id, ext.extension_number);
+    }
+  })();
+  logAudit(
+    req.user!.username,
+    'DELETE_EMPLOYEE',
+    'employees',
+    id,
+    `Deleted employee ${existing.full_name} (${existing.employee_code})`
+  );
+  res.json({ deleted: true });
 });
 
 apiRouter.post('/organization/departments', requireAuth, requireRole('System Administrator'), (req, res) => {
@@ -5620,6 +6028,8 @@ apiRouter.post('/organization/extensions', requireAuth, requireRole('System Admi
     extensionNumber: z.string().trim().min(2).max(16),
     label: z.string().trim().max(80).optional().or(z.literal('')),
     extensionType: z.enum(['station', 'hunt', 'fax', 'conference', 'hotdesk']).default('station'),
+    employeeId: z.number().int().positive().nullable().optional(),
+    effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -5635,12 +6045,150 @@ apiRouter.post('/organization/extensions', requireAuth, requireRole('System Admi
     res.status(409).json({ error: `Extension ${d.extensionNumber} already exists on this PBX controller.` });
     return;
   }
-  const info = db
-    .prepare('INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, ?, ?, ?)')
-    .run(d.pbxId, d.extensionNumber, d.label?.trim() || d.extensionNumber, d.extensionType);
-  const extId = Number(info.lastInsertRowid);
+  if (d.employeeId && !db.prepare('SELECT id FROM employees WHERE id = ?').get(d.employeeId)) {
+    res.status(404).json({ error: 'Employee not found.' });
+    return;
+  }
+  const extId = db.transaction(() => {
+    const info = db
+      .prepare('INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, ?, ?, ?)')
+      .run(d.pbxId, d.extensionNumber, d.label?.trim() || d.extensionNumber, d.extensionType);
+    const createdId = Number(info.lastInsertRowid);
+    if (d.employeeId) {
+      const effFrom = d.effectiveFrom?.trim() || resolveDefaultEffectiveFrom(createdId, d.pbxId, d.extensionNumber);
+      db.prepare('INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, ?)').run(
+        createdId,
+        d.employeeId,
+        effFrom
+      );
+      syncOpenCallsForExtension(d.pbxId, d.extensionNumber);
+    }
+    return createdId;
+  })();
   logAudit(req.user!.username, 'CREATE_EXTENSION', 'extensions', extId, `Added ext ${d.extensionNumber} on PBX #${d.pbxId}`);
   res.status(201).json({ id: extId });
+});
+
+apiRouter.put('/organization/extensions/:id', requireAuth, requireRole('System Administrator'), (req, res) => {
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid extension ID.' });
+    return;
+  }
+  const existing = db.prepare('SELECT id, pbx_id, extension_number, label, extension_type FROM extensions WHERE id = ?').get(id) as
+    | { id: number; pbx_id: number; extension_number: string; label: string | null; extension_type: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Extension not found.' });
+    return;
+  }
+  const schema = z.object({
+    pbxId: z.number().int().positive(),
+    extensionNumber: z.string().trim().min(2).max(16),
+    label: z.string().trim().max(80).optional().or(z.literal('')).or(z.null()),
+    extensionType: z.enum(['station', 'hunt', 'fax', 'conference', 'hotdesk']).default('station'),
+    employeeId: z.number().int().positive().nullable().optional(),
+    effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),
+  });
+  const parsed = schema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid extension payload' });
+    return;
+  }
+  const d = parsed.data;
+  if (!db.prepare('SELECT id FROM pbx_systems WHERE id = ?').get(d.pbxId)) {
+    res.status(404).json({ error: 'PBX controller not found.' });
+    return;
+  }
+  if (db.prepare('SELECT id FROM extensions WHERE pbx_id = ? AND extension_number = ? AND id != ?').get(d.pbxId, d.extensionNumber, id)) {
+    res.status(409).json({ error: `Extension ${d.extensionNumber} already exists on this PBX controller.` });
+    return;
+  }
+  if (d.employeeId !== undefined && d.employeeId !== null && !db.prepare('SELECT id FROM employees WHERE id = ?').get(d.employeeId)) {
+    res.status(404).json({ error: 'Selected employee not found.' });
+    return;
+  }
+
+  let syncedCalls = 0;
+  db.transaction(() => {
+    db.prepare('UPDATE extensions SET pbx_id = ?, extension_number = ?, label = ?, extension_type = ? WHERE id = ?').run(
+      d.pbxId,
+      d.extensionNumber,
+      d.label?.trim() || d.extensionNumber,
+      d.extensionType,
+      id
+    );
+
+    if (d.employeeId !== undefined) {
+      const currentAssign = db
+        .prepare('SELECT id, employee_id, effective_from FROM extension_assignments WHERE extension_id = ? AND effective_to IS NULL ORDER BY id DESC LIMIT 1')
+        .get(id) as { id: number; employee_id: number; effective_from: string } | undefined;
+
+      if (d.employeeId === null) {
+        if (currentAssign) {
+          const todayIso = new Date().toISOString().slice(0, 10);
+          db.prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE extension_id = ? AND effective_to IS NULL").run(
+            todayIso,
+            id
+          );
+        }
+      } else {
+        const explicitEff = d.effectiveFrom?.trim() || '';
+        if (currentAssign && currentAssign.employee_id === d.employeeId) {
+          if (explicitEff && explicitEff !== currentAssign.effective_from) {
+            db.prepare('UPDATE extension_assignments SET effective_from = ? WHERE id = ?').run(explicitEff, currentAssign.id);
+          }
+        } else {
+          const effFrom = explicitEff || resolveDefaultEffectiveFrom(id, d.pbxId, d.extensionNumber);
+          db.prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE extension_id = ? AND effective_to IS NULL").run(
+            effFrom,
+            id
+          );
+          db.prepare('INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, ?)').run(
+            id,
+            d.employeeId,
+            effFrom
+          );
+        }
+      }
+    }
+
+    syncedCalls += syncOpenCallsForExtension(existing.pbx_id, existing.extension_number);
+    if (existing.pbx_id !== d.pbxId || existing.extension_number !== d.extensionNumber) {
+      syncedCalls += syncOpenCallsForExtension(d.pbxId, d.extensionNumber);
+    }
+  })();
+
+  logAudit(req.user!.username, 'UPDATE_EXTENSION', 'extensions', id, `Updated ext ${d.extensionNumber} on PBX #${d.pbxId}`);
+  res.json({ ok: true, syncedCalls });
+});
+
+apiRouter.delete('/organization/extensions/:id', requireAuth, requireRole('System Administrator'), (req, res) => {
+  const id = parsePositiveInt(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'Invalid extension ID.' });
+    return;
+  }
+  const existing = db.prepare('SELECT id, pbx_id, extension_number FROM extensions WHERE id = ?').get(id) as
+    | { id: number; pbx_id: number; extension_number: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Extension not found.' });
+    return;
+  }
+  let syncedCalls = 0;
+  db.transaction(() => {
+    db.prepare('DELETE FROM extensions WHERE id = ?').run(id);
+    syncedCalls = syncOpenCallsForExtension(existing.pbx_id, existing.extension_number);
+  })();
+  logAudit(
+    req.user!.username,
+    'DELETE_EXTENSION',
+    'extensions',
+    id,
+    `Deleted extension ${existing.extension_number} from PBX #${existing.pbx_id}`
+  );
+  res.json({ deleted: true, syncedCalls });
 });
 
 apiRouter.post('/organization/extensions/:id/assign', requireAuth, requireRole('System Administrator'), (req, res) => {
@@ -5651,14 +6199,15 @@ apiRouter.post('/organization/extensions/:id/assign', requireAuth, requireRole('
   }
   const schema = z.object({
     employeeId: z.number().int().positive(),
+    effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: 'Select a valid employee to assign.' });
     return;
   }
-  const ext = db.prepare('SELECT id, extension_number FROM extensions WHERE id = ?').get(id) as
-    | { id: number; extension_number: string }
+  const ext = db.prepare('SELECT id, pbx_id, extension_number FROM extensions WHERE id = ?').get(id) as
+    | { id: number; pbx_id: number; extension_number: string }
     | undefined;
   if (!ext) {
     res.status(404).json({ error: 'Extension not found.' });
@@ -5671,12 +6220,22 @@ apiRouter.post('/organization/extensions/:id/assign', requireAuth, requireRole('
     res.status(404).json({ error: 'Employee not found.' });
     return;
   }
+  let syncedCalls = 0;
   db.transaction(() => {
-    db.prepare("UPDATE extension_assignments SET effective_to = date('now') WHERE extension_id = ? AND effective_to IS NULL").run(id);
-    db.prepare("INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, date('now'))").run(id, emp.id);
+    const effFrom = parsed.data.effectiveFrom || resolveDefaultEffectiveFrom(id, ext.pbx_id, ext.extension_number);
+    db.prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE extension_id = ? AND effective_to IS NULL").run(
+      effFrom,
+      id
+    );
+    db.prepare('INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, ?)').run(
+      id,
+      emp.id,
+      effFrom
+    );
+    syncedCalls = syncOpenCallsForExtension(ext.pbx_id, ext.extension_number);
   })();
   logAudit(req.user!.username, 'ASSIGN_EXTENSION', 'extensions', id, `Assigned ext ${ext.extension_number} to ${emp.full_name}`);
-  res.json({ assigned: true });
+  res.json({ assigned: true, syncedCalls });
 });
 
 apiRouter.post('/organization/extensions/:id/unassign', requireAuth, requireRole('System Administrator'), (req, res) => {
@@ -5685,18 +6244,25 @@ apiRouter.post('/organization/extensions/:id/unassign', requireAuth, requireRole
     res.status(400).json({ error: 'Invalid extension ID.' });
     return;
   }
-  const ext = db.prepare('SELECT id, extension_number FROM extensions WHERE id = ?').get(id) as
-    | { id: number; extension_number: string }
+  const ext = db.prepare('SELECT id, pbx_id, extension_number FROM extensions WHERE id = ?').get(id) as
+    | { id: number; pbx_id: number; extension_number: string }
     | undefined;
   if (!ext) {
     res.status(404).json({ error: 'Extension not found.' });
     return;
   }
-  const info = db
-    .prepare("UPDATE extension_assignments SET effective_to = date('now') WHERE extension_id = ? AND effective_to IS NULL")
-    .run(id);
-  logAudit(req.user!.username, 'UNASSIGN_EXTENSION', 'extensions', id, `Closed ${info.changes} active assignment(s) for ext ${ext.extension_number}`);
-  res.json({ unassigned: info.changes > 0 });
+  let changes = 0;
+  let syncedCalls = 0;
+  db.transaction(() => {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const info = db
+      .prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE extension_id = ? AND effective_to IS NULL")
+      .run(todayIso, id);
+    changes = info.changes;
+    syncedCalls = syncOpenCallsForExtension(ext.pbx_id, ext.extension_number);
+  })();
+  logAudit(req.user!.username, 'UNASSIGN_EXTENSION', 'extensions', id, `Closed ${changes} active assignment(s) for ext ${ext.extension_number}`);
+  res.json({ unassigned: changes > 0, syncedCalls });
 });
 
 apiRouter.post('/organization/employees/import', requireAuth, requireRole('System Administrator'), (req, res) => {
@@ -5777,8 +6343,17 @@ apiRouter.post('/organization/employees/import', requireAuth, requireRole('Syste
                 .prepare("INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, ?, ?, 'station')")
                 .run(pbxId, extNum, fullName).lastInsertRowid
             );
-        db.prepare("UPDATE extension_assignments SET effective_to = date('now') WHERE extension_id = ? AND effective_to IS NULL").run(extId);
-        db.prepare("INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, date('now'))").run(extId, empId);
+        const effFrom = resolveDefaultEffectiveFrom(extId, pbxId, extNum);
+        db.prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE extension_id = ? AND effective_to IS NULL").run(
+          effFrom,
+          extId
+        );
+        db.prepare('INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, ?)').run(
+          extId,
+          empId,
+          effFrom
+        );
+        syncOpenCallsForExtension(pbxId, extNum);
       }
       imported++;
     }

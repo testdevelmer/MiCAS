@@ -81,8 +81,11 @@ export interface CallRecordRow {
   normalized_number: string | null;
   classification_reason: string | null;
   extension_number: string | null;
+  resolved_extension?: string | null;
   employee_name: string | null;
   department_name: string | null;
+  calling_employee_name?: string | null;
+  called_employee_name?: string | null;
   trunk_identifier: string | null;
   trunk_group_name: string | null;
   account_code: string | null;

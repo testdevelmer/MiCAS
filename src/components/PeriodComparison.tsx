@@ -1,7 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { apiFetch, formatPhp, formatTimestamp } from '../lib/api.ts';
-import type { CallRecordRow, ReportSettings } from '../types/smdr.ts';
+import { getChartTheme, rgbaFromHex, useDocumentTheme } from '../lib/chart-theme.ts';
+import type { CallRecordRow, ReportSettings, UiThemeSettings } from '../types/smdr.ts';
 import { CallDetailDrawer } from './CallDetailDrawer.tsx';
+import { EChartPanel } from './EChartPanel.tsx';
+import { formatChartTooltipHtml } from './charts/TelemetryCharts.tsx';
 
 const metrics = [
   { id: 'calls', label: 'Call volume', currency: false },
@@ -16,14 +19,30 @@ type Window = { startDate: string; endDate: string; totals: Totals };
 type Comparison = Record<Period, Window>;
 type Drilldown = { items: CallRecordRow[]; total: number; page: number; limit: number };
 
-export function PeriodComparison({ filters, reportType = 'detailed_calls', refreshKey = 0 }: {
-  filters: ReportSettings; reportType?: string; refreshKey?: number;
+export function PeriodComparison({
+  filters,
+  reportType = 'detailed_calls',
+  refreshKey = 0,
+  darkMode,
+  accentHue,
+}: {
+  filters: ReportSettings;
+  reportType?: string;
+  refreshKey?: number;
+  darkMode?: boolean;
+  accentHue?: UiThemeSettings['accentHue'];
 }) {
+  const docTheme = useDocumentTheme();
+  const isDark = darkMode ?? docTheme.dark;
+  const resolvedHue = accentHue ?? docTheme.accentHue;
+  const chartTheme = useMemo(() => getChartTheme(isDark, resolvedHue), [isDark, resolvedHue]);
+
   const request = JSON.stringify({ reportType, filters });
   const validRange = filters.startDate && filters.endDate && filters.startDate <= filters.endDate;
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [drilldown, setDrilldown] = useState<Drilldown | null>(null);
   const [metric, setMetric] = useState<Metric | null>(null);
+  const [chartGroup, setChartGroup] = useState<'volume' | 'billing'>('volume');
   const [period, setPeriod] = useState<Period>('current');
   const [page, setPage] = useState(1);
   const [callId, setCallId] = useState<number | null>(null);
@@ -55,35 +74,212 @@ export function PeriodComparison({ filters, reportType = 'detailed_calls', refre
     return () => controller.abort();
   }, [request, metric, period, page, comparison]);
 
+  const comparisonChartOption = useMemo(() => {
+    if (!comparison) return null;
+    const selectedIds: Metric[] =
+      chartGroup === 'volume' ? ['calls', 'unanswered'] : ['internalCharges', 'carrierCost'];
+    const labels = selectedIds.map((id) => metrics.find((m) => m.id === id)?.label ?? id);
+    const isCurrency = chartGroup === 'billing';
+    const fmt = (val: number) => (isCurrency ? formatPhp(val) : val.toLocaleString());
+
+    return {
+      color: [chartTheme.accent, chartTheme.muted],
+      tooltip: {
+        ...chartTheme.tooltip,
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        formatter: (params: unknown) => {
+          const list = Array.isArray(params) ? params : [params];
+          const first = list[0] as { dataIndex?: number } | undefined;
+          const idx = typeof first?.dataIndex === 'number' ? first.dataIndex : -1;
+          const id = idx >= 0 ? selectedIds[idx] : undefined;
+          if (!id) return '';
+          const cur = comparison.current.totals[id];
+          const prev = comparison.previous.totals[id];
+          const diff = cur - prev;
+          const pct = prev > 0 ? `${diff > 0 ? '+' : ''}${Math.round(((cur - prev) * 1000) / prev) / 10}%` : '—';
+          return formatChartTooltipHtml(chartTheme, labels[idx], [
+            { name: 'Current', value: fmt(cur), color: chartTheme.accent },
+            { name: 'Previous', value: fmt(prev), color: chartTheme.muted },
+            { name: 'Variance', value: `${diff > 0 ? '+' : ''}${fmt(diff)} (${pct})`, color: diff >= 0 ? chartTheme.good : chartTheme.warn },
+          ]);
+        },
+      },
+      grid: { top: 22, right: 14, bottom: 26, left: isCurrency ? 72 : 44 },
+      xAxis: {
+        type: 'category',
+        data: labels,
+        axisTick: { show: false },
+        axisLine: { lineStyle: { color: chartTheme.axisLine } },
+        axisLabel: { color: chartTheme.ink, fontSize: 11, fontWeight: 600 },
+      },
+      yAxis: {
+        type: 'value',
+        splitNumber: 3,
+        minInterval: isCurrency ? undefined : 1,
+        axisLabel: {
+          color: chartTheme.axisLabel,
+          fontSize: 10.5,
+          fontFamily: '"JetBrains Mono", monospace',
+          formatter: (val: number) => (isCurrency ? formatPhp(val) : String(val)),
+        },
+        splitLine: { lineStyle: { color: chartTheme.splitLine, type: 'dashed' } },
+      },
+      series: [
+        {
+          name: 'Current period',
+          type: 'bar',
+          barMaxWidth: 32,
+          barGap: '24%',
+          itemStyle: {
+            borderRadius: [6, 6, 0, 0],
+            color: {
+              type: 'linear',
+              x: 0,
+              y: 0,
+              x2: 0,
+              y2: 1,
+              colorStops: [
+                { offset: 0, color: chartTheme.accent },
+                { offset: 1, color: rgbaFromHex(chartTheme.accent, 0.42) },
+              ],
+            },
+          },
+          data: selectedIds.map((id) => comparison.current.totals[id]),
+        },
+        {
+          name: 'Previous period',
+          type: 'bar',
+          barMaxWidth: 32,
+          itemStyle: {
+            borderRadius: [6, 6, 0, 0],
+            color: isDark ? 'rgba(148, 163, 184, 0.38)' : 'rgba(100, 116, 139, 0.28)',
+          },
+          data: selectedIds.map((id) => comparison.previous.totals[id]),
+        },
+      ],
+    };
+  }, [comparison, chartGroup, chartTheme, isDark]);
+
   return (
     <>
       <section aria-label="Previous period comparison" className="glass-panel space-y-3 rounded-[18px] p-4 text-xs">
-        <h2 className="text-sm font-semibold">Previous period comparison</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold">Previous period comparison</h2>
+            {comparison && (
+              <p className="text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums">
+                {comparison.current.startDate} to {comparison.current.endDate} vs {comparison.previous.startDate} to {comparison.previous.endDate}
+              </p>
+            )}
+          </div>
+          {comparison && (
+            <div className="glass-seg" role="group" aria-label="Comparison chart metric group">
+              <button
+                type="button"
+                className="glass-seg-btn"
+                aria-pressed={chartGroup === 'volume'}
+                onClick={() => setChartGroup('volume')}
+              >
+                Call counts
+              </button>
+              <button
+                type="button"
+                className="glass-seg-btn"
+                aria-pressed={chartGroup === 'billing'}
+                onClick={() => setChartGroup('billing')}
+              >
+                Billing spend
+              </button>
+            </div>
+          )}
+        </div>
+
         {!validRange && <p>Select both report dates to compare with the preceding period of equal length.</p>}
         {error && <p role="alert">{error}</p>}
         {validRange && !comparison && !error && <p>Loading comparison…</p>}
         {comparison && (
           <>
-            <p className="text-slate-600 dark:text-slate-400">
-              {comparison.current.startDate} to {comparison.current.endDate} vs {comparison.previous.startDate} to {comparison.previous.endDate}
-            </p>
-            <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-              {metrics.map(({ id, label, currency }) => {
-                const current = comparison.current.totals[id];
-                const previous = comparison.previous.totals[id];
-                const delta = current - previous;
-                const format = (n: number) => currency ? formatPhp(n) : n.toLocaleString();
-                return (
-                  <button key={id} type="button" aria-pressed={metric === id}
-                    className="glass-btn-secondary rounded-xl p-3 text-left"
-                    onClick={() => { setMetric(id); setPeriod('current'); setPage(1); }}>
-                    <span className="block font-semibold">{label}</span>
-                    <span className="block text-base font-semibold tabular-nums">{delta > 0 ? '+' : ''}{format(delta)}</span>
-                    <span className="block text-slate-600 dark:text-slate-400">{format(current)} vs {format(previous)}</span>
-                  </button>
-                );
-              })}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+              <div className="lg:col-span-5 glass-subsurface rounded-xl border border-[var(--glass-line)] p-3">
+                <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                    {chartGroup === 'volume' ? 'Volume variance' : 'Spend variance'}
+                  </span>
+                  <span className="inline-flex items-center gap-3">
+                    <span className="inline-flex items-center gap-1">
+                      <i className="inline-block w-2 h-2 rounded-xs" style={{ background: chartTheme.accent }} />
+                      Current
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <i className="inline-block w-2 h-2 rounded-xs bg-slate-400/60" />
+                      Previous
+                    </span>
+                  </span>
+                </div>
+                {comparisonChartOption && (
+                  <EChartPanel
+                    option={comparisonChartOption}
+                    height={156}
+                    dark={isDark}
+                    label="Current versus previous period bar comparison"
+                    onChartClick={(info) => {
+                      if (typeof info.dataIndex !== 'number') return;
+                      const chosen: Metric =
+                        chartGroup === 'volume'
+                          ? (info.dataIndex === 0 ? 'calls' : 'unanswered')
+                          : (info.dataIndex === 0 ? 'internalCharges' : 'carrierCost');
+                      setMetric(chosen);
+                      setPeriod('current');
+                      setPage(1);
+                    }}
+                  />
+                )}
+              </div>
+
+              <div className="lg:col-span-7 grid grid-cols-2 gap-2">
+                {metrics.map(({ id, label, currency }) => {
+                  const current = comparison.current.totals[id];
+                  const previous = comparison.previous.totals[id];
+                  const delta = current - previous;
+                  const pct = previous > 0 ? Math.round(((current - previous) * 1000) / previous) / 10 : null;
+                  const format = (n: number) => (currency ? formatPhp(n) : n.toLocaleString());
+                  const positiveGood = id !== 'unanswered';
+                  const deltaTone =
+                    delta === 0
+                      ? 'text-slate-500 dark:text-slate-400'
+                      : (positiveGood ? delta > 0 : delta < 0)
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400';
+
+                  return (
+                    <button key={id} type="button" aria-pressed={metric === id}
+                      className={`glass-btn-secondary rounded-xl p-3 text-left flex flex-col justify-between ${
+                        metric === id ? 'ring-2 ring-[var(--dashboard-accent)]/60' : ''
+                      }`}
+                      onClick={() => { setMetric(id); setPeriod('current'); setPage(1); }}>
+                      <div className="flex items-center justify-between gap-2 w-full">
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">{label}</span>
+                        {pct !== null && (
+                          <span className={`font-mono text-[11px] font-semibold tabular-nums ${deltaTone}`}>
+                            {pct > 0 ? `+${pct}%` : `${pct}%`}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1.5">
+                        <span className="block text-base font-bold font-display tabular-nums">
+                          {delta > 0 ? '+' : ''}{format(delta)}
+                        </span>
+                        <span className="block text-[11px] text-slate-600 dark:text-slate-400 tabular-nums mt-0.5">
+                          {format(current)} vs {format(previous)}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
+
             {metric && (
               <div className="space-y-2 border-t border-[var(--glass-line)] pt-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">

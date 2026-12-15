@@ -67,6 +67,30 @@ function phpInputToCentavos(raw: string): string | null {
   return String(Math.round(Number(trimmed) * 100));
 }
 
+function getCallResolvedExtension(c: CallRecordRow): string {
+  const raw = (c.resolved_extension ?? c.extension_number ?? '').trim();
+  if (raw) return raw;
+  const fallback = (c.direction === 'INBOUND' ? c.called_party : c.calling_party)?.trim() || '';
+  if (!fallback || /^(system|unknown)$/i.test(fallback) || /^[txc]\d+$/i.test(fallback)) return '';
+  return fallback;
+}
+
+function formatCallOwnerExtension(c: CallRecordRow): string {
+  const ext = getCallResolvedExtension(c);
+  const emp = c.employee_name?.trim();
+  if (emp && ext) return `${emp} - ${ext}`;
+  if (emp) return emp;
+  if (ext) return ext;
+  return c.site_name;
+}
+
+function formatPartyWithEmployee(party: string, employeeName?: string | null): string {
+  const cleanParty = party?.trim() || '—';
+  const emp = employeeName?.trim();
+  if (emp && cleanParty !== '—') return `${emp} - ${cleanParty}`;
+  return cleanParty;
+}
+
 export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilters }: CallRecordsViewProps) {
   const [viewMode, setViewMode] = useState<RecordsViewMode>(initialFilters?.view || 'calls');
 
@@ -512,9 +536,9 @@ export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilt
     const rows = calls.map((c) => [
       formatTimestamp(c.started_at),
       c.pbx_name,
-      c.employee_name || c.site_name,
-      c.calling_party,
-      c.called_party,
+      formatCallOwnerExtension(c),
+      formatPartyWithEmployee(c.calling_party, c.calling_employee_name),
+      formatPartyWithEmployee(c.called_party, c.called_employee_name),
       c.normalized_number || c.dialed_digits || '',
       c.direction,
       c.destination_type,
@@ -843,7 +867,30 @@ export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilt
                       </span>
                     </div>
 
-                    <div className="mt-3 pt-2.5 border-t border-slate-200/60 dark:border-white/10 grid grid-cols-2 gap-3 text-xs">
+                    <div className="mt-2.5 space-y-1" aria-hidden="true">
+                      <div className="glass-track h-1.5 w-full flex">
+                        <div
+                          className="h-full rounded-l-full"
+                          style={{
+                            width: `${answerRate}%`,
+                            background:
+                              key === 'OUTBOUND'
+                                ? 'var(--dashboard-accent)'
+                                : key === 'INBOUND'
+                                  ? '#0284c7'
+                                  : '#4f46e5',
+                          }}
+                        />
+                        {missedCount > 0 && bucket.count > 0 && (
+                          <div
+                            className="h-full bg-amber-500/75 rounded-r-full"
+                            style={{ width: `${Math.max(0, 100 - answerRate)}%` }}
+                          />
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-2.5 pt-2.5 border-t border-slate-200/60 dark:border-white/10 grid grid-cols-2 gap-3 text-xs">
                       <div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">Talk Time</div>
                         <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
@@ -1196,13 +1243,16 @@ export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilt
                         <td className="px-4 py-2.5">
                           <div className="font-medium text-slate-900 dark:text-slate-100">{c.pbx_name}</div>
                           <div className="text-slate-600 dark:text-slate-400">
-                            {c.employee_name || c.site_name}
+                            <span className={c.employee_name ? 'font-medium text-slate-800 dark:text-slate-200' : 'font-mono'}>
+                              {formatCallOwnerExtension(c)}
+                            </span>
                             {c.department_name ? ` · ${c.department_name}` : ''}
                           </div>
                         </td>
                         <td className="px-4 py-2.5 font-mono">
                           <div>
-                            {c.calling_party} → {c.called_party}
+                            {formatPartyWithEmployee(c.calling_party, c.calling_employee_name)} →{' '}
+                            {formatPartyWithEmployee(c.called_party, c.called_employee_name)}
                           </div>
                           <div className="text-slate-600 dark:text-slate-400">
                             {c.leg_count > 1 ? `${c.leg_count} legs · Transfer` : c.call_identifier || 'Single leg'}
@@ -1497,7 +1547,7 @@ export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilt
                   ) : (
                     unknownCalls.map((c) => (
                       <tr
-                        key={c.id}
+                        key={`${c.id}-${c.resolved_extension}`}
                         onClick={() => setSelectedCallId(c.id)}
                         className="hover:bg-white/45 dark:hover:bg-white/5 cursor-pointer transition-colors"
                       >

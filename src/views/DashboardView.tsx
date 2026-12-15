@@ -1,14 +1,25 @@
 import {
-  Activity, ArrowDownLeft, ArrowRight, ArrowUpRight, Building2, CircleDollarSign,
-  Clock3, GitCompareArrows, Network, Pause, PhoneCall, PhoneMissed, Play, RefreshCw, Wallet,
+  Activity, ArrowDownLeft, ArrowRight, ArrowUpRight, CircleDollarSign,
+  Clock3, GitCompareArrows, Pause, PhoneCall, PhoneMissed, Play, RefreshCw, Wallet,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
 import { EChartPanel } from '../components/EChartPanel.tsx';
 import { PeriodComparison } from '../components/PeriodComparison.tsx';
+import {
+  buildTrendOverlaySeries,
+  formatChartTooltipHtml,
+  HorizontalAttributionChart,
+  InteractiveSparkline,
+  SegmentedDonutBreakdown,
+  TelemetryGauge,
+  type DonutSliceItem,
+  type HorizontalBarItem,
+  type SparkPoint,
+} from '../components/charts/TelemetryCharts.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { getChartTheme, rgbaFromHex } from '../lib/chart-theme.ts';
 import { getDashboardTrend, type DashboardTrendData } from '../lib/dashboard-trends.ts';
-import { getAccentHex } from '../lib/theme.ts';
 import type { CallFilterPreset, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
 interface DashboardData extends DashboardTrendData {
@@ -65,31 +76,81 @@ type DateWindow = typeof dateWindows[number][0];
 
 const directionLabels: Record<string, string> = { OUTBOUND: 'Outbound', INBOUND: 'Inbound', INTERNAL: 'Internal', OTHER: 'Other' };
 const destinationLabels: Record<string, string> = {
-  LOCAL: 'Local', NDD: 'Domestic long distance', MOBILE: 'Mobile', IDD: 'International',
-  PRIVATE_NETWORK: 'Private network', TOLL_FREE: 'Toll-free', SPECIAL_SERVICE: 'Special service',
+  LOCAL: 'Local', NDD: 'Domestic LD', MOBILE: 'Mobile', IDD: 'International',
+  PRIVATE_NETWORK: 'Private net', TOLL_FREE: 'Toll-free', SPECIAL_SERVICE: 'Special',
   INVALID: 'Invalid', UNKNOWN: 'Unknown',
 };
 
+function computeHalfDelta(values: number[]): { pct: number; direction: 'up' | 'down' | 'flat' } | null {
+  const nonZero = values.filter((v) => v > 0);
+  if (nonZero.length < 2 || values.length < 4) return null;
+  const mid = Math.floor(values.length / 2);
+  const firstHalf = values.slice(0, mid).reduce((a, b) => a + b, 0);
+  const secondHalf = values.slice(mid).reduce((a, b) => a + b, 0);
+  if (firstHalf === 0 && secondHalf === 0) return null;
+  if (firstHalf === 0) return { pct: 100, direction: 'up' };
+  const pct = Math.round(((secondHalf - firstHalf) / firstHalf) * 1000) / 10;
+  return {
+    pct,
+    direction: pct > 0.4 ? 'up' : pct < -0.4 ? 'down' : 'flat',
+  };
+}
+
 function Metric({
-  label, value, detail, points, color, icon, onClick,
+  label, value, detail, sparkPoints, color, dark, icon, formatSpark, invertDelta = false, onClick,
 }: {
-  label: string; value: string; detail: string; points: number[]; color: string; icon: ReactNode; onClick?: () => void;
+  label: string;
+  value: string;
+  detail: string;
+  sparkPoints: SparkPoint[];
+  color: string;
+  dark: boolean;
+  icon: ReactNode;
+  formatSpark?: (v: number) => string;
+  invertDelta?: boolean;
+  onClick?: () => void;
 }) {
-  const maximum = Math.max(1, ...points);
+  const delta = useMemo(() => computeHalfDelta(sparkPoints.map((p) => p.value)), [sparkPoints]);
+  const deltaClass = delta
+    ? delta.direction === 'flat'
+      ? 'dash-metric-delta-flat'
+      : (invertDelta ? delta.direction === 'down' : delta.direction === 'up')
+        ? 'dash-metric-delta-up'
+        : 'dash-metric-delta-down'
+    : '';
+
   const content = (
     <>
-      <div className="dash-metric-label"><span className="dash-metric-icon" style={{ color }}>{icon}</span>{label}</div>
-      <div className="dash-metric-value">{value}</div>
-      <div className="dash-metric-detail">{detail}</div>
-      {points.length > 1 && (
-        <div className="dash-spark" aria-hidden="true" style={{ color }}>
-          {points.map((point, index) => (
-            <span key={index} style={{ height: `${point > 0 ? Math.max(13, 100 * point / maximum) : 0}%` }} />
-          ))}
+      <div className="dash-metric-top">
+        <div className="dash-metric-label">
+          <span className="dash-metric-icon" style={{ color }}>{icon}</span>
+          <span className="truncate">{label}</span>
         </div>
-      )}
+        {delta && (
+          <span className={`dash-metric-delta ${deltaClass}`}>
+            {delta.pct > 0 ? `+${delta.pct}%` : `${delta.pct}%`}
+          </span>
+        )}
+      </div>
+      <div className="dash-metric-body">
+        <div className="min-w-0">
+          <div className="dash-metric-value">{value}</div>
+          <div className="dash-metric-detail truncate">{detail}</div>
+        </div>
+        <div className="dash-spark-wrap">
+          <InteractiveSparkline
+            points={sparkPoints}
+            color={color}
+            dark={dark}
+            height={46}
+            formatValue={formatSpark}
+            label={`${label} trend`}
+          />
+        </div>
+      </div>
     </>
   );
+
   return onClick
     ? <button type="button" onClick={onClick} className="dash-panel dash-metric dash-clickable">{content}</button>
     : <div className="dash-panel dash-metric">{content}</div>;
@@ -118,6 +179,9 @@ export function DashboardView({
   const [dateWindow, setDateWindow] = useState<DateWindow>('all');
   const [granularity, setGranularity] = useState<'day' | 'hour'>('hour');
   const [dimension, setDimension] = useState<'traffic' | 'spend'>('traffic');
+  const [destMetric, setDestMetric] = useState<'spend' | 'calls'>('spend');
+  const [gaugeMode, setGaugeMode] = useState<'answer' | 'collectors'>('answer');
+  const [progressionMode, setProgressionMode] = useState<'buckets' | 'trunks'>('buckets');
   const [comparePeriods, setComparePeriods] = useState(false);
   const [live, setLive] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -208,87 +272,540 @@ export function DashboardView({
     setDateWindow(window);
     setGranularity(window === 'today' ? 'hour' : 'day');
   };
-  const accent = getAccentHex(accentHue, darkMode);
-  const accentRgb = (() => {
-    const clean = accent.replace('#', '');
-    if (clean.length !== 6) return '136, 19, 55';
-    const r = Number.parseInt(clean.slice(0, 2), 16);
-    const g = Number.parseInt(clean.slice(2, 4), 16);
-    const b = Number.parseInt(clean.slice(4, 6), 16);
-    return Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) ? '136, 19, 55' : `${r}, ${g}, ${b}`;
-  })();
-  const directionColors = [
-    accent,
-    darkMode ? '#a5b4fc' : '#4f46e5',
-    darkMode ? '#5eead4' : '#0f766e',
-    darkMode ? '#94a3b8' : '#64748b',
-  ];
-  const palette = [accent, darkMode ? '#a5b4fc' : '#4f46e5', darkMode ? '#5eead4' : '#0f766e', darkMode ? '#fbbf24' : '#b45309', '#6ea9e9', '#ec83c7'];
-  const axisColor = darkMode ? '#b5a3b0' : '#645361';
-  const axisLine = darkMode ? 'rgba(255, 255, 255, 0.12)' : 'rgba(30, 18, 28, 0.10)';
 
-  const trend = data ? getDashboardTrend(data, granularity) : null;
-  const series = trend?.points ?? [];
+  const chartTheme = useMemo(() => getChartTheme(darkMode, accentHue), [darkMode, accentHue]);
+  const directionColors = useMemo(
+    () => [chartTheme.accent, chartTheme.indigo, chartTheme.info, chartTheme.muted],
+    [chartTheme]
+  );
+
+  const trend = useMemo(() => (data ? getDashboardTrend(data, granularity) : null), [data, granularity]);
+  const series = useMemo(() => trend?.points ?? [], [trend]);
   const interval = trend?.interval ?? granularity;
-  const maxDestination = (data?.byDestination ?? []).reduce((max, row) => Math.max(max, row.subscriberChargeCentavos), 1);
-  const maxDepartment = (data?.byDepartment ?? []).reduce((max, row) => Math.max(max, row.chargeCentavos), 1);
-  const chartOption = {
-    color: directionColors,
-    animationDurationUpdate: 240,
-    tooltip: {
-      trigger: 'axis',
-      backgroundColor: darkMode ? 'rgba(24, 14, 21, 0.94)' : 'rgba(255, 255, 255, 0.96)',
-      borderColor: darkMode ? 'rgba(255, 255, 255, 0.14)' : 'rgba(30, 18, 28, 0.12)',
-      textStyle: { color: darkMode ? '#f8f4f7' : '#1a1019', fontSize: 12 },
-      valueFormatter: (value: number) => dimension === 'spend' ? formatPhp(value) : value.toLocaleString(),
-    },
-    grid: { top: 18, right: 14, bottom: 28, left: dimension === 'spend' ? 74 : 40 },
-    xAxis: {
-      type: 'category',
-      data: series.map((point) => point.label),
-      axisTick: { show: false },
-      axisLine: { lineStyle: { color: axisLine } },
-      axisLabel: {
-        color: axisColor, fontSize: 10.5, hideOverlap: true,
-        formatter: (value: string) => interval === 'day' ? value.slice(5).replace('-', '/') : value,
+
+  const formatBucketLabel = useMemo(
+    () => (label: string) => (interval === 'day' ? label.slice(5).replace('-', '/') : label),
+    [interval]
+  );
+
+  const primaryDelta = useMemo(() => {
+    const vals = series.map((s) => (dimension === 'traffic' ? s.calls : s.charge));
+    return computeHalfDelta(vals);
+  }, [series, dimension]);
+
+  // 1. Primary Time-Series Histogram + Rolling Avg / Carrier Cost Overlay
+  const primaryComboOption = useMemo(() => {
+    const labels = series.map((point) => point.label);
+    const totalCallsPerBucket = series.map((row) => row.calls);
+    const rollingAvg = buildTrendOverlaySeries(totalCallsPerBucket);
+
+    return {
+      color: directionColors,
+      tooltip: {
+        ...chartTheme.tooltip,
+        trigger: 'axis',
+        axisPointer: {
+          type: 'shadow',
+          shadowStyle: { color: darkMode ? 'rgba(255,255,255,0.035)' : 'rgba(15,23,42,0.035)' },
+        },
+        formatter: (params: unknown) => {
+          const list = Array.isArray(params) ? params : [params];
+          const first = list[0] as { dataIndex?: number; axisValueLabel?: string } | undefined;
+          const idx = typeof first?.dataIndex === 'number' ? first.dataIndex : -1;
+          const row = idx >= 0 ? series[idx] : undefined;
+          if (!row) return '';
+          if (dimension === 'traffic') {
+            return formatChartTooltipHtml(chartTheme, row.label, [
+              { name: 'Total calls', value: row.calls.toLocaleString(), color: chartTheme.ink },
+              { name: 'Outbound', value: row.outbound.toLocaleString(), color: directionColors[0] },
+              { name: 'Inbound', value: row.inbound.toLocaleString(), color: directionColors[1] },
+              { name: 'Internal', value: row.internal.toLocaleString(), color: directionColors[2] },
+              { name: '3-pt rolling avg', value: String(rollingAvg[idx] ?? 0), color: chartTheme.good },
+            ]);
+          }
+          const margin = row.charge - row.baseCostCentavos;
+          return formatChartTooltipHtml(chartTheme, row.label, [
+            { name: 'Internal charges', value: formatPhp(row.charge), color: chartTheme.accent },
+            { name: 'Carrier cost', value: formatPhp(row.baseCostCentavos), color: chartTheme.indigo },
+            { name: 'Billing margin', value: formatPhp(margin), color: chartTheme.good },
+          ]);
+        },
       },
-    },
-    yAxis: {
-      type: 'value', minInterval: dimension === 'traffic' ? 1 : undefined, splitNumber: 4,
-      axisLabel: { color: axisColor, fontSize: 10.5, formatter: (value: number) => dimension === 'spend' ? formatPhp(value) : String(value) },
-      splitLine: { lineStyle: { color: axisLine, type: 'dashed' } },
-    },
-    series: dimension === 'traffic'
-      ? (['outbound', 'inbound', 'internal', 'other'] as const).map((direction, index) => ({
-          name: directionLabels[direction.toUpperCase()], type: 'bar', stack: 'calls', barMaxWidth: 18,
-          itemStyle: { color: directionColors[index], borderRadius: [4, 4, 0, 0] },
-          data: series.map((row) => direction === 'other' ? Math.max(0, row.calls - row.outbound - row.inbound - row.internal) : row[direction]),
-        }))
-      : [
-          { name: 'Internal charges', type: 'line', smooth: 0.35, showSymbol: series.filter((row) => row.charge !== 0).length <= 3,
-            itemStyle: { color: accent }, lineStyle: { width: 2.8 },
-            areaStyle: {
+      grid: { top: 14, right: 12, bottom: 26, left: dimension === 'spend' ? 68 : 38 },
+      xAxis: {
+        type: 'category',
+        data: labels,
+        axisTick: { show: false },
+        axisLine: { lineStyle: { color: chartTheme.axisLine } },
+        axisLabel: {
+          color: chartTheme.axisLabel,
+          fontSize: 10.5,
+          hideOverlap: true,
+          formatter: formatBucketLabel,
+        },
+      },
+      yAxis: {
+        type: 'value',
+        minInterval: dimension === 'traffic' ? 1 : undefined,
+        splitNumber: 4,
+        axisLabel: {
+          color: chartTheme.axisLabel,
+          fontSize: 10.5,
+          fontFamily: '"JetBrains Mono", monospace',
+          formatter: (value: number) => (dimension === 'spend' ? formatPhp(value) : String(value)),
+        },
+        splitLine: { lineStyle: { color: chartTheme.splitLine, type: 'dashed' } },
+      },
+      series: dimension === 'traffic'
+        ? [
+            ...(['outbound', 'inbound', 'internal', 'other'] as const).map((direction, index) => ({
+              name: directionLabels[direction.toUpperCase()],
+              type: 'bar',
+              stack: 'calls',
+              barMaxWidth: 18,
+              itemStyle: {
+                color: directionColors[index],
+                borderRadius: index === 0 ? [0, 0, 0, 0] : [3, 3, 0, 0],
+              },
+              emphasis: { focus: 'series' },
+              data: series.map((row) =>
+                direction === 'other'
+                  ? Math.max(0, row.calls - row.outbound - row.inbound - row.internal)
+                  : row[direction]
+              ),
+            })),
+            {
+              name: 'Rolling avg',
+              type: 'line',
+              smooth: 0.4,
+              showSymbol: false,
+              symbol: 'circle',
+              symbolSize: 6,
+              z: 5,
+              itemStyle: { color: chartTheme.good },
+              lineStyle: { width: 2, type: 'dashed', color: chartTheme.good },
+              data: rollingAvg,
+            },
+          ]
+        : [
+            {
+              name: 'Internal charges',
+              type: 'bar',
+              barMaxWidth: 20,
+              itemStyle: {
+                borderRadius: [5, 5, 0, 0],
+                color: {
+                  type: 'linear',
+                  x: 0,
+                  y: 0,
+                  x2: 0,
+                  y2: 1,
+                  colorStops: [
+                    { offset: 0, color: chartTheme.accent },
+                    { offset: 1, color: rgbaFromHex(chartTheme.accent, 0.36) },
+                  ],
+                },
+              },
+              data: series.map((row) => row.charge),
+            },
+            {
+              name: 'Carrier cost',
+              type: 'line',
+              smooth: 0.38,
+              showSymbol: series.filter((row) => row.baseCostCentavos !== 0).length <= 3,
+              symbol: 'circle',
+              symbolSize: 6,
+              itemStyle: { color: chartTheme.indigo },
+              lineStyle: { width: 2.2, type: 'dashed', color: chartTheme.indigo },
+              areaStyle: {
+                color: {
+                  type: 'linear',
+                  x: 0,
+                  y: 0,
+                  x2: 0,
+                  y2: 1,
+                  colorStops: [
+                    { offset: 0, color: rgbaFromHex(chartTheme.indigo, darkMode ? 0.22 : 0.14) },
+                    { offset: 1, color: rgbaFromHex(chartTheme.indigo, 0.01) },
+                  ],
+                },
+              },
+              data: series.map((row) => row.baseCostCentavos),
+            },
+          ],
+    };
+  }, [series, dimension, chartTheme, directionColors, darkMode, formatBucketLabel]);
+
+  // 2. Dual Segmented Donuts Data
+  const directionDonutItems = useMemo<DonutSliceItem[]>(() => {
+    if (!data) return [];
+    const base = [
+      { id: 'OUTBOUND', count: data.kpis.outboundCalls },
+      { id: 'INBOUND', count: data.kpis.inboundCalls },
+      { id: 'INTERNAL', count: data.kpis.internalCalls },
+      {
+        id: 'OTHER',
+        count: Math.max(
+          0,
+          data.kpis.totalCalls - data.kpis.outboundCalls - data.kpis.inboundCalls - data.kpis.internalCalls
+        ),
+      },
+    ];
+    return base
+      .filter((d) => d.id !== 'OTHER' || d.count > 0)
+      .map((d, idx) => ({
+        id: d.id,
+        label: directionLabels[d.id],
+        value: d.count,
+        color: directionColors[idx],
+        disabled: d.id === 'OTHER',
+      }));
+  }, [data, directionColors]);
+
+  const destinationDonutItems = useMemo<DonutSliceItem[]>(() => {
+    if (!data) return [];
+    const rows = [...data.byDestination].sort((a, b) =>
+      destMetric === 'spend'
+        ? b.subscriberChargeCentavos - a.subscriberChargeCentavos
+        : b.count - a.count
+    );
+    return rows.slice(0, 5).map((row, idx) => {
+      const value = destMetric === 'spend' ? row.subscriberChargeCentavos : row.count;
+      return {
+        id: row.name,
+        label: destinationLabels[row.name] ?? row.name,
+        value,
+        formattedValue: destMetric === 'spend' ? formatPhp(value) : value.toLocaleString(),
+        color: chartTheme.series[idx % chartTheme.series.length],
+      };
+    });
+  }, [data, destMetric, chartTheme]);
+
+  // 3. Department Attribution Horizontal Bar Items
+  const departmentBarItems = useMemo<HorizontalBarItem[]>(() => {
+    if (!data) return [];
+    return data.byDepartment.map((row, idx) => ({
+      id: row.id === null ? 'unassigned' : String(row.id),
+      label: row.name,
+      value: row.chargeCentavos,
+      secondary: `${row.calls.toLocaleString()} calls`,
+      color: chartTheme.series[idx % chartTheme.series.length],
+    }));
+  }, [data, chartTheme]);
+
+  const departmentAvgSpend = useMemo(() => {
+    if (!data || !data.byDepartment.length) return 0;
+    const total = data.byDepartment.reduce((sum, d) => sum + d.chargeCentavos, 0);
+    return Math.round(total / data.byDepartment.length);
+  }, [data]);
+
+  // 4. Key Performance Triad Sparklines
+  const sparkWindow = useMemo(() => series.slice(-16), [series]);
+  const answerRatePct = data?.kpis.totalCalls
+    ? Math.round(((data.kpis.totalCalls - data.kpis.noAnswerCalls) * 1000) / data.kpis.totalCalls) / 10
+    : 0;
+  const avgDurationSec = data?.kpis.totalCalls
+    ? Math.round(data.kpis.totalDurationSec / data.kpis.totalCalls)
+    : 0;
+  const billingMarginCentavos = data
+    ? data.kpis.subscriberChargeCentavos - data.kpis.baseCostCentavos
+    : 0;
+
+  const answerRateSparks = useMemo<SparkPoint[]>(
+    () =>
+      sparkWindow.map((pt) => ({
+        label: formatBucketLabel(pt.label),
+        value: pt.calls > 0 ? Math.round(((pt.calls - pt.noAnswerCalls) * 1000) / pt.calls) / 10 : 0,
+      })),
+    [sparkWindow, formatBucketLabel]
+  );
+
+  const marginSparks = useMemo<SparkPoint[]>(
+    () =>
+      sparkWindow.map((pt) => ({
+        label: formatBucketLabel(pt.label),
+        value: pt.charge - pt.baseCostCentavos,
+      })),
+    [sparkWindow, formatBucketLabel]
+  );
+
+  // 5. Collector & SLA Gauge Calculation
+  const connectedControllers = useMemo(
+    () => (data ? data.controllers.filter((c) => c.status === 'connected').length : 0),
+    [data]
+  );
+  const collectorSlaPct = data?.controllers.length
+    ? Math.round((connectedControllers * 1000) / data.controllers.length) / 10
+    : 0;
+
+  // 6. Answered vs Unanswered Paired Dual-Series Columns
+  const outcomeSeries = useMemo(() => {
+    const active = series.filter((s) => s.calls > 0);
+    const slice = active.length >= 4 ? series.slice(-14) : series.slice(-12);
+    return slice;
+  }, [series]);
+
+  const outcomeBarOption = useMemo(() => {
+    return {
+      color: [chartTheme.good, chartTheme.warn],
+      tooltip: {
+        ...chartTheme.tooltip,
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        formatter: (params: unknown) => {
+          const list = Array.isArray(params) ? params : [params];
+          const first = list[0] as { dataIndex?: number } | undefined;
+          const row = typeof first?.dataIndex === 'number' ? outcomeSeries[first.dataIndex] : undefined;
+          if (!row) return '';
+          const answered = Math.max(0, row.calls - row.noAnswerCalls);
+          const rate = row.calls > 0 ? Math.round((answered * 100) / row.calls) : 0;
+          return formatChartTooltipHtml(chartTheme, row.label, [
+            { name: 'Answered', value: answered.toLocaleString(), color: chartTheme.good },
+            { name: 'Unanswered', value: row.noAnswerCalls.toLocaleString(), color: chartTheme.warn },
+            { name: 'Answer rate', value: `${rate}%`, color: chartTheme.ink },
+          ]);
+        },
+      },
+      grid: { top: 14, right: 10, bottom: 26, left: 36 },
+      xAxis: {
+        type: 'category',
+        data: outcomeSeries.map((pt) => pt.label),
+        axisTick: { show: false },
+        axisLine: { lineStyle: { color: chartTheme.axisLine } },
+        axisLabel: {
+          color: chartTheme.axisLabel,
+          fontSize: 10.5,
+          hideOverlap: true,
+          formatter: formatBucketLabel,
+        },
+      },
+      yAxis: {
+        type: 'value',
+        minInterval: 1,
+        splitNumber: 3,
+        axisLabel: { color: chartTheme.axisLabel, fontSize: 10.5, fontFamily: '"JetBrains Mono", monospace' },
+        splitLine: { lineStyle: { color: chartTheme.splitLine, type: 'dashed' } },
+      },
+      series: [
+        {
+          name: 'Answered',
+          type: 'bar',
+          barMaxWidth: 14,
+          barGap: '22%',
+          itemStyle: {
+            borderRadius: [5, 5, 0, 0],
+            color: {
+              type: 'linear',
+              x: 0,
+              y: 0,
+              x2: 0,
+              y2: 1,
+              colorStops: [
+                { offset: 0, color: chartTheme.good },
+                { offset: 1, color: rgbaFromHex(chartTheme.good, 0.45) },
+              ],
+            },
+          },
+          data: outcomeSeries.map((pt) => Math.max(0, pt.calls - pt.noAnswerCalls)),
+        },
+        {
+          name: 'Unanswered',
+          type: 'bar',
+          barMaxWidth: 14,
+          itemStyle: {
+            borderRadius: [5, 5, 0, 0],
+            color: {
+              type: 'linear',
+              x: 0,
+              y: 0,
+              x2: 0,
+              y2: 1,
+              colorStops: [
+                { offset: 0, color: chartTheme.warn },
+                { offset: 1, color: rgbaFromHex(chartTheme.warn, 0.45) },
+              ],
+            },
+          },
+          data: outcomeSeries.map((pt) => pt.noAnswerCalls),
+        },
+      ],
+    };
+  }, [outcomeSeries, chartTheme, formatBucketLabel]);
+
+  // 7. Bucket Progression (Stepped Bars + % change indicators) OR Trunk Group Load
+  const progressionBuckets = useMemo(() => {
+    const nonEmpty = series.filter((pt) => pt.calls > 0 || pt.charge > 0);
+    const chosen = (nonEmpty.length >= 2 ? nonEmpty : series).slice(-7);
+    return chosen.map((pt, idx) => {
+      const prev = idx > 0 ? chosen[idx - 1].calls : null;
+      const pct = prev && prev > 0 ? Math.round(((pt.calls - prev) / prev) * 100) : null;
+      return {
+        ...pt,
+        shortLabel: formatBucketLabel(pt.label),
+        pctDelta: pct,
+      };
+    });
+  }, [series, formatBucketLabel]);
+
+  const progressionOption = useMemo(() => {
+    if (progressionMode === 'trunks' && data) {
+      const topTrunks = data.trunkGroups.slice(0, 6);
+      return {
+        color: [chartTheme.accent, chartTheme.info],
+        tooltip: {
+          ...chartTheme.tooltip,
+          trigger: 'axis',
+          axisPointer: { type: 'shadow' },
+          formatter: (params: unknown) => {
+            const list = Array.isArray(params) ? params : [params];
+            const first = list[0] as { dataIndex?: number } | undefined;
+            const tg = typeof first?.dataIndex === 'number' ? topTrunks[first.dataIndex] : undefined;
+            if (!tg) return '';
+            return formatChartTooltipHtml(chartTheme, `${tg.name} (${tg.groupCode})`, [
+              { name: 'Calls', value: tg.calls.toLocaleString(), color: chartTheme.accent },
+              { name: 'Talk time', value: formatDuration(tg.durationSec), color: chartTheme.info },
+              { name: 'Carrier cost', value: formatPhp(tg.baseCostCentavos), color: chartTheme.good },
+            ]);
+          },
+        },
+        grid: { top: 24, right: 12, bottom: 28, left: 38 },
+        xAxis: {
+          type: 'category',
+          data: topTrunks.map((tg) => tg.groupCode || tg.name),
+          axisTick: { show: false },
+          axisLine: { lineStyle: { color: chartTheme.axisLine } },
+          axisLabel: { color: chartTheme.axisLabel, fontSize: 10.5, interval: 0, width: 70, overflow: 'truncate' },
+        },
+        yAxis: {
+          type: 'value',
+          minInterval: 1,
+          splitNumber: 3,
+          axisLabel: { color: chartTheme.axisLabel, fontSize: 10.5, fontFamily: '"JetBrains Mono", monospace' },
+          splitLine: { lineStyle: { color: chartTheme.splitLine, type: 'dashed' } },
+        },
+        series: [
+          {
+            name: 'Calls',
+            type: 'bar',
+            barMaxWidth: 26,
+            label: {
+              show: true,
+              position: 'top',
+              color: chartTheme.ink,
+              fontFamily: '"JetBrains Mono", monospace',
+              fontSize: 10.5,
+              fontWeight: 600,
+              formatter: '{c}',
+            },
+            itemStyle: {
+              borderRadius: [6, 6, 0, 0],
               color: {
-                type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
+                type: 'linear',
+                x: 0,
+                y: 0,
+                x2: 0,
+                y2: 1,
                 colorStops: [
-                  { offset: 0, color: `rgba(${accentRgb}, ${darkMode ? 0.28 : 0.22})` },
-                  { offset: 1, color: `rgba(${accentRgb}, 0.01)` },
+                  { offset: 0, color: chartTheme.accent },
+                  { offset: 1, color: rgbaFromHex(chartTheme.accent, 0.35) },
                 ],
               },
             },
-            data: series.map((row) => row.charge) },
-          { name: 'Carrier cost', type: 'line', smooth: 0.35, showSymbol: series.filter((row) => row.baseCostCentavos !== 0).length <= 3,
-            itemStyle: { color: directionColors[1] }, lineStyle: { width: 2, type: 'dashed' },
-            data: series.map((row) => row.baseCostCentavos) },
+            data: topTrunks.map((tg) => tg.calls),
+          },
         ],
-  };
+      };
+    }
 
-  const directions = data ? [
-    { id: 'OUTBOUND', count: data.kpis.outboundCalls },
-    { id: 'INBOUND', count: data.kpis.inboundCalls },
-    { id: 'INTERNAL', count: data.kpis.internalCalls },
-    { id: 'OTHER', count: Math.max(0, data.kpis.totalCalls - data.kpis.outboundCalls - data.kpis.inboundCalls - data.kpis.internalCalls) },
-  ].map((direction, index) => ({ ...direction, color: directionColors[index], label: directionLabels[direction.id] })) : [];
+    return {
+      tooltip: {
+        ...chartTheme.tooltip,
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        formatter: (params: unknown) => {
+          const list = Array.isArray(params) ? params : [params];
+          const first = list[0] as { dataIndex?: number } | undefined;
+          const b = typeof first?.dataIndex === 'number' ? progressionBuckets[first.dataIndex] : undefined;
+          if (!b) return '';
+          return formatChartTooltipHtml(chartTheme, b.label, [
+            { name: 'Calls', value: b.calls.toLocaleString(), color: chartTheme.accent },
+            { name: 'Internal charge', value: formatPhp(b.charge), color: chartTheme.indigo },
+            {
+              name: 'Step change',
+              value: b.pctDelta === null ? 'Baseline' : `${b.pctDelta > 0 ? '+' : ''}${b.pctDelta}%`,
+              color: b.pctDelta !== null && b.pctDelta >= 0 ? chartTheme.good : chartTheme.warn,
+            },
+          ]);
+        },
+      },
+      grid: { top: 24, right: 12, bottom: 40, left: 36 },
+      xAxis: {
+        type: 'category',
+        data: progressionBuckets.map((b) => b.shortLabel),
+        axisTick: { show: false },
+        axisLine: { lineStyle: { color: chartTheme.axisLine } },
+        axisLabel: {
+          color: chartTheme.axisLabel,
+          fontSize: 10.5,
+          lineHeight: 15,
+          interval: 0,
+          formatter: (val: string, idx: number) => {
+            const delta = progressionBuckets[idx]?.pctDelta;
+            if (delta === null || delta === undefined) return `${val}\n{flat|—}`;
+            const tag = delta > 0 ? 'pos' : delta < 0 ? 'neg' : 'flat';
+            const sign = delta > 0 ? '+' : '';
+            return `${val}\n{${tag}|${sign}${delta}%}`;
+          },
+          rich: {
+            pos: { color: chartTheme.good, fontSize: 10, fontWeight: 700, fontFamily: '"JetBrains Mono", monospace' },
+            neg: { color: chartTheme.danger, fontSize: 10, fontWeight: 700, fontFamily: '"JetBrains Mono", monospace' },
+            flat: { color: chartTheme.muted, fontSize: 10, fontFamily: '"JetBrains Mono", monospace' },
+          },
+        },
+      },
+      yAxis: {
+        type: 'value',
+        minInterval: 1,
+        splitNumber: 3,
+        axisLabel: { color: chartTheme.axisLabel, fontSize: 10.5, fontFamily: '"JetBrains Mono", monospace' },
+        splitLine: { lineStyle: { color: chartTheme.splitLine, type: 'dashed' } },
+      },
+      series: [
+        {
+          name: 'Calls',
+          type: 'bar',
+          barMaxWidth: 28,
+          label: {
+            show: true,
+            position: 'top',
+            color: chartTheme.ink,
+            fontFamily: '"JetBrains Mono", monospace',
+            fontSize: 10.5,
+            fontWeight: 600,
+          },
+          itemStyle: {
+            borderRadius: [6, 6, 0, 0],
+            color: (params: { dataIndex: number }) => {
+              const isLast = params.dataIndex === progressionBuckets.length - 1;
+              const baseColor = isLast ? chartTheme.accent : chartTheme.indigo;
+              return {
+                type: 'linear',
+                x: 0,
+                y: 0,
+                x2: 0,
+                y2: 1,
+                colorStops: [
+                  { offset: 0, color: baseColor },
+                  { offset: 1, color: rgbaFromHex(baseColor, isLast ? 0.55 : 0.30) },
+                ],
+              };
+            },
+          },
+          data: progressionBuckets.map((b) => b.calls),
+        },
+      ],
+    };
+  }, [progressionMode, data, progressionBuckets, chartTheme]);
 
   return (
     <div className="dashboard" aria-busy={loading}>
@@ -330,27 +847,58 @@ export function DashboardView({
       {data && (
         <>
           <div className="dash-metrics">
-            <Metric label="Correlated calls" value={data.kpis.totalCalls.toLocaleString()} detail="View call records"
-              color={accent} icon={<PhoneCall size={16} />} points={series.slice(-16).map((row) => row.calls)} onClick={() => calls()} />
-            <Metric label="Internal charges" value={formatPhp(data.kpis.subscriberChargeCentavos)}
-              detail={`${formatPhp(data.kpis.taxCentavos)} VAT recorded`} color={directionColors[1]}
-              icon={<Wallet size={16} />} points={series.slice(-16).map((row) => row.charge)} />
-            <Metric label="Carrier cost" value={formatPhp(data.kpis.baseCostCentavos)}
-              detail={`${formatPhp(data.kpis.subscriberChargeCentavos - data.kpis.baseCostCentavos)} billing margin`}
-              color={directionColors[2]} icon={<CircleDollarSign size={16} />}
-              points={series.slice(-16).map((row) => row.baseCostCentavos)} />
-            <Metric label="Unanswered calls" value={data.kpis.noAnswerCalls.toLocaleString()}
+            <Metric
+              label="Correlated calls"
+              value={data.kpis.totalCalls.toLocaleString()}
+              detail="View call records"
+              color={chartTheme.accent}
+              dark={darkMode}
+              icon={<PhoneCall size={15} />}
+              sparkPoints={sparkWindow.map((row) => ({ label: formatBucketLabel(row.label), value: row.calls }))}
+              onClick={() => calls()}
+            />
+            <Metric
+              label="Internal charges"
+              value={formatPhp(data.kpis.subscriberChargeCentavos)}
+              detail={`${formatPhp(data.kpis.taxCentavos)} VAT recorded`}
+              color={chartTheme.indigo}
+              dark={darkMode}
+              icon={<Wallet size={15} />}
+              sparkPoints={sparkWindow.map((row) => ({ label: formatBucketLabel(row.label), value: row.charge }))}
+              formatSpark={formatPhp}
+            />
+            <Metric
+              label="Carrier cost"
+              value={formatPhp(data.kpis.baseCostCentavos)}
+              detail={`${formatPhp(billingMarginCentavos)} billing margin`}
+              color={chartTheme.info}
+              dark={darkMode}
+              icon={<CircleDollarSign size={15} />}
+              sparkPoints={sparkWindow.map((row) => ({ label: formatBucketLabel(row.label), value: row.baseCostCentavos }))}
+              formatSpark={formatPhp}
+            />
+            <Metric
+              label="Unanswered calls"
+              value={data.kpis.noAnswerCalls.toLocaleString()}
               detail={data.kpis.totalCalls ? `${(100 * data.kpis.noAnswerCalls / data.kpis.totalCalls).toFixed(1)}% of calls` : 'No calls in range'}
-              color={darkMode ? '#f5bd78' : '#99600f'} icon={<PhoneMissed size={16} />}
-              points={series.slice(-16).map((row) => row.noAnswerCalls)} onClick={() => calls({ outcome: 'UNANSWERED' })} />
+              color={chartTheme.warn}
+              dark={darkMode}
+              icon={<PhoneMissed size={15} />}
+              sparkPoints={sparkWindow.map((row) => ({ label: formatBucketLabel(row.label), value: row.noAnswerCalls }))}
+              invertDelta
+              onClick={() => calls({ outcome: 'UNANSWERED' })}
+            />
           </div>
 
-          {comparePeriods && <PeriodComparison filters={comparisonFilters} refreshKey={refreshCount} />}
+          {comparePeriods && <PeriodComparison filters={comparisonFilters} refreshKey={refreshCount} darkMode={darkMode} accentHue={accentHue} />}
 
+          {/* Primary Telemetry Row: Wide Histogram + Overlay | Dual Segmented Donuts */}
           <div className="dash-grid dash-grid-primary">
             <section className="dash-panel dash-traffic">
-              <PanelHeading title={dimension === 'traffic' ? 'Call traffic' : 'Spend over time'}
-                subtitle={interval === 'hour' ? 'By hour of day' : `By ${interval}`}>
+              <PanelHeading
+                title={dimension === 'traffic' ? 'Call traffic' : 'Spend over time'}
+                subtitle={interval === 'hour' ? 'By hour of day · with rolling baseline' : `By ${interval} · with rolling baseline`}
+              >
                 <div className="dash-chart-controls">
                   <div className="dash-segment" role="group" aria-label="Chart metric">
                     <button type="button" aria-pressed={dimension === 'traffic'} onClick={() => setDimension('traffic')}>Calls</button>
@@ -362,73 +910,264 @@ export function DashboardView({
                   </div>
                 </div>
               </PanelHeading>
+
+              <div className="dash-headline-kpi">
+                <strong>
+                  {dimension === 'traffic'
+                    ? data.kpis.totalCalls.toLocaleString()
+                    : formatPhp(data.kpis.subscriberChargeCentavos)}
+                </strong>
+                {primaryDelta && (
+                  <span className={
+                    primaryDelta.direction === 'up'
+                      ? 'dash-metric-delta-up'
+                      : primaryDelta.direction === 'down'
+                        ? 'dash-metric-delta-down'
+                        : 'dash-metric-delta-flat'
+                  }>
+                    {primaryDelta.pct > 0 ? `+${primaryDelta.pct}%` : `${primaryDelta.pct}%`} vs prior half
+                  </span>
+                )}
+              </div>
+
               <div className="dash-legend" aria-label="Chart legend">
                 {(dimension === 'traffic'
-                  ? directions.filter((direction) => direction.id !== 'OTHER' || direction.count > 0)
-                  : [{ id: 'charges', label: 'Internal charges', color: accent }, { id: 'carrier', label: 'Carrier cost', color: directionColors[1] }]
-                ).map(({ id, label, color }) => <span key={id}><i style={{ background: color }} />{label}</span>)}
+                  ? [
+                      ...directionDonutItems.map((d) => ({ id: d.id, label: d.label, color: d.color, dashed: false })),
+                      { id: 'rolling', label: 'Rolling avg', color: chartTheme.good, dashed: true },
+                    ]
+                  : [
+                      { id: 'charges', label: 'Internal charges', color: chartTheme.accent, dashed: false },
+                      { id: 'carrier', label: 'Carrier cost', color: chartTheme.indigo, dashed: true },
+                    ]
+                ).map(({ id, label, color, dashed }) => (
+                  <span key={id}>
+                    <i className={dashed ? 'dash-legend-dash' : undefined} style={{ background: color, color }} />
+                    {label}
+                  </span>
+                ))}
               </div>
+
               {data.kpis.totalCalls > 0
-                ? <EChartPanel option={chartOption} height={238} dark={darkMode}
-                    label={`${dimension === 'traffic' ? 'Call activity' : 'Internal charges and carrier cost'} grouped by ${interval}`} />
+                ? <EChartPanel
+                    option={primaryComboOption}
+                    height={216}
+                    dark={darkMode}
+                    label={`${dimension === 'traffic' ? 'Call activity' : 'Internal charges and carrier cost'} grouped by ${interval}`}
+                  />
                 : <div className="dash-chart-empty"><Empty>No calls in this period.</Empty></div>}
             </section>
 
             <section className="dash-panel dash-direction">
               <PanelHeading title="Direction mix" subtitle="Share of correlated calls" />
-              <div className="dash-donut">
-                {data.kpis.totalCalls > 0 && (
-                  <EChartPanel dark={darkMode} height={170} label="Distribution of calls by direction" option={{
-                    color: directionColors,
-                    tooltip: {
-                      trigger: 'item',
-                      backgroundColor: darkMode ? 'rgba(24, 14, 21, 0.94)' : 'rgba(255, 255, 255, 0.96)',
-                      borderColor: darkMode ? 'rgba(255, 255, 255, 0.14)' : 'rgba(30, 18, 28, 0.12)',
-                      textStyle: { color: darkMode ? '#f8f4f7' : '#1a1019', fontSize: 12 },
-                    },
-                    series: [{ type: 'pie', radius: ['68%', '88%'], startAngle: 90, padAngle: 2, label: { show: false },
-                      itemStyle: { borderRadius: 6 },
-                      data: directions.filter((item) => item.count > 0).map((item) => ({ name: item.label, value: item.count })) }],
-                  }} />
-                )}
-                <div className="dash-donut-value"><strong>{data.kpis.totalCalls.toLocaleString()}</strong><span>Calls</span></div>
-              </div>
-              <div className="dash-mix-list">
-                {directions.filter((item) => item.id !== 'OTHER' || item.count > 0).map((item) => (
-                  <button key={item.id} type="button" disabled={item.id === 'OTHER'} onClick={() => calls({ direction: item.id })}>
-                    <span><i style={{ background: item.color }} />{item.label}</span>
-                    <span>{item.count.toLocaleString()} <small>{data.kpis.totalCalls ? Math.round(item.count * 100 / data.kpis.totalCalls) : 0}%</small></span>
-                  </button>
-                ))}
+              {data.kpis.totalCalls > 0 ? (
+                <SegmentedDonutBreakdown
+                  items={directionDonutItems}
+                  totalDisplay={data.kpis.totalCalls.toLocaleString()}
+                  totalLabel="Total calls"
+                  dark={darkMode}
+                  accentHue={accentHue}
+                  ariaLabel="Distribution of calls by direction"
+                  onSelect={(item) => calls({ direction: item.id })}
+                />
+              ) : (
+                <div className="dash-chart-empty"><Empty>No direction data yet.</Empty></div>
+              )}
+            </section>
+
+            <section className="dash-panel dash-destination">
+              <PanelHeading title="Destination mix" subtitle="Top call categories">
+                <div className="dash-segment" role="group" aria-label="Destination metric">
+                  <button type="button" aria-pressed={destMetric === 'spend'} onClick={() => setDestMetric('spend')}>₱</button>
+                  <button type="button" aria-pressed={destMetric === 'calls'} onClick={() => setDestMetric('calls')}>Calls</button>
+                </div>
+              </PanelHeading>
+              {destinationDonutItems.some((item) => item.value > 0) ? (
+                <SegmentedDonutBreakdown
+                  items={destinationDonutItems}
+                  totalDisplay={
+                    destMetric === 'spend'
+                      ? formatPhp(data.kpis.subscriberChargeCentavos)
+                      : data.kpis.totalCalls.toLocaleString()
+                  }
+                  totalLabel={destMetric === 'spend' ? 'Billed' : 'Calls'}
+                  dark={darkMode}
+                  accentHue={accentHue}
+                  formatItemValue={(v) => (destMetric === 'spend' ? formatPhp(v) : v.toLocaleString())}
+                  ariaLabel="Breakdown by call destination"
+                  onSelect={(item) => calls({ destinationType: item.id })}
+                />
+              ) : (
+                <div className="dash-chart-empty"><Empty>No destination activity in this period.</Empty></div>
+              )}
+            </section>
+
+            {/* Middle Analytics Row: Horizontal Attribution | Sparkline Triad | Semi-Circular Gauge */}
+            <section className="dash-panel dash-departments">
+              <PanelHeading title="Department spend" subtitle="Ranked attribution vs average">
+                <button type="button" className="dash-link" onClick={() => onNavigate('accounting')}>
+                  Accounting <ArrowUpRight size={13} />
+                </button>
+              </PanelHeading>
+              {departmentBarItems.length === 0 ? (
+                <div className="dash-chart-empty"><Empty>No department activity in this period.</Empty></div>
+              ) : (
+                <HorizontalAttributionChart
+                  items={departmentBarItems}
+                  dark={darkMode}
+                  accentHue={accentHue}
+                  height={232}
+                  formatValue={formatPhp}
+                  targetValue={departmentAvgSpend}
+                  targetLabel="Avg"
+                  ariaLabel="Department spend attribution bar chart"
+                  onSelect={(item) =>
+                    calls({ departmentId: item.id === 'unassigned' ? 'unassigned' : Number(item.id) })
+                  }
+                />
+              )}
+            </section>
+
+            <section className="dash-panel dash-triad">
+              <PanelHeading title="Call efficiency" subtitle="Answer quality, duration & yield" />
+              <div className="dash-triad-grid">
+                <div className="dash-triad-item">
+                  <div>
+                    <div className="dash-triad-item-label">Answer rate</div>
+                    <div className="dash-triad-item-val" style={{ color: chartTheme.good }}>
+                      {answerRatePct.toFixed(1)}%
+                    </div>
+                    <div className="dash-triad-item-sub">
+                      {(data.kpis.totalCalls - data.kpis.noAnswerCalls).toLocaleString()} answered
+                    </div>
+                  </div>
+                  <div className="mt-2">
+                    <InteractiveSparkline
+                      points={answerRateSparks}
+                      color={chartTheme.good}
+                      dark={darkMode}
+                      height={74}
+                      formatValue={(v) => `${v.toFixed(1)}%`}
+                      label="Answer rate sparkline"
+                    />
+                  </div>
+                </div>
+
+                <div className="dash-triad-item">
+                  <div>
+                    <div className="dash-triad-item-label">Avg talk time</div>
+                    <div className="dash-triad-item-val" style={{ color: chartTheme.indigo }}>
+                      {formatDuration(avgDurationSec)}
+                    </div>
+                    <div className="dash-triad-item-sub">
+                      {formatDuration(data.kpis.totalDurationSec)} total
+                    </div>
+                  </div>
+                  <div className="mt-2">
+                    <InteractiveSparkline
+                      points={sparkWindow.map((pt) => ({ label: formatBucketLabel(pt.label), value: pt.calls }))}
+                      color={chartTheme.indigo}
+                      dark={darkMode}
+                      height={74}
+                      formatValue={(v) => `${v.toLocaleString()} calls`}
+                      label="Call cadence sparkline"
+                    />
+                  </div>
+                </div>
+
+                <div className="dash-triad-item">
+                  <div>
+                    <div className="dash-triad-item-label">Billing margin</div>
+                    <div className="dash-triad-item-val" style={{ color: chartTheme.accent }}>
+                      {formatPhp(billingMarginCentavos)}
+                    </div>
+                    <div className="dash-triad-item-sub">
+                      {data.kpis.subscriberChargeCentavos > 0
+                        ? `${Math.round((billingMarginCentavos * 100) / data.kpis.subscriberChargeCentavos)}% markup`
+                        : '0% markup'}
+                    </div>
+                  </div>
+                  <div className="mt-2">
+                    <InteractiveSparkline
+                      points={marginSparks}
+                      color={chartTheme.accent}
+                      dark={darkMode}
+                      height={74}
+                      formatValue={formatPhp}
+                      label="Billing margin sparkline"
+                    />
+                  </div>
+                </div>
               </div>
             </section>
 
             <section className="dash-panel dash-health">
-              <PanelHeading title="Collector health" subtitle="Current connection state">
-                <button className="dash-link" onClick={() => onNavigate('pbx')} type="button">PBX systems <ArrowUpRight size={13} /></button>
+              <PanelHeading title="Collector health" subtitle="PBX telemetry & completion SLA">
+                <div className="dash-chart-controls">
+                  <div className="dash-segment" role="group" aria-label="Gauge metric">
+                    <button type="button" aria-pressed={gaugeMode === 'answer'} onClick={() => setGaugeMode('answer')}>SLA</button>
+                    <button type="button" aria-pressed={gaugeMode === 'collectors'} onClick={() => setGaugeMode('collectors')}>PBX</button>
+                  </div>
+                  <button className="dash-link" onClick={() => onNavigate('pbx')} type="button">
+                    Systems <ArrowUpRight size={13} />
+                  </button>
+                </div>
               </PanelHeading>
-              <div className="dash-health-total">
-                <Network size={19} aria-hidden="true" />
-                <strong>{data.controllers.filter((controller) => controller.status === 'connected').length}<small> / {data.controllers.length}</small></strong>
-                <span>Connected</span>
+
+              <div className="dash-gauge-split">
+                <TelemetryGauge
+                  value={gaugeMode === 'answer' ? answerRatePct : collectorSlaPct}
+                  label={gaugeMode === 'answer' ? 'Answer rate' : 'Collectors online'}
+                  dark={darkMode}
+                  accentHue={accentHue}
+                  height={154}
+                  ariaLabel={gaugeMode === 'answer' ? 'Call answer rate gauge' : 'PBX collectors online gauge'}
+                />
+                <div className="dash-gauge-stats">
+                  <div className="dash-gauge-stat">
+                    <span>Collectors online</span>
+                    <strong style={{ color: connectedControllers === data.controllers.length && data.controllers.length > 0 ? chartTheme.good : chartTheme.warn }}>
+                      {connectedControllers} / {data.controllers.length}
+                    </strong>
+                  </div>
+                  <div className="dash-gauge-stat">
+                    <span>Unrated calls</span>
+                    <strong>{data.kpis.unratedCalls.toLocaleString()}</strong>
+                  </div>
+                  <div className="dash-gauge-stat">
+                    <span>Quarantined</span>
+                    <strong style={{ color: data.openQuarantine > 0 ? chartTheme.warn : undefined }}>
+                      {data.openQuarantine.toLocaleString()}
+                    </strong>
+                  </div>
+                  <div className="dash-gauge-stat">
+                    <span>Open alerts</span>
+                    <strong style={{ color: data.openAlerts > 0 ? chartTheme.danger : undefined }}>
+                      {data.openAlerts.toLocaleString()}
+                    </strong>
+                  </div>
+                </div>
               </div>
-              {!data.controllers.length && <Empty>No collectors configured for this site.</Empty>}
-              <ul className="dash-collector-list">
-                {data.controllers.map((controller) => (
-                  <li key={controller.id}>
-                    <div className="min-w-0">
-                      <p className="truncate">{controller.name}</p>
-                      <small className="block truncate">
-                        {controller.siteName} · {controller.lastDetectedProfile || controller.parserProfile}
-                      </small>
-                    </div>
-                    <span className={`dash-status ${controller.status === 'connected' ? 'dash-status-good'
-                      : controller.status === 'disabled' ? 'dash-status-muted' : 'dash-status-warning'}`}>
-                      {controller.status === 'connected' ? 'Connected' : controller.status === 'disabled' ? 'Disabled' : 'Offline'}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+
+              {data.controllers.length > 0 && (
+                <ul className="dash-collector-list">
+                  {data.controllers.map((controller) => (
+                    <li key={controller.id}>
+                      <div className="min-w-0">
+                        <p className="truncate">{controller.name}</p>
+                        <small className="block truncate">
+                          {controller.siteName} · {controller.lastDetectedProfile || controller.parserProfile}
+                        </small>
+                      </div>
+                      <span className={`dash-status ${controller.status === 'connected' ? 'dash-status-good'
+                        : controller.status === 'disabled' ? 'dash-status-muted' : 'dash-status-warning'}`}>
+                        {controller.status === 'connected' ? 'Connected' : controller.status === 'disabled' ? 'Disabled' : 'Offline'}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
               <div className="dash-health-actions">
                 {onOpenQuarantine && <button type="button" onClick={onOpenQuarantine}>{data.openQuarantine} quarantined</button>}
                 <button type="button" onClick={() => onNavigate('alerts')}>{data.openAlerts} open alerts</button>
@@ -436,42 +1175,61 @@ export function DashboardView({
               </div>
             </section>
 
-            <section className="dash-panel dash-destination">
-              <PanelHeading title="Charges by destination" />
-              {data.byDestination.length === 0 && <Empty>No destination activity in this period.</Empty>}
-              <div className="dash-rank-list">
-                {data.byDestination.map((item, index) => (
-                  <button key={item.name} type="button" className="dash-rank-row"
-                    onClick={() => calls({ destinationType: item.name })}>
-                    <span>{destinationLabels[item.name] ?? item.name}</span><strong>{formatPhp(item.subscriberChargeCentavos)}</strong>
-                    <span className="dash-meter" aria-hidden="true"><i style={{
-                      background: palette[index % palette.length],
-                      width: `${Math.max(0, 100 * item.subscriberChargeCentavos / maxDestination)}%`,
-                    }} /></span>
-                  </button>
-                ))}
-              </div>
-            </section>
-
-            <section className="dash-panel dash-departments">
-              <PanelHeading title="Department spend">
-                <button type="button" className="dash-link" onClick={() => onNavigate('accounting')}>Accounting <ArrowUpRight size={13} /></button>
+            {/* Bottom Comparison Row: Dual-Series Outcomes | Period Progression / Trunk Load */}
+            <section className="dash-panel dash-outcomes">
+              <PanelHeading
+                title="Answered vs unanswered"
+                subtitle="Completion reliability across recent intervals"
+              >
+                <div className="dash-legend" style={{ marginBottom: 0 }}>
+                  <span><i style={{ background: chartTheme.good }} />Answered ({(data.kpis.totalCalls - data.kpis.noAnswerCalls).toLocaleString()})</span>
+                  <span><i style={{ background: chartTheme.warn }} />Unanswered ({data.kpis.noAnswerCalls.toLocaleString()})</span>
+                </div>
               </PanelHeading>
-              {data.byDepartment.length === 0 && <Empty>No department activity in this period.</Empty>}
-              <div className="dash-rank-list">
-                {data.byDepartment.map((item) => (
-                  <button key={item.id ?? 'unassigned'} type="button" className="dash-rank-row" onClick={() => calls({ departmentId: item.id ?? 'unassigned' })}>
-                    <span className="flex items-center gap-2"><Building2 size={13} aria-hidden="true" />{item.name}</span>
-                    <strong>{formatPhp(item.chargeCentavos)}</strong>
-                    <span className="dash-meter" aria-hidden="true"><i style={{
-                      background: accent,
-                      width: `${Math.max(0, 100 * item.chargeCentavos / maxDepartment)}%`,
-                    }} /></span>
-                  </button>
-                ))}
-              </div>
+              {data.kpis.totalCalls > 0 ? (
+                <EChartPanel
+                  option={outcomeBarOption}
+                  height={208}
+                  dark={darkMode}
+                  label="Answered versus unanswered call volume"
+                />
+              ) : (
+                <div className="dash-chart-empty"><Empty>No outcome records in this period.</Empty></div>
+              )}
             </section>
 
+            <section className="dash-panel dash-progression">
+              <PanelHeading
+                title={progressionMode === 'buckets' ? 'Interval progression' : 'Trunk group volume'}
+                subtitle={progressionMode === 'buckets' ? 'Active buckets with step-over-step % change' : 'Traffic distribution across mapped trunks'}
+              >
+                <div className="dash-segment" role="group" aria-label="Progression mode">
+                  <button type="button" aria-pressed={progressionMode === 'buckets'} onClick={() => setProgressionMode('buckets')}>Intervals</button>
+                  <button type="button" aria-pressed={progressionMode === 'trunks'} onClick={() => setProgressionMode('trunks')}>Trunks</button>
+                </div>
+              </PanelHeading>
+              {(progressionMode === 'buckets' ? progressionBuckets.some((b) => b.calls > 0) : data.trunkGroups.length > 0) ? (
+                <EChartPanel
+                  option={progressionOption}
+                  height={208}
+                  dark={darkMode}
+                  label={progressionMode === 'buckets' ? 'Step-over-step call progression' : 'Trunk group call volume'}
+                  onChartClick={
+                    progressionMode === 'trunks'
+                      ? (info) => {
+                          if (typeof info.dataIndex !== 'number') return;
+                          const tg = data.trunkGroups.slice(0, 6)[info.dataIndex];
+                          if (tg) calls({ trunkKey: `TG:${tg.id}`, trunkLabel: tg.name });
+                        }
+                      : undefined
+                  }
+                />
+              ) : (
+                <div className="dash-chart-empty"><Empty>No progression data in this scope.</Empty></div>
+              )}
+            </section>
+
+            {/* Operational Tables Strip */}
             <section className="dash-panel dash-activity">
               <PanelHeading title="Recent call activity">
                 <button className="dash-link" onClick={() => calls()} type="button">Call records <ArrowUpRight size={13} /></button>
@@ -494,10 +1252,8 @@ export function DashboardView({
                 ))}
               </ul>
             </section>
-          </div>
 
-          <div className="dash-grid dash-grid-tables">
-            <section className="dash-panel">
+            <section className="dash-panel dash-table-card">
               <PanelHeading title="Top extensions"><button className="dash-link" onClick={() => calls()} type="button">Call records <ArrowUpRight size={13} /></button></PanelHeading>
               {!data.topExtensions.length ? <Empty>No extension activity in this period.</Empty> : (
                 <div className="dash-table-wrap">
@@ -519,7 +1275,8 @@ export function DashboardView({
                 </div>
               )}
             </section>
-            <section className="dash-panel">
+
+            <section className="dash-panel dash-table-card">
               <PanelHeading title="Trunk group usage">
                 <button className="dash-link" onClick={() => onNavigate('organization')} type="button">Trunk mapping <ArrowUpRight size={13} /></button>
               </PanelHeading>
@@ -540,8 +1297,7 @@ export function DashboardView({
 
           <footer className="dash-footer">
             <span><Activity size={14} aria-hidden="true" /> Updated {formatTimestamp(data.refreshedAt)} UTC</span>
-            <span><Clock3 size={14} aria-hidden="true" /> Average duration {formatDuration(data.kpis.totalCalls
-              ? Math.round(data.kpis.totalDurationSec / data.kpis.totalCalls) : 0)}</span>
+            <span><Clock3 size={14} aria-hidden="true" /> Average duration {formatDuration(avgDurationSec)}</span>
             {data.simulator.listening && ['Super Administrator', 'System Administrator'].includes(userRole ?? '') && (
               <div>
                 <button type="button" className="dash-action" disabled={simRunning} onClick={() => void simulate(false)}><Play size={13} /> Sample burst</button>

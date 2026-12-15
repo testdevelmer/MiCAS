@@ -1,8 +1,13 @@
 import { PeriodComparison } from '../components/PeriodComparison.tsx';
 import { Check, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Plus, RefreshCw, X } from 'lucide-react';
-import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
+import {
+  HorizontalAttributionChart,
+  SegmentedDonutBreakdown,
+} from '../components/charts/TelemetryCharts.tsx';
 import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { getChartTheme, useDocumentTheme } from '../lib/chart-theme.ts';
 import type { CallFilterPreset, CallRecordRow, ReportScheduleRun, ReportSettings, SavedReport, UserRole } from '../types/smdr.ts';
 
 interface ReportItem {
@@ -247,6 +252,8 @@ export function ReportsAlertsView({
     );
   const canManageSchedules =
     !userRole || ['Super Administrator', 'System Administrator', 'Billing Administrator'].includes(userRole);
+  const docTheme = useDocumentTheme();
+  const chartTheme = useMemo(() => getChartTheme(docTheme.dark, docTheme.accentHue), [docTheme]);
 
   // Reports state
   const [catalog, setCatalog] = useState<ReportItem[]>([]);
@@ -1187,20 +1194,43 @@ export function ReportsAlertsView({
               {deptSpendList.length === 0 ? (
                 <div className="text-xs text-slate-500 dark:text-slate-400">No departmental spend recorded yet.</div>
               ) : (
-                <div className="space-y-3 pt-1">
-                  {deptSpendList.map((dept) => {
-                    const rawPct = Math.round((dept.subscriberChargeCentavos / deptLimitCentavos) * 100);
-                    const pct = Math.min(100, Math.max(dept.subscriberChargeCentavos > 0 ? 3 : 0, rawPct));
-                    const isOver = dept.subscriberChargeCentavos > deptLimitCentavos;
-                    const isWarn = !isOver && rawPct >= 80;
-                    return (
-                      <div key={dept.departmentId} className="space-y-1 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-medium text-slate-900 dark:text-slate-100">
+                <div className="space-y-4 pt-1">
+                  <HorizontalAttributionChart
+                    items={deptSpendList.map((dept) => {
+                      const rawPct = Math.round((dept.subscriberChargeCentavos / deptLimitCentavos) * 100);
+                      const isOver = dept.subscriberChargeCentavos > deptLimitCentavos;
+                      const isWarn = !isOver && rawPct >= 80;
+                      return {
+                        id: String(dept.departmentId),
+                        label: dept.departmentName,
+                        value: dept.subscriberChargeCentavos,
+                        secondary: `${dept.callCount.toLocaleString()} calls · ${rawPct}% of limit`,
+                        color: isOver ? chartTheme.danger : isWarn ? chartTheme.warn : chartTheme.accent,
+                      };
+                    })}
+                    dark={docTheme.dark}
+                    accentHue={docTheme.accentHue}
+                    height={Math.max(150, Math.min(260, deptSpendList.length * 36 + 32))}
+                    formatValue={formatPhp}
+                    targetValue={deptLimitCentavos}
+                    targetLabel="Limit"
+                    ariaLabel="Department spend versus spending limit threshold"
+                    onSelect={(item) =>
+                      onNavigateCalls?.({ departmentId: Number(item.id) })
+                    }
+                  />
+                  <div className="space-y-2 border-t border-[var(--glass-line)] pt-3">
+                    {deptSpendList.map((dept) => {
+                      const rawPct = Math.round((dept.subscriberChargeCentavos / deptLimitCentavos) * 100);
+                      const isOver = dept.subscriberChargeCentavos > deptLimitCentavos;
+                      const isWarn = !isOver && rawPct >= 80;
+                      return (
+                        <div key={dept.departmentId} className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
                             {dept.departmentName}{' '}
                             <span className="text-slate-500 dark:text-slate-400 font-normal">({dept.division})</span>
                           </span>
-                          <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                          <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
                             {dept.callCount.toLocaleString()} calls ·{' '}
                             <strong
                               className={
@@ -1211,35 +1241,16 @@ export function ReportsAlertsView({
                                     : 'text-[var(--dashboard-accent)]'
                               }
                             >
-                              ₱
-                              {(dept.subscriberChargeCentavos / 100).toLocaleString('en-PH', {
-                                minimumFractionDigits: 2,
-                                maximumFractionDigits: 2,
-                              })}
+                              {formatPhp(dept.subscriberChargeCentavos)}
                             </strong>{' '}
                             <span className="text-slate-500 dark:text-slate-400">
-                              of ₱
-                              {(deptLimitCentavos / 100).toLocaleString('en-PH', {
-                                minimumFractionDigits: 2,
-                                maximumFractionDigits: 2,
-                              })}
+                              ({rawPct}% of {formatPhp(deptLimitCentavos)})
                             </span>
                           </span>
                         </div>
-                        <div className="glass-track h-2 w-full">
-                          <div
-                            className={`h-full rounded-full transition-all ${
-                              isOver ? 'bg-red-600 dark:bg-red-500' : isWarn ? 'bg-amber-500' : ''
-                            }`}
-                            style={{
-                              width: `${pct}%`,
-                              ...(!isOver && !isWarn ? { background: 'var(--accent-primary)' } : {}),
-                            }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
@@ -1780,6 +1791,86 @@ export function ReportsAlertsView({
                       </div>
                     </div>
                   </div>
+
+                  {/* Interactive Reconciliation Visual Breakdown: Destination Ring & Trunk Attribution */}
+                  {preview.reconciliation.totals.calls > 0 && (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                      <div className="glass-subsurface border border-[var(--glass-line)] rounded-[14px] p-3.5">
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            Destination {viewMode === 'usage' ? 'call share' : 'cost distribution'}
+                          </span>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">Click slice to drill down</span>
+                        </div>
+                        <SegmentedDonutBreakdown
+                          items={preview.reconciliation.byDestination.slice(0, 6).map((row, idx) => {
+                            const val = viewMode === 'usage' ? row.calls : row.totalWithTaxCentavos;
+                            return {
+                              id: row.label,
+                              label: row.label,
+                              value: val,
+                              formattedValue: viewMode === 'usage' ? row.calls.toLocaleString() : formatPhp(val),
+                              color: chartTheme.series[idx % chartTheme.series.length],
+                            };
+                          })}
+                          totalDisplay={
+                            viewMode === 'usage'
+                              ? preview.reconciliation.totals.calls.toLocaleString()
+                              : formatPhp(preview.reconciliation.totals.totalWithTaxCentavos)
+                          }
+                          totalLabel={viewMode === 'usage' ? 'Calls' : 'Incl. VAT'}
+                          dark={docTheme.dark}
+                          accentHue={docTheme.accentHue}
+                          chartHeight={152}
+                          formatItemValue={(v) => (viewMode === 'usage' ? v.toLocaleString() : formatPhp(v))}
+                          ariaLabel="Destination reconciliation breakdown"
+                          onSelect={(item) => {
+                            const matched = preview.reconciliation?.byDestination.find((r) => r.label === item.id);
+                            if (matched) {
+                              openReconciliationDrilldown(
+                                matched.drillFilter,
+                                `By Destination: ${matched.label}`,
+                                matched.trunkLabel || ''
+                              );
+                            }
+                          }}
+                        />
+                      </div>
+
+                      <div className="glass-subsurface border border-[var(--glass-line)] rounded-[14px] p-3.5">
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            Trunk / route {viewMode === 'usage' ? 'volume' : 'cost ranking'}
+                          </span>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">Click bar to drill down</span>
+                        </div>
+                        <HorizontalAttributionChart
+                          items={preview.reconciliation.byTrunk.slice(0, 6).map((row, idx) => ({
+                            id: String(idx),
+                            label: row.label,
+                            value: viewMode === 'usage' ? row.calls : row.totalWithTaxCentavos,
+                            secondary: `${row.calls.toLocaleString()} calls · ${formatDuration(row.durationSec)}`,
+                            color: chartTheme.series[idx % chartTheme.series.length],
+                          }))}
+                          dark={docTheme.dark}
+                          accentHue={docTheme.accentHue}
+                          height={172}
+                          formatValue={(v) => (viewMode === 'usage' ? v.toLocaleString() : formatPhp(v))}
+                          ariaLabel="Trunk and route reconciliation attribution"
+                          onSelect={(item) => {
+                            const matched = preview.reconciliation?.byTrunk[Number(item.id)];
+                            if (matched) {
+                              openReconciliationDrilldown(
+                                matched.drillFilter,
+                                `By Trunk / Route: ${matched.label}`,
+                                matched.trunkLabel || ''
+                              );
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   {/* 3 Dimension Tables: By Site, By Trunk / Route, By Destination */}
                   <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">

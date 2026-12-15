@@ -99,12 +99,21 @@ interface OrgData {
     employee_code: string;
     full_name: string;
     email: string | null;
+    department_id?: number | null;
+    cost_center_id?: number | null;
+    site_id?: number | null;
     department_name: string | null;
     site_name: string | null;
+    active_extension_id?: number | null;
+    active_extension?: string | null;
+    active_pbx_id?: number | null;
+    active_effective_from?: string | null;
   }>;
   extensions: Array<{
     id: number;
+    pbx_id?: number;
     extension_number: string;
+    label?: string | null;
     extension_type?: string;
     pbx_name: string;
     site_name: string;
@@ -233,7 +242,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     departmentId: '',
   });
 
-  // Add employee & extension form + bulk import
+  // Add / edit employee & extension form + bulk import
   const [empCode, setEmpCode] = useState('');
   const [empName, setEmpName] = useState('');
   const [empEmail, setEmpEmail] = useState('');
@@ -241,14 +250,22 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   const [empSiteId, setEmpSiteId] = useState('');
   const [empPbxId, setEmpPbxId] = useState('');
   const [empExtension, setEmpExtension] = useState('');
+  const [editingEmployeeId, setEditingEmployeeId] = useState<number | null>(null);
+  const [confirmDeleteEmployeeId, setConfirmDeleteEmployeeId] = useState<number | null>(null);
+  const [savingEmployee, setSavingEmployee] = useState(false);
   const [bulkRowsText, setBulkRowsText] = useState('');
   const [showBulkImport, setShowBulkImport] = useState(false);
 
-  // Add standalone extension & assignment state
+  // Add / edit standalone extension & assignment state
   const [newExtPbxId, setNewExtPbxId] = useState('');
   const [newExtNumber, setNewExtNumber] = useState('');
   const [newExtLabel, setNewExtLabel] = useState('');
   const [newExtType, setNewExtType] = useState<'station' | 'hunt' | 'fax' | 'conference' | 'hotdesk'>('station');
+  const [extEmployeeId, setExtEmployeeId] = useState('');
+  const [extEffectiveFrom, setExtEffectiveFrom] = useState('');
+  const [editingExtId, setEditingExtId] = useState<number | null>(null);
+  const [confirmDeleteExtId, setConfirmDeleteExtId] = useState<number | null>(null);
+  const [savingExt, setSavingExt] = useState(false);
   const [assignEmpSelection, setAssignEmpSelection] = useState<Record<number, string>>({});
   const [assigningExtId, setAssigningExtId] = useState<number | null>(null);
 
@@ -786,31 +803,85 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     }
   }
 
-  async function handleCreateEmployee(e: FormEvent) {
+  function resetEmployeeForm() {
+    setEditingEmployeeId(null);
+    setEmpCode('');
+    setEmpName('');
+    setEmpEmail('');
+    setEmpDeptId(orgData?.departments[0] ? String(orgData.departments[0].id) : '');
+    setEmpSiteId(orgData?.sites[0] ? String(orgData.sites[0].id) : '');
+    setEmpPbxId(pbxData?.controllers[0] ? String(pbxData.controllers[0].id) : '');
+    setEmpExtension('');
+  }
+
+  function startEditEmployee(emp: OrgData['employees'][number]) {
+    setEditingEmployeeId(emp.id);
+    setConfirmDeleteEmployeeId(null);
+    setEmpCode(emp.employee_code);
+    setEmpName(emp.full_name);
+    setEmpEmail(emp.email ?? '');
+    setEmpDeptId(emp.department_id ? String(emp.department_id) : '');
+    setEmpSiteId(emp.site_id ? String(emp.site_id) : orgData?.sites[0] ? String(orgData.sites[0].id) : '');
+    setEmpPbxId(emp.active_pbx_id ? String(emp.active_pbx_id) : pbxData?.controllers[0] ? String(pbxData.controllers[0].id) : '');
+    setEmpExtension(emp.active_extension ?? '');
+  }
+
+  async function handleSaveEmployee(e: FormEvent) {
     e.preventDefault();
     setErrorMsg('');
     setNotice('');
+    setSavingEmployee(true);
     try {
-      await apiFetch('/api/v1/organization/employees', {
-        method: 'POST',
-        body: JSON.stringify({
-          employeeCode: empCode,
-          fullName: empName,
-          email: empEmail,
-          departmentId: empDeptId ? Number(empDeptId) : null,
-          siteId: Number(empSiteId),
-          pbxId: empPbxId && empExtension.trim() ? Number(empPbxId) : undefined,
-          extensionNumber: empExtension.trim() || undefined,
-        }),
-      });
-      setEmpCode('');
-      setEmpName('');
-      setEmpEmail('');
-      setEmpExtension('');
-      setNotice('Employee and extension assignment saved.');
+      const trimmedExt = empExtension.trim();
+      if (editingEmployeeId) {
+        await apiFetch(`/api/v1/organization/employees/${editingEmployeeId}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            employeeCode: empCode.trim(),
+            fullName: empName.trim(),
+            email: empEmail.trim(),
+            departmentId: empDeptId ? Number(empDeptId) : null,
+            siteId: Number(empSiteId),
+            pbxId: empPbxId ? Number(empPbxId) : null,
+            extensionNumber: trimmedExt,
+          }),
+        });
+        setNotice(`Updated employee "${empName.trim()}".`);
+      } else {
+        await apiFetch('/api/v1/organization/employees', {
+          method: 'POST',
+          body: JSON.stringify({
+            employeeCode: empCode.trim(),
+            fullName: empName.trim(),
+            email: empEmail.trim(),
+            departmentId: empDeptId ? Number(empDeptId) : null,
+            siteId: Number(empSiteId),
+            pbxId: empPbxId && trimmedExt ? Number(empPbxId) : undefined,
+            extensionNumber: trimmedExt || undefined,
+          }),
+        });
+        setNotice('Employee and extension assignment saved.');
+      }
+      resetEmployeeForm();
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to create employee.');
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save employee.');
+    } finally {
+      setSavingEmployee(false);
+    }
+  }
+
+  async function handleDeleteEmployee(id: number, fullName: string) {
+    setErrorMsg('');
+    setNotice('');
+    try {
+      await apiFetch(`/api/v1/organization/employees/${id}`, { method: 'DELETE' });
+      setConfirmDeleteEmployeeId(null);
+      if (editingEmployeeId === id) resetEmployeeForm();
+      setNotice(`Removed employee "${fullName}".`);
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete employee.');
     }
   }
 
@@ -842,26 +913,77 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     }
   }
 
-  async function handleCreateExtension(e: FormEvent) {
+  function resetExtensionForm() {
+    setEditingExtId(null);
+    setNewExtPbxId(pbxData?.controllers[0] ? String(pbxData.controllers[0].id) : '');
+    setNewExtNumber('');
+    setNewExtLabel('');
+    setNewExtType('station');
+    setExtEmployeeId('');
+    setExtEffectiveFrom('');
+  }
+
+  function startEditExtension(ext: OrgData['extensions'][number]) {
+    setEditingExtId(ext.id);
+    setConfirmDeleteExtId(null);
+    setNewExtPbxId(ext.pbx_id ? String(ext.pbx_id) : pbxData?.controllers[0] ? String(pbxData.controllers[0].id) : '');
+    setNewExtNumber(ext.extension_number);
+    setNewExtLabel(ext.label ?? '');
+    const allowedType = ext.extension_type as typeof newExtType | undefined;
+    setNewExtType(
+      allowedType && ['station', 'hunt', 'fax', 'conference', 'hotdesk'].includes(allowedType) ? allowedType : 'station'
+    );
+    setExtEmployeeId(ext.assigned_employee_id ? String(ext.assigned_employee_id) : '');
+    setExtEffectiveFrom(ext.effective_from ?? '');
+  }
+
+  async function handleSaveExtension(e: FormEvent) {
     e.preventDefault();
     setErrorMsg('');
     setNotice('');
+    setSavingExt(true);
     try {
-      await apiFetch('/api/v1/organization/extensions', {
-        method: 'POST',
-        body: JSON.stringify({
-          pbxId: Number(newExtPbxId),
-          extensionNumber: newExtNumber,
-          label: newExtLabel,
-          extensionType: newExtType,
-        }),
-      });
-      setNewExtNumber('');
-      setNewExtLabel('');
-      setNotice(`Added extension ${newExtNumber}.`);
+      const payload = {
+        pbxId: Number(newExtPbxId),
+        extensionNumber: newExtNumber.trim(),
+        label: newExtLabel.trim(),
+        extensionType: newExtType,
+        employeeId: extEmployeeId ? Number(extEmployeeId) : null,
+        effectiveFrom: extEmployeeId && extEffectiveFrom ? extEffectiveFrom : '',
+      };
+      if (editingExtId) {
+        await apiFetch(`/api/v1/organization/extensions/${editingExtId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        setNotice(`Updated extension ${payload.extensionNumber}.`);
+      } else {
+        await apiFetch('/api/v1/organization/extensions', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        setNotice(`Added extension ${payload.extensionNumber}.`);
+      }
+      resetExtensionForm();
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to create extension.');
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save extension.');
+    } finally {
+      setSavingExt(false);
+    }
+  }
+
+  async function handleDeleteExtension(id: number, extNumber: string) {
+    setErrorMsg('');
+    setNotice('');
+    try {
+      await apiFetch(`/api/v1/organization/extensions/${id}`, { method: 'DELETE' });
+      setConfirmDeleteExtId(null);
+      if (editingExtId === id) resetExtensionForm();
+      setNotice(`Removed extension ${extNumber}.`);
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete extension.');
     }
   }
 
@@ -2820,26 +2942,79 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     <tr>
                       <th className="text-left px-4 py-2 font-medium">Code</th>
                       <th className="text-left px-4 py-2 font-medium">Full Name</th>
+                      <th className="text-left px-4 py-2 font-medium">Extension</th>
                       <th className="text-left px-4 py-2 font-medium">Email</th>
                       <th className="text-left px-4 py-2 font-medium">Department</th>
                       <th className="text-left px-4 py-2 font-medium">Site</th>
+                      {canManageInfra && <th className="text-right px-4 py-2 font-medium">Actions</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--glass-line)]">
                     {orgData.employees.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
+                        <td
+                          colSpan={canManageInfra ? 7 : 6}
+                          className="px-4 py-8 text-center text-slate-500 dark:text-slate-400"
+                        >
                           No employees configured yet. Add an employee below or use Bulk CSV Import.
                         </td>
                       </tr>
                     ) : (
                       orgData.employees.map((e) => (
                         <tr key={e.id} className="hover:bg-[var(--glass-hover)]">
-                          <td className="px-4 py-2 font-mono font-semibold">{e.employee_code}</td>
+                          <td className="px-4 py-2 font-mono font-semibold whitespace-nowrap">{e.employee_code}</td>
                           <td className="px-4 py-2 font-medium">{e.full_name}</td>
+                          <td className="px-4 py-2 font-mono whitespace-nowrap">
+                            {e.active_extension ? (
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">{e.active_extension}</span>
+                            ) : (
+                              <span className="font-sans text-slate-500 dark:text-slate-400">Unassigned</span>
+                            )}
+                          </td>
                           <td className="px-4 py-2 text-slate-600 dark:text-slate-400">{e.email || '—'}</td>
                           <td className="px-4 py-2">{e.department_name || '—'}</td>
                           <td className="px-4 py-2">{e.site_name || '—'}</td>
+                          {canManageInfra && (
+                            <td className="px-4 py-2 text-right whitespace-nowrap">
+                              {confirmDeleteEmployeeId === e.id ? (
+                                <span className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteEmployee(e.id, e.full_name)}
+                                    className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700"
+                                  >
+                                    Confirm
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteEmployeeId(null)}
+                                    className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                                  >
+                                    Cancel
+                                  </button>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    title="Edit Employee"
+                                    onClick={() => startEditEmployee(e)}
+                                    className="glass-btn-secondary p-1 rounded-[8px] text-slate-700 dark:text-slate-200"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Delete Employee"
+                                    onClick={() => setConfirmDeleteEmployeeId(e.id)}
+                                    className="glass-btn-secondary p-1 rounded-[8px] text-red-600 dark:text-red-400"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </span>
+                              )}
+                            </td>
+                          )}
                         </tr>
                       ))
                     )}
@@ -2849,69 +3024,100 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
               {canManageInfra && (
                 <form
-                  onSubmit={handleCreateEmployee}
-                  className="p-4 border-t border-[var(--glass-line)] glass-subsurface grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2 text-xs"
+                  onSubmit={handleSaveEmployee}
+                  className="p-4 border-t border-[var(--glass-line)] glass-subsurface space-y-2 text-xs"
                 >
-                  <input
-                    type="text"
-                    required
-                    placeholder="Emp Code (EMP-01)"
-                    value={empCode}
-                    onChange={(e) => setEmpCode(e.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
-                  />
-                  <input
-                    type="text"
-                    required
-                    placeholder="Full Name"
-                    value={empName}
-                    onChange={(e) => setEmpName(e.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                  />
-                  <input
-                    type="email"
-                    placeholder="Email (optional)"
-                    value={empEmail}
-                    onChange={(e) => setEmpEmail(e.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                  />
-                  <select
-                    value={empDeptId}
-                    onChange={(e) => setEmpDeptId(e.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                  >
-                    <option value="">No Department</option>
-                    {orgData.departments.map((d) => (
-                      <option key={d.id} value={String(d.id)}>
-                        {d.name}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    value={empPbxId}
-                    onChange={(e) => setEmpPbxId(e.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                  >
-                    {pbxData.controllers.map((c) => (
-                      <option key={c.id} value={String(c.id)}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="text"
-                    placeholder="Ext # (e.g. 2015)"
-                    value={empExtension}
-                    onChange={(e) => setEmpExtension(e.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
-                  />
-                  <button
-                    type="submit"
-                    className="glass-btn-primary inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add Employee</span>
-                  </button>
+                  {editingEmployeeId && (
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        Editing Employee: {empName || empCode}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={resetEmployeeForm}
+                        className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+                      >
+                        Cancel Edit
+                      </button>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-2">
+                    <input
+                      type="text"
+                      required
+                      placeholder="Emp Code (EMP-01)"
+                      value={empCode}
+                      onChange={(e) => setEmpCode(e.target.value)}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
+                    />
+                    <input
+                      type="text"
+                      required
+                      placeholder="Full Name"
+                      value={empName}
+                      onChange={(e) => setEmpName(e.target.value)}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    />
+                    <input
+                      type="email"
+                      placeholder="Email (optional)"
+                      value={empEmail}
+                      onChange={(e) => setEmpEmail(e.target.value)}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    />
+                    <select
+                      aria-label="Employee Department"
+                      value={empDeptId}
+                      onChange={(e) => setEmpDeptId(e.target.value)}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    >
+                      <option value="">No Department</option>
+                      {orgData.departments.map((d) => (
+                        <option key={d.id} value={String(d.id)}>
+                          {d.name}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Employee Site"
+                      value={empSiteId}
+                      onChange={(e) => setEmpSiteId(e.target.value)}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    >
+                      {orgData.sites.map((s) => (
+                        <option key={s.id} value={String(s.id)}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Employee PBX Controller"
+                      value={empPbxId}
+                      onChange={(e) => setEmpPbxId(e.target.value)}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    >
+                      {pbxData.controllers.map((c) => (
+                        <option key={c.id} value={String(c.id)}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      placeholder="Ext # (e.g. 3400)"
+                      value={empExtension}
+                      onChange={(e) => setEmpExtension(e.target.value)}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingEmployee}
+                      className="glass-btn-primary inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-60"
+                    >
+                      {!editingEmployeeId && <Plus className="w-3.5 h-3.5" />}
+                      <span>{savingEmployee ? 'Saving...' : editingEmployeeId ? 'Save Employee' : 'Add Employee'}</span>
+                    </button>
+                  </div>
                 </form>
               )}
             </div>
@@ -2950,7 +3156,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     ) : (
                       orgData.extensions.map((ext) => (
                         <tr key={ext.id} className="hover:bg-[var(--glass-hover)]">
-                          <td className="px-4 py-2.5 font-mono font-semibold">{ext.extension_number}</td>
+                          <td className="px-4 py-2.5">
+                            <div className="font-mono font-semibold">{ext.extension_number}</div>
+                            {ext.label && ext.label !== ext.extension_number && (
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">{ext.label}</div>
+                            )}
+                          </td>
                           <td className="px-4 py-2.5 capitalize">{ext.extension_type || 'station'}</td>
                           <td className="px-4 py-2.5">
                             {ext.pbx_name} <span className="text-slate-500">({ext.site_name})</span>
@@ -2978,42 +3189,77 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                           </td>
                           {canManageInfra && (
                             <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                              <div className="inline-flex items-center gap-2 justify-end">
-                                {orgData.employees.length > 0 && (
-                                  <div className="inline-flex items-center gap-1">
-                                    <select
-                                      aria-label={`Assign employee to extension ${ext.extension_number}`}
-                                      value={assignEmpSelection[ext.id] ?? ''}
-                                      disabled={assigningExtId === ext.id}
-                                      onChange={(e) => {
-                                        const empVal = e.target.value;
-                                        setAssignEmpSelection((prev) => ({ ...prev, [ext.id]: empVal }));
-                                        if (empVal) {
-                                          void handleAssignExtension(ext.id, ext.extension_number, empVal);
-                                        }
-                                      }}
-                                      className="glass-input px-2 py-1 rounded-[9px] text-[11px] max-w-[140px]"
-                                    >
-                                      <option value="">{ext.assigned_employee ? 'Reassign...' : 'Assign...'}</option>
-                                      {orgData.employees.map((emp) => (
-                                        <option key={emp.id} value={String(emp.id)}>
-                                          {emp.full_name}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </div>
-                                )}
-                                {ext.assigned_employee && (
+                              {confirmDeleteExtId === ext.id ? (
+                                <span className="inline-flex items-center gap-1.5">
                                   <button
                                     type="button"
-                                    onClick={() => handleUnassignExtension(ext.id, ext.extension_number)}
-                                    className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300 hover:underline"
+                                    onClick={() => handleDeleteExtension(ext.id, ext.extension_number)}
+                                    className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700"
                                   >
-                                    <UserMinus className="w-3 h-3" />
-                                    <span>Unassign</span>
+                                    Confirm
                                   </button>
-                                )}
-                              </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteExtId(null)}
+                                    className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                                  >
+                                    Cancel
+                                  </button>
+                                </span>
+                              ) : (
+                                <div className="inline-flex items-center gap-2 justify-end">
+                                  {orgData.employees.length > 0 && (
+                                    <div className="inline-flex items-center gap-1">
+                                      <select
+                                        aria-label={`Assign employee to extension ${ext.extension_number}`}
+                                        value={assignEmpSelection[ext.id] ?? ''}
+                                        disabled={assigningExtId === ext.id}
+                                        onChange={(e) => {
+                                          const empVal = e.target.value;
+                                          setAssignEmpSelection((prev) => ({ ...prev, [ext.id]: empVal }));
+                                          if (empVal) {
+                                            void handleAssignExtension(ext.id, ext.extension_number, empVal);
+                                          }
+                                        }}
+                                        className="glass-input px-2 py-1 rounded-[9px] text-[11px] max-w-[140px]"
+                                      >
+                                        <option value="">{ext.assigned_employee ? 'Reassign...' : 'Assign...'}</option>
+                                        {orgData.employees.map((emp) => (
+                                          <option key={emp.id} value={String(emp.id)}>
+                                            {emp.full_name}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  )}
+                                  {ext.assigned_employee && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUnassignExtension(ext.id, ext.extension_number)}
+                                      className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300 hover:underline"
+                                    >
+                                      <UserMinus className="w-3 h-3" />
+                                      <span>Unassign</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    title="Edit Extension"
+                                    onClick={() => startEditExtension(ext)}
+                                    className="glass-btn-secondary p-1 rounded-[8px] text-slate-700 dark:text-slate-200"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Delete Extension"
+                                    onClick={() => setConfirmDeleteExtId(ext.id)}
+                                    className="glass-btn-secondary p-1 rounded-[8px] text-red-600 dark:text-red-400"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              )}
                             </td>
                           )}
                         </tr>
@@ -3024,49 +3270,93 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
               </div>
               {canManageInfra && (
                 <form
-                  onSubmit={handleCreateExtension}
-                  className="p-4 border-t border-[var(--glass-line)] glass-subsurface grid grid-cols-1 sm:grid-cols-5 gap-2 text-xs"
+                  onSubmit={handleSaveExtension}
+                  className="p-4 border-t border-[var(--glass-line)] glass-subsurface space-y-2 text-xs"
                 >
-                  <select
-                    value={newExtPbxId}
-                    onChange={(e) => setNewExtPbxId(e.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                  >
-                    {pbxData.controllers.map((c) => (
-                      <option key={c.id} value={String(c.id)}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Extension # (e.g. 2099)"
-                    value={newExtNumber}
-                    onChange={(e) => setNewExtNumber(e.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Label (e.g. Boardroom A)"
-                    value={newExtLabel}
-                    onChange={(e) => setNewExtLabel(e.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                  />
-                  <select
-                    value={newExtType}
-                    onChange={(e) => setNewExtType(e.target.value as typeof newExtType)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                  >
-                    <option value="station">Station</option>
-                    <option value="hunt">Hunt Group</option>
-                    <option value="conference">Conference</option>
-                    <option value="hotdesk">Hot Desk</option>
-                    <option value="fax">Fax / Analog</option>
-                  </select>
-                  <button type="submit" className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold">
-                    Add Extension
-                  </button>
+                  {editingExtId && (
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        Editing Extension: {newExtNumber}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={resetExtensionForm}
+                        className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+                      >
+                        Cancel Edit
+                      </button>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2">
+                    <select
+                      aria-label="Extension PBX Controller"
+                      value={newExtPbxId}
+                      onChange={(e) => setNewExtPbxId(e.target.value)}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    >
+                      {pbxData.controllers.map((c) => (
+                        <option key={c.id} value={String(c.id)}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Extension # (e.g. 3400)"
+                      value={newExtNumber}
+                      onChange={(e) => setNewExtNumber(e.target.value)}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Label (e.g. Receptionist)"
+                      value={newExtLabel}
+                      onChange={(e) => setNewExtLabel(e.target.value)}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    />
+                    <select
+                      aria-label="Extension Type"
+                      value={newExtType}
+                      onChange={(e) => setNewExtType(e.target.value as typeof newExtType)}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    >
+                      <option value="station">Station</option>
+                      <option value="hunt">Hunt Group</option>
+                      <option value="conference">Conference</option>
+                      <option value="hotdesk">Hot Desk</option>
+                      <option value="fax">Fax / Analog</option>
+                    </select>
+                    <select
+                      aria-label="Assigned Employee"
+                      value={extEmployeeId}
+                      onChange={(e) => setExtEmployeeId(e.target.value)}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    >
+                      <option value="">Unassigned</option>
+                      {orgData.employees.map((emp) => (
+                        <option key={emp.id} value={String(emp.id)}>
+                          {emp.full_name}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="date"
+                      aria-label="Assignment Effective From"
+                      title="Assignment Effective From (optional)"
+                      value={extEffectiveFrom}
+                      disabled={!extEmployeeId}
+                      onChange={(e) => setExtEffectiveFrom(e.target.value)}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono disabled:opacity-50"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingExt}
+                      className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
+                    >
+                      {savingExt ? 'Saving...' : editingExtId ? 'Save Extension' : 'Add Extension'}
+                    </button>
+                  </div>
                 </form>
               )}
             </div>
