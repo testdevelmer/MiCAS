@@ -66,8 +66,9 @@ export function InteractiveSparkline({
       yAxis: {
         type: 'value',
         show: false,
-        min: (value: { min: number }) => (value.min > 0 ? Math.max(0, value.min * 0.85) : 0),
-        max: (value: { max: number }) => (value.max === 0 ? 1 : value.max * 1.08),
+        min: (value: { min: number }) =>
+          value.min < 0 ? value.min * 1.15 : value.min > 0 ? Math.max(0, value.min * 0.85) : 0,
+        max: (value: { max: number }) => (value.max <= 0 ? 1 : value.max * 1.08),
       },
       series: [
         {
@@ -371,7 +372,7 @@ export function TelemetryGauge({
             fontWeight: 750,
             fontFamily: '"Plus Jakarta Sans", sans-serif',
             color: theme.ink,
-            formatter: (val: number) => `${Math.round(val)}%`,
+            formatter: (val: number) => `${Number.isFinite(val) ? Math.round(val) : 0}%`,
           },
           data: [{ value: clamped, name: label }],
         },

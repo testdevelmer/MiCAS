@@ -135,13 +135,18 @@ export function EChartPanel({
     );
   }, [option, dark]);
 
+  const prevActiveRef = useRef<number | null>(null);
+
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
-    chart.dispatchAction({ type: 'downplay', seriesIndex: 0 });
+    if (prevActiveRef.current !== null) {
+      chart.dispatchAction({ type: 'downplay', seriesIndex: 0, dataIndex: prevActiveRef.current });
+    }
     if (activeSliceIndex !== null && activeSliceIndex >= 0) {
       chart.dispatchAction({ type: 'highlight', seriesIndex: 0, dataIndex: activeSliceIndex });
     }
+    prevActiveRef.current = activeSliceIndex;
   }, [activeSliceIndex]);
 
   return (

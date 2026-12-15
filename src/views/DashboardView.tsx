@@ -785,23 +785,28 @@ export function DashboardView({
           },
           itemStyle: {
             borderRadius: [6, 6, 0, 0],
-            color: (params: { dataIndex: number }) => {
-              const isLast = params.dataIndex === progressionBuckets.length - 1;
-              const baseColor = isLast ? chartTheme.accent : chartTheme.indigo;
-              return {
-                type: 'linear',
-                x: 0,
-                y: 0,
-                x2: 0,
-                y2: 1,
-                colorStops: [
-                  { offset: 0, color: baseColor },
-                  { offset: 1, color: rgbaFromHex(baseColor, isLast ? 0.55 : 0.30) },
-                ],
-              };
-            },
           },
-          data: progressionBuckets.map((b) => b.calls),
+          data: progressionBuckets.map((b, idx) => {
+            const isLast = idx === progressionBuckets.length - 1;
+            const baseColor = isLast ? chartTheme.accent : chartTheme.indigo;
+            return {
+              value: b.calls,
+              itemStyle: {
+                borderRadius: [6, 6, 0, 0],
+                color: {
+                  type: 'linear',
+                  x: 0,
+                  y: 0,
+                  x2: 0,
+                  y2: 1,
+                  colorStops: [
+                    { offset: 0, color: baseColor },
+                    { offset: 1, color: rgbaFromHex(baseColor, isLast ? 0.55 : 0.30) },
+                  ],
+                },
+              },
+            };
+          }),
         },
       ],
     };
