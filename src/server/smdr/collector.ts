@@ -1,10 +1,43 @@
 import crypto from 'crypto';
-import fs from 'fs';
 import net from 'net';
-import path from 'path';
-import { db, SPOOL_DIR } from '../db.ts';
+import { db } from '../db.ts';
 import { processAndCorrelateParsedLeg } from './correlator.ts';
-import { cleanTelnetAndLineEndings, parseSmdrRecord } from './parser.ts';
+import {
+  cleanTelnetAndLineEndings,
+  isSmdrCallRecordHeader,
+  isSmdrSpecialRecordLine,
+  parseSmdrRecord,
+  validateWrappedSmdrGroup,
+  type ParsedSmdrResult,
+  type SmdrParseOptions,
+} from './parser.ts';
+import {
+  appendToDiskSpool,
+  getSpoolStorageStats,
+  listExpiredCommittedSpoolSegments,
+  listSpoolSegments,
+  listUncommittedSpoolEntries,
+  markSpoolEntriesCommitted,
+  markSpoolEntryCommitted,
+  pruneExpiredCommittedSpoolSegments,
+  readCommittedSpoolIds,
+  rotateSpoolSegment,
+  type SpoolReplayResult,
+} from './spool.ts';
+
+export {
+  appendToDiskSpool,
+  getSpoolStorageStats,
+  listExpiredCommittedSpoolSegments,
+  listSpoolSegments,
+  listUncommittedSpoolEntries,
+  markSpoolEntriesCommitted,
+  markSpoolEntryCommitted,
+  pruneExpiredCommittedSpoolSegments,
+  readCommittedSpoolIds,
+  rotateSpoolSegment,
+  type SpoolReplayResult,
+};
 
 interface PbxRow {
   id: number;
@@ -21,26 +54,85 @@ interface PbxRow {
   max_reconnect_sec: number;
 }
 
-export function appendToDiskSpool(pbxId: number, rawLine: string): void {
-  const safeFile = path.join(SPOOL_DIR, `pbx_${pbxId}.spool`);
-  const entry = JSON.stringify({ ts: new Date().toISOString(), raw: rawLine }) + '\n';
-  fs.appendFileSync(safeFile, entry, 'utf8');
+export interface IngestSourceMeta {
+  sourceFile?: string;
+  sourceChecksum?: string;
+  contentFingerprint?: string;
+  sourceLine?: number;
+  importYear?: number | null;
+  importStartDate?: string | null;
+  importEndDate?: string | null;
+  receivedAt?: Date;
+  skipSpoolWrite?: boolean;
+  deferredSpoolCommits?: string[];
+  preParsed?: ParsedSmdrResult;
+  forceQuarantine?: {
+    errorCode: string;
+    errorMessage: string;
+    profileCode?: string | null;
+  };
+}
+
+export interface HistoricalImportOptions {
+  importYear?: number | null;
+  startDate?: string | null;
+  endDate?: string | null;
+  receivedAt?: Date;
+}
+
+export interface ReprocessOptions {
+  importYear?: number | null;
+  startDate?: string | null;
+  endDate?: string | null;
+  referenceDate?: Date;
+}
+
+function sanitizePreservingNewlines(rawInput: string): string {
+  // Keep '\n' boundaries for multi-line quarantined groups while stripping Telnet IAC, NUL, and CR
+  let cleaned = '';
+  for (let i = 0; i < rawInput.length; i++) {
+    const code = rawInput.charCodeAt(i);
+    if (code === 0xff) {
+      i += 2;
+      continue;
+    }
+    if (code === 0x00 || code === 0x0d) continue;
+    cleaned += rawInput[i];
+  }
+  return cleaned;
 }
 
 export function ingestRawSmdrLine(
   pbxId: number,
   rawLineInput: string,
   sourceType: 'tcp' | 'import' | 'simulator' = 'tcp',
-  sourceMeta?: { sourceFile?: string; sourceChecksum?: string; sourceLine?: number }
+  sourceMeta?: IngestSourceMeta
 ): {
   rawRecordId: number;
   parseStatus: 'parsed' | 'quarantined';
   logicalCallId: number | null;
   errorMessage?: string;
 } {
-  const cleanedLine = cleanTelnetAndLineEndings(rawLineInput);
-  // Persist to durable local spool immediately upon reception
-  appendToDiskSpool(pbxId, cleanedLine);
+  const cleanedLine = sourceMeta?.forceQuarantine
+    ? sanitizePreservingNewlines(rawLineInput)
+    : cleanTelnetAndLineEndings(rawLineInput);
+
+  const receivedAt = sourceMeta?.receivedAt ?? new Date();
+  const receivedIso = receivedAt.toISOString();
+
+  // Persist to durable local spool immediately upon reception (unless replaying from spool)
+  const spoolEntryId = sourceMeta?.skipSpoolWrite
+    ? null
+    : appendToDiskSpool(pbxId, cleanedLine, { sourceType, ts: receivedIso });
+
+  const commitSpool = () => {
+    if (!spoolEntryId) return;
+    if (sourceMeta?.deferredSpoolCommits) {
+      sourceMeta.deferredSpoolCommits.push(spoolEntryId);
+    } else {
+      markSpoolEntryCommitted(pbxId, spoolEntryId);
+    }
+  };
 
   const pbx = db
     .prepare(
@@ -53,16 +145,14 @@ export function ingestRawSmdrLine(
     throw new Error(`PBX controller #${pbxId} not found`);
   }
 
-  const receivedAt = new Date();
-  const receivedIso = receivedAt.toISOString();
-
   // Save immutable original SMDR record BEFORE parsing
   const rawInsert = db
     .prepare(
       `INSERT INTO raw_smdr_records (
-        pbx_id, received_at, source_type, source_file, source_checksum, source_line,
+        pbx_id, received_at, source_type, source_file, source_checksum, content_fingerprint,
+        source_line, import_year, import_start_date, import_end_date,
         raw_text, record_length, parse_status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`
     )
     .run(
       pbxId,
@@ -70,47 +160,69 @@ export function ingestRawSmdrLine(
       sourceType,
       sourceMeta?.sourceFile ?? null,
       sourceMeta?.sourceChecksum ?? null,
+      sourceMeta?.contentFingerprint ?? null,
       sourceMeta?.sourceLine ?? null,
+      sourceMeta?.importYear ?? null,
+      sourceMeta?.importStartDate ?? null,
+      sourceMeta?.importEndDate ?? null,
       cleanedLine,
       cleanedLine.length
     );
 
   const rawRecordId = Number(rawInsert.lastInsertRowid);
-  const parsed = parseSmdrRecord(cleanedLine, pbx.parser_profile, receivedAt);
 
-  if (!parsed.ok) {
+  const quarantineRecord = (profileCode: string | null, errorCode: string, errorMessage: string) => {
     db.transaction(() => {
       db.prepare("UPDATE raw_smdr_records SET parse_status = 'quarantined', detected_profile = ? WHERE id = ?").run(
-        parsed.profileCode,
+        profileCode,
         rawRecordId
       );
       db.prepare(
         `INSERT INTO smdr_parse_errors (
           raw_record_id, pbx_id, error_code, error_message, raw_text, record_length
         ) VALUES (?, ?, ?, ?, ?, ?)`
-      ).run(
-        rawRecordId,
-        pbxId,
-        parsed.errorCode ?? 'PARSE_ERROR',
-        parsed.errorMessage ?? 'Unable to parse SMDR record.',
-        cleanedLine,
-        cleanedLine.length
+      ).run(rawRecordId, pbxId, errorCode, errorMessage, cleanedLine, cleanedLine.length);
+      db.prepare('UPDATE pbx_systems SET error_count = error_count + 1, last_record_at = ? WHERE id = ?').run(
+        receivedIso,
+        pbxId
       );
-      db.prepare(
-        'UPDATE pbx_systems SET error_count = error_count + 1, last_record_at = ? WHERE id = ?'
-      ).run(receivedIso, pbxId);
     })();
-
+    commitSpool();
     return {
       rawRecordId,
-      parseStatus: 'quarantined',
+      parseStatus: 'quarantined' as const,
       logicalCallId: null,
-      errorMessage: parsed.errorMessage,
+      errorMessage,
     };
+  };
+
+  if (sourceMeta?.forceQuarantine) {
+    return quarantineRecord(
+      sourceMeta.forceQuarantine.profileCode ?? null,
+      sourceMeta.forceQuarantine.errorCode,
+      sourceMeta.forceQuarantine.errorMessage
+    );
   }
 
-  let logicalCallId: number | null = null;
-  db.transaction(() => {
+  const parseOptions: SmdrParseOptions = {
+    mode: sourceType === 'import' ? 'historical' : 'live',
+    importYear: sourceMeta?.importYear ?? null,
+    startDate: sourceMeta?.importStartDate ?? null,
+    endDate: sourceMeta?.importEndDate ?? null,
+  };
+
+  const parsed =
+    sourceMeta?.preParsed ?? parseSmdrRecord(cleanedLine, pbx.parser_profile, receivedAt, parseOptions);
+
+  if (!parsed.ok) {
+    return quarantineRecord(
+      parsed.profileCode,
+      parsed.errorCode ?? 'PARSE_ERROR',
+      parsed.errorMessage ?? 'Unable to parse SMDR record.'
+    );
+  }
+
+  const txResult = db.transaction(() => {
     const corr = processAndCorrelateParsedLeg({
       rawRecordId,
       pbxId: pbx.id,
@@ -120,68 +232,312 @@ export function ingestRawSmdrLine(
       digitInputMode: pbx.digit_input_mode,
       parsed,
     });
-    logicalCallId = corr.logicalCallId;
+
+    if (corr.blockedReason) {
+      const blockedMsg =
+        corr.blockedMessage ?? 'Record quarantined because target billing period is locked.';
+      db.prepare("UPDATE raw_smdr_records SET parse_status = 'quarantined', detected_profile = ? WHERE id = ?").run(
+        parsed.profileCode,
+        rawRecordId
+      );
+      db.prepare(
+        `INSERT INTO smdr_parse_errors (
+          raw_record_id, pbx_id, error_code, error_message, raw_text, record_length
+        ) VALUES (?, ?, ?, ?, ?, ?)`
+      ).run(rawRecordId, pbxId, corr.blockedReason, blockedMsg, cleanedLine, cleanedLine.length);
+      db.prepare('UPDATE pbx_systems SET error_count = error_count + 1, last_record_at = ? WHERE id = ?').run(
+        receivedIso,
+        pbxId
+      );
+      return { parseStatus: 'quarantined' as const, logicalCallId: null, errorMessage: blockedMsg };
+    }
 
     db.prepare("UPDATE raw_smdr_records SET parse_status = 'parsed', detected_profile = ? WHERE id = ?").run(
       parsed.profileCode,
       rawRecordId
     );
-    db.prepare(
-      'UPDATE pbx_systems SET records_received = records_received + 1, last_record_at = ? WHERE id = ?'
-    ).run(receivedIso, pbxId);
+    db.prepare('UPDATE pbx_systems SET records_received = records_received + 1, last_record_at = ? WHERE id = ?').run(
+      receivedIso,
+      pbxId
+    );
+
+    return { parseStatus: 'parsed' as const, logicalCallId: corr.logicalCallId, errorMessage: undefined };
   })();
+
+  commitSpool();
 
   return {
     rawRecordId,
-    parseStatus: 'parsed',
-    logicalCallId,
+    parseStatus: txResult.parseStatus,
+    logicalCallId: txResult.logicalCallId,
+    ...(txResult.errorMessage ? { errorMessage: txResult.errorMessage } : {}),
   };
+}
+
+type PhysicalSmdrUnit =
+  | { kind: 'single'; line: string; sourceLine: number }
+  | { kind: 'wrapped'; lines: string[]; sourceLine: number; hadBlankLineInside: boolean };
+
+function groupPhysicalSmdrUnits(cleanedLines: string[]): PhysicalSmdrUnit[] {
+  const units: PhysicalSmdrUnit[] = [];
+  let pending: { lines: string[]; sourceLine: number; sawBlank: boolean; hadBlankInside: boolean } | null = null;
+
+  const flushPending = () => {
+    if (!pending) return;
+    if (pending.lines.length === 1) {
+      units.push({ kind: 'single', line: pending.lines[0], sourceLine: pending.sourceLine });
+    } else {
+      units.push({
+        kind: 'wrapped',
+        lines: pending.lines,
+        sourceLine: pending.sourceLine,
+        hadBlankLineInside: pending.hadBlankInside,
+      });
+    }
+    pending = null;
+  };
+
+  for (let idx = 0; idx < cleanedLines.length; idx++) {
+    const line = cleanedLines[idx];
+    if (line.length === 0) {
+      if (pending) pending.sawBlank = true;
+      continue;
+    }
+
+    const lineNo = idx + 1;
+    if (isSmdrSpecialRecordLine(line)) {
+      flushPending();
+      units.push({ kind: 'single', line, sourceLine: lineNo });
+      continue;
+    }
+
+    if (isSmdrCallRecordHeader(line)) {
+      flushPending();
+      pending = { lines: [line], sourceLine: lineNo, sawBlank: false, hadBlankInside: false };
+      continue;
+    }
+
+    if (pending) {
+      if (pending.sawBlank) {
+        pending.hadBlankInside = true;
+      }
+      pending.sawBlank = false;
+      pending.lines.push(line);
+    } else {
+      units.push({ kind: 'single', line, sourceLine: lineNo });
+    }
+  }
+
+  flushPending();
+  return units;
 }
 
 export function importHistoricalSmdrContent(
   pbxId: number,
   fileName: string,
-  content: string
+  content: string,
+  options?: HistoricalImportOptions
 ): { imported: number; quarantined: number; skippedDuplicateFile: boolean } {
   const checksum = crypto.createHash('sha256').update(content).digest('hex');
-  return db.transaction(() => {
+  const rawSplit = content.split(/\r\n|[\r\n]/);
+  const cleanedLines = rawSplit.map(cleanTelnetAndLineEndings);
+  const nonEmptyLines = cleanedLines.filter((line) => line.length > 0);
+  const contentFingerprint = crypto.createHash('sha256').update(nonEmptyLines.join('\n')).digest('hex');
+
+  const importYear =
+    typeof options?.importYear === 'number' && Number.isInteger(options.importYear) ? options.importYear : null;
+  const importStartDate = options?.startDate ? String(options.startDate) : null;
+  const importEndDate = options?.endDate ? String(options.endDate) : null;
+  const receivedAt = options?.receivedAt ?? new Date();
+
+  const txOut = db.transaction(() => {
     const existing = db
-      .prepare('SELECT id FROM raw_smdr_records WHERE pbx_id = ? AND source_checksum = ? LIMIT 1')
-      .get(pbxId, checksum);
+      .prepare(
+        `SELECT id FROM raw_smdr_records
+         WHERE pbx_id = ?
+           AND (
+             (
+               content_fingerprint = ?
+               AND COALESCE(import_year, 0) = COALESCE(?, 0)
+               AND COALESCE(import_start_date, '') = COALESCE(?, '')
+               AND COALESCE(import_end_date, '') = COALESCE(?, '')
+             )
+             OR (
+               content_fingerprint IS NULL
+               AND source_checksum = ?
+               AND COALESCE(import_year, 0) = COALESCE(?, 0)
+               AND COALESCE(import_start_date, '') = COALESCE(?, '')
+               AND COALESCE(import_end_date, '') = COALESCE(?, '')
+             )
+           )
+         LIMIT 1`
+      )
+      .get(
+        pbxId,
+        contentFingerprint,
+        importYear,
+        importStartDate,
+        importEndDate,
+        checksum,
+        importYear,
+        importStartDate,
+        importEndDate
+      );
 
     if (existing) {
-      return { imported: 0, quarantined: 0, skippedDuplicateFile: true };
+      return {
+        summary: { imported: 0, quarantined: 0, skippedDuplicateFile: true },
+        deferredSpoolCommits: [] as string[],
+      };
     }
 
-    const lines = content.split(/\r\n|[\r\n]/);
+    const pbx = db.prepare('SELECT id, parser_profile FROM pbx_systems WHERE id = ?').get(pbxId) as
+      | { id: number; parser_profile: string }
+      | undefined;
+    if (!pbx) {
+      throw new Error(`PBX controller #${pbxId} not found`);
+    }
+
+    const units = groupPhysicalSmdrUnits(cleanedLines);
+    const deferredSpoolCommits: string[] = [];
+    const parseOptions: SmdrParseOptions = {
+      mode: 'historical',
+      importYear,
+      startDate: importStartDate,
+      endDate: importEndDate,
+    };
+
     let imported = 0;
     let quarantined = 0;
-    lines.forEach((line, idx) => {
-      if (line.length === 0) return;
-      const res = ingestRawSmdrLine(pbxId, line, 'import', {
-        sourceFile: fileName,
-        sourceChecksum: checksum,
-        sourceLine: idx + 1,
-      });
-      if (res.parseStatus === 'parsed') imported++;
-      else quarantined++;
-    });
 
-    return { imported, quarantined, skippedDuplicateFile: false };
+    for (const unit of units) {
+      if (unit.kind === 'single') {
+        const res = ingestRawSmdrLine(pbxId, unit.line, 'import', {
+          sourceFile: fileName,
+          sourceChecksum: checksum,
+          contentFingerprint,
+          sourceLine: unit.sourceLine,
+          importYear,
+          importStartDate,
+          importEndDate,
+          receivedAt,
+          deferredSpoolCommits,
+        });
+        if (res.parseStatus === 'parsed') imported++;
+        else quarantined++;
+      } else {
+        const wrappedRes = validateWrappedSmdrGroup(
+          unit.lines,
+          unit.hadBlankLineInside,
+          pbx.parser_profile,
+          receivedAt,
+          parseOptions
+        );
+
+        if (!wrappedRes.ok) {
+          const res = ingestRawSmdrLine(pbxId, wrappedRes.reconstructedLine, 'import', {
+            sourceFile: fileName,
+            sourceChecksum: checksum,
+            contentFingerprint,
+            sourceLine: unit.sourceLine,
+            importYear,
+            importStartDate,
+            importEndDate,
+            receivedAt,
+            deferredSpoolCommits,
+            forceQuarantine: {
+              errorCode: wrappedRes.errorCode,
+              errorMessage: wrappedRes.errorMessage,
+              profileCode: wrappedRes.profileCode,
+            },
+          });
+          if (res.parseStatus === 'parsed') imported++;
+          else quarantined++;
+        } else {
+          const res = ingestRawSmdrLine(pbxId, wrappedRes.reconstructedLine, 'import', {
+            sourceFile: fileName,
+            sourceChecksum: checksum,
+            contentFingerprint,
+            sourceLine: unit.sourceLine,
+            importYear,
+            importStartDate,
+            importEndDate,
+            receivedAt,
+            deferredSpoolCommits,
+            preParsed: wrappedRes.parsed,
+          });
+          if (res.parseStatus === 'parsed') imported++;
+          else quarantined++;
+        }
+      }
+    }
+
+    return {
+      summary: { imported, quarantined, skippedDuplicateFile: false },
+      deferredSpoolCommits,
+    };
   }).immediate();
+
+  if (txOut.deferredSpoolCommits.length > 0) {
+    markSpoolEntriesCommitted(pbxId, txOut.deferredSpoolCommits);
+  }
+
+  return txOut.summary;
+}
+
+export function replayUncommittedSpoolEntries(filterPbxId?: number): SpoolReplayResult {
+  const entries = listUncommittedSpoolEntries(filterPbxId);
+  const results: SpoolReplayResult['entries'] = [];
+  let recovered = 0;
+  let failed = 0;
+
+  for (const entry of entries) {
+    try {
+      const tsMs = Date.parse(entry.ts);
+      ingestRawSmdrLine(entry.pbxId, entry.raw, entry.sourceType, {
+        receivedAt: Number.isFinite(tsMs) ? new Date(tsMs) : new Date(),
+        skipSpoolWrite: true,
+      });
+      markSpoolEntryCommitted(entry.pbxId, entry.entryId);
+      recovered++;
+      results.push({
+        pbxId: entry.pbxId,
+        entryId: entry.entryId,
+        fileName: entry.fileName,
+        status: 'recovered',
+      });
+    } catch (err) {
+      failed++;
+      results.push({
+        pbxId: entry.pbxId,
+        entryId: entry.entryId,
+        fileName: entry.fileName,
+        status: 'failed',
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  return { recovered, failed, entries: results };
 }
 
 export function reprocessQuarantinedRecords(
   errorIds: number[],
-  overrideProfileCode?: string
+  overrideProfileCode?: string,
+  options?: ReprocessOptions
 ): { resolved: number; stillFailing: number } {
   let resolved = 0;
   let stillFailing = 0;
 
+  const hasExplicitRange = Boolean(options?.startDate && options?.endDate);
+  const hasExplicitYear =
+    !hasExplicitRange && typeof options?.importYear === 'number' && Number.isInteger(options.importYear);
+
   for (const errId of errorIds) {
     const errRow = db
       .prepare(
-        `SELECT e.id, e.raw_record_id, e.pbx_id, e.raw_text, r.received_at,
+        `SELECT e.id, e.raw_record_id, e.pbx_id, e.raw_text, r.received_at, r.source_type,
+                r.import_year, r.import_start_date, r.import_end_date,
                 p.site_id, p.parser_profile, p.home_area_code, p.trunk_access_code, p.digit_input_mode
          FROM smdr_parse_errors e
          JOIN raw_smdr_records r ON r.id = e.raw_record_id
@@ -195,6 +551,10 @@ export function reprocessQuarantinedRecords(
           pbx_id: number;
           raw_text: string;
           received_at: string;
+          source_type: 'tcp' | 'import' | 'simulator';
+          import_year: number | null;
+          import_start_date: string | null;
+          import_end_date: string | null;
           site_id: number;
           parser_profile: string;
           home_area_code: string;
@@ -204,11 +564,70 @@ export function reprocessQuarantinedRecords(
       | undefined;
 
     if (!errRow) continue;
+
+    const effectiveImportYear = hasExplicitRange
+      ? null
+      : hasExplicitYear
+        ? options!.importYear!
+        : errRow.import_year;
+    const effectiveStartDate = hasExplicitRange
+      ? options!.startDate!
+      : hasExplicitYear
+        ? null
+        : errRow.import_start_date;
+    const effectiveEndDate = hasExplicitRange
+      ? options!.endDate!
+      : hasExplicitYear
+        ? null
+        : errRow.import_end_date;
+
+    if (
+      effectiveImportYear !== errRow.import_year ||
+      effectiveStartDate !== errRow.import_start_date ||
+      effectiveEndDate !== errRow.import_end_date
+    ) {
+      db.prepare(
+        'UPDATE raw_smdr_records SET import_year = ?, import_start_date = ?, import_end_date = ? WHERE id = ?'
+      ).run(effectiveImportYear, effectiveStartDate, effectiveEndDate, errRow.raw_record_id);
+    }
+
     const profileToUse = overrideProfileCode || errRow.parser_profile;
-    const parsed = parseSmdrRecord(errRow.raw_text, profileToUse, new Date(errRow.received_at));
+    const refMs = options?.referenceDate ? options.referenceDate.getTime() : Date.parse(errRow.received_at);
+    const referenceDate = Number.isFinite(refMs) ? new Date(refMs) : new Date();
+    const parseOptions: SmdrParseOptions = {
+      mode: errRow.source_type === 'import' ? 'historical' : 'live',
+      importYear: effectiveImportYear,
+      startDate: effectiveStartDate,
+      endDate: effectiveEndDate,
+    };
+
+    let parsed: ParsedSmdrResult;
+    if (errRow.raw_text.includes('\n')) {
+      const splitLines = errRow.raw_text.split(/\r?\n/).filter((l) => l.length > 0);
+      const groupCheck = validateWrappedSmdrGroup(splitLines, false, profileToUse, referenceDate, parseOptions);
+      if (!groupCheck.ok) {
+        db.transaction(() => {
+          db.prepare('UPDATE raw_smdr_records SET detected_profile = ? WHERE id = ?').run(
+            groupCheck.profileCode ?? profileToUse,
+            errRow.raw_record_id
+          );
+          db.prepare('UPDATE smdr_parse_errors SET error_code = ?, error_message = ? WHERE id = ?').run(
+            groupCheck.errorCode,
+            groupCheck.errorMessage,
+            errRow.id
+          );
+        })();
+        stillFailing++;
+        continue;
+      }
+      parsed = groupCheck.parsed;
+    } else {
+      parsed = parseSmdrRecord(errRow.raw_text, profileToUse, referenceDate, parseOptions);
+    }
+
     if (parsed.ok) {
-      db.transaction(() => {
-        processAndCorrelateParsedLeg({
+      const outcome = db.transaction(() => {
+        const corr = processAndCorrelateParsedLeg({
           rawRecordId: errRow.raw_record_id,
           pbxId: errRow.pbx_id,
           siteId: errRow.site_id,
@@ -217,6 +636,20 @@ export function reprocessQuarantinedRecords(
           digitInputMode: errRow.digit_input_mode,
           parsed,
         });
+
+        if (corr.blockedReason) {
+          db.prepare("UPDATE raw_smdr_records SET parse_status = 'quarantined', detected_profile = ? WHERE id = ?").run(
+            parsed.profileCode,
+            errRow.raw_record_id
+          );
+          db.prepare('UPDATE smdr_parse_errors SET error_code = ?, error_message = ? WHERE id = ?').run(
+            corr.blockedReason,
+            corr.blockedMessage ?? 'Record blocked because the target billing period is locked.',
+            errRow.id
+          );
+          return false;
+        }
+
         db.prepare("UPDATE raw_smdr_records SET parse_status = 'parsed', detected_profile = ? WHERE id = ?").run(
           parsed.profileCode,
           errRow.raw_record_id
@@ -227,8 +660,11 @@ export function reprocessQuarantinedRecords(
         db.prepare(
           'UPDATE pbx_systems SET records_received = records_received + 1, error_count = MAX(0, error_count - 1) WHERE id = ?'
         ).run(errRow.pbx_id);
+        return true;
       })();
-      resolved++;
+
+      if (outcome) resolved++;
+      else stillFailing++;
     } else {
       db.transaction(() => {
         db.prepare('UPDATE raw_smdr_records SET detected_profile = ? WHERE id = ?').run(

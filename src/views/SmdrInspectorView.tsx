@@ -16,6 +16,10 @@ interface QuarantineError {
   record_length: number;
   resolved: number;
   created_at: string;
+  source_type?: string;
+  import_year?: number | null;
+  import_start_date?: string | null;
+  import_end_date?: string | null;
 }
 
 interface RawRecord {
@@ -82,6 +86,14 @@ export function SmdrInspectorView({
   const [copiedRaw, setCopiedRaw] = useState(false);
   const [pasteContent, setPasteContent] = useState('');
   const [importPbxId, setImportPbxId] = useState('1');
+  const [importScopeMode, setImportScopeMode] = useState<'auto' | 'year' | 'range'>('auto');
+  const [importYear, setImportYear] = useState(String(new Date().getUTCFullYear()));
+  const [importStartDate, setImportStartDate] = useState('');
+  const [importEndDate, setImportEndDate] = useState('');
+  const [reprocessScopeMode, setReprocessScopeMode] = useState<'persisted' | 'year' | 'range'>('persisted');
+  const [reprocessYear, setReprocessYear] = useState(String(new Date().getUTCFullYear()));
+  const [reprocessStartDate, setReprocessStartDate] = useState('');
+  const [reprocessEndDate, setReprocessEndDate] = useState('');
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -152,16 +164,65 @@ export function SmdrInspectorView({
     }
   }
 
+  function buildImportScope(): { ok: true; payload: { importYear?: number; startDate?: string; endDate?: string } } | { ok: false; error: string } {
+    if (importScopeMode === 'year') {
+      const y = Number(importYear);
+      if (!Number.isInteger(y) || y < 2000 || y > 2100) {
+        return { ok: false, error: 'Enter a valid 4-digit import year (2000–2100).' };
+      }
+      return { ok: true, payload: { importYear: y } };
+    }
+    if (importScopeMode === 'range') {
+      if (!importStartDate || !importEndDate) {
+        return { ok: false, error: 'Select both a start date and end date for historical range import.' };
+      }
+      if (importStartDate > importEndDate) {
+        return { ok: false, error: 'Historical start date must be on or before end date.' };
+      }
+      return { ok: true, payload: { startDate: importStartDate, endDate: importEndDate } };
+    }
+    return { ok: true, payload: {} };
+  }
+
+  function buildReprocessScope(): { ok: true; payload: { importYear?: number; startDate?: string; endDate?: string } } | { ok: false; error: string } {
+    if (reprocessScopeMode === 'year') {
+      const y = Number(reprocessYear);
+      if (!Number.isInteger(y) || y < 2000 || y > 2100) {
+        return { ok: false, error: 'Enter a valid 4-digit reprocess year (2000–2100).' };
+      }
+      return { ok: true, payload: { importYear: y } };
+    }
+    if (reprocessScopeMode === 'range') {
+      if (!reprocessStartDate || !reprocessEndDate) {
+        return { ok: false, error: 'Select both a start date and end date for reprocessing.' };
+      }
+      if (reprocessStartDate > reprocessEndDate) {
+        return { ok: false, error: 'Reprocess start date must be on or before end date.' };
+      }
+      return { ok: true, payload: { startDate: reprocessStartDate, endDate: reprocessEndDate } };
+    }
+    return { ok: true, payload: {} };
+  }
+
   async function handleImportPaste(e: FormEvent) {
     e.preventDefault();
     setNotice('');
     setErrorMsg('');
+    const scope = buildImportScope();
+    if (!scope.ok) {
+      setErrorMsg(scope.error);
+      return;
+    }
     try {
       const res = await apiFetch<{ imported: number; quarantined: number; skippedDuplicateFile: boolean }>(
         '/api/v1/smdr/import',
         {
           method: 'POST',
-          body: JSON.stringify({ pbxId: Number(importPbxId), content: pasteContent }),
+          body: JSON.stringify({
+            pbxId: Number(importPbxId),
+            content: pasteContent,
+            ...scope.payload,
+          }),
         }
       );
       setNotice(
@@ -180,9 +241,19 @@ export function SmdrInspectorView({
   async function handleFileUpload(file: File) {
     setNotice('');
     setErrorMsg('');
+    const scope = buildImportScope();
+    if (!scope.ok) {
+      setErrorMsg(scope.error);
+      return;
+    }
     try {
       const fd = new FormData();
       fd.append('pbxId', importPbxId);
+      if (scope.payload.importYear !== undefined) fd.append('importYear', String(scope.payload.importYear));
+      if (scope.payload.startDate && scope.payload.endDate) {
+        fd.append('startDate', scope.payload.startDate);
+        fd.append('endDate', scope.payload.endDate);
+      }
       fd.append('file', file);
       const res = await apiFetch<{ imported: number; quarantined: number; skippedDuplicateFile: boolean }>(
         '/api/v1/smdr/import',
@@ -203,10 +274,19 @@ export function SmdrInspectorView({
   async function handleReprocess(errId: number) {
     setNotice('');
     setErrorMsg('');
+    const scope = buildReprocessScope();
+    if (!scope.ok) {
+      setErrorMsg(scope.error);
+      return;
+    }
     try {
       const res = await apiFetch<{ resolved: number; stillFailing: number }>('/api/v1/smdr/reprocess', {
         method: 'POST',
-        body: JSON.stringify({ errorIds: [errId], overrideProfileCode: reprocessProfile }),
+        body: JSON.stringify({
+          errorIds: [errId],
+          overrideProfileCode: reprocessProfile,
+          ...scope.payload,
+        }),
       });
       setNotice(`Reprocessed: ${res.resolved} resolved, ${res.stillFailing} still failing.`);
       loadData();
@@ -221,10 +301,19 @@ export function SmdrInspectorView({
     if (openIds.length === 0) return;
     setNotice('');
     setErrorMsg('');
+    const scope = buildReprocessScope();
+    if (!scope.ok) {
+      setErrorMsg(scope.error);
+      return;
+    }
     try {
       const res = await apiFetch<{ resolved: number; stillFailing: number }>('/api/v1/smdr/reprocess', {
         method: 'POST',
-        body: JSON.stringify({ errorIds: openIds, overrideProfileCode: reprocessProfile }),
+        body: JSON.stringify({
+          errorIds: openIds,
+          overrideProfileCode: reprocessProfile,
+          ...scope.payload,
+        }),
       });
       setNotice(`Batch reprocess complete: ${res.resolved} resolved, ${res.stillFailing} still failing.`);
       loadData();
@@ -571,6 +660,50 @@ export function SmdrInspectorView({
                   </option>
                 ))}
               </select>
+              {canManageSmdr && (
+                <>
+                  <select
+                    aria-label="Reprocess historical year scope"
+                    value={reprocessScopeMode}
+                    onChange={(e) => setReprocessScopeMode(e.target.value as 'persisted' | 'year' | 'range')}
+                    className="glass-input px-2.5 py-1 rounded-[11px]"
+                  >
+                    <option value="persisted">Year: Keep Saved / Receipt</option>
+                    <option value="year">Override Year</option>
+                    <option value="range">Override Date Range</option>
+                  </select>
+                  {reprocessScopeMode === 'year' && (
+                    <input
+                      type="number"
+                      min={2000}
+                      max={2100}
+                      aria-label="Reprocess year"
+                      value={reprocessYear}
+                      onChange={(e) => setReprocessYear(e.target.value)}
+                      className="glass-input w-20 px-2 py-1 rounded-[11px] font-mono tabular-nums"
+                    />
+                  )}
+                  {reprocessScopeMode === 'range' && (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="date"
+                        aria-label="Reprocess start date"
+                        value={reprocessStartDate}
+                        onChange={(e) => setReprocessStartDate(e.target.value)}
+                        className="glass-input px-2 py-1 rounded-[11px] font-mono"
+                      />
+                      <span className="text-slate-500">to</span>
+                      <input
+                        type="date"
+                        aria-label="Reprocess end date"
+                        value={reprocessEndDate}
+                        onChange={(e) => setReprocessEndDate(e.target.value)}
+                        className="glass-input px-2 py-1 rounded-[11px] font-mono"
+                      />
+                    </div>
+                  )}
+                </>
+              )}
               {canManageSmdr && unresolvedCount > 0 && (
                 <button
                   type="button"
@@ -594,6 +727,10 @@ export function SmdrInspectorView({
                   <div className="flex items-center justify-between gap-2">
                     <div className="font-semibold">
                       {err.pbx_name} · {err.error_code} · Length {err.record_length} chars
+                      {err.import_year ? ` · Import Year ${err.import_year}` : ''}
+                      {err.import_start_date && err.import_end_date
+                        ? ` · Range ${err.import_start_date}..${err.import_end_date}`
+                        : ''}
                     </div>
                     {err.resolved ? (
                       <span className="text-emerald-700 dark:text-emerald-400 font-medium">Resolved</span>
@@ -636,7 +773,7 @@ export function SmdrInspectorView({
                 Upload `.smdr` / `.log` capture files or paste raw fixed-width lines without trimming leading spaces
               </p>
             </div>
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               <select
                 value={importPbxId}
                 onChange={(e) => setImportPbxId(e.target.value)}
@@ -664,6 +801,69 @@ export function SmdrInspectorView({
               </label>
             </div>
           </div>
+
+          <div className="glass-subsurface border rounded-[14px] p-3.5 flex flex-wrap items-end gap-3 text-xs">
+            <div>
+              <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                Historical Year Context (MM/DD Resolution)
+              </label>
+              <select
+                aria-label="Historical year context mode"
+                value={importScopeMode}
+                onChange={(e) => setImportScopeMode(e.target.value as 'auto' | 'year' | 'range')}
+                className="glass-input px-2.5 py-1.5 rounded-[11px]"
+              >
+                <option value="auto">Current Year (hold cross-year &amp; future)</option>
+                <option value="year">Explicit Calendar Year</option>
+                <option value="range">Explicit Date Range (e.g. Dec–Jan)</option>
+              </select>
+            </div>
+            {importScopeMode === 'year' && (
+              <div>
+                <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                  Import Year
+                </label>
+                <input
+                  type="number"
+                  min={2000}
+                  max={2100}
+                  aria-label="Historical import year"
+                  value={importYear}
+                  onChange={(e) => setImportYear(e.target.value)}
+                  className="glass-input w-24 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                />
+              </div>
+            )}
+            {importScopeMode === 'range' && (
+              <>
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                    Start Date
+                  </label>
+                  <input
+                    type="date"
+                    aria-label="Historical start date"
+                    value={importStartDate}
+                    onChange={(e) => setImportStartDate(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                    End Date
+                  </label>
+                  <input
+                    type="date"
+                    aria-label="Historical end date"
+                    value={importEndDate}
+                    onChange={(e) => setImportEndDate(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
+                  />
+                </div>
+              </>
+            )}
+          </div>
+
           <form onSubmit={handleImportPaste} className="space-y-3">
             <textarea
               rows={5}

@@ -3,6 +3,7 @@ import path from 'path';
 import zlib from 'zlib';
 import { logAudit } from './auth.ts';
 import { ARCHIVES_DIR, BACKUPS_DIR, db, isDatabaseRestoreInProgress } from './db.ts';
+import { listExpiredCommittedSpoolSegments, pruneExpiredCommittedSpoolSegments } from './smdr/spool.ts';
 
 export interface DataRetentionPolicy {
   enabled: boolean;
@@ -10,6 +11,7 @@ export interface DataRetentionPolicy {
   callRecordsDays: number;
   eventsAndAlertsDays: number;
   auditLogsDays: number;
+  spoolRetentionDays: number;
   backupRetentionCount: number;
   archiveBeforePurge: boolean;
   lastRunAt: string | null;
@@ -29,6 +31,8 @@ export interface DataRetentionPreview {
     acknowledgedAlerts: number;
     auditLogs: number;
     backupsToPrune: number;
+    spoolSegmentsToPrune: number;
+    spoolBytesToPrune: number;
   };
   totalDatabaseRows: number;
 }
@@ -46,6 +50,8 @@ export interface DataRetentionRunResult {
     acknowledgedAlerts: number;
     auditLogs: number;
     backupsPruned: number;
+    spoolSegmentsPruned: number;
+    spoolBytesPruned: number;
   };
   skippedOpenPeriodCalls: number;
   summary: string;
@@ -59,6 +65,7 @@ export const DEFAULT_DATA_RETENTION_POLICY: DataRetentionPolicy = {
   callRecordsDays: 0,
   eventsAndAlertsDays: 180,
   auditLogsDays: 0,
+  spoolRetentionDays: 14,
   backupRetentionCount: 14,
   archiveBeforePurge: true,
   lastRunAt: null,
@@ -92,6 +99,7 @@ export function normalizeRetentionPolicy(
     callRecordsDays: clampDays(src.callRecordsDays, base.callRecordsDays, 30),
     eventsAndAlertsDays: clampDays(src.eventsAndAlertsDays, base.eventsAndAlertsDays, 7),
     auditLogsDays: clampDays(src.auditLogsDays, base.auditLogsDays, 90),
+    spoolRetentionDays: clampDays(src.spoolRetentionDays, base.spoolRetentionDays, 1),
     backupRetentionCount: clampBackupCount(src.backupRetentionCount, base.backupRetentionCount),
     archiveBeforePurge:
       typeof src.archiveBeforePurge === 'boolean' ? src.archiveBeforePurge : base.archiveBeforePurge,
@@ -298,6 +306,7 @@ export function previewDataRetention(
   const base = getDataRetentionPolicy();
   const policy = policyOverride ? normalizeRetentionPolicy(policyOverride, base) : base;
   const eligible = collectEligibleIds(policy, now);
+  const expiredSpool = listExpiredCommittedSpoolSegments(policy.spoolRetentionDays, now);
   const totalDatabaseRows =
     eligible.rawRecordIds.length +
     eligible.logicalCallIds.length +
@@ -320,6 +329,8 @@ export function previewDataRetention(
       acknowledgedAlerts: eligible.acknowledgedAlertIds.length,
       auditLogs: eligible.auditLogIds.length,
       backupsToPrune: eligible.backupsToPrune.length,
+      spoolSegmentsToPrune: expiredSpool.segments.length,
+      spoolBytesToPrune: expiredSpool.totalBytes,
     },
     totalDatabaseRows,
   };
@@ -485,10 +496,12 @@ export function runDataRetention(options?: {
       }
     }
 
+    const spoolPruned = pruneExpiredCommittedSpoolSegments(policy.spoolRetentionDays, now);
+
     const summary =
-      totalRows === 0 && backupsPruned === 0
-        ? 'No eligible records or excess backups met the retention cutoff.'
-        : `Purged ${purgedRaw} raw SMDR, ${eligible.callLegIds.length} legs, ${purgedCalls} calls, ${purgedErrors} errors, ${purgedPbxEvents} events, ${purgedAlerts} alerts, ${purgedAudits} audit rows; pruned ${backupsPruned} backup(s)${
+      totalRows === 0 && backupsPruned === 0 && spoolPruned.prunedSegments === 0
+        ? 'No eligible records, spool segments, or excess backups met the retention cutoff.'
+        : `Purged ${purgedRaw} raw SMDR, ${eligible.callLegIds.length} legs, ${purgedCalls} calls, ${purgedErrors} errors, ${purgedPbxEvents} events, ${purgedAlerts} alerts, ${purgedAudits} audit rows; pruned ${backupsPruned} backup(s), ${spoolPruned.prunedSegments} spool segment(s)${
             archiveFileName ? ` (archived to ${archiveFileName})` : ''
           }.`;
 
@@ -512,6 +525,8 @@ export function runDataRetention(options?: {
         acknowledgedAlerts: purgedAlerts,
         auditLogs: purgedAudits,
         backupsPruned,
+        spoolSegmentsPruned: spoolPruned.prunedSegments,
+        spoolBytesPruned: spoolPruned.prunedBytes,
       },
       skippedOpenPeriodCalls: eligible.skippedOpenPeriodCalls,
       summary,

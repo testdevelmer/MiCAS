@@ -163,12 +163,44 @@ function resolveAccountCodeCostCenter(accountCode: string | null): number | null
   return row?.cost_center_id ?? null;
 }
 
-function findBillingPeriodId(startedAtIso: string): { id: number | null; status: string } {
+interface BillingPeriodInfo {
+  id: number | null;
+  periodCode: string | null;
+  startDate: string | null;
+  endDate: string | null;
+  status: string;
+}
+
+function findBillingPeriodInfo(startedAtIso: string): BillingPeriodInfo {
   const datePart = startedAtIso.slice(0, 10);
   const period = db
-    .prepare('SELECT id, status FROM billing_periods WHERE start_date <= ? AND end_date >= ? LIMIT 1')
-    .get(datePart, datePart) as { id: number; status: string } | undefined;
-  return { id: period?.id ?? null, status: period?.status ?? 'open' };
+    .prepare('SELECT id, period_code, start_date, end_date, status FROM billing_periods WHERE start_date <= ? AND end_date >= ? LIMIT 1')
+    .get(datePart, datePart) as
+    | { id: number; period_code: string; start_date: string; end_date: string; status: string }
+    | undefined;
+  return {
+    id: period?.id ?? null,
+    periodCode: period?.period_code ?? null,
+    startDate: period?.start_date ?? null,
+    endDate: period?.end_date ?? null,
+    status: period?.status ?? 'open',
+  };
+}
+
+function findBillingPeriodById(periodId: number): BillingPeriodInfo | null {
+  const period = db
+    .prepare('SELECT id, period_code, start_date, end_date, status FROM billing_periods WHERE id = ? LIMIT 1')
+    .get(periodId) as
+    | { id: number; period_code: string; start_date: string; end_date: string; status: string }
+    | undefined;
+  if (!period) return null;
+  return {
+    id: period.id,
+    periodCode: period.period_code,
+    startDate: period.start_date,
+    endDate: period.end_date,
+    status: period.status,
+  };
 }
 
 export function processAndCorrelateParsedLeg(params: {
@@ -179,216 +211,368 @@ export function processAndCorrelateParsedLeg(params: {
   trunkAccessCode: string;
   digitInputMode: 'user' | 'smdr';
   parsed: ParsedSmdrResult;
-}): { logicalCallId: number | null; legId: number | null } {
+}): {
+  logicalCallId: number | null;
+  legId: number | null;
+  blockedReason?: 'LOCKED_BILLING_PERIOD';
+  blockedMessage?: string;
+} {
   const { parsed } = params;
   if (!parsed.ok) return { logicalCallId: null, legId: null };
 
-  // Check if call_leg already exists for idempotency
-  const existingLeg = db
-    .prepare('SELECT id, logical_call_id FROM call_legs WHERE raw_record_id = ?')
-    .get(params.rawRecordId) as { id: number; logical_call_id: number | null } | undefined;
-  if (existingLeg) {
-    return { logicalCallId: existingLeg.logical_call_id, legId: existingLeg.id };
-  }
+  return db.transaction(() => {
+    // Check if call_leg already exists for idempotency
+    const existingLeg = db
+      .prepare('SELECT id, logical_call_id FROM call_legs WHERE raw_record_id = ?')
+      .get(params.rawRecordId) as { id: number; logical_call_id: number | null } | undefined;
+    if (existingLeg) {
+      return { logicalCallId: existingLeg.logical_call_id, legId: existingLeg.id };
+    }
 
-  // Handle special system records without inflating logical call counts
-  if (parsed.recordType === 'time_change' || parsed.recordType === 'clock_malfunction') {
-    const legRes = db
-      .prepare(
-        `INSERT INTO call_legs (
-          raw_record_id, logical_call_id, pbx_id, parser_profile, record_type, started_at,
-          year_inferred, duration_sec, calling_party, called_party, completion_status,
-          parsed_fields_json, diagnostics_json
-        ) VALUES (?, NULL, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        params.rawRecordId,
+    // Handle special system records without inflating logical call counts
+    if (parsed.recordType === 'time_change' || parsed.recordType === 'clock_malfunction') {
+      const legRes = db
+        .prepare(
+          `INSERT INTO call_legs (
+            raw_record_id, logical_call_id, pbx_id, parser_profile, record_type, started_at,
+            year_inferred, duration_sec, calling_party, called_party, completion_status,
+            parsed_fields_json, diagnostics_json
+          ) VALUES (?, NULL, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          params.rawRecordId,
+          params.pbxId,
+          parsed.profileCode ?? 'special',
+          parsed.recordType,
+          parsed.startedAtIso ?? new Date().toISOString(),
+          parsed.callingParty ?? 'SYSTEM',
+          parsed.calledParty ?? 'EVENT',
+          parsed.completionStatus ?? 'S',
+          JSON.stringify(parsed.fields ?? []),
+          JSON.stringify(parsed.diagnostics)
+        );
+
+      db.prepare('INSERT INTO alert_events (pbx_id, severity, title, details) VALUES (?, ?, ?, ?)').run(
         params.pbxId,
-        parsed.profileCode ?? 'special',
-        parsed.recordType,
-        parsed.startedAtIso ?? new Date().toISOString(),
-        parsed.callingParty ?? 'SYSTEM',
-        parsed.calledParty ?? 'EVENT',
-        parsed.completionStatus ?? 'S',
-        JSON.stringify(parsed.fields ?? []),
-        JSON.stringify(parsed.diagnostics)
+        parsed.recordType === 'clock_malfunction' ? 'critical' : 'info',
+        parsed.recordType === 'clock_malfunction'
+          ? 'MiVB Clock Malfunction SMDR Record'
+          : 'MiVB Time Change SMDR Record',
+        parsed.diagnostics.join(' ')
       );
 
-    db.prepare('INSERT INTO alert_events (pbx_id, severity, title, details) VALUES (?, ?, ?, ?)').run(
-      params.pbxId,
-      parsed.recordType === 'clock_malfunction' ? 'critical' : 'info',
-      parsed.recordType === 'clock_malfunction'
-        ? 'MiVB Clock Malfunction SMDR Record'
-        : 'MiVB Time Change SMDR Record',
-      parsed.diagnostics.join(' ')
-    );
+      return { logicalCallId: null, legId: Number(legRes.lastInsertRowid) };
+    }
 
-    return { logicalCallId: null, legId: Number(legRes.lastInsertRowid) };
-  }
+    const startedAtIso = parsed.startedAtIso!;
+    const durationSec = parsed.durationSec ?? 0;
+    const endedAtIso = new Date(Date.parse(startedAtIso) + durationSec * 1000).toISOString();
 
-  const startedAtIso = parsed.startedAtIso!;
-  const durationSec = parsed.durationSec ?? 0;
-  const endedAtIso = new Date(Date.parse(startedAtIso) + durationSec * 1000).toISOString();
+    const periodInfo = findBillingPeriodInfo(startedAtIso);
+    if (periodInfo.status === 'locked') {
+      return {
+        logicalCallId: null,
+        legId: null,
+        blockedReason: 'LOCKED_BILLING_PERIOD' as const,
+        blockedMessage: `Billing period ${periodInfo.periodCode ?? periodInfo.id} (${startedAtIso.slice(0, 10)}) is locked; SMDR record held in quarantine for review.`,
+      };
+    }
 
-  const areaCodes = getActiveAreaCodes();
-  const ratingCtx = getRatingPatternsForController(params.pbxId, parsed.trunkNumber ?? null, startedAtIso);
+    const areaCodes = getActiveAreaCodes();
+    const ratingCtx = getRatingPatternsForController(params.pbxId, parsed.trunkNumber ?? null, startedAtIso);
 
-  const classification = classifyCallLeg({
-    callingParty: parsed.callingParty ?? 'UNKNOWN',
-    calledParty: parsed.calledParty ?? 'UNKNOWN',
-    dialedDigits: parsed.dialedDigits ?? null,
-    ani: parsed.ani ?? null,
-    dnis: parsed.dnis ?? null,
-    completionStatus: parsed.completionStatus ?? 'A',
-    durationSec,
-    homeAreaCode: params.homeAreaCode,
-    trunkAccessCode: params.trunkAccessCode,
-    digitInputMode: params.digitInputMode,
-    areaCodes,
-    isPrivateTieTrunk: ratingCtx.isPrivateTieTrunk,
-  });
+    const classification = classifyCallLeg({
+      callingParty: parsed.callingParty ?? 'UNKNOWN',
+      calledParty: parsed.calledParty ?? 'UNKNOWN',
+      dialedDigits: parsed.dialedDigits ?? null,
+      ani: parsed.ani ?? null,
+      dnis: parsed.dnis ?? null,
+      completionStatus: parsed.completionStatus ?? 'A',
+      durationSec,
+      homeAreaCode: params.homeAreaCode,
+      trunkAccessCode: params.trunkAccessCode,
+      digitInputMode: params.digitInputMode,
+      areaCodes,
+      isPrivateTieTrunk: ratingCtx.isPrivateTieTrunk,
+    });
 
-  // Correlate identifiers within one controller and nearby reported intervals. MiVB
-  // can reuse Call IDs, and minute-resolution records may share a transfer boundary.
-  const callId = parsed.callIdentifier ?? null;
-  const associatedId = parsed.associatedCallId ?? null;
-  const precisionMarginMs = 60_000;
-  let logicalCall:
-    | {
-        id: number;
-        total_duration_sec: number;
-        billable_duration_sec: number;
-        leg_count: number;
-        has_transfer: number;
-        has_conference: number;
-        started_at: string;
-        ended_at: string;
-        direction: string;
-        destination_type: string;
-        base_cost_centavos: number;
-        billing_period_id: number | null;
+    // Correlate identifiers within one controller and nearby reported intervals. MiVB
+    // can reuse Call IDs, and minute-resolution records may share a transfer boundary.
+    const callId = parsed.callIdentifier ?? null;
+    const associatedId = parsed.associatedCallId ?? null;
+    const precisionMarginMs = 60_000;
+    let logicalCall:
+      | {
+          id: number;
+          total_duration_sec: number;
+          billable_duration_sec: number;
+          leg_count: number;
+          has_transfer: number;
+          has_conference: number;
+          started_at: string;
+          ended_at: string;
+          direction: string;
+          destination_type: string;
+          base_cost_centavos: number;
+          billing_period_id: number | null;
+        }
+      | undefined;
+
+    if (callId || associatedId) {
+      logicalCall = db.prepare(
+        `WITH matching_calls AS (
+           SELECT id FROM logical_calls WHERE pbx_id = @pbx AND call_identifier IN (@callId, @associatedId)
+           UNION
+           SELECT id FROM logical_calls WHERE pbx_id = @pbx AND associated_call_id IN (@callId, @associatedId)
+           UNION
+           SELECT logical_call_id FROM call_legs WHERE pbx_id = @pbx AND call_identifier IN (@callId, @associatedId)
+           UNION
+           SELECT logical_call_id FROM call_legs WHERE pbx_id = @pbx AND associated_call_id IN (@callId, @associatedId)
+         )
+         SELECT lc.id, lc.total_duration_sec, lc.billable_duration_sec, lc.leg_count, lc.has_transfer,
+                lc.has_conference, lc.started_at, lc.ended_at, lc.direction, lc.destination_type,
+                lc.base_cost_centavos, lc.billing_period_id
+         FROM matching_calls m JOIN logical_calls lc ON lc.id = m.id
+         WHERE julianday(lc.started_at) <= julianday(@latestStart)
+           AND julianday(lc.ended_at) >= julianday(@earliestEnd)
+         ORDER BY abs(julianday(lc.ended_at) - julianday(@start)), lc.id DESC LIMIT 1`
+      ).get({
+        pbx: params.pbxId, callId, associatedId, start: startedAtIso,
+        latestStart: new Date(Date.parse(endedAtIso) + precisionMarginMs).toISOString(),
+        earliestEnd: new Date(Date.parse(startedAtIso) - precisionMarginMs).toISOString(),
+      }) as typeof logicalCall;
+    }
+
+    if (logicalCall) {
+      const matchedById =
+        logicalCall.billing_period_id !== null ? findBillingPeriodById(logicalCall.billing_period_id) : null;
+      const matchedByStart = findBillingPeriodInfo(logicalCall.started_at);
+      const lockedMatchedPeriod =
+        matchedById?.status === 'locked'
+          ? matchedById
+          : matchedByStart.status === 'locked'
+            ? matchedByStart
+            : null;
+      if (lockedMatchedPeriod) {
+        return {
+          logicalCallId: null,
+          legId: null,
+          blockedReason: 'LOCKED_BILLING_PERIOD' as const,
+          blockedMessage: `Matched call #${logicalCall.id} belongs to locked billing period ${lockedMatchedPeriod.periodCode ?? lockedMatchedPeriod.id} (${logicalCall.started_at.slice(0, 10)}); leg held in quarantine for review.`,
+        };
       }
-    | undefined;
+    }
 
-  if (callId || associatedId) {
-    logicalCall = db.prepare(
-      `WITH matching_calls AS (
-         SELECT id FROM logical_calls WHERE pbx_id = @pbx AND call_identifier IN (@callId, @associatedId)
-         UNION
-         SELECT id FROM logical_calls WHERE pbx_id = @pbx AND associated_call_id IN (@callId, @associatedId)
-         UNION
-         SELECT logical_call_id FROM call_legs WHERE pbx_id = @pbx AND call_identifier IN (@callId, @associatedId)
-         UNION
-         SELECT logical_call_id FROM call_legs WHERE pbx_id = @pbx AND associated_call_id IN (@callId, @associatedId)
-       )
-       SELECT lc.id, lc.total_duration_sec, lc.billable_duration_sec, lc.leg_count, lc.has_transfer,
-              lc.has_conference, lc.started_at, lc.ended_at, lc.direction, lc.destination_type,
-              lc.base_cost_centavos, lc.billing_period_id
-       FROM matching_calls m JOIN logical_calls lc ON lc.id = m.id
-       WHERE julianday(lc.started_at) <= julianday(@latestStart)
-         AND julianday(lc.ended_at) >= julianday(@earliestEnd)
-       ORDER BY abs(julianday(lc.ended_at) - julianday(@start)), lc.id DESC LIMIT 1`
-    ).get({
-      pbx: params.pbxId, callId, associatedId, start: startedAtIso,
-      latestStart: new Date(Date.parse(endedAtIso) + precisionMarginMs).toISOString(),
-      earliestEnd: new Date(Date.parse(startedAtIso) - precisionMarginMs).toISOString(),
-    }) as typeof logicalCall;
-  }
+    const dialedTokens = (parsed.dialedDigits ?? '').trim().split(/\s+/).filter(Boolean);
+    const inboundDnisExt =
+      parsed.dnis?.trim() ||
+      (dialedTokens.length >= 2 && /^\d{3,7}$/.test(dialedTokens[1]) && (!parsed.ani || dialedTokens[0] === parsed.ani.trim())
+        ? dialedTokens[1]
+        : '');
+    const primaryExt =
+      classification.direction === 'INBOUND'
+        ? (!/^[TXC]/i.test(parsed.calledParty ?? '') && parsed.calledParty) ||
+          (!/^[TXC]/i.test(parsed.thirdParty ?? '') && parsed.thirdParty) ||
+          inboundDnisExt ||
+          parsed.calledParty ||
+          ''
+        : /^[TXC]/i.test(parsed.callingParty ?? '')
+        ? parsed.thirdParty || parsed.calledParty || ''
+        : parsed.callingParty ?? '';
 
-  const dialedTokens = (parsed.dialedDigits ?? '').trim().split(/\s+/).filter(Boolean);
-  const inboundDnisExt =
-    parsed.dnis?.trim() ||
-    (dialedTokens.length >= 2 && /^\d{3,7}$/.test(dialedTokens[1]) && (!parsed.ani || dialedTokens[0] === parsed.ani.trim())
-      ? dialedTokens[1]
-      : '');
-  const primaryExt =
-    classification.direction === 'INBOUND'
-      ? (!/^[TXC]/i.test(parsed.calledParty ?? '') && parsed.calledParty) ||
-        (!/^[TXC]/i.test(parsed.thirdParty ?? '') && parsed.thirdParty) ||
-        inboundDnisExt ||
-        parsed.calledParty ||
-        ''
-      : /^[TXC]/i.test(parsed.callingParty ?? '')
-      ? parsed.thirdParty || parsed.calledParty || ''
-      : parsed.callingParty ?? '';
+    const owner = resolveEmployeeForExtension(params.pbxId, primaryExt, startedAtIso);
+    const accountCodeCostCenterId = resolveAccountCodeCostCenter(parsed.accountCode ?? null);
+    const resolvedCostCenterId = accountCodeCostCenterId ?? owner.costCenterId;
 
-  const owner = resolveEmployeeForExtension(params.pbxId, primaryExt, startedAtIso);
-  const accountCodeCostCenterId = resolveAccountCodeCostCenter(parsed.accountCode ?? null);
-  const resolvedCostCenterId = accountCodeCostCenterId ?? owner.costCenterId;
-  const periodInfo = findBillingPeriodId(startedAtIso);
+    const rateResult = rateClassifiedCall({
+      direction: classification.direction,
+      destinationType: classification.destinationType,
+      outcome: classification.outcome,
+      durationSec,
+      normalizedDigits: classification.normalizedDigits,
+      patterns: ratingCtx.patterns,
+      localCallsFree: ratingCtx.localCallsFree,
+    });
 
-  const rateResult = rateClassifiedCall({
-    direction: classification.direction,
-    destinationType: classification.destinationType,
-    outcome: classification.outcome,
-    durationSec,
-    normalizedDigits: classification.normalizedDigits,
-    patterns: ratingCtx.patterns,
-    localCallsFree: ratingCtx.localCallsFree,
-  });
+    const transferFlag = parsed.transferFlag?.toUpperCase();
+    const isTransfer = transferFlag === 'T' || transferFlag === 'X' || Boolean(parsed.associatedCallId);
+    const isConference = transferFlag === 'C';
 
-  const transferFlag = parsed.transferFlag?.toUpperCase();
-  const isTransfer = transferFlag === 'T' || transferFlag === 'X' || Boolean(parsed.associatedCallId);
-  const isConference = transferFlag === 'C';
+    let logicalCallId: number;
 
-  let logicalCallId: number;
+    if (logicalCall) {
+      logicalCallId = logicalCall.id;
+      const newLegCount = logicalCall.leg_count + 1;
+      const minStart = logicalCall.started_at < startedAtIso ? logicalCall.started_at : startedAtIso;
+      const maxEnd = logicalCall.ended_at > endedAtIso ? logicalCall.ended_at : endedAtIso;
+      const newTotalDuration = logicalCall.total_duration_sec + durationSec;
 
-  if (logicalCall) {
-    logicalCallId = logicalCall.id;
-    const newLegCount = logicalCall.leg_count + 1;
-    const minStart = logicalCall.started_at < startedAtIso ? logicalCall.started_at : startedAtIso;
-    const maxEnd = logicalCall.ended_at > endedAtIso ? logicalCall.ended_at : endedAtIso;
-    const newTotalDuration = logicalCall.total_duration_sec + durationSec;
+      // Avoid double-charging internal transfer segments: prefer external trunk leg metadata & charges even when FREE (e.g. local/toll-free/inbound)
+      const shouldUpgradeFromTransferLeg =
+        (logicalCall.base_cost_centavos === 0 && rateResult.baseSubtotalCentavos > 0) ||
+        (logicalCall.direction === 'INTERNAL' && classification.direction !== 'INTERNAL');
 
-    // Avoid double-charging internal transfer segments: prefer external trunk leg metadata & charges even when FREE (e.g. local/toll-free/inbound)
-    const shouldUpgradeFromTransferLeg =
-      (logicalCall.base_cost_centavos === 0 && rateResult.baseSubtotalCentavos > 0) ||
-      (logicalCall.direction === 'INTERNAL' && classification.direction !== 'INTERNAL');
+      if (shouldUpgradeFromTransferLeg) {
+        db.prepare(
+          `UPDATE logical_calls
+           SET started_at = ?, ended_at = ?, total_duration_sec = ?, billable_duration_sec = ?,
+               leg_count = ?, has_transfer = ?, has_conference = ?,
+               direction = ?, destination_type = ?, outcome = ?, billing_status = ?,
+               base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ?,
+               dialed_digits = COALESCE(dialed_digits, ?),
+               normalized_number = ?, classification_reason = ?, trunk_identifier = COALESCE(trunk_identifier, ?),
+               trunk_group_id = COALESCE(trunk_group_id, ?),
+               account_code = COALESCE(account_code, ?),
+               extension_number = COALESCE(extension_number, ?),
+               employee_id = COALESCE(employee_id, ?),
+               department_id = COALESCE(department_id, ?),
+               cost_center_id = COALESCE(?, cost_center_id, ?)
+           WHERE id = ?`
+        ).run(
+          minStart,
+          maxEnd,
+          newTotalDuration,
+          durationSec,
+          newLegCount,
+          logicalCall.has_transfer || (isTransfer ? 1 : 0),
+          logicalCall.has_conference || (isConference ? 1 : 0),
+          classification.direction,
+          classification.destinationType,
+          classification.outcome,
+          rateResult.status,
+          rateResult.baseSubtotalCentavos,
+          rateResult.subscriberChargeCentavos,
+          rateResult.taxCentavos,
+          parsed.dialedDigits ?? null,
+          classification.normalizedDigits || null,
+          classification.reason,
+          parsed.trunkNumber ?? null,
+          ratingCtx.trunkGroupId,
+          parsed.accountCode ?? null,
+          primaryExt || null,
+          owner.employeeId,
+          owner.departmentId,
+          accountCodeCostCenterId,
+          resolvedCostCenterId,
+          logicalCallId
+        );
 
-    if (shouldUpgradeFromTransferLeg) {
-      db.prepare(
-        `UPDATE logical_calls
-         SET started_at = ?, ended_at = ?, total_duration_sec = ?, billable_duration_sec = ?,
-             leg_count = ?, has_transfer = ?, has_conference = ?,
-             direction = ?, destination_type = ?, outcome = ?, billing_status = ?,
-             base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ?,
-             dialed_digits = COALESCE(dialed_digits, ?),
-             normalized_number = ?, classification_reason = ?, trunk_identifier = COALESCE(trunk_identifier, ?),
-             trunk_group_id = COALESCE(trunk_group_id, ?),
-             account_code = COALESCE(account_code, ?),
-             extension_number = COALESCE(extension_number, ?),
-             employee_id = COALESCE(employee_id, ?),
-             department_id = COALESCE(department_id, ?),
-             cost_center_id = COALESCE(?, cost_center_id, ?)
-         WHERE id = ?`
-      ).run(
-        minStart,
-        maxEnd,
-        newTotalDuration,
-        durationSec,
-        newLegCount,
-        logicalCall.has_transfer || (isTransfer ? 1 : 0),
-        logicalCall.has_conference || (isConference ? 1 : 0),
-        classification.direction,
-        classification.destinationType,
-        classification.outcome,
-        rateResult.status,
-        rateResult.baseSubtotalCentavos,
-        rateResult.subscriberChargeCentavos,
-        rateResult.taxCentavos,
-        parsed.dialedDigits ?? null,
-        classification.normalizedDigits || null,
-        classification.reason,
-        parsed.trunkNumber ?? null,
-        ratingCtx.trunkGroupId,
-        parsed.accountCode ?? null,
-        primaryExt || null,
-        owner.employeeId,
-        owner.departmentId,
-        accountCodeCostCenterId,
-        resolvedCostCenterId,
-        logicalCallId
-      );
+        db.prepare(
+          `INSERT INTO call_charges (
+            logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id,
+            base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          logicalCallId,
+          ratingCtx.tariffPlanId,
+          ratingCtx.rateVersionId,
+          rateResult.matchedPatternId,
+          rateResult.baseSubtotalCentavos,
+          rateResult.subscriberChargeCentavos,
+          rateResult.taxCentavos,
+          JSON.stringify({ ...rateResult, sourceRawRecordId: params.rawRecordId })
+        );
+
+        evaluateAlertsForCall(
+          logicalCallId,
+          params.pbxId,
+          classification.destinationType,
+          newTotalDuration,
+          rateResult.subscriberChargeCentavos,
+          {
+            direction: classification.direction,
+            startedAtIso: minStart,
+            targetNumber: classification.normalizedDigits || parsed.dialedDigits || parsed.calledParty,
+          }
+        );
+      } else {
+        db.prepare(
+          `UPDATE logical_calls
+           SET started_at = ?, ended_at = ?, total_duration_sec = ?,
+               leg_count = ?, has_transfer = ?, has_conference = ?,
+               dialed_digits = COALESCE(dialed_digits, ?),
+               trunk_identifier = COALESCE(trunk_identifier, ?),
+               trunk_group_id = COALESCE(trunk_group_id, ?),
+               account_code = COALESCE(account_code, ?),
+               extension_number = COALESCE(extension_number, ?),
+               employee_id = COALESCE(employee_id, ?),
+               department_id = COALESCE(department_id, ?),
+               cost_center_id = COALESCE(?, cost_center_id, ?)
+           WHERE id = ?`
+        ).run(
+          minStart,
+          maxEnd,
+          newTotalDuration,
+          newLegCount,
+          logicalCall.has_transfer || (isTransfer ? 1 : 0),
+          logicalCall.has_conference || (isConference ? 1 : 0),
+          parsed.dialedDigits ?? null,
+          parsed.trunkNumber ?? null,
+          ratingCtx.trunkGroupId,
+          parsed.accountCode ?? null,
+          primaryExt || null,
+          owner.employeeId,
+          owner.departmentId,
+          accountCodeCostCenterId,
+          resolvedCostCenterId,
+          logicalCallId
+        );
+      }
+    } else {
+      const corrKey = parsed.callIdentifier
+        ? `${params.pbxId}:${parsed.callIdentifier}:${params.rawRecordId}`
+        : `RAW:${params.pbxId}:${params.rawRecordId}`;
+
+      const lcRes = db
+        .prepare(
+          `INSERT INTO logical_calls (
+            correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+            time_to_answer_sec, direction, destination_type, outcome, billing_status,
+            calling_party, called_party, dialed_digits, normalized_number, classification_reason,
+            extension_number, employee_id, department_id, cost_center_id,
+            trunk_identifier, trunk_group_id, account_code, ani, dnis,
+            call_identifier, associated_call_id, leg_count, has_transfer, has_conference,
+            base_cost_centavos, subscriber_charge_centavos, tax_centavos, billing_period_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          corrKey,
+          params.pbxId,
+          params.siteId,
+          startedAtIso,
+          endedAtIso,
+          durationSec,
+          durationSec,
+          parsed.timeToAnswerSec ?? null,
+          classification.direction,
+          classification.destinationType,
+          classification.outcome,
+          rateResult.status,
+          parsed.callingParty ?? 'UNKNOWN',
+          parsed.calledParty ?? 'UNKNOWN',
+          parsed.dialedDigits ?? null,
+          classification.normalizedDigits || null,
+          classification.reason,
+          primaryExt || null,
+          owner.employeeId,
+          owner.departmentId,
+          resolvedCostCenterId,
+          parsed.trunkNumber ?? null,
+          ratingCtx.trunkGroupId,
+          parsed.accountCode ?? null,
+          parsed.ani ?? null,
+          parsed.dnis ?? null,
+          parsed.callIdentifier ?? null,
+          parsed.associatedCallId ?? null,
+          isTransfer ? 1 : 0,
+          isConference ? 1 : 0,
+          rateResult.baseSubtotalCentavos,
+          rateResult.subscriberChargeCentavos,
+          rateResult.taxCentavos,
+          periodInfo.id
+        );
+
+      logicalCallId = Number(lcRes.lastInsertRowid);
 
       db.prepare(
         `INSERT INTO call_charges (
@@ -406,181 +590,65 @@ export function processAndCorrelateParsedLeg(params: {
         JSON.stringify({ ...rateResult, sourceRawRecordId: params.rawRecordId })
       );
 
+      // Evaluate Alert Rules (High Cost, Long Duration, IDD Calls, After Hours, Repeated Destination)
       evaluateAlertsForCall(
         logicalCallId,
         params.pbxId,
         classification.destinationType,
-        newTotalDuration,
+        durationSec,
         rateResult.subscriberChargeCentavos,
         {
           direction: classification.direction,
-          startedAtIso: minStart,
+          startedAtIso,
           targetNumber: classification.normalizedDigits || parsed.dialedDigits || parsed.calledParty,
         }
       );
-    } else {
-      db.prepare(
-        `UPDATE logical_calls
-         SET started_at = ?, ended_at = ?, total_duration_sec = ?,
-             leg_count = ?, has_transfer = ?, has_conference = ?,
-             dialed_digits = COALESCE(dialed_digits, ?),
-             trunk_identifier = COALESCE(trunk_identifier, ?),
-             trunk_group_id = COALESCE(trunk_group_id, ?),
-             account_code = COALESCE(account_code, ?),
-             extension_number = COALESCE(extension_number, ?),
-             employee_id = COALESCE(employee_id, ?),
-             department_id = COALESCE(department_id, ?),
-             cost_center_id = COALESCE(?, cost_center_id, ?)
-         WHERE id = ?`
-      ).run(
-        minStart,
-        maxEnd,
-        newTotalDuration,
-        newLegCount,
-        logicalCall.has_transfer || (isTransfer ? 1 : 0),
-        logicalCall.has_conference || (isConference ? 1 : 0),
-        parsed.dialedDigits ?? null,
-        parsed.trunkNumber ?? null,
-        ratingCtx.trunkGroupId,
-        parsed.accountCode ?? null,
-        primaryExt || null,
-        owner.employeeId,
-        owner.departmentId,
-        accountCodeCostCenterId,
-        resolvedCostCenterId,
-        logicalCallId
-      );
     }
-  } else {
-    const corrKey = parsed.callIdentifier
-      ? `${params.pbxId}:${parsed.callIdentifier}:${params.rawRecordId}`
-      : `RAW:${params.pbxId}:${params.rawRecordId}`;
 
-    const lcRes = db
+    const legInsert = db
       .prepare(
-        `INSERT INTO logical_calls (
-          correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
-          time_to_answer_sec, direction, destination_type, outcome, billing_status,
-          calling_party, called_party, dialed_digits, normalized_number, classification_reason,
-          extension_number, employee_id, department_id, cost_center_id,
-          trunk_identifier, trunk_group_id, account_code, ani, dnis,
-          call_identifier, associated_call_id, leg_count, has_transfer, has_conference,
-          base_cost_centavos, subscriber_charge_centavos, tax_centavos, billing_period_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO call_legs (
+          raw_record_id, logical_call_id, pbx_id, parser_profile, record_type, started_at,
+          year_inferred, duration_sec, time_to_answer_sec, long_call_flag,
+          calling_party, called_party, dialed_digits, trunk_number, completion_status,
+          transfer_flag, third_party, account_code, system_id, ani, dnis,
+          call_identifier, call_sequence_id, associated_call_id, network_oli,
+          calling_location, called_location, parsed_fields_json, diagnostics_json
+        ) VALUES (?, ?, ?, ?, 'call', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
-        corrKey,
+        params.rawRecordId,
+        logicalCallId,
         params.pbxId,
-        params.siteId,
+        parsed.profileCode ?? 'level2_207',
         startedAtIso,
-        endedAtIso,
-        durationSec,
+        parsed.yearInferred ? 1 : 0,
         durationSec,
         parsed.timeToAnswerSec ?? null,
-        classification.direction,
-        classification.destinationType,
-        classification.outcome,
-        rateResult.status,
+        parsed.longCallFlag ? 1 : 0,
         parsed.callingParty ?? 'UNKNOWN',
         parsed.calledParty ?? 'UNKNOWN',
         parsed.dialedDigits ?? null,
-        classification.normalizedDigits || null,
-        classification.reason,
-        primaryExt || null,
-        owner.employeeId,
-        owner.departmentId,
-        resolvedCostCenterId,
         parsed.trunkNumber ?? null,
-        ratingCtx.trunkGroupId,
+        parsed.completionStatus ?? 'A',
+        parsed.transferFlag ?? null,
+        parsed.thirdParty ?? null,
         parsed.accountCode ?? null,
+        parsed.systemId ?? null,
         parsed.ani ?? null,
         parsed.dnis ?? null,
         parsed.callIdentifier ?? null,
+        parsed.callSequenceId ?? null,
         parsed.associatedCallId ?? null,
-        isTransfer ? 1 : 0,
-        isConference ? 1 : 0,
-        rateResult.baseSubtotalCentavos,
-        rateResult.subscriberChargeCentavos,
-        rateResult.taxCentavos,
-        periodInfo.id
+        parsed.networkOli ?? null,
+        parsed.callingLocation ?? null,
+        parsed.calledLocation ?? null,
+        JSON.stringify(parsed.fields ?? []),
+        JSON.stringify(parsed.diagnostics)
       );
 
-    logicalCallId = Number(lcRes.lastInsertRowid);
-
-    db.prepare(
-      `INSERT INTO call_charges (
-        logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id,
-        base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      logicalCallId,
-      ratingCtx.tariffPlanId,
-      ratingCtx.rateVersionId,
-      rateResult.matchedPatternId,
-      rateResult.baseSubtotalCentavos,
-      rateResult.subscriberChargeCentavos,
-      rateResult.taxCentavos,
-      JSON.stringify({ ...rateResult, sourceRawRecordId: params.rawRecordId })
-    );
-
-    // Evaluate Alert Rules (High Cost, Long Duration, IDD Calls, After Hours, Repeated Destination)
-    evaluateAlertsForCall(
-      logicalCallId,
-      params.pbxId,
-      classification.destinationType,
-      durationSec,
-      rateResult.subscriberChargeCentavos,
-      {
-        direction: classification.direction,
-        startedAtIso,
-        targetNumber: classification.normalizedDigits || parsed.dialedDigits || parsed.calledParty,
-      }
-    );
-  }
-
-  const legInsert = db
-    .prepare(
-      `INSERT INTO call_legs (
-        raw_record_id, logical_call_id, pbx_id, parser_profile, record_type, started_at,
-        year_inferred, duration_sec, time_to_answer_sec, long_call_flag,
-        calling_party, called_party, dialed_digits, trunk_number, completion_status,
-        transfer_flag, third_party, account_code, system_id, ani, dnis,
-        call_identifier, call_sequence_id, associated_call_id, network_oli,
-        calling_location, called_location, parsed_fields_json, diagnostics_json
-      ) VALUES (?, ?, ?, ?, 'call', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      params.rawRecordId,
-      logicalCallId,
-      params.pbxId,
-      parsed.profileCode ?? 'level2_207',
-      startedAtIso,
-      parsed.yearInferred ? 1 : 0,
-      durationSec,
-      parsed.timeToAnswerSec ?? null,
-      parsed.longCallFlag ? 1 : 0,
-      parsed.callingParty ?? 'UNKNOWN',
-      parsed.calledParty ?? 'UNKNOWN',
-      parsed.dialedDigits ?? null,
-      parsed.trunkNumber ?? null,
-      parsed.completionStatus ?? 'A',
-      parsed.transferFlag ?? null,
-      parsed.thirdParty ?? null,
-      parsed.accountCode ?? null,
-      parsed.systemId ?? null,
-      parsed.ani ?? null,
-      parsed.dnis ?? null,
-      parsed.callIdentifier ?? null,
-      parsed.callSequenceId ?? null,
-      parsed.associatedCallId ?? null,
-      parsed.networkOli ?? null,
-      parsed.callingLocation ?? null,
-      parsed.calledLocation ?? null,
-      JSON.stringify(parsed.fields ?? []),
-      JSON.stringify(parsed.diagnostics)
-    );
-
-  return { logicalCallId, legId: Number(legInsert.lastInsertRowid) };
+    return { logicalCallId, legId: Number(legInsert.lastInsertRowid) };
+  })();
 }
 
 function isAfterHoursIso(startedAtIso: string): boolean {

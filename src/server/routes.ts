@@ -48,6 +48,7 @@ import {
 import { normalizeReportCadence, reportRecipients, runReportSchedule } from './report-scheduler.ts';
 import { classifyPhilippineNumber, getSmdrOutcome, type AreaCodeRule } from './smdr/classifier.ts';
 import {
+  getSpoolStorageStats,
   importHistoricalSmdrContent,
   reprocessQuarantinedRecords,
   smdrCollector,
@@ -2891,8 +2892,10 @@ apiRouter.get('/smdr/errors', requireAuth, requireSmdrDiagnostics, (req, res) =>
   const params = siteId ? [siteId] : [];
   const errors = db
     .prepare(
-      `SELECT e.*, p.name as pbx_name, p.parser_profile as configured_profile
+      `SELECT e.*, r.import_year, r.import_start_date, r.import_end_date, r.source_type,
+              p.name as pbx_name, p.parser_profile as configured_profile
        FROM smdr_parse_errors e
+       JOIN raw_smdr_records r ON r.id = e.raw_record_id
        JOIN pbx_systems p ON p.id = e.pbx_id
        ${siteWhere}
        ORDER BY e.resolved ASC, e.id DESC LIMIT 100`
@@ -3013,17 +3016,7 @@ apiRouter.get('/smdr/stream', requireAuth, requireSmdrDiagnostics, (req, res) =>
      FROM pbx_systems p ORDER BY p.name, p.id`
   ).all() as SmdrLiveController[];
 
-  let spoolSizeBytes = 0;
-  let spoolFiles = 0;
-  if (fs.existsSync(SPOOL_DIR)) {
-    for (const f of fs.readdirSync(SPOOL_DIR)) {
-      const st = fs.statSync(path.join(SPOOL_DIR, f), { throwIfNoEntry: false });
-      if (st && st.isFile()) {
-        spoolFiles += 1;
-        spoolSizeBytes += st.size;
-      }
-    }
-  }
+  const { spoolSizeBytes, spoolFiles } = getSpoolStorageStats();
 
   const collectorSummary = db
     .prepare(
@@ -3044,6 +3037,61 @@ apiRouter.get('/smdr/stream', requireAuth, requireSmdrDiagnostics, (req, res) =>
     simulator: getSimulatorStatus(),
   });
 });
+
+function isValidIsoCalendarDate(value: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === mo && dt.getUTCDate() === d;
+}
+
+function parseHistoricalScopeOptions(raw: {
+  importYear?: unknown;
+  startDate?: unknown;
+  endDate?: unknown;
+}):
+  | { ok: true; importYear: number | null; startDate: string | null; endDate: string | null }
+  | { ok: false; error: string } {
+  let importYear: number | null = null;
+  if (raw.importYear !== undefined && raw.importYear !== null && String(raw.importYear).trim() !== '') {
+    const parsedYear = Number(String(raw.importYear).trim());
+    if (!Number.isInteger(parsedYear) || parsedYear < 2000 || parsedYear > 2100) {
+      return { ok: false, error: 'Invalid importYear (expected an integer year between 2000 and 2100).' };
+    }
+    importYear = parsedYear;
+  }
+
+  const startRaw = typeof raw.startDate === 'string' ? raw.startDate.trim() : '';
+  const endRaw = typeof raw.endDate === 'string' ? raw.endDate.trim() : '';
+  const hasStart = startRaw.length > 0;
+  const hasEnd = endRaw.length > 0;
+
+  if (hasStart !== hasEnd) {
+    return { ok: false, error: 'Specify both startDate and endDate when using a historical date range.' };
+  }
+
+  let startDate: string | null = null;
+  let endDate: string | null = null;
+  if (hasStart && hasEnd) {
+    if (!isValidIsoCalendarDate(startRaw) || !isValidIsoCalendarDate(endRaw)) {
+      return { ok: false, error: 'Invalid historical date range (expected YYYY-MM-DD).' };
+    }
+    if (startRaw > endRaw) {
+      return { ok: false, error: 'Historical startDate must be on or before endDate.' };
+    }
+    startDate = startRaw;
+    endDate = endRaw;
+  }
+
+  if (importYear !== null && startDate !== null) {
+    return { ok: false, error: 'Specify either importYear or a startDate/endDate range, not both.' };
+  }
+
+  return { ok: true, importYear, startDate, endDate };
+}
 
 apiRouter.post('/smdr/import', requireAuth, requireRole('System Administrator'), upload.single('file'), (req, res) => {
   const rawPbxId = req.body?.pbxId;
@@ -3077,7 +3125,21 @@ apiRouter.post('/smdr/import', requireAuth, requireRole('System Administrator'),
       return;
     }
 
-    const summary = importHistoricalSmdrContent(pbxId, fileName, content);
+    const scope = parseHistoricalScopeOptions({
+      importYear: req.body?.importYear,
+      startDate: req.body?.startDate,
+      endDate: req.body?.endDate,
+    });
+    if (!scope.ok) {
+      res.status(400).json({ error: scope.error });
+      return;
+    }
+
+    const summary = importHistoricalSmdrContent(pbxId, fileName, content, {
+      importYear: scope.importYear,
+      startDate: scope.startDate,
+      endDate: scope.endDate,
+    });
     logAudit(req.user!.username, 'IMPORT_SMDR', 'pbx_system', pbxId, `Imported ${fileName}: ${summary.imported} parsed, ${summary.quarantined} quarantined`);
     res.json(summary);
   } finally {
@@ -3095,6 +3157,9 @@ apiRouter.post('/smdr/reprocess', requireAuth, requireRole('System Administrator
   const schema = z.object({
     errorIds: z.array(z.number().int().positive()).min(1),
     overrideProfileCode: z.string().optional(),
+    importYear: z.union([z.number().int().min(2000).max(2100), z.string(), z.null()]).optional(),
+    startDate: z.string().nullable().optional(),
+    endDate: z.string().nullable().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -3105,7 +3170,20 @@ apiRouter.post('/smdr/reprocess', requireAuth, requireRole('System Administrator
     res.status(400).json({ error: `Unsupported override profile "${parsed.data.overrideProfileCode}".` });
     return;
   }
-  const result = reprocessQuarantinedRecords(parsed.data.errorIds, parsed.data.overrideProfileCode);
+  const scope = parseHistoricalScopeOptions({
+    importYear: parsed.data.importYear,
+    startDate: parsed.data.startDate,
+    endDate: parsed.data.endDate,
+  });
+  if (!scope.ok) {
+    res.status(400).json({ error: scope.error });
+    return;
+  }
+  const result = reprocessQuarantinedRecords(parsed.data.errorIds, parsed.data.overrideProfileCode, {
+    importYear: scope.importYear,
+    startDate: scope.startDate,
+    endDate: scope.endDate,
+  });
   logAudit(req.user!.username, 'REPROCESS_SMDR', 'smdr_parse_errors', null, `Reprocessed ${parsed.data.errorIds.length} records: ${result.resolved} resolved`);
   res.json(result);
 });
@@ -7227,12 +7305,7 @@ apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator'
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     : [];
 
-  const spoolSizeBytes = fs.existsSync(SPOOL_DIR)
-    ? fs.readdirSync(SPOOL_DIR).reduce((acc, f) => {
-        const st = fs.statSync(path.join(SPOOL_DIR, f), { throwIfNoEntry: false });
-        return st && st.isFile() ? acc + st.size : acc;
-      }, 0)
-    : 0;
+  const { spoolSizeBytes } = getSpoolStorageStats();
 
   const pbxStats = db
     .prepare(
@@ -7623,7 +7696,7 @@ apiRouter.get('/admin/doctor', requireAuth, requireRole('System Administrator', 
     name: 'Data Retention & Archival',
     status: retentionPolicy.enabled ? 'pass' : 'warn',
     detail: retentionPolicy.enabled
-      ? `Enabled · Raw ${retentionPolicy.rawRecordsDays || '∞'}d · Calls ${retentionPolicy.callRecordsDays || '∞'}d · Backups max ${retentionPolicy.backupRetentionCount || '∞'}`
+      ? `Enabled · Raw ${retentionPolicy.rawRecordsDays || '∞'}d · Calls ${retentionPolicy.callRecordsDays || '∞'}d · Spool ${retentionPolicy.spoolRetentionDays || '∞'}d · Backups max ${retentionPolicy.backupRetentionCount || '∞'}`
       : 'Automatic daily retention disabled (manual archival available)',
   });
 
@@ -7718,6 +7791,7 @@ const retentionPolicySchema = z.object({
   callRecordsDays: z.number().int().min(0).max(3650).optional(),
   eventsAndAlertsDays: z.number().int().min(0).max(3650).optional(),
   auditLogsDays: z.number().int().min(0).max(3650).optional(),
+  spoolRetentionDays: z.number().int().min(0).max(3650).optional(),
   backupRetentionCount: z.number().int().min(0).max(365).optional(),
   archiveBeforePurge: z.boolean().optional(),
 });
@@ -7742,7 +7816,7 @@ apiRouter.put('/admin/retention', requireAuth, requireRole('System Administrator
     'UPDATE_DATA_RETENTION',
     'system_settings',
     'data_retention_policy',
-    `Enabled=${policy.enabled}, Raw=${policy.rawRecordsDays}d, Calls=${policy.callRecordsDays}d, Events=${policy.eventsAndAlertsDays}d, Audit=${policy.auditLogsDays}d, Backups=${policy.backupRetentionCount}, ArchiveBeforePurge=${policy.archiveBeforePurge}`
+    `Enabled=${policy.enabled}, Raw=${policy.rawRecordsDays}d, Calls=${policy.callRecordsDays}d, Events=${policy.eventsAndAlertsDays}d, Audit=${policy.auditLogsDays}d, Spool=${policy.spoolRetentionDays}d, Backups=${policy.backupRetentionCount}, ArchiveBeforePurge=${policy.archiveBeforePurge}`
   );
   res.json({
     policy,

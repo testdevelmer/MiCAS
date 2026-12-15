@@ -28,6 +28,7 @@ interface DataRetentionPolicy {
   callRecordsDays: number;
   eventsAndAlertsDays: number;
   auditLogsDays: number;
+  spoolRetentionDays: number;
   backupRetentionCount: number;
   archiveBeforePurge: boolean;
   lastRunAt: string | null;
@@ -47,6 +48,8 @@ interface DataRetentionPreview {
     acknowledgedAlerts: number;
     auditLogs: number;
     backupsToPrune: number;
+    spoolSegmentsToPrune?: number;
+    spoolBytesToPrune?: number;
   };
   totalDatabaseRows: number;
 }
@@ -107,6 +110,7 @@ const DEFAULT_RETENTION_POLICY: DataRetentionPolicy = {
   callRecordsDays: 0,
   eventsAndAlertsDays: 180,
   auditLogsDays: 0,
+  spoolRetentionDays: 14,
   backupRetentionCount: 14,
   archiveBeforePurge: true,
   lastRunAt: null,
@@ -461,6 +465,7 @@ export function AdminLinuxView({
       callRecordsDays: policy.callRecordsDays,
       eventsAndAlertsDays: policy.eventsAndAlertsDays,
       auditLogsDays: policy.auditLogsDays,
+      spoolRetentionDays: policy.spoolRetentionDays,
       backupRetentionCount: policy.backupRetentionCount,
       archiveBeforePurge: policy.archiveBeforePurge,
     };
@@ -1490,7 +1495,7 @@ export function AdminLinuxView({
                 </label>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
                 <div>
                   <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                     Raw SMDR (Days)
@@ -1573,6 +1578,26 @@ export function AdminLinuxView({
 
                 <div>
                   <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                    Disk Spool (Days)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={3650}
+                    disabled={isAuditor}
+                    value={retentionPolicy.spoolRetentionDays}
+                    onChange={(e) => {
+                      const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
+                      setRetentionPolicy((prev) => ({ ...prev, spoolRetentionDays: next }));
+                      setConfirmRetentionRun(false);
+                    }}
+                    className="glass-input w-full px-2.5 py-1.5 font-mono tabular-nums"
+                  />
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">0 = Forever · min 1d</div>
+                </div>
+
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                     Keep DB Backups
                   </label>
                   <input
@@ -1600,7 +1625,8 @@ export function AdminLinuxView({
                     </span>
                     <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
                       {retentionPreview.totalDatabaseRows.toLocaleString()} DB rows +{' '}
-                      {retentionPreview.counts.backupsToPrune} backup(s) eligible
+                      {retentionPreview.counts.backupsToPrune} backup(s) +{' '}
+                      {retentionPreview.counts.spoolSegmentsToPrune ?? 0} spool segment(s) eligible
                     </span>
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono tabular-nums text-[11px] text-slate-700 dark:text-slate-300">
@@ -1619,6 +1645,10 @@ export function AdminLinuxView({
                     </div>
                     <div>Audit Rows: {retentionPreview.counts.auditLogs.toLocaleString()}</div>
                     <div>Prune Backups: {retentionPreview.counts.backupsToPrune.toLocaleString()}</div>
+                    <div>
+                      Prune Spool: {(retentionPreview.counts.spoolSegmentsToPrune ?? 0).toLocaleString()} (
+                      {((retentionPreview.counts.spoolBytesToPrune ?? 0) / 1024).toFixed(1)} KiB)
+                    </div>
                     <div className="text-emerald-700 dark:text-emerald-400 font-semibold">
                       Open-Period Calls Protected: {retentionPreview.counts.skippedOpenPeriodCalls.toLocaleString()}
                     </div>

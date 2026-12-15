@@ -10,6 +10,13 @@ export interface ParsedFieldDetail {
   type: string;
 }
 
+export interface SmdrParseOptions {
+  mode?: 'live' | 'historical';
+  importYear?: number | null;
+  startDate?: string | null;
+  endDate?: string | null;
+}
+
 export interface ParsedSmdrResult {
   ok: boolean;
   recordType: 'call' | 'time_change' | 'clock_malfunction' | 'unknown';
@@ -70,18 +77,56 @@ function parseDurationToSeconds(rawDuration: string): number | null {
   return hours * 3600 + minutes * 60 + seconds;
 }
 
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function buildValidUtcDate(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number
+): Date | null {
+  const dt = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (dt.getUTCFullYear() !== year || dt.getUTCMonth() + 1 !== month || dt.getUTCDate() !== day) {
+    return null;
+  }
+  return dt;
+}
+
+type DateParseOutcome =
+  | { ok: true; iso: string; yearInferred: boolean; warnings: string[] }
+  | { ok: false; errorCode: string; errorMessage: string };
+
+const FUTURE_SKEW_TOLERANCE_MS = 36 * 3600 * 1000;
+
 function parseDateAndTime(
   dateStr: string,
   timeStr: string,
-  referenceDate: Date
-): { iso: string; yearInferred: boolean; warnings: string[] } | null {
+  referenceDate: Date,
+  options?: SmdrParseOptions
+): DateParseOutcome {
   const dTrim = dateStr.trim();
   const tTrim = timeStr.trim();
   const dMatch = /^(\d{2})\/(\d{2})$/.exec(dTrim);
-  if (!dMatch) return null;
+  if (!dMatch) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_TIMESTAMP',
+      errorMessage: `Invalid SMDR date '${dateStr}' or start time '${timeStr}' at fixed offsets.`,
+    };
+  }
   const month = Number(dMatch[1]);
   const day = Number(dMatch[2]);
-  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_TIMESTAMP',
+      errorMessage: `Invalid SMDR date '${dateStr}' or start time '${timeStr}' at fixed offsets.`,
+    };
+  }
 
   let hour = 0;
   let minute = 0;
@@ -94,40 +139,158 @@ function parseDateAndTime(
     second = tMatch24[3] ? Number(tMatch24[3]) : 0;
   } else if (tMatch12) {
     hour = Number(tMatch12[1]);
-    if (hour < 1 || hour > 12) return null;
+    if (hour < 1 || hour > 12) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_TIMESTAMP',
+        errorMessage: `Invalid SMDR date '${dateStr}' or start time '${timeStr}' at fixed offsets.`,
+      };
+    }
     minute = Number(tMatch12[2]);
     second = tMatch12[3] ? Number(tMatch12[3]) : 0;
     const meridiem = tMatch12[4].toUpperCase();
     if (meridiem === 'P' && hour < 12) hour += 12;
     if (meridiem === 'A' && hour === 12) hour = 0;
   } else {
-    return null;
+    return {
+      ok: false,
+      errorCode: 'INVALID_TIMESTAMP',
+      errorMessage: `Invalid SMDR date '${dateStr}' or start time '${timeStr}' at fixed offsets.`,
+    };
   }
 
-  if (hour > 23 || minute > 59 || second > 59) return null;
+  if (hour > 23 || minute > 59 || second > 59) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_TIMESTAMP',
+      errorMessage: `Invalid SMDR date '${dateStr}' or start time '${timeStr}' at fixed offsets.`,
+    };
+  }
 
-  // Infer year with Dec/Jan rollover handling
+  const hasExplicitRange = Boolean(options?.startDate && options?.endDate);
+  const hasExplicitYear = typeof options?.importYear === 'number' && Number.isInteger(options.importYear);
+  const mode = options?.mode ?? (hasExplicitRange || hasExplicitYear ? 'historical' : 'live');
+  const warnings: string[] = [];
+
+  if (mode === 'live') {
+    // Live TCP Dec/Jan rollover handling
+    const refYear = referenceDate.getUTCFullYear();
+    const refMonth = referenceDate.getUTCMonth() + 1;
+    let inferredYear = refYear;
+    if (refMonth === 1 && month === 12) {
+      inferredYear = refYear - 1;
+      warnings.push('Year rollover applied (December SMDR record received in January).');
+    } else if (refMonth === 12 && month === 1) {
+      inferredYear = refYear + 1;
+      warnings.push('Year rollover applied (January SMDR record received in December).');
+    }
+
+    const dt = buildValidUtcDate(inferredYear, month, day, hour, minute, second);
+    if (!dt) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_TIMESTAMP',
+        errorMessage: `Invalid SMDR date '${dateStr}' or start time '${timeStr}' at fixed offsets.`,
+      };
+    }
+    return { ok: true, iso: dt.toISOString(), yearInferred: true, warnings };
+  }
+
+  // Historical import/reprocess mode: never blindly roll forward into next year
+  const futureCutoffMs = referenceDate.getTime() + FUTURE_SKEW_TOLERANCE_MS;
+
+  if (hasExplicitRange) {
+    const startDate = options!.startDate!;
+    const endDate = options!.endDate!;
+    const startYear = Number(startDate.slice(0, 4));
+    const endYear = Number(endDate.slice(0, 4));
+    const matchedDates: Array<{ year: number; dt: Date }> = [];
+
+    for (let y = startYear; y <= endYear; y++) {
+      const dt = buildValidUtcDate(y, month, day, hour, minute, second);
+      if (!dt) continue;
+      const isoDay = `${y}-${pad2(month)}-${pad2(day)}`;
+      if (isoDay >= startDate && isoDay <= endDate) {
+        matchedDates.push({ year: y, dt });
+      }
+    }
+
+    if (matchedDates.length === 0) {
+      return {
+        ok: false,
+        errorCode: 'DATE_OUTSIDE_IMPORT_RANGE',
+        errorMessage: `Historical SMDR date '${dTrim}' falls outside the selected range ${startDate} to ${endDate}.`,
+      };
+    }
+    if (matchedDates.length > 1) {
+      return {
+        ok: false,
+        errorCode: 'AMBIGUOUS_HISTORICAL_YEAR',
+        errorMessage: `Historical SMDR date '${dTrim}' matches multiple years (${matchedDates.map((m) => m.year).join(', ')}) within ${startDate} to ${endDate}; specify a narrower range or explicit year.`,
+      };
+    }
+
+    const chosen = matchedDates[0];
+    if (chosen.dt.getTime() > futureCutoffMs) {
+      return {
+        ok: false,
+        errorCode: 'FUTURE_RECORD_DATE',
+        errorMessage: `Resolved historical timestamp ${chosen.dt.toISOString()} is in the future relative to receipt time (${referenceDate.toISOString()}); held for review.`,
+      };
+    }
+    warnings.push(`Resolved historical year ${chosen.year} from import range ${startDate}..${endDate}.`);
+    return { ok: true, iso: chosen.dt.toISOString(), yearInferred: false, warnings };
+  }
+
+  if (hasExplicitYear) {
+    const explicitYear = options!.importYear!;
+    const dt = buildValidUtcDate(explicitYear, month, day, hour, minute, second);
+    if (!dt) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_TIMESTAMP',
+        errorMessage: `Invalid SMDR date '${dateStr}' for historical year ${explicitYear}.`,
+      };
+    }
+    if (dt.getTime() > futureCutoffMs) {
+      return {
+        ok: false,
+        errorCode: 'FUTURE_RECORD_DATE',
+        errorMessage: `Resolved historical timestamp ${dt.toISOString()} is in the future relative to receipt time (${referenceDate.toISOString()}); held for review.`,
+      };
+    }
+    warnings.push(`Applied explicit historical import year ${explicitYear}.`);
+    return { ok: true, iso: dt.toISOString(), yearInferred: false, warnings };
+  }
+
+  // Unscoped historical import: hold Dec/Jan boundary records or future dates for review
   const refYear = referenceDate.getUTCFullYear();
   const refMonth = referenceDate.getUTCMonth() + 1;
-  let inferredYear = refYear;
-  const warnings: string[] = [];
-  if (refMonth === 1 && month === 12) {
-    inferredYear = refYear - 1;
-    warnings.push('Year rollover applied (December SMDR record received in January).');
-  } else if (refMonth === 12 && month === 1) {
-    inferredYear = refYear + 1;
-    warnings.push('Year rollover applied (January SMDR record received in December).');
+  if ((refMonth === 12 && month === 1) || (refMonth === 1 && month === 12)) {
+    return {
+      ok: false,
+      errorCode: 'AMBIGUOUS_HISTORICAL_YEAR',
+      errorMessage: `Historical SMDR date '${dTrim}' crosses a Dec/Jan year boundary when received in ${refYear}-${pad2(refMonth)}; specify an explicit import year or date range.`,
+    };
   }
 
-  const dt = new Date(Date.UTC(inferredYear, month - 1, day, hour, minute, second));
-  if (
-    dt.getUTCFullYear() !== inferredYear ||
-    dt.getUTCMonth() + 1 !== month ||
-    dt.getUTCDate() !== day
-  ) {
-    return null;
+  const dt = buildValidUtcDate(refYear, month, day, hour, minute, second);
+  if (!dt) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_TIMESTAMP',
+      errorMessage: `Invalid SMDR date '${dateStr}' or start time '${timeStr}' at fixed offsets.`,
+    };
   }
-  return { iso: dt.toISOString(), yearInferred: true, warnings };
+  if (dt.getTime() > futureCutoffMs) {
+    return {
+      ok: false,
+      errorCode: 'FUTURE_RECORD_DATE',
+      errorMessage: `Historical SMDR date '${dTrim}' resolves to future timestamp ${dt.toISOString()} relative to ${referenceDate.toISOString()}; specify an explicit historical year or date range.`,
+    };
+  }
+
+  return { ok: true, iso: dt.toISOString(), yearInferred: true, warnings };
 }
 
 const MIN_TRIMMED_LENGTH: Record<string, number> = {
@@ -140,7 +303,7 @@ const MIN_TRIMMED_LENGTH: Record<string, number> = {
   extended_139: 121,
   level1_169: 102,
   level2_207: 170,
-  mivb_level2_207: 70,
+  mivb_level2_207: 108,
 };
 
 function isValidTimeSlice(timeStr: string, requireSeconds: boolean): boolean {
@@ -331,10 +494,129 @@ export function selectParserProfile(
   };
 }
 
+export function isSmdrCallRecordHeader(cleanedLine: string): boolean {
+  return /^[ %+\-*]\d{2}\/\d{2}\s+\d{2}:\d{2}/.test(cleanedLine);
+}
+
+export function isSmdrSpecialRecordLine(cleanedLine: string): boolean {
+  return (
+    (cleanedLine.startsWith('*') && /TIME\s*CHANGE/i.test(cleanedLine)) ||
+    cleanedLine.startsWith('?') ||
+    /CLOCK\s*MALFUNCTION/i.test(cleanedLine)
+  );
+}
+
+const TERMINAL_WRAP_WIDTHS = new Set([72, 80, 100, 120, 132]);
+
+export function validateWrappedSmdrGroup(
+  lines: string[],
+  hadBlankLineInside: boolean,
+  configuredProfileCode?: string | null,
+  receivedAt: Date = new Date(),
+  parseOptions?: SmdrParseOptions
+):
+  | { ok: true; reconstructedLine: string; parsed: ParsedSmdrResult }
+  | { ok: false; reconstructedLine: string; errorCode: string; errorMessage: string; profileCode: string | null } {
+  const joinedLines = lines.join('\n');
+  if (lines.length < 2 || hadBlankLineInside) {
+    return {
+      ok: false,
+      reconstructedLine: joinedLines,
+      errorCode: 'AMBIGUOUS_LINE_BREAK',
+      errorMessage: 'Multi-line SMDR record contains embedded or blank line breaks; held in quarantine for review.',
+      profileCode: null,
+    };
+  }
+
+  const wrapWidth = lines[0].length;
+  if (!TERMINAL_WRAP_WIDTHS.has(wrapWidth)) {
+    return {
+      ok: false,
+      reconstructedLine: joinedLines,
+      errorCode: 'AMBIGUOUS_LINE_BREAK',
+      errorMessage: `Multi-line SMDR break at column ${wrapWidth} is not a uniform terminal wrap width; held in quarantine for review.`,
+      profileCode: null,
+    };
+  }
+
+  for (let i = 0; i < lines.length - 1; i++) {
+    if (lines[i].length !== wrapWidth) {
+      return {
+        ok: false,
+        reconstructedLine: joinedLines,
+        errorCode: 'AMBIGUOUS_LINE_BREAK',
+        errorMessage: 'Multi-line SMDR chunks have inconsistent line widths; held in quarantine for review.',
+        profileCode: null,
+      };
+    }
+  }
+
+  const lastChunk = lines[lines.length - 1];
+  if (lastChunk.length === 0 || lastChunk.length > wrapWidth) {
+    return {
+      ok: false,
+      reconstructedLine: joinedLines,
+      errorCode: 'AMBIGUOUS_LINE_BREAK',
+      errorMessage: 'Multi-line SMDR final segment has inconsistent length; held in quarantine for review.',
+      profileCode: null,
+    };
+  }
+
+  const reconstructedLine = lines.join('');
+  const { profile } = selectParserProfile(reconstructedLine, configuredProfileCode);
+  if (!profile) {
+    return {
+      ok: false,
+      reconstructedLine: joinedLines,
+      errorCode: 'AMBIGUOUS_LINE_BREAK',
+      errorMessage: `Wrapped SMDR group (joined ${reconstructedLine.length} chars) does not match a valid MiVB fixed-width profile.`,
+      profileCode: null,
+    };
+  }
+
+  const fitness = evaluateProfileFitness(reconstructedLine, profile);
+  const validBoundary =
+    fitness.valid &&
+    (reconstructedLine.length === profile.recordLength ||
+      (reconstructedLine.length > wrapWidth && reconstructedLine.length >= (MIN_TRIMMED_LENGTH[profile.code] ?? profile.recordLength)));
+
+  if (!validBoundary) {
+    return {
+      ok: false,
+      reconstructedLine: joinedLines,
+      errorCode: 'AMBIGUOUS_LINE_BREAK',
+      errorMessage: `Wrapped SMDR group failed fixed-width field boundary validation for ${profile.code}.`,
+      profileCode: profile.code,
+    };
+  }
+
+  const parsed = parseSmdrRecord(reconstructedLine, configuredProfileCode, receivedAt, parseOptions);
+  if (!parsed.ok) {
+    // Preserve full reconstructed line when structural layout is valid and failure is historical year/date or field value review
+    if (
+      parsed.errorCode === 'AMBIGUOUS_HISTORICAL_YEAR' ||
+      parsed.errorCode === 'FUTURE_RECORD_DATE' ||
+      parsed.errorCode === 'DATE_OUTSIDE_IMPORT_RANGE'
+    ) {
+      return { ok: true, reconstructedLine, parsed };
+    }
+    return {
+      ok: false,
+      reconstructedLine: joinedLines,
+      errorCode: parsed.errorCode ?? 'AMBIGUOUS_LINE_BREAK',
+      errorMessage: parsed.errorMessage ?? 'Wrapped SMDR group failed field validation.',
+      profileCode: parsed.profileCode ?? profile.code,
+    };
+  }
+
+  return { ok: true, reconstructedLine, parsed };
+}
+
 export function parseSmdrRecord(
   rawLineInput: string,
   configuredProfileCode?: string | null,
-  receivedAt: Date = new Date()
+  receivedAt: Date = new Date(),
+  options?: SmdrParseOptions
 ): ParsedSmdrResult {
   const rawLine = cleanTelnetAndLineEndings(rawLineInput);
   const diagnostics: string[] = [];
@@ -410,16 +692,16 @@ export function parseSmdrRecord(
     });
   }
 
-  const dtParsed = parseDateAndTime(fieldMap.date ?? '', fieldMap.start_time ?? '', receivedAt);
-  if (!dtParsed) {
+  const dtParsed = parseDateAndTime(fieldMap.date ?? '', fieldMap.start_time ?? '', receivedAt, options);
+  if (!dtParsed.ok) {
     return {
       ok: false,
       recordType: 'unknown',
       profileCode: profile.code,
       fields,
       diagnostics,
-      errorCode: 'INVALID_TIMESTAMP',
-      errorMessage: `Invalid SMDR date '${fieldMap.date}' or start time '${fieldMap.start_time}' at fixed offsets.`,
+      errorCode: dtParsed.errorCode,
+      errorMessage: dtParsed.errorMessage,
     };
   }
   diagnostics.push(...dtParsed.warnings);

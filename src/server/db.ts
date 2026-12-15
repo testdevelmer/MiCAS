@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
@@ -195,6 +196,10 @@ export function initSchema(): void {
       source_type TEXT NOT NULL DEFAULT 'tcp',
       source_file TEXT,
       source_checksum TEXT,
+      content_fingerprint TEXT,
+      import_year INTEGER,
+      import_start_date TEXT,
+      import_end_date TEXT,
       source_line INTEGER,
       raw_text TEXT NOT NULL,
       record_length INTEGER NOT NULL,
@@ -205,6 +210,7 @@ export function initSchema(): void {
     CREATE INDEX IF NOT EXISTS idx_raw_smdr_pbx_received ON raw_smdr_records(pbx_id, received_at);
     CREATE INDEX IF NOT EXISTS idx_raw_smdr_status ON raw_smdr_records(parse_status);
     CREATE INDEX IF NOT EXISTS idx_raw_smdr_pbx_source ON raw_smdr_records(pbx_id, source_type, id);
+    CREATE INDEX IF NOT EXISTS idx_raw_smdr_pbx_checksum ON raw_smdr_records(pbx_id, source_checksum);
 
     CREATE TABLE IF NOT EXISTS smdr_parse_errors (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -561,6 +567,66 @@ export function initSchema(): void {
   migrateAlertRuleDefaults();
   migrateUserSecurityFields();
   migrateCallLegRetention();
+  migrateRawImportFields();
+}
+
+function migrateRawImportFields(): void {
+  if (!tableExists('raw_smdr_records')) return;
+
+  if (!hasColumn('raw_smdr_records', 'content_fingerprint')) {
+    db.exec('ALTER TABLE raw_smdr_records ADD COLUMN content_fingerprint TEXT');
+  }
+  if (!hasColumn('raw_smdr_records', 'import_year')) {
+    db.exec('ALTER TABLE raw_smdr_records ADD COLUMN import_year INTEGER');
+  }
+  if (!hasColumn('raw_smdr_records', 'import_start_date')) {
+    db.exec('ALTER TABLE raw_smdr_records ADD COLUMN import_start_date TEXT');
+  }
+  if (!hasColumn('raw_smdr_records', 'import_end_date')) {
+    db.exec('ALTER TABLE raw_smdr_records ADD COLUMN import_end_date TEXT');
+  }
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_raw_smdr_pbx_checksum ON raw_smdr_records(pbx_id, source_checksum);
+    CREATE INDEX IF NOT EXISTS idx_raw_smdr_pbx_fingerprint ON raw_smdr_records(pbx_id, content_fingerprint);
+  `);
+
+  const legacyRows = db
+    .prepare(
+      `SELECT id, pbx_id, source_checksum, raw_text
+       FROM raw_smdr_records
+       WHERE source_type = 'import'
+         AND content_fingerprint IS NULL
+         AND source_checksum IS NOT NULL
+       ORDER BY pbx_id ASC, source_checksum ASC, COALESCE(source_line, id) ASC, id ASC`
+    )
+    .all() as Array<{ id: number; pbx_id: number; source_checksum: string; raw_text: string }>;
+
+  if (legacyRows.length === 0) return;
+
+  const grouped = new Map<string, { pbxId: number; sourceChecksum: string; lines: string[]; ids: number[] }>();
+  for (const row of legacyRows) {
+    const key = `${row.pbx_id}:${row.source_checksum}`;
+    let entry = grouped.get(key);
+    if (!entry) {
+      entry = { pbxId: row.pbx_id, sourceChecksum: row.source_checksum, lines: [], ids: [] };
+      grouped.set(key, entry);
+    }
+    entry.lines.push(row.raw_text);
+    entry.ids.push(row.id);
+  }
+
+  const updateStmt = db.prepare('UPDATE raw_smdr_records SET content_fingerprint = ? WHERE id = ?');
+  db.transaction(() => {
+    for (const group of grouped.values()) {
+      const nonEmpty = group.lines.filter((l) => l.length > 0);
+      if (nonEmpty.length === 0) continue;
+      const fingerprint = crypto.createHash('sha256').update(nonEmpty.join('\n'), 'utf8').digest('hex');
+      for (const id of group.ids) {
+        updateStmt.run(fingerprint, id);
+      }
+    }
+  })();
 }
 
 function migrateCallLegRetention(): void {

@@ -1,0 +1,483 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { SPOOL_DIR } from '../db.ts';
+
+export const DEFAULT_MAX_SPOOL_SEGMENT_BYTES = 5 * 1024 * 1024; // 5 MiB
+
+export interface SpoolEntryRecord {
+  id: string;
+  ts: string;
+  sourceType: 'tcp' | 'import' | 'simulator';
+  raw: string;
+}
+
+export interface UncommittedSpoolEntry {
+  pbxId: number;
+  fileName: string;
+  isActive: boolean;
+  entryId: string;
+  ts: string;
+  sourceType: 'tcp' | 'import' | 'simulator';
+  raw: string;
+}
+
+export interface SpoolSegmentInfo {
+  pbxId: number;
+  fileName: string;
+  fullPath: string;
+  isActive: boolean;
+  sizeBytes: number;
+  mtimeMs: number;
+}
+
+export interface ExpiredSpoolSegment {
+  pbxId: number;
+  fileName: string;
+  fullPath: string;
+  isActive: boolean;
+  sizeBytes: number;
+}
+
+export interface SpoolReplayResult {
+  recovered: number;
+  failed: number;
+  entries: Array<{
+    pbxId: number;
+    entryId: string;
+    fileName: string;
+    status: 'recovered' | 'failed';
+    error?: string;
+  }>;
+}
+
+const ACTIVE_SPOOL_RE = /^pbx_(\d+)\.spool$/;
+const ROTATED_SPOOL_RE = /^pbx_(\d+)\.(\d{8}T\d{6})\.(\d+)\.spool$/;
+
+function assertValidPbxId(pbxId: number): void {
+  if (!Number.isInteger(pbxId) || pbxId <= 0) {
+    throw new Error(`Invalid PBX controller ID for spool operation: ${String(pbxId)}`);
+  }
+}
+
+function resolveSpoolFile(fileName: string): string {
+  fs.mkdirSync(SPOOL_DIR, { recursive: true });
+  const cleanName = path.basename(fileName);
+  const fullPath = path.resolve(SPOOL_DIR, cleanName);
+  if (!fullPath.startsWith(SPOOL_DIR + path.sep)) {
+    throw new Error(`Invalid spool file path: ${fileName}`);
+  }
+  return fullPath;
+}
+
+function activeSpoolFileName(pbxId: number): string {
+  assertValidPbxId(pbxId);
+  return `pbx_${pbxId}.spool`;
+}
+
+function ackFileName(pbxId: number): string {
+  assertValidPbxId(pbxId);
+  return `pbx_${pbxId}.acks`;
+}
+
+function resolveMaxSegmentBytes(override?: number): number {
+  if (typeof override === 'number' && Number.isFinite(override) && override > 0) {
+    return Math.trunc(override);
+  }
+  const envVal = Number(process.env.SMDR_SPOOL_MAX_SEGMENT_BYTES);
+  if (Number.isFinite(envVal) && envVal > 0) {
+    return Math.trunc(envVal);
+  }
+  return DEFAULT_MAX_SPOOL_SEGMENT_BYTES;
+}
+
+function nextRotatedSegmentFileName(pbxId: number, now: Date): string {
+  assertValidPbxId(pbxId);
+  const stamp = now
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\.\d+Z$/, '')
+    .slice(0, 15); // YYYYMMDDTHHMMSS
+  for (let seq = 1; seq < 100_000; seq++) {
+    const candidate = `pbx_${pbxId}.${stamp}.${String(seq).padStart(3, '0')}.spool`;
+    const candidatePath = resolveSpoolFile(candidate);
+    if (!fs.existsSync(candidatePath)) {
+      return candidate;
+    }
+  }
+  return `pbx_${pbxId}.${stamp}.${Date.now()}.spool`;
+}
+
+function parseSpoolLine(rawLine: string, fallbackFileName: string, lineIndex: number, fallbackIso: string): SpoolEntryRecord | null {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      id?: unknown;
+      ts?: unknown;
+      sourceType?: unknown;
+      raw?: unknown;
+    };
+    if (typeof parsed.raw !== 'string') return null;
+    const id =
+      typeof parsed.id === 'string' && parsed.id.trim().length > 0
+        ? parsed.id.trim()
+        : `legacy:${fallbackFileName}:${lineIndex}`;
+    const ts = typeof parsed.ts === 'string' && parsed.ts.trim().length > 0 ? parsed.ts : fallbackIso;
+    const sourceType: 'tcp' | 'import' | 'simulator' =
+      parsed.sourceType === 'import' || parsed.sourceType === 'simulator' ? parsed.sourceType : 'tcp';
+    return { id, ts, sourceType, raw: parsed.raw };
+  } catch {
+    return null;
+  }
+}
+
+export function readCommittedSpoolIds(pbxId: number): Set<string> {
+  const ackPath = resolveSpoolFile(ackFileName(pbxId));
+  const ids = new Set<string>();
+  if (!fs.existsSync(ackPath)) return ids;
+  const raw = fs.readFileSync(ackPath, 'utf8');
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed) ids.add(trimmed);
+  }
+  return ids;
+}
+
+export function markSpoolEntriesCommitted(pbxId: number, entryIds: string[]): void {
+  assertValidPbxId(pbxId);
+  const cleanIds = entryIds
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0 && !/[\r\n]/.test(id));
+  if (cleanIds.length === 0) return;
+  const ackPath = resolveSpoolFile(ackFileName(pbxId));
+  fs.appendFileSync(ackPath, cleanIds.join('\n') + '\n', 'utf8');
+}
+
+export function markSpoolEntryCommitted(pbxId: number, entryId: string): void {
+  markSpoolEntriesCommitted(pbxId, [entryId]);
+}
+
+export function rotateSpoolSegment(pbxId: number, now: Date = new Date()): {
+  fileName: string;
+  fullPath: string;
+  sizeBytes: number;
+} | null {
+  const activeName = activeSpoolFileName(pbxId);
+  const activePath = resolveSpoolFile(activeName);
+  if (!fs.existsSync(activePath)) return null;
+  const st = fs.statSync(activePath);
+  if (!st.isFile() || st.size === 0) return null;
+
+  const rotatedName = nextRotatedSegmentFileName(pbxId, now);
+  const rotatedPath = resolveSpoolFile(rotatedName);
+  fs.renameSync(activePath, rotatedPath);
+  return {
+    fileName: rotatedName,
+    fullPath: rotatedPath,
+    sizeBytes: st.size,
+  };
+}
+
+export function appendToDiskSpool(
+  pbxId: number,
+  rawLine: string,
+  options?: {
+    sourceType?: 'tcp' | 'import' | 'simulator';
+    ts?: string;
+    maxSegmentBytes?: number;
+  }
+): string {
+  assertValidPbxId(pbxId);
+  const entryId = crypto.randomUUID();
+  const ts = options?.ts ?? new Date().toISOString();
+  const sourceType = options?.sourceType ?? 'tcp';
+  const serialized = JSON.stringify({ id: entryId, ts, sourceType, raw: rawLine }) + '\n';
+  const entryBytes = Buffer.byteLength(serialized, 'utf8');
+  const maxBytes = resolveMaxSegmentBytes(options?.maxSegmentBytes);
+
+  const activePath = resolveSpoolFile(activeSpoolFileName(pbxId));
+  if (fs.existsSync(activePath)) {
+    const st = fs.statSync(activePath);
+    if (st.size > 0 && st.size + entryBytes > maxBytes) {
+      rotateSpoolSegment(pbxId, new Date(Date.parse(ts) || Date.now()));
+    }
+  }
+
+  fs.appendFileSync(activePath, serialized, 'utf8');
+  return entryId;
+}
+
+export function listSpoolSegments(filterPbxId?: number): SpoolSegmentInfo[] {
+  if (filterPbxId !== undefined) assertValidPbxId(filterPbxId);
+  if (!fs.existsSync(SPOOL_DIR)) return [];
+  const items: SpoolSegmentInfo[] = [];
+
+  for (const fileName of fs.readdirSync(SPOOL_DIR)) {
+    let pbxId: number | null = null;
+    let isActive = false;
+
+    const activeMatch = ACTIVE_SPOOL_RE.exec(fileName);
+    if (activeMatch) {
+      pbxId = Number(activeMatch[1]);
+      isActive = true;
+    } else {
+      const rotMatch = ROTATED_SPOOL_RE.exec(fileName);
+      if (rotMatch) {
+        pbxId = Number(rotMatch[1]);
+      }
+    }
+
+    if (!pbxId) continue;
+    if (filterPbxId !== undefined && pbxId !== filterPbxId) continue;
+
+    const fullPath = resolveSpoolFile(fileName);
+    const st = fs.statSync(fullPath, { throwIfNoEntry: false });
+    if (!st || !st.isFile()) continue;
+
+    items.push({
+      pbxId,
+      fileName,
+      fullPath,
+      isActive,
+      sizeBytes: st.size,
+      mtimeMs: st.mtimeMs,
+    });
+  }
+
+  return items.sort((a, b) => {
+    if (a.pbxId !== b.pbxId) return a.pbxId - b.pbxId;
+    if (a.isActive !== b.isActive) return a.isActive ? 1 : -1;
+    return a.fileName.localeCompare(b.fileName);
+  });
+}
+
+export function getSpoolStorageStats(): { spoolFiles: number; spoolSizeBytes: number } {
+  if (!fs.existsSync(SPOOL_DIR)) {
+    return { spoolFiles: 0, spoolSizeBytes: 0 };
+  }
+  let spoolFiles = 0;
+  let spoolSizeBytes = 0;
+  for (const fileName of fs.readdirSync(SPOOL_DIR)) {
+    const fullPath = path.resolve(SPOOL_DIR, fileName);
+    if (!fullPath.startsWith(SPOOL_DIR + path.sep)) continue;
+    const st = fs.statSync(fullPath, { throwIfNoEntry: false });
+    if (!st || !st.isFile()) continue;
+    if (fileName.endsWith('.spool')) {
+      spoolFiles += 1;
+      spoolSizeBytes += st.size;
+    } else if (fileName.endsWith('.acks')) {
+      spoolSizeBytes += st.size;
+    }
+  }
+  return { spoolFiles, spoolSizeBytes };
+}
+
+export function listUncommittedSpoolEntries(filterPbxId?: number): UncommittedSpoolEntry[] {
+  const segments = listSpoolSegments(filterPbxId);
+  const ackCache = new Map<number, Set<string>>();
+  const uncommitted: UncommittedSpoolEntry[] = [];
+
+  for (const seg of segments) {
+    let committed = ackCache.get(seg.pbxId);
+    if (!committed) {
+      committed = readCommittedSpoolIds(seg.pbxId);
+      ackCache.set(seg.pbxId, committed);
+    }
+
+    const fallbackIso = new Date(seg.mtimeMs).toISOString();
+    const lines = fs.readFileSync(seg.fullPath, 'utf8').split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const parsed = parseSpoolLine(lines[i], seg.fileName, i + 1, fallbackIso);
+      if (!parsed) continue;
+      if (!committed.has(parsed.id)) {
+        uncommitted.push({
+          pbxId: seg.pbxId,
+          fileName: seg.fileName,
+          isActive: seg.isActive,
+          entryId: parsed.id,
+          ts: parsed.ts,
+          sourceType: parsed.sourceType,
+          raw: parsed.raw,
+        });
+      }
+    }
+  }
+
+  return uncommitted;
+}
+
+function inspectSegmentForExpiry(
+  seg: SpoolSegmentInfo,
+  committed: Set<string>,
+  cutoffMs: number
+): boolean {
+  const fallbackIso = new Date(seg.mtimeMs).toISOString();
+  const content = fs.readFileSync(seg.fullPath, 'utf8');
+  const lines = content.split(/\r?\n/);
+
+  let validEntries = 0;
+  let maxEntryTsMs = -Infinity;
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    const parsed = parseSpoolLine(trimmed, seg.fileName, i + 1, fallbackIso);
+    if (!parsed || !committed.has(parsed.id)) {
+      return false;
+    }
+    validEntries++;
+    const tsMs = Date.parse(parsed.ts);
+    const effectiveMs = Number.isFinite(tsMs) ? tsMs : seg.mtimeMs;
+    if (effectiveMs > maxEntryTsMs) {
+      maxEntryTsMs = effectiveMs;
+    }
+  }
+
+  if (validEntries === 0) {
+    // Only delete an empty rotated segment if older than cutoff; leave empty active file intact
+    return !seg.isActive && seg.mtimeMs < cutoffMs;
+  }
+
+  return maxEntryTsMs < cutoffMs;
+}
+
+export function listExpiredCommittedSpoolSegments(
+  spoolRetentionDays: number,
+  now = Date.now()
+): { segments: ExpiredSpoolSegment[]; totalBytes: number } {
+  if (!Number.isFinite(spoolRetentionDays) || spoolRetentionDays <= 0) {
+    return { segments: [], totalBytes: 0 };
+  }
+
+  const cutoffMs = now - spoolRetentionDays * 86_400_000;
+  const allSegments = listSpoolSegments();
+  const ackCache = new Map<number, Set<string>>();
+  const expired: ExpiredSpoolSegment[] = [];
+  let totalBytes = 0;
+
+  for (const seg of allSegments) {
+    let committed = ackCache.get(seg.pbxId);
+    if (!committed) {
+      committed = readCommittedSpoolIds(seg.pbxId);
+      ackCache.set(seg.pbxId, committed);
+    }
+
+    if (inspectSegmentForExpiry(seg, committed, cutoffMs)) {
+      expired.push({
+        pbxId: seg.pbxId,
+        fileName: seg.fileName,
+        fullPath: seg.fullPath,
+        isActive: seg.isActive,
+        sizeBytes: seg.sizeBytes,
+      });
+      totalBytes += seg.sizeBytes;
+    }
+  }
+
+  return { segments: expired, totalBytes };
+}
+
+function compactSpoolAckFile(pbxId: number): void {
+  const ackPath = resolveSpoolFile(ackFileName(pbxId));
+  if (!fs.existsSync(ackPath)) return;
+
+  const committed = readCommittedSpoolIds(pbxId);
+  if (committed.size === 0) {
+    fs.rmSync(ackPath, { force: true });
+    return;
+  }
+
+  const remainingSegments = listSpoolSegments(pbxId);
+  if (remainingSegments.length === 0) {
+    fs.rmSync(ackPath, { force: true });
+    return;
+  }
+
+  const liveCommitted = new Set<string>();
+  for (const seg of remainingSegments) {
+    const fallbackIso = new Date(seg.mtimeMs).toISOString();
+    const lines = fs.readFileSync(seg.fullPath, 'utf8').split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const parsed = parseSpoolLine(lines[i], seg.fileName, i + 1, fallbackIso);
+      if (parsed && committed.has(parsed.id)) {
+        liveCommitted.add(parsed.id);
+      }
+    }
+  }
+
+  if (liveCommitted.size === 0) {
+    fs.rmSync(ackPath, { force: true });
+    return;
+  }
+
+  const tmpPath = `${ackPath}.tmp`;
+  fs.writeFileSync(tmpPath, Array.from(liveCommitted).join('\n') + '\n', 'utf8');
+  fs.renameSync(tmpPath, ackPath);
+}
+
+export function pruneExpiredCommittedSpoolSegments(
+  spoolRetentionDays: number,
+  now = Date.now()
+): { prunedSegments: number; prunedBytes: number; files: string[] } {
+  if (!Number.isFinite(spoolRetentionDays) || spoolRetentionDays <= 0) {
+    return { prunedSegments: 0, prunedBytes: 0, files: [] };
+  }
+
+  const cutoffMs = now - spoolRetentionDays * 86_400_000;
+  const allSegments = listSpoolSegments();
+  const touchedPbxIds = new Set<number>();
+  const ackCache = new Map<number, Set<string>>();
+  const removedFiles: string[] = [];
+  let prunedSegments = 0;
+  let prunedBytes = 0;
+
+  for (const seg of allSegments) {
+    let committed = ackCache.get(seg.pbxId);
+    if (!committed) {
+      committed = readCommittedSpoolIds(seg.pbxId);
+      ackCache.set(seg.pbxId, committed);
+    }
+
+    if (!inspectSegmentForExpiry(seg, committed, cutoffMs)) {
+      continue;
+    }
+
+    if (seg.isActive) {
+      // Rotate active spool before verifying & pruning so concurrent writes are never lost
+      const rotated = rotateSpoolSegment(seg.pbxId, new Date(now));
+      if (!rotated) continue;
+      const recheckSeg: SpoolSegmentInfo = {
+        pbxId: seg.pbxId,
+        fileName: rotated.fileName,
+        fullPath: rotated.fullPath,
+        isActive: false,
+        sizeBytes: rotated.sizeBytes,
+        mtimeMs: seg.mtimeMs,
+      };
+      if (!inspectSegmentForExpiry(recheckSeg, readCommittedSpoolIds(seg.pbxId), cutoffMs)) {
+        continue;
+      }
+      fs.rmSync(rotated.fullPath, { force: true });
+      prunedSegments += 1;
+      prunedBytes += rotated.sizeBytes;
+      removedFiles.push(rotated.fileName);
+      touchedPbxIds.add(seg.pbxId);
+    } else {
+      const resolved = resolveSpoolFile(seg.fileName);
+      if (fs.existsSync(resolved)) {
+        fs.rmSync(resolved, { force: true });
+        prunedSegments += 1;
+        prunedBytes += seg.sizeBytes;
+        removedFiles.push(seg.fileName);
+        touchedPbxIds.add(seg.pbxId);
+      }
+    }
+  }
+
+  for (const pbxId of touchedPbxIds) {
+    compactSpoolAckFile(pbxId);
+  }
+
+  return { prunedSegments, prunedBytes, files: removedFiles };
+}
