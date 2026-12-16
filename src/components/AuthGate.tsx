@@ -97,7 +97,7 @@ export function AuthGate({
       aria-hidden={isEntering || isEnteringReduced ? true : undefined}
       className={`${
         isTransitioning ? 'fixed inset-0 z-40 pointer-events-none' : 'relative min-h-screen w-full'
-      } overflow-x-hidden flex items-center justify-center px-3 py-3 sm:px-6 sm:py-4`}
+      } overflow-x-hidden flex items-center justify-center px-3 py-2.5 sm:px-6 sm:py-2.5`}
       animate={
         isEnteringReduced
           ? { opacity: 0 }
@@ -134,18 +134,9 @@ export function AuthGate({
           shakeTick={auth.shakeTick}
           reducedMotion={reducedMotion}
           pageVisible={pageVisible}
-          submitting={auth.submitting}
-          showPassword={showPassword}
-          showForgotHelp={showForgotHelp}
-          soundEnabled={soundEnabled}
           transitionMode={transitionMode}
           onHoverChange={handset.setHovered}
           onToggleOffHook={handleToggleOffHook}
-          onSoftkeySubmit={() => formActionsRef.current?.submit()}
-          onSoftkeyTogglePassword={() => setShowPassword((prev) => !prev)}
-          onSoftkeyClear={() => formActionsRef.current?.clear()}
-          onSoftkeyToggleHelp={() => setShowForgotHelp((prev) => !prev)}
-          onSoftkeyToggleSound={toggleSound}
         >
           <PhoneTouchscreen
             needsBootstrap={needsBootstrap}
@@ -190,7 +181,7 @@ export function AuthGate({
           initial={isExiting ? { opacity: 0 } : false}
           animate={{ opacity: footerOpacity }}
           transition={footerTransition}
-          className="mt-3 text-[11px] text-slate-500 dark:text-slate-400 text-center select-none"
+          className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 text-center select-none"
         >
           Developed by{' '}
           <a

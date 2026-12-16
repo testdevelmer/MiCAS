@@ -238,6 +238,7 @@ export function PhoneTouchscreen({
   const [activityTick, setActivityTick] = useState(0);
 
   const formRef = useRef<HTMLFormElement>(null);
+  const companyInputRef = useRef<HTMLInputElement>(null);
   const usernameInputRef = useRef<HTMLInputElement>(null);
   const passwordInputRef = useRef<HTMLInputElement>(null);
 
@@ -255,7 +256,9 @@ export function PhoneTouchscreen({
     if (!window.matchMedia('(min-width: 768px)').matches) return;
 
     const raf = window.requestAnimationFrame(() => {
-      if (mode === 'login' && initialRememberedRef.current) {
+      if (mode === 'bootstrap') {
+        companyInputRef.current?.focus();
+      } else if (initialRememberedRef.current) {
         passwordInputRef.current?.focus();
       } else {
         usernameInputRef.current?.focus();
@@ -354,18 +357,20 @@ export function PhoneTouchscreen({
     usernameInputRef.current?.focus();
   }, [submitting, onClearError]);
 
+  const handleSoftkeySubmit = useCallback(() => {
+    if (formRef.current && !formRef.current.reportValidity()) {
+      return;
+    }
+    void executeSubmit();
+  }, [executeSubmit]);
+
   useEffect(() => {
     if (!formActionsRef) return;
     formActionsRef.current = {
-      submit: () => {
-        if (formRef.current && !formRef.current.reportValidity()) {
-          return;
-        }
-        void executeSubmit();
-      },
+      submit: handleSoftkeySubmit,
       clear: handleClearFields,
     };
-  }, [formActionsRef, executeSubmit, handleClearFields]);
+  }, [formActionsRef, handleSoftkeySubmit, handleClearFields]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -381,13 +386,13 @@ export function PhoneTouchscreen({
   return (
     <motion.div
       ref={touchscreenRef}
-      className={`relative flex-1 min-w-0 rounded-[9px] bg-white/95 dark:bg-[#160c13]/95 text-slate-900 dark:text-slate-100 px-4 py-3.5 sm:px-6 sm:py-4 flex flex-col justify-between overflow-hidden ${
-        mode === 'bootstrap' ? 'max-h-[72vh] overflow-y-auto' : 'min-h-[348px] sm:min-h-[372px]'
+      className={`relative flex-1 min-w-0 rounded-[7px] bg-white/95 dark:bg-[#160c13]/95 text-slate-900 dark:text-slate-100 flex flex-col justify-between overflow-hidden ${
+        mode === 'bootstrap' ? 'max-h-[60vh]' : ''
       }`}
       style={{
         boxShadow: isConnected
           ? '0 0 0 1.5px rgba(20, 184, 166, 0.55), 0 0 34px rgba(20, 184, 166, 0.32), inset 0 0 22px rgba(20, 184, 166, 0.10)'
-          : 'inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -10px 24px rgba(24,10,20,0.04), 0 0 24px rgba(136, 19, 55, 0.08)',
+          : 'inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -10px 24px rgba(24,10,20,0.04)',
         transition: 'box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1)',
       }}
       initial={reducedMotion ? false : { opacity: isExiting ? 0 : 0.2 }}
@@ -416,7 +421,7 @@ export function PhoneTouchscreen({
       />
 
       <motion.div
-        className="relative z-10 flex flex-col h-full"
+        className="relative z-10 flex flex-col justify-between h-full min-h-0"
         initial={isExiting && !reducedMotion ? { opacity: 0 } : false}
         animate={{ opacity: isEntering ? 0 : 1 }}
         transition={
@@ -427,81 +432,86 @@ export function PhoneTouchscreen({
               : { duration: 0.15 }
         }
       >
-        {/* Top LCD status bar with connection indicator, compact digital clock (12H/24H), and audio toggle */}
-        <ConnectionIndicator
-          phoneState={phoneState}
-          soundEnabled={soundEnabled}
-          reducedMotion={reducedMotion}
-          onToggleSound={onToggleSound}
-        />
-
-        {/* MiCAS emblem + animated audio waveform + wordmark */}
-        <div className="flex items-center gap-3 min-w-0 mb-3">
-          <div className="w-9 h-9 rounded-lg shrink-0 grid place-items-center border border-[var(--accent-soft-border)] bg-[var(--accent-soft)] shadow-sm">
-            <img
-              src="/micas.png"
-              alt=""
-              referrerPolicy="no-referrer"
-              className="w-6 h-6 rounded object-contain"
-            />
-          </div>
-
-          <AudioWaveform
+        <div
+          className={`px-4 pt-2 pb-2 sm:px-5 sm:pt-2.5 sm:pb-2 ${
+            mode === 'bootstrap' ? 'flex-1 min-h-0 overflow-y-auto' : ''
+          }`}
+        >
+          {/* Top LCD status bar with connection indicator, compact digital clock (12H/24H), and audio toggle */}
+          <ConnectionIndicator
             phoneState={phoneState}
-            activityTick={activityTick}
+            soundEnabled={soundEnabled}
             reducedMotion={reducedMotion}
-            pageVisible={pageVisible}
+            onToggleSound={onToggleSound}
           />
 
-          <div className="min-w-0 flex-1">
-            <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100 font-display leading-none">
-              MiCAS
-            </h1>
-            <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 leading-snug">
-              Mitel MiVoice Business Call Accounting
-            </p>
-          </div>
-        </div>
-
-        {mode === 'bootstrap' ? (
-          <div className="mb-3 p-2.5 rounded-xl glass-notice">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100 mb-1">
-              <ShieldCheck className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0" aria-hidden="true" />
-              <span>First-Time Administrator &amp; MiVB Setup</span>
+          {/* MiCAS emblem + animated audio waveform + wordmark */}
+          <div className="flex items-center gap-2.5 min-w-0 mb-1.5">
+            <div className="w-8 h-8 rounded-lg shrink-0 grid place-items-center border border-[var(--accent-soft-border)] bg-[var(--accent-soft)] shadow-sm">
+              <img
+                src="/micas.png"
+                alt=""
+                referrerPolicy="no-referrer"
+                className="w-5 h-5 rounded object-contain"
+              />
             </div>
-            <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
-              Configure your company profile, primary MiVoice Business IP &amp; location, and Super Administrator credentials to commission this server.
-            </p>
-          </div>
-        ) : (
-          <div className="mb-3">
-            <h2 className="text-lg sm:text-[19px] font-bold tracking-tight text-slate-900 dark:text-slate-100 font-display">
-              Sign in{enterpriseName ? ` to ${enterpriseName}` : ''}
-            </h2>
-            {envPasscodeActive && (
-              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                Server configured with ADMIN_PASSCODE environment credentials.
+
+            <AudioWaveform
+              phoneState={phoneState}
+              activityTick={activityTick}
+              reducedMotion={reducedMotion}
+              pageVisible={pageVisible}
+            />
+
+            <div className="min-w-0 flex-1">
+              <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 font-display leading-none">
+                MiCAS
+              </h1>
+              <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 leading-snug">
+                Mitel MiVoice Business Call Accounting
               </p>
-            )}
+            </div>
           </div>
-        )}
 
-        {mode === 'login' && sessionNotice && !error && (
-          <div
-            role="status"
-            className="mb-3 text-xs text-amber-800 dark:text-amber-200 bg-amber-500/15 border border-amber-400/40 rounded-xl px-3 py-2"
+          {mode === 'bootstrap' ? (
+            <div className="mb-2 p-2.5 rounded-xl glass-notice">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100 mb-1">
+                <ShieldCheck className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0" aria-hidden="true" />
+                <span>First-Time Administrator &amp; MiVB Setup</span>
+              </div>
+              <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                Configure your company profile, primary MiVoice Business IP &amp; location, and Super Administrator credentials to commission this server.
+              </p>
+            </div>
+          ) : (
+            <div className="mb-1.5">
+              <h2 className="text-base sm:text-[17px] font-bold tracking-tight text-slate-900 dark:text-slate-100 font-display">
+                Sign in{enterpriseName ? ` to ${enterpriseName}` : ''}
+              </h2>
+              {envPasscodeActive && (
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  Server configured with ADMIN_PASSCODE environment credentials.
+                </p>
+              )}
+            </div>
+          )}
+
+          {mode === 'login' && sessionNotice && !error && (
+            <div
+              role="status"
+              className="mb-2 text-xs text-amber-800 dark:text-amber-200 bg-amber-500/15 border border-amber-400/40 rounded-xl px-3 py-1.5"
+            >
+              {sessionNotice}
+            </div>
+          )}
+
+          <form
+            ref={formRef}
+            key={mode}
+            onSubmit={handleSubmit}
+            className="space-y-2"
+            noValidate={false}
           >
-            {sessionNotice}
-          </div>
-        )}
-
-        <form
-          ref={formRef}
-          key={mode}
-          onSubmit={handleSubmit}
-          className="space-y-2.5"
-          noValidate={false}
-        >
           {mode === 'bootstrap' && (
             <>
               <div className="glass-subsurface border rounded-xl p-3 space-y-2.5">
@@ -515,6 +525,7 @@ export function PhoneTouchscreen({
                       Company Name
                     </label>
                     <input
+                      ref={companyInputRef}
                       type="text"
                       required
                       value={entName}
@@ -704,7 +715,7 @@ export function PhoneTouchscreen({
                   setUsername(e.target.value);
                 }}
                 placeholder="Enter username"
-                className="glass-input relative z-0 w-full pl-9 pr-3.5 py-2 text-sm rounded-xl placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
+                className="glass-input relative z-0 w-full pl-9 pr-3.5 py-1.5 text-sm rounded-xl placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
               />
             </div>
           </div>
@@ -744,7 +755,7 @@ export function PhoneTouchscreen({
                     setPassword(e.target.value);
                   }}
                   placeholder={mode === 'bootstrap' ? 'Minimum 8 characters' : 'Enter password'}
-                  className="glass-input relative z-0 w-full pl-9 pr-10 py-2 text-sm rounded-xl placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
+                  className="glass-input relative z-0 w-full pl-9 pr-10 py-1.5 text-sm rounded-xl placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
                 />
                 <button
                   type="button"
@@ -956,7 +967,77 @@ export function PhoneTouchscreen({
               {mode === 'bootstrap' ? 'Already have an account? Sign in' : 'Back to first-time setup'}
             </button>
           )}
-        </form>
+          </form>
+        </div>
+
+        {/* Bottom segmented LCD softkey bar inspired by the Mitel 6940w touch softkeys */}
+        <div
+          role="group"
+          aria-label="Phone display softkeys"
+          className={`shrink-0 grid ${
+            mode === 'login' ? 'grid-cols-5' : 'grid-cols-4'
+          } divide-x divide-slate-200/90 dark:divide-white/10 border-t border-slate-200/90 dark:border-white/10 bg-slate-100/90 dark:bg-[#21121c]/95 text-[11px] font-medium select-none`}
+        >
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={handleSoftkeySubmit}
+            className="h-8 px-1.5 inline-flex items-center justify-center whitespace-nowrap font-semibold text-[var(--dashboard-accent)] hover:bg-white/80 dark:hover:bg-white/[0.07] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          >
+            {mode === 'bootstrap' ? 'Submit' : 'Sign in'}
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={showPassword}
+            onClick={() => onShowPasswordChange(!showPassword)}
+            className={`h-8 px-1.5 inline-flex items-center justify-center whitespace-nowrap transition-colors cursor-pointer ${
+              showPassword
+                ? 'bg-white dark:bg-white/10 text-[var(--dashboard-accent)] font-semibold'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-white/[0.07]'
+            }`}
+          >
+            {showPassword ? 'Hide' : 'Show'}
+          </button>
+
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={handleClearFields}
+            className="h-8 px-1.5 inline-flex items-center justify-center whitespace-nowrap text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-white/[0.07] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          >
+            Clear
+          </button>
+
+          {mode === 'login' && (
+            <button
+              type="button"
+              aria-expanded={showForgotHelp}
+              aria-controls="micas-forgot-password-help"
+              onClick={() => onShowForgotHelpChange(!showForgotHelp)}
+              className={`h-8 px-1.5 inline-flex items-center justify-center whitespace-nowrap transition-colors cursor-pointer ${
+                showForgotHelp
+                  ? 'bg-white dark:bg-white/10 text-[var(--dashboard-accent)] font-semibold'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-white/[0.07]'
+              }`}
+            >
+              Help
+            </button>
+          )}
+
+          <button
+            type="button"
+            aria-pressed={soundEnabled}
+            onClick={onToggleSound}
+            className={`h-8 px-1.5 inline-flex items-center justify-center whitespace-nowrap transition-colors cursor-pointer ${
+              soundEnabled
+                ? 'text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-white/[0.07]'
+                : 'text-slate-500 dark:text-slate-400 hover:bg-white/80 dark:hover:bg-white/[0.07]'
+            }`}
+          >
+            Sound
+          </button>
+        </div>
       </motion.div>
     </motion.div>
   );

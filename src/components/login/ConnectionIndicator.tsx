@@ -21,7 +21,7 @@ export function ConnectionIndicator({
   const isOffline = phoneState === 'CONNECTION_FAILED';
 
   return (
-    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 pb-2 mb-2.5 border-b border-[var(--glass-line)] select-none">
+    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 pb-1.5 mb-2 border-b border-[var(--glass-line)] select-none">
       <div className="flex items-center gap-1.5 shrink-0">
         {isOffline ? (
           <span className="inline-flex items-center gap-1 font-medium text-amber-600 dark:text-amber-400">
