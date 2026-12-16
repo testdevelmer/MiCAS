@@ -117,6 +117,19 @@ describe('Employee & Extension Editing and Call Records Attribution', () => {
         .run('test-1001-3400-int', pbx.id, site.id, `${today}T16:53:02Z`, `${today}T16:55:49Z`).lastInsertRowid
     );
 
+    // 4. Historical outbound call from 1001 yesterday (so Alice's assignment covers yesterday & today)
+    const call1001YesterdayId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+            correlation_key, pbx_id, site_id, started_at, ended_at, total_duration_sec, billable_duration_sec,
+            direction, destination_type, outcome, billing_status, calling_party, called_party, dialed_digits,
+            normalized_number, extension_number, employee_id, department_id, base_cost_centavos, subscriber_charge_centavos, tax_centavos
+          ) VALUES (?, ?, ?, ?, ?, 65, 65, 'OUTBOUND', 'MOBILE', 'ANSWERED', 'RATED', '1001', '09179998888', '09179998888', '09179998888', '1001', NULL, NULL, 300, 400, 48)`
+        )
+        .run('test-1001-yesterday', pbx.id, site.id, `${yesterday}T09:00:00Z`, `${yesterday}T09:01:05Z`).lastInsertRowid
+    );
+
     const { server, baseUrl } = await startTestServer();
     try {
       const headers = { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' };
@@ -144,6 +157,8 @@ describe('Employee & Extension Editing and Call Records Attribution', () => {
         }),
       });
       expect(aliceRes.status).toBe(201);
+      const aliceCreated = (await aliceRes.json()) as { id: number };
+      const aliceId = aliceCreated.id;
 
       // Before 3400 is associated:
       // - GET /calls shows resolved_extension '3400' and employee_name null for call3400OutId & call3400TodayId
@@ -177,6 +192,139 @@ describe('Employee & Extension Editing and Call Records Attribution', () => {
       expect(unkBefore.items.some((i) => i.id === call3400OutId && i.resolved_extension === '3400')).toBe(true);
       expect(unkBefore.items.some((i) => i.id === call3400TodayId && i.resolved_extension === '3400')).toBe(true);
       expect(unkBefore.items.some((i) => i.id === callInternalId && i.resolved_extension === '3400')).toBe(true);
+
+      // Rename Alice Cruz -> Alice Reyes and verify sync across Extension label, Calls, Dashboard, and Reports
+      const orgBeforeAliceRename = (await (await fetch(`${baseUrl}/organization`, { headers })).json()) as {
+        extensions: Array<{ id: number; extension_number: string; label: string | null; assigned_employee: string | null }>;
+      };
+      expect(orgBeforeAliceRename.extensions.find((x) => x.extension_number === '1001')).toMatchObject({
+        label: 'Alice Cruz',
+        assigned_employee: 'Alice Cruz',
+      });
+
+      const renameAliceRes = await fetch(`${baseUrl}/organization/employees/${aliceId}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          employeeCode: 'EMP-100',
+          fullName: 'Alice Reyes',
+          email: 'alice@company.ph',
+          departmentId: deptId,
+          siteId: site.id,
+          pbxId: pbx.id,
+          extensionNumber: '1001',
+        }),
+      });
+      expect(renameAliceRes.status).toBe(200);
+
+      const orgAfterAliceRename = (await (await fetch(`${baseUrl}/organization`, { headers })).json()) as {
+        extensions: Array<{ id: number; extension_number: string; label: string | null; assigned_employee: string | null }>;
+      };
+      expect(orgAfterAliceRename.extensions.find((x) => x.extension_number === '1001')).toMatchObject({
+        label: 'Alice Reyes',
+        assigned_employee: 'Alice Reyes',
+      });
+
+      const aliceCallsAfterRename = (await (
+        await fetch(`${baseUrl}/calls?employeeId=${aliceId}`, { headers })
+      ).json()) as {
+        items: Array<{ id: number; employee_name: string | null; calling_employee_name: string | null }>;
+      };
+      expect(aliceCallsAfterRename.items.find((c) => c.id === callInternalId)).toMatchObject({
+        employee_name: 'Alice Reyes',
+        calling_employee_name: 'Alice Reyes',
+      });
+      expect(aliceCallsAfterRename.items.find((c) => c.id === call1001YesterdayId)).toMatchObject({
+        employee_name: 'Alice Reyes',
+      });
+
+      const aliceCallDetail = (await (await fetch(`${baseUrl}/calls/${callInternalId}`, { headers })).json()) as {
+        call: { employee_name: string | null; calling_employee_name: string | null };
+      };
+      expect(aliceCallDetail.call).toMatchObject({
+        employee_name: 'Alice Reyes',
+        calling_employee_name: 'Alice Reyes',
+      });
+
+      const dashAfterAliceRename = (await (
+        await fetch(`${baseUrl}/dashboard/summary?startDate=${yesterday}&endDate=${today}`, { headers })
+      ).json()) as {
+        topExtensions: Array<{ extension: string; employeeName: string }>;
+      };
+      expect(dashAfterAliceRename.topExtensions.find((x) => x.extension === '1001')?.employeeName).toBe('Alice Reyes');
+
+      const reportByEmp = (await (
+        await fetch(`${baseUrl}/reports/preview`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            reportType: 'detailed_calls',
+            groupBy: 'emp',
+            startDate: yesterday,
+            endDate: today,
+          }),
+        })
+      ).json()) as {
+        rows: Array<Array<string | number>>;
+      };
+      expect(reportByEmp.rows.some((r) => r[0] === 'Alice Reyes')).toBe(true);
+      expect(reportByEmp.rows.some((r) => r[0] === 'Alice Cruz')).toBe(false);
+
+      // Reassign ext 1001 to Bob Tan effective today, then rename Alice Reyes -> Alice Santos:
+      // - Ext 1001 label & assigned_employee should become Bob Tan
+      // - Past Holder History (previous_employee) on 1001 & yesterday's call should update to Alice Santos
+      // - Ext 1001's current label must stay Bob Tan
+      const bobRes = await fetch(`${baseUrl}/organization/employees`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          employeeCode: 'EMP-101',
+          fullName: 'Bob Tan',
+          email: 'bob@company.ph',
+          departmentId: deptId,
+          siteId: site.id,
+          pbxId: pbx.id,
+          extensionNumber: '1001',
+          effectiveFrom: today,
+        }),
+      });
+      expect(bobRes.status).toBe(201);
+
+      const renameAlicePastRes = await fetch(`${baseUrl}/organization/employees/${aliceId}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          employeeCode: 'EMP-100',
+          fullName: 'Alice Santos',
+          email: 'alice@company.ph',
+          departmentId: deptId,
+          siteId: site.id,
+        }),
+      });
+      expect(renameAlicePastRes.status).toBe(200);
+
+      const orgAfterPastRename = (await (await fetch(`${baseUrl}/organization`, { headers })).json()) as {
+        extensions: Array<{
+          extension_number: string;
+          label: string | null;
+          assigned_employee: string | null;
+          previous_employee: string | null;
+        }>;
+      };
+      expect(orgAfterPastRename.extensions.find((x) => x.extension_number === '1001')).toMatchObject({
+        label: 'Bob Tan',
+        assigned_employee: 'Bob Tan',
+        previous_employee: 'Alice Santos',
+      });
+
+      const callsAfterPastRename = (await (await fetch(`${baseUrl}/calls`, { headers })).json()) as {
+        items: Array<{ id: number; employee_name: string | null; calling_employee_name: string | null }>;
+      };
+      expect(callsAfterPastRename.items.find((c) => c.id === call1001YesterdayId)?.employee_name).toBe('Alice Santos');
+      expect(callsAfterPastRename.items.find((c) => c.id === callInternalId)).toMatchObject({
+        employee_name: 'Bob Tan',
+        calling_employee_name: 'Bob Tan',
+      });
 
       // Create standalone extension 3400 (still unassigned) -> still in Unknown Extensions (unassigned_on_date)
       const ext3400Res = await fetch(`${baseUrl}/organization/extensions`, {
@@ -312,10 +460,15 @@ describe('Employee & Extension Editing and Call Records Attribution', () => {
 
       const orgAfterEmpEdit = (await (await fetch(`${baseUrl}/organization`, { headers })).json()) as {
         employees: Array<{ id: number; full_name: string; active_extension: string | null }>;
+        extensions: Array<{ extension_number: string; label: string | null; assigned_employee: string | null }>;
       };
       expect(orgAfterEmpEdit.employees.find((e) => e.id === recId)).toMatchObject({
         full_name: 'Front Desk Receptionist',
         active_extension: '3400',
+      });
+      expect(orgAfterEmpEdit.extensions.find((x) => x.extension_number === '3400')).toMatchObject({
+        label: 'Main Reception Desk',
+        assigned_employee: 'Front Desk Receptionist',
       });
 
       const callDetailAfterEdit = (await (await fetch(`${baseUrl}/calls/${call3400OutId}`, { headers })).json()) as {

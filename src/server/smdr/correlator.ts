@@ -129,7 +129,8 @@ function resolveEmployeeForExtension(
   extensionNumber: string,
   callDateIso: string
 ): { employeeId: number | null; departmentId: number | null; costCenterId: number | null } {
-  if (!extensionNumber || /^[TXC]/i.test(extensionNumber)) {
+  const cleanExt = extensionNumber.trim();
+  if (!cleanExt || /^[TXC]/i.test(cleanExt)) {
     return { employeeId: null, departmentId: null, costCenterId: null };
   }
   const datePart = callDateIso.slice(0, 10);
@@ -139,12 +140,12 @@ function resolveEmployeeForExtension(
        FROM extensions ext
        JOIN extension_assignments ea ON ea.extension_id = ext.id
        JOIN employees emp ON emp.id = ea.employee_id
-       WHERE ext.pbx_id = ? AND ext.extension_number = ?
+       WHERE ext.pbx_id = ? AND TRIM(ext.extension_number) = ?
          AND ea.effective_from <= ?
          AND (ea.effective_to IS NULL OR ea.effective_to >= ?)
-       ORDER BY ea.effective_from DESC LIMIT 1`
+       ORDER BY ea.effective_from DESC, ea.id DESC LIMIT 1`
     )
-    .get(pbxId, extensionNumber, datePart, datePart) as
+    .get(pbxId, cleanExt, datePart, datePart) as
     | { employee_id: number; department_id: number | null; cost_center_id: number | null }
     | undefined;
 

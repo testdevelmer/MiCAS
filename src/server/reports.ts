@@ -168,6 +168,11 @@ function formatDuration(sec: number): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+const REPORT_CALL_EXT_EXPR =
+  "TRIM(COALESCE(NULLIF(TRIM(lc.extension_number), ''), CASE WHEN lc.direction = 'INBOUND' THEN lc.called_party ELSE lc.calling_party END, ''))";
+const REPORT_EFFECTIVE_EMP_NAME_SQL =
+  `COALESCE((SELECT e_eff.full_name FROM extensions ext_eff JOIN extension_assignments ea_eff ON ea_eff.extension_id = ext_eff.id JOIN employees e_eff ON e_eff.id = ea_eff.employee_id WHERE ext_eff.pbx_id = lc.pbx_id AND TRIM(ext_eff.extension_number) = ${REPORT_CALL_EXT_EXPR} AND ea_eff.effective_from <= substr(lc.started_at, 1, 10) AND (ea_eff.effective_to IS NULL OR ea_eff.effective_to >= substr(lc.started_at, 1, 10)) ORDER BY ea_eff.effective_from DESC, ea_eff.id DESC LIMIT 1), emp.full_name)`;
+
 function getGroupMetadata(groupBy: ReportGroupBy): { label: string; sqlExpr: string; ascSort: boolean } {
   switch (groupBy) {
     case 'ext':
@@ -179,7 +184,7 @@ function getGroupMetadata(groupBy: ReportGroupBy): { label: string; sqlExpr: str
     case 'emp':
       return {
         label: 'Employee',
-        sqlExpr: "COALESCE(emp.full_name, 'Unassigned')",
+        sqlExpr: `COALESCE(${REPORT_EFFECTIVE_EMP_NAME_SQL}, 'Unassigned')`,
         ascSort: false,
       };
     case 'dept':
@@ -333,7 +338,7 @@ export function buildReportWhereClause(
   if (filters.search && filters.search.trim()) {
     const q = `%${filters.search.trim()}%`;
     where.push(
-      `(lc.calling_party LIKE ? OR lc.called_party LIKE ? OR COALESCE(lc.dialed_digits, '') LIKE ? OR COALESCE(lc.normalized_number, '') LIKE ? OR COALESCE(lc.account_code, '') LIKE ? OR COALESCE(emp.full_name, '') LIKE ?)`
+      `(lc.calling_party LIKE ? OR lc.called_party LIKE ? OR COALESCE(lc.dialed_digits, '') LIKE ? OR COALESCE(lc.normalized_number, '') LIKE ? OR COALESCE(lc.account_code, '') LIKE ? OR COALESCE(${REPORT_EFFECTIVE_EMP_NAME_SQL}, '') LIKE ?)`
     );
     params.push(q, q, q, q, q, q);
   }
@@ -712,7 +717,7 @@ export function queryReportDrilldownCalls(params: {
   const items = db
     .prepare(
       `SELECT lc.*, p.name as pbx_name, s.name as site_name,
-              emp.full_name as employee_name, d.name as department_name,
+              ${REPORT_EFFECTIVE_EMP_NAME_SQL} as employee_name, d.name as department_name,
               tg.name as trunk_group_name, tg.group_code as trunk_group_code,
               ac.description as account_code_description, ac.billable as account_code_billable,
               (SELECT tp.name FROM call_charges ch LEFT JOIN tariff_plans tp ON tp.id = ch.tariff_plan_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as tariff_plan_name,
@@ -887,7 +892,7 @@ function buildUnprojectedReportDataset(reportType: string, filters: ReportFilter
       .prepare(
         `SELECT lc.started_at, p.name as pbx_name,
                 COALESCE(NULLIF(TRIM(lc.extension_number), ''), lc.calling_party) as ext,
-                COALESCE(emp.full_name, '') as emp_name,
+                COALESCE(${REPORT_EFFECTIVE_EMP_NAME_SQL}, '') as emp_name,
                 COALESCE(NULLIF(TRIM(lc.normalized_number), ''), NULLIF(TRIM(lc.dialed_digits), ''), lc.called_party, '-') as other_party,
                 lc.direction, lc.destination_type, lc.outcome,
                 lc.total_duration_sec, lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.tax_centavos
