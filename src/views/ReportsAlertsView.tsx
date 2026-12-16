@@ -8,6 +8,7 @@ import {
 } from '../components/charts/TelemetryCharts.tsx';
 import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import { getChartTheme, useDocumentTheme } from '../lib/chart-theme.ts';
+import { formatEmployeeExtension } from '../lib/formatEmployeeExtension.ts';
 import type { CallFilterPreset, CallRecordRow, ReportScheduleRun, ReportSettings, SavedReport, UserRole } from '../types/smdr.ts';
 
 interface ReportItem {
@@ -2625,10 +2626,9 @@ export function ReportsAlertsView({
                             {formatTimestamp(c.started_at)}
                           </td>
                           <td className="px-3 py-2 whitespace-nowrap">
-                            <span className="font-mono font-medium text-slate-900 dark:text-slate-100">{extLabel}</span>
-                            {c.employee_name && (
-                              <span className="text-slate-500 dark:text-slate-400"> · {c.employee_name}</span>
-                            )}
+                            <span className={c.employee_name ? 'font-medium text-slate-900 dark:text-slate-100' : 'font-mono font-medium text-slate-900 dark:text-slate-100'}>
+                              {formatEmployeeExtension(c.employee_name, extLabel)}
+                            </span>
                           </td>
                           <td className="px-3 py-2 whitespace-nowrap text-slate-600 dark:text-slate-300">
                             {c.site_name} · {trunkDisplay}

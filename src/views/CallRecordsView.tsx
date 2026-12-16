@@ -18,6 +18,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { formatEmployeeExtension, formatPartyWithEmployee } from '../lib/formatEmployeeExtension.ts';
 import type {
   CallDirectionBucket,
   CallDirectionSummary,
@@ -76,19 +77,7 @@ function getCallResolvedExtension(c: CallRecordRow): string {
 }
 
 function formatCallOwnerExtension(c: CallRecordRow): string {
-  const ext = getCallResolvedExtension(c);
-  const emp = c.employee_name?.trim();
-  if (emp && ext) return `${emp} - ${ext}`;
-  if (emp) return emp;
-  if (ext) return ext;
-  return c.site_name;
-}
-
-function formatPartyWithEmployee(party: string, employeeName?: string | null): string {
-  const cleanParty = party?.trim() || '—';
-  const emp = employeeName?.trim();
-  if (emp && cleanParty !== '—') return `${emp} - ${cleanParty}`;
-  return cleanParty;
+  return formatEmployeeExtension(c.employee_name, getCallResolvedExtension(c), c.site_name);
 }
 
 export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilters }: CallRecordsViewProps) {

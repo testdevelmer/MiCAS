@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { apiFetch, formatTimestamp } from '../lib/api.ts';
+import { formatEmployeeExtension } from '../lib/formatEmployeeExtension.ts';
 import type { UserRole } from '../types/smdr.ts';
 
 interface PbxController {
@@ -3226,7 +3227,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                         <option value="">{ext.assigned_employee ? 'Reassign...' : 'Assign...'}</option>
                                         {orgData.employees.map((emp) => (
                                           <option key={emp.id} value={String(emp.id)}>
-                                            {emp.full_name}
+                                            {formatEmployeeExtension(emp.full_name, emp.active_extension)}
                                           </option>
                                         ))}
                                       </select>
@@ -3336,7 +3337,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       <option value="">Unassigned</option>
                       {orgData.employees.map((emp) => (
                         <option key={emp.id} value={String(emp.id)}>
-                          {emp.full_name}
+                          {formatEmployeeExtension(emp.full_name, emp.active_extension)}
                         </option>
                       ))}
                     </select>

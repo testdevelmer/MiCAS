@@ -942,7 +942,7 @@ function buildUnprojectedReportDataset(reportType: string, filters: ReportFilter
       rows: rows.map((r) => [
         r.started_at.replace('T', ' ').slice(0, 19),
         r.pbx_name,
-        r.emp_name ? `${r.ext} · ${r.emp_name}` : r.ext,
+        r.emp_name ? `${r.emp_name} (${r.ext})` : r.ext,
         r.other_party,
         `${r.direction} / ${r.destination_type}`,
         formatDuration(r.total_duration_sec),

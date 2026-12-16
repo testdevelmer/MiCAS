@@ -9,8 +9,13 @@ const tempDir = vi.hoisted(() => {
   return dir;
 });
 
+import {
+  formatEmployeeExtension,
+  formatPartyWithEmployee,
+} from '../src/lib/formatEmployeeExtension.ts';
 import { hashPassword, signToken } from '../src/server/auth.ts';
 import { db, initSchema } from '../src/server/db.ts';
+import { buildReportDataset } from '../src/server/reports.ts';
 import { apiRouter } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 
@@ -252,6 +257,12 @@ describe('Employee & Extension Editing and Call Records Attribution', () => {
         topExtensions: Array<{ extension: string; employeeName: string }>;
       };
       expect(dashAfterAliceRename.topExtensions.find((x) => x.extension === '1001')?.employeeName).toBe('Alice Reyes');
+
+      const reportAfterRename = buildReportDataset('extension_call_detail', { groupBy: 'call' });
+      const extColIdx = reportAfterRename.columns.indexOf('Extension');
+      expect(extColIdx).toBeGreaterThanOrEqual(0);
+      expect(reportAfterRename.rows.some((row) => row[extColIdx] === 'Alice Reyes (1001)')).toBe(true);
+      expect(reportAfterRename.rows.some((row) => String(row[extColIdx]).includes(' - '))).toBe(false);
 
       const reportByEmp = (await (
         await fetch(`${baseUrl}/reports/preview`, {
@@ -524,5 +535,16 @@ describe('Employee & Extension Editing and Call Records Attribution', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it('formats employee name and extension number consistently with parentheses', () => {
+    expect(formatEmployeeExtension('Rafael Santos', '2004')).toBe('Rafael Santos (2004)');
+    expect(formatEmployeeExtension(null, '3400')).toBe('3400');
+    expect(formatEmployeeExtension('Rafael Santos', null)).toBe('Rafael Santos');
+    expect(formatEmployeeExtension(null, null, 'Site A')).toBe('Site A');
+
+    expect(formatPartyWithEmployee('2004', 'Rafael Santos')).toBe('Rafael Santos (2004)');
+    expect(formatPartyWithEmployee('09171234567', null)).toBe('09171234567');
+    expect(formatPartyWithEmployee(null, 'Rafael Santos')).toBe('—');
   });
 });

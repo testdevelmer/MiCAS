@@ -1,6 +1,7 @@
 import { Copy, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { formatPartyWithEmployee } from '../lib/formatEmployeeExtension.ts';
 import type { CallRecordRow } from '../types/smdr.ts';
 
 interface CallDetailDrawerProps {
@@ -283,9 +284,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                     <div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">Calling Party</div>
                       <div className="text-sm font-mono font-medium mt-0.5">
-                        {data.call.calling_employee_name
-                          ? `${data.call.calling_employee_name} - ${data.call.calling_party}`
-                          : data.call.calling_party}
+                        {formatPartyWithEmployee(data.call.calling_party, data.call.calling_employee_name)}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">
                         {data.call.calling_employee_name ||
@@ -296,9 +295,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                     <div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">Called / Trunk</div>
                       <div className="text-sm font-mono font-medium mt-0.5">
-                        {data.call.called_employee_name
-                          ? `${data.call.called_employee_name} - ${data.call.called_party}`
-                          : data.call.called_party}
+                        {formatPartyWithEmployee(data.call.called_party, data.call.called_employee_name)}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">
                         {data.call.called_employee_name || data.call.department_name || data.call.site_name}

@@ -20,6 +20,7 @@ import {
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import { getChartTheme, rgbaFromHex } from '../lib/chart-theme.ts';
 import { getDashboardTrend, type DashboardTrendData } from '../lib/dashboard-trends.ts';
+import { formatEmployeeExtension } from '../lib/formatEmployeeExtension.ts';
 import type { CallFilterPreset, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
 interface DashboardData extends DashboardTrendData {
@@ -1295,18 +1296,29 @@ export function DashboardView({
                 <div className="dash-table-wrap">
                   <table className="dash-table">
                     <thead><tr><th>Extension / owner</th><th>Calls</th><th>Talk time</th><th>Charge</th></tr></thead>
-                    <tbody>{data.topExtensions.map((item) => <tr key={JSON.stringify([item.pbxId, item.extension, item.employeeId])}>
-                      <td>
-                        <button className="dash-link" type="button" onClick={() => calls({
-                          pbxId: item.pbxId,
-                          employeeId: item.employeeId ?? 'unassigned',
-                          extensionNumber: item.extension ?? '',
-                          scopeLabel: `${item.extension ?? 'System'} · ${item.employeeName} · ${item.pbxName}`,
-                        })}>{item.extension ?? 'System'}</button>
-                        <small>{item.employeeName} · {item.pbxName}</small>
-                      </td>
-                      <td>{item.calls}</td><td>{formatDuration(item.durationSec)}</td><td>{formatPhp(item.chargeCentavos)}</td>
-                    </tr>)}</tbody>
+                    <tbody>{data.topExtensions.map((item) => {
+                      const hasEmployee = Boolean(item.employeeName && item.employeeName !== 'Unassigned');
+                      const ownerDisplay = hasEmployee
+                        ? formatEmployeeExtension(item.employeeName, item.extension, 'System')
+                        : (item.extension ?? 'System');
+                      const scopeLabel = hasEmployee
+                        ? `${ownerDisplay} · ${item.pbxName}`
+                        : `${item.extension ?? 'System'} · Unassigned · ${item.pbxName}`;
+                      return (
+                        <tr key={JSON.stringify([item.pbxId, item.extension, item.employeeId])}>
+                          <td>
+                            <button className="dash-link" type="button" onClick={() => calls({
+                              pbxId: item.pbxId,
+                              employeeId: item.employeeId ?? 'unassigned',
+                              extensionNumber: item.extension ?? '',
+                              scopeLabel,
+                            })}>{ownerDisplay}</button>
+                            <small>{hasEmployee ? item.pbxName : `Unassigned · ${item.pbxName}`}</small>
+                          </td>
+                          <td>{item.calls}</td><td>{formatDuration(item.durationSec)}</td><td>{formatPhp(item.chargeCentavos)}</td>
+                        </tr>
+                      );
+                    })}</tbody>
                   </table>
                 </div>
               )}
