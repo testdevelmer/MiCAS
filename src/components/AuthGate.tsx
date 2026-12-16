@@ -4,7 +4,7 @@ import type { SessionUser } from '../types/smdr.ts';
 import { AnimatedBackground } from './login/AnimatedBackground.tsx';
 import { LoginTransition, measureTouchscreenRect } from './login/LoginTransition.tsx';
 import { PhoneChassis } from './login/PhoneChassis.tsx';
-import { PhoneTouchscreen } from './login/PhoneTouchscreen.tsx';
+import { PhoneTouchscreen, type TouchscreenFormActions } from './login/PhoneTouchscreen.tsx';
 import {
   useAuthenticationState,
   useHandsetInteraction,
@@ -51,7 +51,10 @@ export function AuthGate({
 }: AuthGateProps) {
   const [mode, setMode] = useState<'bootstrap' | 'login'>(needsBootstrap ? 'bootstrap' : 'login');
   const [inputFocused, setInputFocused] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showForgotHelp, setShowForgotHelp] = useState(false);
   const touchscreenRef = useRef<HTMLDivElement>(null);
+  const formActionsRef = useRef<TouchscreenFormActions | null>(null);
 
   const reducedMotion = useReducedMotion();
   const pageVisible = usePageVisibility();
@@ -94,7 +97,7 @@ export function AuthGate({
       aria-hidden={isEntering || isEnteringReduced ? true : undefined}
       className={`${
         isTransitioning ? 'fixed inset-0 z-40 pointer-events-none' : 'relative min-h-screen w-full'
-      } overflow-x-hidden flex items-center justify-center px-4 py-8 sm:px-6 sm:py-10`}
+      } overflow-x-hidden flex items-center justify-center px-3 py-3 sm:px-6 sm:py-4`}
       animate={
         isEnteringReduced
           ? { opacity: 0 }
@@ -131,9 +134,18 @@ export function AuthGate({
           shakeTick={auth.shakeTick}
           reducedMotion={reducedMotion}
           pageVisible={pageVisible}
+          submitting={auth.submitting}
+          showPassword={showPassword}
+          showForgotHelp={showForgotHelp}
+          soundEnabled={soundEnabled}
           transitionMode={transitionMode}
           onHoverChange={handset.setHovered}
           onToggleOffHook={handleToggleOffHook}
+          onSoftkeySubmit={() => formActionsRef.current?.submit()}
+          onSoftkeyTogglePassword={() => setShowPassword((prev) => !prev)}
+          onSoftkeyClear={() => formActionsRef.current?.clear()}
+          onSoftkeyToggleHelp={() => setShowForgotHelp((prev) => !prev)}
+          onSoftkeyToggleSound={toggleSound}
         >
           <PhoneTouchscreen
             needsBootstrap={needsBootstrap}
@@ -158,8 +170,13 @@ export function AuthGate({
             reducedMotion={reducedMotion}
             pageVisible={pageVisible}
             soundEnabled={soundEnabled}
+            showPassword={showPassword}
+            onShowPasswordChange={setShowPassword}
+            showForgotHelp={showForgotHelp}
+            onShowForgotHelpChange={setShowForgotHelp}
             transitionMode={transitionMode}
             touchscreenRef={touchscreenRef}
+            formActionsRef={formActionsRef}
             onToggleSound={toggleSound}
             onInputFocusChange={setInputFocused}
             onClearError={auth.clearErrorState}
@@ -173,9 +190,17 @@ export function AuthGate({
           initial={isExiting ? { opacity: 0 } : false}
           animate={{ opacity: footerOpacity }}
           transition={footerTransition}
-          className="mt-6 text-[11px] text-slate-500 dark:text-slate-400 text-center select-none"
+          className="mt-3 text-[11px] text-slate-500 dark:text-slate-400 text-center select-none"
         >
-          Develop by: elmertech.work
+          Developed by{' '}
+          <a
+            href="https://elmertech.work"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium text-slate-700 dark:text-slate-300 hover:text-[var(--dashboard-accent)] underline underline-offset-2 transition-colors"
+          >
+            elmertech.work
+          </a>
         </motion.p>
       </main>
 

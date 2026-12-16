@@ -45,7 +45,9 @@ const SESSION_SECRET = hasConfiguredSecret
 
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 10;
+const LOGIN_MAX_IP_FAILURES = 50;
 const loginFailures = new Map<string, number[]>();
+const ipLoginFailures = new Map<string, number[]>();
 
 function pruneLoginWindow(timestamps: number[], now: number): number[] {
   return timestamps.filter((ts) => now - ts < LOGIN_WINDOW_MS);
@@ -56,26 +58,50 @@ export function checkLoginRateLimit(
   username: string,
   now = Date.now()
 ): { allowed: boolean; retryAfterSec: number } {
-  const key = `${clientIp}|${username.trim().toLowerCase()}`;
-  const recent = pruneLoginWindow(loginFailures.get(key) ?? [], now);
-  if (recent.length === 0) {
-    loginFailures.delete(key);
-    return { allowed: true, retryAfterSec: 0 };
+  const ipKey = clientIp.trim() || 'unknown';
+  const userKey = `${ipKey}|${username.trim().toLowerCase()}`;
+
+  const recentIp = pruneLoginWindow(ipLoginFailures.get(ipKey) ?? [], now);
+  if (recentIp.length === 0) {
+    ipLoginFailures.delete(ipKey);
+  } else {
+    ipLoginFailures.set(ipKey, recentIp);
   }
-  loginFailures.set(key, recent);
-  if (recent.length >= LOGIN_MAX_FAILURES) {
-    const oldest = recent[0];
-    const retryAfterSec = Math.max(1, Math.ceil((oldest + LOGIN_WINDOW_MS - now) / 1000));
-    return { allowed: false, retryAfterSec };
+
+  const recentUser = pruneLoginWindow(loginFailures.get(userKey) ?? [], now);
+  if (recentUser.length === 0) {
+    loginFailures.delete(userKey);
+  } else {
+    loginFailures.set(userKey, recentUser);
   }
+
+  const ipBlocked = recentIp.length >= LOGIN_MAX_IP_FAILURES;
+  const userBlocked = recentUser.length >= LOGIN_MAX_FAILURES;
+
+  if (ipBlocked || userBlocked) {
+    const ipRetry = ipBlocked
+      ? Math.max(1, Math.ceil((recentIp[0] + LOGIN_WINDOW_MS - now) / 1000))
+      : 0;
+    const userRetry = userBlocked
+      ? Math.max(1, Math.ceil((recentUser[0] + LOGIN_WINDOW_MS - now) / 1000))
+      : 0;
+    return { allowed: false, retryAfterSec: Math.max(ipRetry, userRetry) };
+  }
+
   return { allowed: true, retryAfterSec: 0 };
 }
 
 export function recordLoginFailure(clientIp: string, username: string, now = Date.now()): void {
-  const key = `${clientIp}|${username.trim().toLowerCase()}`;
-  const recent = pruneLoginWindow(loginFailures.get(key) ?? [], now);
-  recent.push(now);
-  loginFailures.set(key, recent);
+  const ipKey = clientIp.trim() || 'unknown';
+  const userKey = `${ipKey}|${username.trim().toLowerCase()}`;
+
+  const recentUser = pruneLoginWindow(loginFailures.get(userKey) ?? [], now);
+  recentUser.push(now);
+  loginFailures.set(userKey, recentUser);
+
+  const recentIp = pruneLoginWindow(ipLoginFailures.get(ipKey) ?? [], now);
+  recentIp.push(now);
+  ipLoginFailures.set(ipKey, recentIp);
 
   // Prevent unbounded growth on distributed probes
   if (loginFailures.size > 2000) {
@@ -85,10 +111,18 @@ export function recordLoginFailure(clientIp: string, username: string, now = Dat
       }
     }
   }
+  if (ipLoginFailures.size > 2000) {
+    for (const [k, tsList] of ipLoginFailures.entries()) {
+      if (pruneLoginWindow(tsList, now).length === 0) {
+        ipLoginFailures.delete(k);
+      }
+    }
+  }
 }
 
 export function clearLoginFailures(clientIp: string, username: string): void {
-  loginFailures.delete(`${clientIp}|${username.trim().toLowerCase()}`);
+  const ipKey = clientIp.trim() || 'unknown';
+  loginFailures.delete(`${ipKey}|${username.trim().toLowerCase()}`);
 }
 
 export function hashPassword(password: string): string {
@@ -96,6 +130,8 @@ export function hashPassword(password: string): string {
   const derived = crypto.scryptSync(password, salt, 64).toString('hex');
   return `${salt}:${derived}`;
 }
+
+export const DUMMY_PASSWORD_HASH = hashPassword(crypto.randomBytes(32).toString('hex'));
 
 export function verifyPassword(password: string, storedHash: string): boolean {
   try {

@@ -17,24 +17,24 @@ export function HandsetCradle({
   const glowActive = hovered || offHook;
 
   return (
-    <div className="relative flex flex-col items-center justify-center w-full h-full py-2">
-      {/* Recessed physical handset cradle trough */}
+    <div className="relative flex flex-col items-center justify-center w-full h-full">
+      {/* Shallow angular Mitel 6900-style left handset cradle trough */}
       <div
-        className="relative w-[132px] sm:w-[144px] h-[396px] sm:h-[430px] rounded-[28px] p-2 transition-shadow duration-300"
+        className="relative w-[130px] lg:w-[138px] h-[360px] sm:h-[382px] rounded-[12px] p-1.5 transition-shadow duration-300"
         style={{
-          background: 'linear-gradient(160deg, #101318 0%, #171B21 55%, #11151A 100%)',
+          background: 'linear-gradient(168deg, #101318 0%, #161A20 55%, #0E1116 100%)',
           boxShadow: glowActive
-            ? 'inset 0 8px 20px rgba(0,0,0,0.85), inset 0 0 0 1px rgba(190,18,60,0.52), 0 0 24px rgba(136,19,55,0.28)'
-            : 'inset 0 8px 20px rgba(0,0,0,0.85), inset 0 1px 0 rgba(255,255,255,0.06), 0 1px 0 rgba(255,255,255,0.08)',
+            ? 'inset 0 6px 16px rgba(0,0,0,0.88), inset 0 0 0 1px rgba(190,18,60,0.45), 0 0 18px rgba(136,19,55,0.22)'
+            : 'inset 0 6px 16px rgba(0,0,0,0.88), inset 0 1px 0 rgba(255,255,255,0.05), 0 1px 0 rgba(255,255,255,0.06)',
         }}
       >
-        {/* Subtle burgundy cradle backlight when handset is hovered or lifted */}
+        {/* Subtle burgundy cradle highlight when handset is hovered or off-hook */}
         <motion.div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-2 rounded-[22px]"
+          className="pointer-events-none absolute inset-1.5 rounded-[10px]"
           style={{
             background:
-              'radial-gradient(circle at 50% 50%, rgba(190,18,60,0.24) 0%, rgba(136,19,55,0.06) 55%, transparent 80%)',
+              'radial-gradient(circle at 50% 48%, rgba(190,18,60,0.20) 0%, rgba(136,19,55,0.05) 55%, transparent 80%)',
           }}
           animate={
             reducedMotion
@@ -44,23 +44,20 @@ export function HandsetCradle({
           transition={{ duration: 0.25 }}
         />
 
-        {/* Top & bottom sculpted cradle rest brackets */}
+        {/* Shallow recessed ear & mouthpiece support pockets */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute left-2.5 right-2.5 top-[58px] h-16 rounded-2xl border border-white/[0.06] bg-[#1A1F26]/90 shadow-[inset_0_2px_6px_rgba(0,0,0,0.75)]"
+          className="pointer-events-none absolute left-2.5 right-2.5 top-[42px] h-14 rounded-lg border border-white/[0.05] bg-[#13171D]/90 shadow-[inset_0_2px_6px_rgba(0,0,0,0.8)]"
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute left-2.5 right-2.5 bottom-[54px] h-16 rounded-2xl border border-white/[0.06] bg-[#1A1F26]/90 shadow-[inset_0_2px_6px_rgba(0,0,0,0.75)] flex items-end justify-center pb-2.5 gap-2"
-        >
-          <span className="w-1.5 h-1.5 rounded-full bg-amber-300/50 border border-black/70" />
-          <span className="w-1.5 h-1.5 rounded-full bg-amber-300/50 border border-black/70" />
-        </div>
+          className="pointer-events-none absolute left-2.5 right-2.5 bottom-[54px] h-14 rounded-lg border border-white/[0.05] bg-[#13171D]/90 shadow-[inset_0_2px_6px_rgba(0,0,0,0.8)]"
+        />
 
-        {/* Hookswitch plunger visible cleanly when handset is lifted Off Hook */}
+        {/* Magnetic/mechanical hookswitch tongue revealed when handset lifts off-hook */}
         <motion.div
           aria-hidden="true"
-          className="pointer-events-none absolute left-1/2 -translate-x-1/2 top-[134px] w-7 h-4 rounded-md bg-[#2A313B] border border-white/10 shadow-md"
+          className="pointer-events-none absolute left-1/2 -translate-x-1/2 top-[112px] w-7 h-3.5 rounded-[3px] bg-[#242A33] border border-white/10 shadow-md"
           animate={
             reducedMotion
               ? { opacity: offHook ? 1 : 0.25 }
@@ -72,14 +69,22 @@ export function HandsetCradle({
           transition={{ type: 'spring', stiffness: 320, damping: 22 }}
         >
           <span
-            className={`block mx-auto mt-1 w-2 h-1 rounded-full ${
+            className={`block mx-auto mt-1 w-2.5 h-1 rounded-full ${
               offHook ? 'bg-[#fb7185] shadow-[0_0_6px_#fb7185]' : 'bg-slate-600'
             }`}
           />
         </motion.div>
 
-        {/* Handset rests cleanly above the cradle */}
-        <div className="relative z-10 w-full h-full flex items-center justify-center">
+        {/* Bottom cord entry socket into the desk phone base */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-2 right-4 w-5 h-3 rounded-[3px] bg-[#090B0E] border border-white/10 shadow-inner flex items-center justify-center"
+        >
+          <span className="w-2 h-1 rounded-full bg-[#1F252E]" />
+        </div>
+
+        {/* Corded handset resting in the shallow cradle */}
+        <div className="relative z-10 w-full h-full flex items-start justify-center pt-1">
           {children}
         </div>
       </div>

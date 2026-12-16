@@ -4309,6 +4309,165 @@ describe('Deep Dive Audit Fixes', () => {
   });
 });
 
+describe('Login Security Hardening (Status Redaction, Timing Mitigation, Per-IP Rate Limit)', () => {
+  it('enforces a 50-failure per-IP limit across usernames without resetting on a successful login', () => {
+    const ip = '10.99.88.77';
+    const baseTime = 1_700_500_000_000;
+
+    for (let i = 0; i < 49; i++) {
+      const targetUser = `user_${i}`;
+      recordLoginFailure(ip, targetUser, baseTime + i * 100);
+      expect(checkLoginRateLimit(ip, `other_${i}`, baseTime + i * 100).allowed).toBe(true);
+    }
+
+    // Successful login for one username clears that username's bucket only, NOT the per-IP counter
+    clearLoginFailures(ip, 'legit_user');
+    expect(checkLoginRateLimit(ip, 'legit_user', baseTime + 5_000).allowed).toBe(true);
+
+    // 50th failure from the same IP trips the IP-wide limit for all usernames
+    recordLoginFailure(ip, 'user_49', baseTime + 5_100);
+    const blockedAnyUser = checkLoginRateLimit(ip, 'legit_user', baseTime + 5_200);
+    expect(blockedAnyUser.allowed).toBe(false);
+    expect(blockedAnyUser.retryAfterSec).toBeGreaterThan(0);
+
+    // Separate IP remains unaffected
+    expect(checkLoginRateLimit('10.99.88.78', 'legit_user', baseTime + 5_200).allowed).toBe(true);
+
+    // Per-IP limit clears once the 15-minute window expires
+    expect(checkLoginRateLimit(ip, 'legit_user', baseTime + 16 * 60 * 1000).allowed).toBe(true);
+  });
+
+  it('redacts PBX network details from /auth/status when bootstrapped, verifies dummy hashes on unknown/inactive users, and rate-limits proxied IPs with Retry-After', async () => {
+    initSchema();
+    seedInitialData();
+
+    const app = express();
+    app.set('trust proxy', 'loopback');
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}/api/v1`;
+
+    const existingAdmin = db
+      .prepare("SELECT id FROM users WHERE role = 'Super Administrator' AND active = 1 LIMIT 1")
+      .get() as { id: number } | undefined;
+    let tempAdminId: number | null = null;
+    if (!existingAdmin) {
+      tempAdminId = Number(
+        db
+          .prepare(
+            "INSERT INTO users (username, full_name, email, role, password_hash, active) VALUES ('status_sec_admin', 'Status Sec Admin', 'sec-admin@example.com', 'Super Administrator', ?, 1)"
+          )
+          .run(hashPassword('ValidAdmin!2026')).lastInsertRowid
+      );
+    }
+
+    const activeUserId = Number(
+      db
+        .prepare(
+          "INSERT INTO users (username, full_name, email, role, password_hash, active) VALUES ('timing_active_user', 'Timing Active', 'active@example.com', 'Report Viewer', ?, 1)"
+        )
+        .run(hashPassword('CorrectPass!2026')).lastInsertRowid
+    );
+    const inactiveUserId = Number(
+      db
+        .prepare(
+          "INSERT INTO users (username, full_name, email, role, password_hash, active) VALUES ('timing_inactive_user', 'Timing Inactive', 'inactive@example.com', 'Report Viewer', ?, 0)"
+        )
+        .run(hashPassword('CorrectPass!2026')).lastInsertRowid
+    );
+
+    try {
+      // 1. /auth/status redacts network topology fields when an admin exists (needsBootstrap === false)
+      const statusRes = await fetch(`${baseUrl}/auth/status`);
+      expect(statusRes.status).toBe(200);
+      const statusJson = (await statusRes.json()) as Record<string, unknown>;
+      expect(statusJson.needsBootstrap).toBe(false);
+      expect(statusJson).toHaveProperty('enterpriseName');
+      expect(statusJson).toHaveProperty('uiTheme');
+      expect(statusJson).toHaveProperty('bootstrapTokenRequired');
+      expect(statusJson).toHaveProperty('envPasscodeActive');
+      expect(statusJson).not.toHaveProperty('pbxLocation');
+      expect(statusJson).not.toHaveProperty('pbxHomeAreaCode');
+      expect(statusJson).not.toHaveProperty('pbxIpAddress');
+      expect(statusJson).not.toHaveProperty('pbxSmdrPort');
+      expect(statusJson).not.toHaveProperty('areaCodes');
+
+      // 2. Unknown user, inactive user, and wrong password all trigger scryptSync and return identical 401 body
+      const cryptoMod = await import('crypto');
+      const scryptSpy = vi.spyOn(cryptoMod.default, 'scryptSync');
+
+      const loginAttempt = (username: string, password: string, clientIp: string) =>
+        fetch(`${baseUrl}/auth/login`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Forwarded-For': clientIp,
+          },
+          body: JSON.stringify({ username, password }),
+        });
+
+      const rUnknown = await loginAttempt('no_such_user_xyz', 'WrongPass!2026', '203.0.113.10');
+      const unknownBody = (await rUnknown.json()) as { error: string };
+      expect(scryptSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
+
+      const countBeforeInactive = scryptSpy.mock.calls.length;
+      const rInactive = await loginAttempt('timing_inactive_user', 'CorrectPass!2026', '203.0.113.11');
+      const inactiveBody = (await rInactive.json()) as { error: string };
+      expect(scryptSpy.mock.calls.length).toBeGreaterThan(countBeforeInactive);
+
+      const countBeforeWrongPass = scryptSpy.mock.calls.length;
+      const rWrongPass = await loginAttempt('timing_active_user', 'WrongPass!2026', '203.0.113.12');
+      const wrongPassBody = (await rWrongPass.json()) as { error: string };
+      expect(scryptSpy.mock.calls.length).toBeGreaterThan(countBeforeWrongPass);
+
+      scryptSpy.mockRestore();
+
+      expect(rUnknown.status).toBe(401);
+      expect(rInactive.status).toBe(401);
+      expect(rWrongPass.status).toBe(401);
+      expect(unknownBody).toEqual({ error: 'Invalid credentials or inactive account.' });
+      expect(inactiveBody).toEqual(unknownBody);
+      expect(wrongPassBody).toEqual(unknownBody);
+
+      // 3. Per-IP cap blocks after 50 failed attempts across distinct usernames even after a valid login
+      const attackerIp = '198.51.100.44';
+      for (let i = 0; i < 40; i++) {
+        const failRes = await loginAttempt(`spray_user_${i}`, 'bad-pass', attackerIp);
+        expect(failRes.status).toBe(401);
+      }
+
+      const validRes = await loginAttempt('timing_active_user', 'CorrectPass!2026', attackerIp);
+      expect(validRes.status).toBe(200);
+
+      for (let i = 40; i < 50; i++) {
+        const failRes = await loginAttempt(`spray_user_${i}`, 'bad-pass', attackerIp);
+        expect(failRes.status).toBe(401);
+      }
+
+      const rateLimitedRes = await loginAttempt('timing_active_user', 'CorrectPass!2026', attackerIp);
+      expect(rateLimitedRes.status).toBe(429);
+      const retryAfter = Number(rateLimitedRes.headers.get('retry-after'));
+      expect(Number.isFinite(retryAfter)).toBe(true);
+      expect(retryAfter).toBeGreaterThan(0);
+
+      // Clean client IP is not affected
+      const cleanIpLogin = await loginAttempt('timing_active_user', 'CorrectPass!2026', '198.51.100.45');
+      expect(cleanIpLogin.status).toBe(200);
+    } finally {
+      db.prepare('DELETE FROM users WHERE id IN (?, ?)').run(activeUserId, inactiveUserId);
+      if (tempAdminId !== null) {
+        db.prepare('DELETE FROM users WHERE id = ?').run(tempAdminId);
+      }
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
 
 
 

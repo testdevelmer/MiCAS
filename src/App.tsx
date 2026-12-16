@@ -533,7 +533,15 @@ export default function App() {
         </div>
         {!collapsed && (
           <p className="px-3.5 pb-2.5 text-center text-[10px] app-muted">
-            Develop by: elmertech.work
+            Developed by{' '}
+            <a
+              href="https://elmertech.work"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium hover:text-[var(--dashboard-accent)] underline underline-offset-2 transition-colors"
+            >
+              elmertech.work
+            </a>
           </p>
         )}
       </>

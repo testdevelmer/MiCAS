@@ -1,15 +1,18 @@
 import { PhoneCall, PhoneOff, SignalHigh, Volume2, VolumeX, WifiOff } from 'lucide-react';
+import { PhoneDigitalClock } from './PhoneDigitalClock.tsx';
 import type { PhoneAuthState } from './types.ts';
 
 interface ConnectionIndicatorProps {
   phoneState: PhoneAuthState;
   soundEnabled: boolean;
+  reducedMotion: boolean;
   onToggleSound: () => void;
 }
 
 export function ConnectionIndicator({
   phoneState,
   soundEnabled,
+  reducedMotion,
   onToggleSound,
 }: ConnectionIndicatorProps) {
   const isOffHook = phoneState === 'OFF_HOOK';
@@ -18,8 +21,8 @@ export function ConnectionIndicator({
   const isOffline = phoneState === 'CONNECTION_FAILED';
 
   return (
-    <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 pb-2.5 mb-3 border-b border-[var(--glass-line)] select-none">
-      <div className="flex items-center gap-2">
+    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 pb-2 mb-2.5 border-b border-[var(--glass-line)] select-none">
+      <div className="flex items-center gap-1.5 shrink-0">
         {isOffline ? (
           <span className="inline-flex items-center gap-1 font-medium text-amber-600 dark:text-amber-400">
             <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
@@ -48,14 +51,16 @@ export function ConnectionIndicator({
         )}
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 min-w-0">
+        <PhoneDigitalClock reducedMotion={reducedMotion} compact />
+
         <button
           type="button"
           onClick={onToggleSound}
           aria-pressed={soundEnabled}
           aria-label={soundEnabled ? 'Mute phone audio cues' : 'Enable phone audio cues'}
           title={soundEnabled ? 'Mute phone audio cues' : 'Enable phone audio cues'}
-          className="p-1 rounded-md text-slate-400 hover:text-[var(--dashboard-accent)] hover:bg-[var(--accent-soft)] transition-colors cursor-pointer"
+          className="p-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:text-[var(--dashboard-accent)] hover:bg-[var(--accent-soft)] transition-colors cursor-pointer shrink-0"
         >
           {soundEnabled ? (
             <Volume2 className="w-3.5 h-3.5 text-[var(--dashboard-accent)]" aria-hidden="true" />

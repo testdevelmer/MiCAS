@@ -9,6 +9,7 @@ import {
   checkLoginRateLimit,
   clearLoginFailures,
   clearSessionCookie,
+  DUMMY_PASSWORD_HASH,
   envPasscodeConfigured,
   extractCookieToken,
   hasAdminUser,
@@ -212,6 +213,21 @@ apiRouter.get('/auth/status', (_req, res) => {
   const enterprise = db.prepare('SELECT name, commissioned FROM enterprises ORDER BY id LIMIT 1').get() as
     | { name: string; commissioned: number }
     | undefined;
+  const uncommissionedFreshSetup = needsBootstrap && !enterprise?.commissioned;
+
+  const baseStatus = {
+    needsBootstrap,
+    bootstrapTokenRequired: false,
+    envPasscodeActive: envConfigured,
+    enterpriseName: uncommissionedFreshSetup ? '' : (enterprise?.name || 'MiCAS'),
+    uiTheme: getUiThemeSettings(),
+  };
+
+  if (!needsBootstrap) {
+    res.json(baseStatus);
+    return;
+  }
+
   const primarySite = db.prepare('SELECT name, home_area_code FROM sites ORDER BY id LIMIT 1').get() as
     | { name: string; home_area_code: string }
     | undefined;
@@ -222,19 +238,13 @@ apiRouter.get('/auth/status', (_req, res) => {
     .prepare("SELECT area_code, area_name, region, subscriber_length FROM area_codes WHERE status = 'active' ORDER BY area_code")
     .all() as Array<{ area_code: string; area_name: string; region: string; subscriber_length: number }>;
 
-  const uncommissionedFreshSetup = needsBootstrap && !enterprise?.commissioned;
-
   res.json({
-    needsBootstrap,
-    bootstrapTokenRequired: false,
-    envPasscodeActive: envConfigured,
-    enterpriseName: uncommissionedFreshSetup ? '' : (enterprise?.name || 'MiCAS'),
+    ...baseStatus,
     pbxLocation: uncommissionedFreshSetup ? '' : (primarySite?.name || 'Manila HQ'),
     pbxHomeAreaCode: primaryPbx?.home_area_code ?? primarySite?.home_area_code ?? '02',
     pbxIpAddress: primaryPbx?.ip_address ?? '127.0.0.1',
     pbxSmdrPort: primaryPbx?.smdr_port ?? 11752,
     areaCodes,
-    uiTheme: getUiThemeSettings(),
   });
 });
 
@@ -443,7 +453,7 @@ apiRouter.post('/auth/login', (req, res) => {
   }
 
   const { username, password } = parsed.data;
-  const clientIp = req.ip || 'unknown';
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
   const rateStatus = checkLoginRateLimit(clientIp, username);
   if (!rateStatus.allowed) {
     res.setHeader('Retry-After', String(rateStatus.retryAfterSec));
@@ -463,7 +473,6 @@ apiRouter.post('/auth/login', (req, res) => {
       crypto.createHash('sha256').update(adminPasscode).digest()
     );
   if (username.trim().toLowerCase() === 'admin' && passcodeMatches) {
-    clearLoginFailures(clientIp, username);
     let adminRow = db
       .prepare("SELECT id, username, full_name, email, role, department_id, active FROM users WHERE username = 'admin'")
       .get() as
@@ -478,10 +487,12 @@ apiRouter.post('/auth/login', (req, res) => {
         }
       | undefined;
     if (adminRow && !adminRow.active) {
+      verifyPassword(password, DUMMY_PASSWORD_HASH);
       recordLoginFailure(clientIp, username);
       res.status(401).json({ error: 'Invalid credentials or inactive account.' });
       return;
     }
+    clearLoginFailures(clientIp, username);
     if (!adminRow) {
       const ins = db
         .prepare(
@@ -529,7 +540,9 @@ apiRouter.post('/auth/login', (req, res) => {
       }
     | undefined;
 
-  if (!row || !row.active || !verifyPassword(password, row.password_hash)) {
+  const candidateHash = row && row.active ? row.password_hash : DUMMY_PASSWORD_HASH;
+  const passwordValid = verifyPassword(password, candidateHash);
+  if (!row || !row.active || !passwordValid) {
     recordLoginFailure(clientIp, username);
     res.status(401).json({ error: 'Invalid credentials or inactive account.' });
     return;

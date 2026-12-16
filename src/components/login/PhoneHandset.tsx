@@ -1,4 +1,5 @@
 import { motion } from 'motion/react';
+import { useId } from 'react';
 import type { PhoneAuthState } from './types.ts';
 
 interface PhoneHandsetProps {
@@ -22,6 +23,13 @@ export function PhoneHandset({
   onHoverChange,
   onToggleOffHook,
 }: PhoneHandsetProps) {
+  const uid = useId().replace(/:/g, '');
+  const bodyGradId = `${uid}-handset-body`;
+  const spineGradId = `${uid}-handset-spine`;
+  const capGradId = `${uid}-handset-cap`;
+  const cordGradId = `${uid}-handset-cord`;
+  const shadowFilterId = `${uid}-handset-shadow`;
+
   const isError = phoneState === 'AUTHENTICATION_FAILED';
   const isConnecting = phoneState === 'AUTHENTICATING';
 
@@ -34,41 +42,41 @@ export function PhoneHandset({
         onMouseLeave={() => onHoverChange(false)}
         aria-pressed={offHook}
         aria-label={offHook ? 'Place handset on hook' : 'Pick up handset'}
-        className="group relative flex items-center justify-between w-full px-4 py-2.5 rounded-2xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+        className="group relative flex items-center justify-between w-full px-3.5 py-2 rounded-lg border border-white/10 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         style={{
-          background: 'linear-gradient(180deg, #2D333C 0%, #1D2228 60%, #15191E 100%)',
+          background: 'linear-gradient(180deg, #252A32 0%, #191D23 65%, #12151A 100%)',
           boxShadow: offHook
-            ? '0 10px 22px -6px rgba(190, 18, 60, 0.40), inset 0 1px 0 rgba(255,255,255,0.16)'
-            : '0 6px 14px -4px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255,255,255,0.12)',
+            ? '0 8px 18px -6px rgba(190, 18, 60, 0.40), inset 0 1px 0 rgba(255,255,255,0.14)'
+            : '0 4px 10px -4px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255,255,255,0.10)',
         }}
         animate={
           reducedMotion
             ? undefined
             : {
-                y: offHook ? -3 : hovered ? -1.5 : 0,
+                y: offHook ? -2.5 : hovered ? -1 : 0,
                 x: isError ? [0, -4, 4, -3, 3, 0] : 0,
               }
         }
         transition={{ type: 'spring', stiffness: 320, damping: 22 }}
       >
-        <div className="flex items-center gap-2.5">
-          <span className="flex gap-1" aria-hidden="true">
-            <span className="w-1 h-1 rounded-full bg-slate-500/70" />
-            <span className="w-1 h-1 rounded-full bg-slate-500/70" />
-            <span className="w-1 h-1 rounded-full bg-slate-500/70" />
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="flex gap-1 shrink-0" aria-hidden="true">
+            <span className="w-1 h-2.5 rounded-full bg-slate-500/60" />
+            <span className="w-1 h-2.5 rounded-full bg-slate-500/60" />
+            <span className="w-1 h-2.5 rounded-full bg-slate-500/60" />
           </span>
-          <span className="text-xs font-medium tracking-wide text-slate-200">
-            {offHook ? 'Handset Off Hook' : 'IP Desk Handset'}
+          <span className="text-xs font-medium tracking-wide text-slate-200 truncate">
+            {offHook ? 'Handset Off Hook' : 'Corded Handset'}
           </span>
         </div>
         <span
-          className={`text-[11px] font-medium px-2 py-0.5 rounded-md transition-colors ${
+          className={`text-[11px] font-medium px-2 py-0.5 rounded shrink-0 transition-colors ${
             offHook
               ? 'bg-[#be123c]/30 text-[#fda4af]'
               : 'bg-white/5 text-slate-400 group-hover:text-slate-200'
           }`}
         >
-          {offHook ? 'Place On Hook' : 'Pick Up'}
+          {offHook ? 'On Hook' : 'Pick Up'}
         </span>
       </motion.button>
     );
@@ -82,20 +90,20 @@ export function PhoneHandset({
       onMouseLeave={() => onHoverChange(false)}
       aria-pressed={offHook}
       aria-label={offHook ? 'Place handset on hook' : 'Pick up handset'}
-      className="relative w-[118px] sm:w-[126px] h-[392px] sm:h-[422px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] rounded-[34px] select-none"
-      initial={reducedMotion ? false : { y: -14, opacity: 0.4 }}
+      className="relative w-[112px] lg:w-[118px] h-[346px] sm:h-[364px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] rounded-xl select-none"
+      initial={reducedMotion ? false : { y: -10, opacity: 0.45 }}
       animate={
         reducedMotion
           ? { y: 0, x: 0, rotate: 0, scale: 1, opacity: 1 }
           : {
-              y: offHook ? -14 : hovered ? -7 : 0,
+              y: offHook ? -12 : hovered ? -6 : 0,
               x: isError
                 ? [0, -4, 4, -3, 3, 0]
                 : offHook
-                  ? -6
+                  ? -5
                   : 0,
-              rotate: offHook ? -3.2 : hovered ? -1.4 : 0,
-              scale: offHook ? 1.028 : hovered ? 1.015 : 1,
+              rotate: offHook ? -3.4 : hovered ? -1.4 : 0,
+              scale: offHook ? 1.024 : hovered ? 1.012 : 1,
               opacity: 1,
             }
       }
@@ -105,145 +113,180 @@ export function PhoneHandset({
           : { type: 'spring', stiffness: 260, damping: 22 }
       }
     >
-      {/* Realistic 3D-shaded matte charcoal-black ergonomic handset SVG */}
+      {/* Original Mitel 6900-inspired slim matte-black corded handset with coiled cord */}
       <svg
-        viewBox="0 0 130 430"
+        viewBox="0 0 120 390"
         className="w-full h-full overflow-visible"
         aria-hidden="true"
       >
         <defs>
-          {/* Matte charcoal body gradient */}
-          <linearGradient id="handset-body" x1="15%" y1="0%" x2="90%" y2="100%">
-            <stop offset="0%" stopColor="#353B45" />
-            <stop offset="28%" stopColor="#232830" />
-            <stop offset="68%" stopColor="#1B1F26" />
-            <stop offset="100%" stopColor="#111419" />
+          <linearGradient id={bodyGradId} x1="12%" y1="0%" x2="92%" y2="100%">
+            <stop offset="0%" stopColor="#323842" />
+            <stop offset="28%" stopColor="#21262E" />
+            <stop offset="72%" stopColor="#171B21" />
+            <stop offset="100%" stopColor="#0E1115" />
           </linearGradient>
 
-          {/* Specular satin highlight along the left spine */}
-          <linearGradient id="handset-highlight" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.18" />
-            <stop offset="35%" stopColor="#FFFFFF" stopOpacity="0.06" />
-            <stop offset="100%" stopColor="#000000" stopOpacity="0.35" />
+          <linearGradient id={spineGradId} x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.16" />
+            <stop offset="30%" stopColor="#FFFFFF" stopOpacity="0.05" />
+            <stop offset="100%" stopColor="#000000" stopOpacity="0.38" />
           </linearGradient>
 
-          {/* Subtle earpiece & mouthpiece contour bevel */}
-          <radialGradient id="earpiece-cap" cx="42%" cy="34%" r="60%">
-            <stop offset="0%" stopColor="#3F4652" />
-            <stop offset="65%" stopColor="#232830" />
-            <stop offset="100%" stopColor="#14181D" />
-          </radialGradient>
+          <linearGradient id={capGradId} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#2C323B" />
+            <stop offset="100%" stopColor="#14181E" />
+          </linearGradient>
 
-          <filter id="handset-drop" x="-30%" y="-15%" width="160%" height="140%">
+          <linearGradient id={cordGradId} x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="#121519" />
+            <stop offset="45%" stopColor="#363D47" />
+            <stop offset="100%" stopColor="#0F1216" />
+          </linearGradient>
+
+          <filter id={shadowFilterId} x="-35%" y="-15%" width="170%" height="145%">
             <feDropShadow
-              dx={offHook ? 10 : hovered ? 6 : 3}
-              dy={offHook ? 18 : hovered ? 12 : 7}
-              stdDeviation={offHook ? 11 : hovered ? 8 : 5}
+              dx={offHook ? 9 : hovered ? 5 : 3}
+              dy={offHook ? 15 : hovered ? 10 : 6}
+              stdDeviation={offHook ? 10 : hovered ? 7 : 4.5}
               floodColor="#05070A"
-              floodOpacity={offHook ? 0.72 : 0.6}
+              floodOpacity={offHook ? 0.75 : 0.62}
             />
           </filter>
         </defs>
 
-        <g filter="url(#handset-drop)">
-          {/* Main ergonomic sculpted handset silhouette */}
+        {/* Coiled handset cord descending from mouthpiece boot into the desk phone base socket */}
+        <g fill="none" strokeLinecap="round">
           <path
             d="
-              M 65 8
-              C 96 8, 114 26, 114 58
-              L 114 96
-              C 114 126, 98 144, 96 178
-              L 96 254
-              C 98 288, 114 308, 114 338
-              L 114 374
-              C 114 404, 96 420, 65 420
-              C 34 420, 16 404, 16 374
-              L 16 338
-              C 16 308, 32 288, 34 254
-              L 34 178
-              C 32 144, 16 126, 16 96
-              L 16 58
-              C 16 26, 34 8, 65 8
+              M 56 324
+              L 56 333
+              C 56 338, 43 338, 43 343
+              C 43 348, 69 348, 69 353
+              C 69 358, 43 358, 43 363
+              C 43 368, 69 368, 69 373
+              C 69 378, 46 379, 51 384
+              C 57 389, 76 388, 86 382
+            "
+            stroke="#080A0D"
+            strokeWidth="7.2"
+            opacity="0.7"
+          />
+          <path
+            d="
+              M 56 324
+              L 56 333
+              C 56 338, 43 338, 43 343
+              C 43 348, 69 348, 69 353
+              C 69 358, 43 358, 43 363
+              C 43 368, 69 368, 69 373
+              C 69 378, 46 379, 51 384
+              C 57 389, 76 388, 86 382
+            "
+            stroke={`url(#${cordGradId})`}
+            strokeWidth="4.6"
+          />
+        </g>
+
+        <g filter={`url(#${shadowFilterId})`}>
+          {/* Slim gently curved matte-black 6900-series handset silhouette */}
+          <path
+            d="
+              M 56 12
+              C 79 12, 92 22, 93 46
+              L 93 74
+              C 93 96, 80 112, 77 142
+              C 74 176, 74 202, 77 236
+              C 80 264, 92 276, 92 296
+              L 91 310
+              C 90 322, 78 328, 56 328
+              C 36 328, 25 322, 24 310
+              L 23 296
+              C 23 276, 36 262, 39 234
+              C 43 200, 43 174, 39 140
+              C 36 112, 22 96, 22 74
+              L 22 46
+              C 23 22, 36 12, 56 12
               Z
             "
-            fill="url(#handset-body)"
+            fill={`url(#${bodyGradId})`}
             stroke={offHook ? '#fb7185' : hovered ? '#64748b' : '#2C323B'}
-            strokeWidth={offHook ? '1.6' : '1.1'}
+            strokeWidth={offHook ? '1.5' : '1.1'}
           />
 
-          {/* Matte tactile sheen overlay */}
+          {/* Subtle satin bevel highlight along left spine */}
           <path
             d="
-              M 65 10
-              C 94 10, 112 28, 112 58
-              L 112 96
-              C 112 125, 96 144, 94 178
-              L 94 254
-              C 96 288, 112 308, 112 338
-              L 112 374
-              C 112 402, 94 418, 65 418
-              C 36 418, 18 402, 18 374
-              L 18 338
-              C 18 308, 34 288, 36 254
-              L 36 178
-              C 34 144, 18 125, 18 96
-              L 18 58
-              C 18 28, 36 10, 65 10
+              M 56 14
+              C 77 14, 90 23, 91 46
+              L 91 74
+              C 91 96, 78 112, 75 142
+              C 72 176, 72 202, 75 236
+              C 78 264, 90 276, 90 296
+              L 89 309
+              C 88 320, 77 326, 56 326
+              C 37 326, 27 320, 26 309
+              L 25 296
+              C 25 276, 38 262, 41 234
+              C 45 200, 45 174, 41 140
+              C 38 112, 24 96, 24 74
+              L 24 46
+              C 25 23, 37 14, 56 14
               Z
             "
-            fill="url(#handset-highlight)"
+            fill={`url(#${spineGradId})`}
           />
 
-          {/* Earpiece sculpted dome */}
+          {/* Slim contoured earpiece bezel */}
           <rect
-            x="24"
-            y="18"
-            width="82"
-            height="104"
-            rx="38"
-            fill="url(#earpiece-cap)"
-            opacity="0.82"
+            x="29"
+            y="21"
+            width="56"
+            height="72"
+            rx="18"
+            fill={`url(#${capGradId})`}
+            opacity="0.88"
           />
 
-          {/* Earpiece acoustic speaker micro-perforations */}
-          <g fill="#0C0F13" opacity="0.85">
-            {[-12, 0, 12].map((dx) =>
-              [-12, 0, 12].map((dy) => (
-                <circle key={`${dx}-${dy}`} cx={65 + dx} cy={62 + dy} r="2.1" />
-              ))
-            )}
+          {/* Crisp linear speaker grille slots */}
+          <g fill="#0A0C10" opacity="0.9">
+            <rect x="44" y="45" width="26" height="2.4" rx="1.2" />
+            <rect x="41" y="51" width="32" height="2.4" rx="1.2" />
+            <rect x="44" y="57" width="26" height="2.4" rx="1.2" />
+            <rect x="48" y="63" width="18" height="2.4" rx="1.2" />
           </g>
 
-          {/* Subtle center grip ridge */}
+          {/* Subtle chamfered bridge spine ridge */}
           <rect
-            x="44"
-            y="168"
-            width="42"
-            height="94"
-            rx="20"
+            x="45"
+            y="132"
+            width="24"
+            height="108"
+            rx="10"
             fill="none"
             stroke="rgba(255,255,255,0.06)"
             strokeWidth="1"
           />
 
-          {/* Mouthpiece sculpted dome */}
+          {/* Compact mouthpiece cap + microphone slit */}
           <rect
-            x="24"
-            y="308"
-            width="82"
-            height="102"
-            rx="38"
-            fill="url(#earpiece-cap)"
-            opacity="0.78"
+            x="30"
+            y="272"
+            width="54"
+            height="48"
+            rx="16"
+            fill={`url(#${capGradId})`}
+            opacity="0.85"
           />
+          <rect x="46" y="301" width="22" height="3.2" rx="1.6" fill="#080A0D" />
+          <rect x="47" y="301.4" width="20" height="0.9" rx="0.45" fill="rgba(255,255,255,0.08)" />
 
-          {/* Mouthpiece acoustic microphone slit */}
-          <rect x="52" y="366" width="26" height="4.5" rx="2.25" fill="#0A0D10" />
-          <rect x="53" y="366.5" width="24" height="1" rx="0.5" fill="rgba(255,255,255,0.08)" />
+          {/* Cord strain-relief collar at mouthpiece base */}
+          <rect x="51" y="325" width="10" height="6" rx="2" fill="#14181E" stroke="#2D333D" strokeWidth="0.7" />
 
-          {/* Connecting subtle pulse dot near earpiece when authenticating */}
+          {/* Subtle amber pulse near earpiece while authenticating */}
           {isConnecting && (
-            <circle cx="65" cy="34" r="3" fill="#F59E0B">
+            <circle cx="57" cy="29" r="2.6" fill="#F59E0B">
               <animate
                 attributeName="opacity"
                 values="0.35;1;0.35"

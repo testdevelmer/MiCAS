@@ -137,14 +137,14 @@ describe('Brand-New Production Install Clean Seeding', () => {
 
       const postStatusRes = await fetch(`${baseUrl}/auth/status`);
       expect(postStatusRes.status).toBe(200);
-      const postStatus = (await postStatusRes.json()) as {
-        needsBootstrap: boolean;
-        enterpriseName: string;
-        pbxLocation: string;
-      };
+      const postStatus = (await postStatusRes.json()) as Record<string, unknown>;
       expect(postStatus.needsBootstrap).toBe(false);
       expect(postStatus.enterpriseName).toBe('Production Corp');
-      expect(postStatus.pbxLocation).toBe('Manila HQ');
+      expect(postStatus).not.toHaveProperty('pbxLocation');
+      expect(postStatus).not.toHaveProperty('pbxHomeAreaCode');
+      expect(postStatus).not.toHaveProperty('pbxIpAddress');
+      expect(postStatus).not.toHaveProperty('pbxSmdrPort');
+      expect(postStatus).not.toHaveProperty('areaCodes');
 
       const headers = {
         Authorization: `Bearer ${bootJson.token}`,

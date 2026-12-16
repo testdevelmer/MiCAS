@@ -12,10 +12,17 @@ import {
   User,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react';
 import { AudioWaveform } from './AudioWaveform.tsx';
 import { ConnectionIndicator, OfflinePhoneBadge } from './ConnectionIndicator.tsx';
-import { PhoneDigitalClock } from './PhoneDigitalClock.tsx';
 import { REMEMBERED_USERNAME_KEY } from './hooks.ts';
 import type { AreaCodeOption, AuthTransitionMode, PhoneAuthState } from './types.ts';
 
@@ -106,6 +113,11 @@ function inferAreaCodeFromLocation(location: string): string | null {
   return null;
 }
 
+export interface TouchscreenFormActions {
+  submit: () => void;
+  clear: () => void;
+}
+
 interface PhoneTouchscreenProps {
   needsBootstrap: boolean;
   envPasscodeActive: boolean;
@@ -126,8 +138,13 @@ interface PhoneTouchscreenProps {
   reducedMotion: boolean;
   pageVisible: boolean;
   soundEnabled: boolean;
+  showPassword: boolean;
+  onShowPasswordChange: (show: boolean) => void;
+  showForgotHelp: boolean;
+  onShowForgotHelpChange: (show: boolean) => void;
   transitionMode?: AuthTransitionMode;
   touchscreenRef?: RefObject<HTMLDivElement | null>;
+  formActionsRef?: RefObject<TouchscreenFormActions | null>;
   onToggleSound: () => void;
   onInputFocusChange: (focused: boolean) => void;
   onClearError: () => void;
@@ -182,8 +199,13 @@ export function PhoneTouchscreen({
   reducedMotion,
   pageVisible,
   soundEnabled,
+  showPassword,
+  onShowPasswordChange,
+  showForgotHelp,
+  onShowForgotHelpChange,
   transitionMode = 'none',
   touchscreenRef,
+  formActionsRef,
   onToggleSound,
   onInputFocusChange,
   onClearError,
@@ -191,14 +213,14 @@ export function PhoneTouchscreen({
   onSubmitLogin,
   onSubmitBootstrap,
 }: PhoneTouchscreenProps) {
-  const initialSaved = readRememberedUsername();
+  const [initialSaved] = useState(() => readRememberedUsername());
+  const initialRememberedRef = useRef(initialSaved.remembered && Boolean(initialSaved.username));
   const availableAreaCodes = areaCodes && areaCodes.length > 0 ? areaCodes : FALLBACK_PH_AREA_CODES;
 
   const [username, setUsername] = useState(
     mode === 'bootstrap' ? 'admin' : initialSaved.username || ''
   );
   const [rememberUsername, setRememberUsername] = useState(initialSaved.remembered);
-  const [showForgotHelp, setShowForgotHelp] = useState(false);
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -211,18 +233,36 @@ export function PhoneTouchscreen({
   const [clearSampleCalls, setClearSampleCalls] = useState(false);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [capsLockOn, setCapsLockOn] = useState(false);
   const [activityTick, setActivityTick] = useState(0);
 
+  const formRef = useRef<HTMLFormElement>(null);
   const usernameInputRef = useRef<HTMLInputElement>(null);
+  const passwordInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (mode === 'bootstrap' && !username.trim()) {
       setUsername('admin');
     }
-    setShowForgotHelp(false);
+    onShowForgotHelpChange(false);
+    setCapsLockOn(false);
   }, [mode]);
+
+  useEffect(() => {
+    if (transitionMode !== 'none') return;
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    if (!window.matchMedia('(min-width: 768px)').matches) return;
+
+    const raf = window.requestAnimationFrame(() => {
+      if (mode === 'login' && initialRememberedRef.current) {
+        passwordInputRef.current?.focus();
+      } else {
+        usernameInputRef.current?.focus();
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [mode, transitionMode]);
 
   useEffect(() => {
     if (offHook) {
@@ -232,6 +272,12 @@ export function PhoneTouchscreen({
 
   function bumpActivity() {
     setActivityTick((t) => t + 1);
+  }
+
+  function handlePasswordKeyEvent(e: KeyboardEvent<HTMLInputElement>) {
+    if (typeof e.getModifierState === 'function') {
+      setCapsLockOn(e.getModifierState('CapsLock'));
+    }
   }
 
   function persistRememberedUsername(user: string, remember: boolean) {
@@ -247,7 +293,7 @@ export function PhoneTouchscreen({
     }
   }
 
-  async function executeSubmit() {
+  const executeSubmit = useCallback(async () => {
     if (submitting) return;
     onClearError();
 
@@ -277,7 +323,49 @@ export function PhoneTouchscreen({
 
     persistRememberedUsername(username, rememberUsername);
     await onSubmitLogin(username, password);
-  }
+  }, [
+    submitting,
+    onClearError,
+    mode,
+    password,
+    confirmPassword,
+    onValidationError,
+    onSubmitBootstrap,
+    username,
+    fullName,
+    email,
+    entName,
+    pbxLocation,
+    pbxHomeAreaCode,
+    pbxIpAddress,
+    pbxSmdrPort,
+    clearSampleCalls,
+    rememberUsername,
+    onSubmitLogin,
+  ]);
+
+  const handleClearFields = useCallback(() => {
+    if (submitting) return;
+    setUsername('');
+    setPassword('');
+    setConfirmPassword('');
+    setCapsLockOn(false);
+    onClearError();
+    usernameInputRef.current?.focus();
+  }, [submitting, onClearError]);
+
+  useEffect(() => {
+    if (!formActionsRef) return;
+    formActionsRef.current = {
+      submit: () => {
+        if (formRef.current && !formRef.current.reportValidity()) {
+          return;
+        }
+        void executeSubmit();
+      },
+      clear: handleClearFields,
+    };
+  }, [formActionsRef, executeSubmit, handleClearFields]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -292,390 +380,439 @@ export function PhoneTouchscreen({
 
   return (
     <motion.div
-      className="relative flex-1 min-w-0 rounded-[20px] bg-[#0B0E12] p-[5px] shadow-[inset_0_2px_8px_rgba(0,0,0,0.85),0_1px_0_rgba(255,255,255,0.08)]"
-      initial={isExiting && !reducedMotion ? { opacity: 0 } : false}
+      ref={touchscreenRef}
+      className={`relative flex-1 min-w-0 rounded-[9px] bg-white/95 dark:bg-[#160c13]/95 text-slate-900 dark:text-slate-100 px-4 py-3.5 sm:px-6 sm:py-4 flex flex-col justify-between overflow-hidden ${
+        mode === 'bootstrap' ? 'max-h-[72vh] overflow-y-auto' : 'min-h-[348px] sm:min-h-[372px]'
+      }`}
+      style={{
+        boxShadow: isConnected
+          ? '0 0 0 1.5px rgba(20, 184, 166, 0.55), 0 0 34px rgba(20, 184, 166, 0.32), inset 0 0 22px rgba(20, 184, 166, 0.10)'
+          : 'inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -10px 24px rgba(24,10,20,0.04), 0 0 24px rgba(136, 19, 55, 0.08)',
+        transition: 'box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1)',
+      }}
+      initial={reducedMotion ? false : { opacity: isExiting ? 0 : 0.2 }}
       animate={
-        isEntering
-          ? { opacity: 0 }
-          : { opacity: 1 }
+        isAuthError && shakeTick > 0 && !reducedMotion
+          ? {
+              opacity: 1,
+              x: [0, -7, 7, -5, 5, -2, 0],
+            }
+          : { opacity: 1, x: 0 }
       }
       transition={
-        isEntering
-          ? { duration: 0.24, delay: 0.26, ease: 'easeOut' }
+        isAuthError && shakeTick > 0
+          ? { duration: 0.38, ease: 'easeInOut' }
           : isExiting
-            ? { duration: 0.28, delay: 0.50, ease: 'easeOut' }
-            : { duration: 0.16 }
+            ? { duration: 0.26, delay: 0.54, ease: 'easeOut' }
+            : { duration: 0.55, ease: 'easeOut' }
       }
     >
-      {/* Recessed touchscreen LCD matching the logged-in MiCAS light/dark glass theme */}
+      {/* Subtle glass reflection sheen across top-left corner */}
       <motion.div
-        ref={touchscreenRef}
-        className={`relative rounded-[16px] bg-white/95 dark:bg-[#160c13]/95 text-slate-900 dark:text-slate-100 px-5 py-4 sm:px-8 sm:py-6 flex flex-col justify-between overflow-hidden ${
-          mode === 'bootstrap' ? 'max-h-[78vh] overflow-y-auto' : 'min-h-[420px] sm:min-h-[448px]'
-        }`}
-        style={{
-          boxShadow: isConnected
-            ? '0 0 0 1.5px rgba(20, 184, 166, 0.55), 0 0 34px rgba(20, 184, 166, 0.32), inset 0 0 22px rgba(20, 184, 166, 0.10)'
-            : 'inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -10px 24px rgba(24,10,20,0.04), 0 0 28px rgba(136, 19, 55, 0.10)',
-          transition: 'box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1)',
-        }}
-        initial={reducedMotion ? false : { opacity: isExiting ? 0 : 0.2 }}
-        animate={
-          isAuthError && shakeTick > 0 && !reducedMotion
-            ? {
-                opacity: 1,
-                x: [0, -7, 7, -5, 5, -2, 0],
-              }
-            : { opacity: 1, x: 0 }
-        }
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-12 -left-12 w-64 h-44 rotate-[-16deg] bg-gradient-to-b from-white/55 via-white/10 to-transparent dark:from-white/[0.06] dark:via-white/[0.01]"
+        animate={{ opacity: isEntering ? 0 : 1 }}
+        transition={{ duration: 0.22, delay: isEntering ? 0.18 : 0 }}
+      />
+
+      <motion.div
+        className="relative z-10 flex flex-col h-full"
+        initial={isExiting && !reducedMotion ? { opacity: 0 } : false}
+        animate={{ opacity: isEntering ? 0 : 1 }}
         transition={
-          isAuthError && shakeTick > 0
-            ? { duration: 0.38, ease: 'easeInOut' }
+          isEntering
+            ? { duration: 0.22, delay: 0.28, ease: 'easeOut' }
             : isExiting
-              ? { duration: 0.26, delay: 0.54, ease: 'easeOut' }
-              : { duration: 0.55, ease: 'easeOut' }
+              ? { duration: 0.28, delay: 0.62, ease: 'easeOut' }
+              : { duration: 0.15 }
         }
       >
-        {/* Subtle glass reflection sheen across top-left corner */}
-        <motion.div
-          aria-hidden="true"
-          className="pointer-events-none absolute -top-12 -left-12 w-64 h-44 rotate-[-16deg] bg-gradient-to-b from-white/55 via-white/10 to-transparent dark:from-white/[0.06] dark:via-white/[0.01]"
-          animate={{ opacity: isEntering ? 0 : 1 }}
-          transition={{ duration: 0.22, delay: isEntering ? 0.18 : 0 }}
+        {/* Top LCD status bar with connection indicator, compact digital clock (12H/24H), and audio toggle */}
+        <ConnectionIndicator
+          phoneState={phoneState}
+          soundEnabled={soundEnabled}
+          reducedMotion={reducedMotion}
+          onToggleSound={onToggleSound}
         />
 
-        <motion.div
-          className="relative z-10 flex flex-col h-full"
-          initial={isExiting && !reducedMotion ? { opacity: 0 } : false}
-          animate={{ opacity: isEntering ? 0 : 1 }}
-          transition={
-            isEntering
-              ? { duration: 0.22, delay: 0.28, ease: 'easeOut' }
-              : isExiting
-                ? { duration: 0.28, delay: 0.62, ease: 'easeOut' }
-                : { duration: 0.15 }
-          }
-        >
-          {/* LCD micro status bar */}
-          <ConnectionIndicator
-            phoneState={phoneState}
-            soundEnabled={soundEnabled}
-            onToggleSound={onToggleSound}
-          />
-
-          {/* MiCAS emblem + animated audio waveform + wordmark + upper-right digital clock */}
-          <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2.5 mb-5">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl shrink-0 grid place-items-center border border-[var(--accent-soft-border)] bg-[var(--accent-soft)] shadow-sm">
-                <img
-                  src="/micas.png"
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  className="w-7 h-7 rounded-md object-contain"
-                />
-              </div>
-
-              <AudioWaveform
-                phoneState={phoneState}
-                activityTick={activityTick}
-                reducedMotion={reducedMotion}
-                pageVisible={pageVisible}
-              />
-
-              <div className="min-w-0">
-                <h1 className="text-xl sm:text-[22px] font-bold tracking-tight text-slate-900 dark:text-slate-100 font-display leading-none">
-                  MiCAS
-                </h1>
-                <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 truncate">
-                  Mitel MiVoice Business Call Accounting
-                </p>
-              </div>
-            </div>
-
-            <PhoneDigitalClock reducedMotion={reducedMotion} />
+        {/* MiCAS emblem + animated audio waveform + wordmark */}
+        <div className="flex items-center gap-3 min-w-0 mb-3">
+          <div className="w-9 h-9 rounded-lg shrink-0 grid place-items-center border border-[var(--accent-soft-border)] bg-[var(--accent-soft)] shadow-sm">
+            <img
+              src="/micas.png"
+              alt=""
+              referrerPolicy="no-referrer"
+              className="w-6 h-6 rounded object-contain"
+            />
           </div>
 
-          {mode === 'bootstrap' ? (
-            <div className="mb-4 p-3 rounded-xl glass-notice">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100 mb-1">
-                <ShieldCheck className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0" aria-hidden="true" />
-                <span>First-Time Administrator &amp; MiVB Setup</span>
-              </div>
-              <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
-                Configure your company profile, primary MiVoice Business IP &amp; location, and Super Administrator credentials to commission this server.
+          <AudioWaveform
+            phoneState={phoneState}
+            activityTick={activityTick}
+            reducedMotion={reducedMotion}
+            pageVisible={pageVisible}
+          />
+
+          <div className="min-w-0 flex-1">
+            <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100 font-display leading-none">
+              MiCAS
+            </h1>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 leading-snug">
+              Mitel MiVoice Business Call Accounting
+            </p>
+          </div>
+        </div>
+
+        {mode === 'bootstrap' ? (
+          <div className="mb-3 p-2.5 rounded-xl glass-notice">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100 mb-1">
+              <ShieldCheck className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0" aria-hidden="true" />
+              <span>First-Time Administrator &amp; MiVB Setup</span>
+            </div>
+            <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+              Configure your company profile, primary MiVoice Business IP &amp; location, and Super Administrator credentials to commission this server.
+            </p>
+          </div>
+        ) : (
+          <div className="mb-3">
+            <h2 className="text-lg sm:text-[19px] font-bold tracking-tight text-slate-900 dark:text-slate-100 font-display">
+              Sign in{enterpriseName ? ` to ${enterpriseName}` : ''}
+            </h2>
+            {envPasscodeActive && (
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                Server configured with ADMIN_PASSCODE environment credentials.
               </p>
-            </div>
-          ) : (
-            <div className="mb-4">
-              <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100 font-display">
-                Sign in{enterpriseName ? ` to ${enterpriseName}` : ''}
-              </h2>
-              {envPasscodeActive && (
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                  Server configured with ADMIN_PASSCODE environment credentials.
-                </p>
-              )}
-            </div>
-          )}
+            )}
+          </div>
+        )}
 
-          {mode === 'login' && sessionNotice && !error && (
-            <div
-              role="status"
-              className="mb-3.5 text-xs text-amber-800 dark:text-amber-200 bg-amber-500/15 border border-amber-400/40 rounded-xl px-3 py-2"
-            >
-              {sessionNotice}
-            </div>
-          )}
-
-          <form
-            key={mode}
-            onSubmit={handleSubmit}
-            className="space-y-3.5"
-            noValidate={false}
+        {mode === 'login' && sessionNotice && !error && (
+          <div
+            role="status"
+            className="mb-3 text-xs text-amber-800 dark:text-amber-200 bg-amber-500/15 border border-amber-400/40 rounded-xl px-3 py-2"
           >
-            {mode === 'bootstrap' && (
-              <>
-                <div className="glass-subsurface border rounded-xl p-3 space-y-2.5">
-                  <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                    Company &amp; MiVoice Business Endpoint
-                  </div>
+            {sessionNotice}
+          </div>
+        )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        Company Name
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={entName}
-                        onFocus={() => onInputFocusChange(true)}
-                        onBlur={() => onInputFocusChange(false)}
-                        onChange={(e) => {
-                          bumpActivity();
-                          setEntName(e.target.value);
-                        }}
-                        placeholder="e.g. Acme Holdings Corp."
-                        className="glass-input w-full px-3 py-2 text-xs rounded-xl"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        MiVoice Business Location
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={pbxLocation}
-                        onFocus={() => onInputFocusChange(true)}
-                        onBlur={() => onInputFocusChange(false)}
-                        onChange={(e) => {
-                          bumpActivity();
-                          const val = e.target.value;
-                          setPbxLocation(val);
-                          if (!areaCodeTouched) {
-                            const inferred = inferAreaCodeFromLocation(val);
-                            if (inferred) setPbxHomeAreaCode(inferred);
-                          }
-                        }}
-                        placeholder="e.g. Manila HQ or Cebu Branch"
-                        className="glass-input w-full px-3 py-2 text-xs rounded-xl"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Location PH Area Code (Local vs. NDD Classification)
-                    </label>
-                    <select
-                      value={pbxHomeAreaCode}
-                      onFocus={() => onInputFocusChange(true)}
-                      onBlur={() => onInputFocusChange(false)}
-                      onChange={(e) => {
-                        setAreaCodeTouched(true);
-                        setPbxHomeAreaCode(e.target.value);
-                      }}
-                      className="glass-input w-full px-3 py-2 text-xs rounded-xl"
-                    >
-                      {availableAreaCodes.map((a) => (
-                        <option key={a.area_code} value={a.area_code}>
-                          {a.area_code} — {a.area_name} ({a.subscriber_length}-digit local)
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-2.5">
-                    <div className="col-span-2">
-                      <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        MiVoice Business IP Address
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={pbxIpAddress}
-                        onFocus={() => onInputFocusChange(true)}
-                        onBlur={() => onInputFocusChange(false)}
-                        onChange={(e) => {
-                          bumpActivity();
-                          setPbxIpAddress(e.target.value);
-                        }}
-                        placeholder="e.g. 192.168.10.10"
-                        className="glass-input w-full px-3 py-2 text-xs font-mono rounded-xl"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        SMDR Port
-                      </label>
-                      <input
-                        type="number"
-                        required
-                        min={1}
-                        max={65535}
-                        value={pbxSmdrPort}
-                        onFocus={() => onInputFocusChange(true)}
-                        onBlur={() => onInputFocusChange(false)}
-                        onChange={(e) => {
-                          bumpActivity();
-                          setPbxSmdrPort(e.target.value);
-                        }}
-                        className="glass-input w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl"
-                      />
-                    </div>
-                  </div>
-
-                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                    MiVoice Business controllers typically stream SMDR on TCP port 1752.
-                  </p>
-
-                  <label className="flex items-start gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer select-none pt-0.5">
-                    <input
-                      type="checkbox"
-                      checked={clearSampleCalls}
-                      onChange={(e) => setClearSampleCalls(e.target.checked)}
-                      className="mt-0.5 rounded accent-[var(--accent-primary)]"
-                    />
-                    <span>
-                      Start clean for production (clear sample calls, demo departments, employees, extensions, and trunks while keeping tariff plans &amp; area codes)
-                    </span>
-                  </label>
+        <form
+          ref={formRef}
+          key={mode}
+          onSubmit={handleSubmit}
+          className="space-y-2.5"
+          noValidate={false}
+        >
+          {mode === 'bootstrap' && (
+            <>
+              <div className="glass-subsurface border rounded-xl p-3 space-y-2.5">
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  Company &amp; MiVoice Business Endpoint
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Full Name
+                      Company Name
                     </label>
                     <input
                       type="text"
                       required
-                      value={fullName}
+                      value={entName}
                       onFocus={() => onInputFocusChange(true)}
                       onBlur={() => onInputFocusChange(false)}
                       onChange={(e) => {
                         bumpActivity();
-                        setFullName(e.target.value);
+                        setEntName(e.target.value);
                       }}
-                      placeholder="e.g. Juan Dela Cruz"
-                      className="glass-input w-full px-3 py-2 text-xs rounded-xl"
+                      placeholder="e.g. Acme Holdings Corp."
+                      className="glass-input relative z-0 w-full px-3 py-2 text-xs rounded-xl"
                     />
                   </div>
                   <div>
                     <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Email
+                      MiVoice Business Location
                     </label>
                     <input
-                      type="email"
+                      type="text"
                       required
-                      value={email}
+                      value={pbxLocation}
                       onFocus={() => onInputFocusChange(true)}
                       onBlur={() => onInputFocusChange(false)}
                       onChange={(e) => {
                         bumpActivity();
-                        setEmail(e.target.value);
+                        const val = e.target.value;
+                        setPbxLocation(val);
+                        if (!areaCodeTouched) {
+                          const inferred = inferAreaCodeFromLocation(val);
+                          if (inferred) setPbxHomeAreaCode(inferred);
+                        }
                       }}
-                      placeholder="e.g. admin@company.com"
-                      className="glass-input w-full px-3 py-2 text-xs rounded-xl"
+                      placeholder="e.g. Manila HQ or Cebu Branch"
+                      className="glass-input relative z-0 w-full px-3 py-2 text-xs rounded-xl"
                     />
                   </div>
                 </div>
-              </>
-            )}
 
-            {/* Username field */}
-            <div>
-              <label
-                htmlFor="micas-login-username"
-                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
-              >
-                Username
-              </label>
-              <div className="relative">
-                <User
-                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-slate-500"
-                  aria-hidden="true"
-                />
-                <input
-                  id="micas-login-username"
-                  ref={usernameInputRef}
-                  type="text"
-                  required
-                  autoComplete="username"
-                  value={username}
-                  disabled={submitting}
-                  onFocus={() => onInputFocusChange(true)}
-                  onBlur={() => onInputFocusChange(false)}
-                  onChange={(e) => {
-                    bumpActivity();
-                    onClearError();
-                    setUsername(e.target.value);
-                  }}
-                  placeholder="Enter username"
-                  className="glass-input w-full pl-9 pr-3.5 py-2.5 text-sm rounded-xl placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
-                />
-              </div>
-            </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Location PH Area Code (Local vs. NDD Classification)
+                  </label>
+                  <select
+                    value={pbxHomeAreaCode}
+                    onFocus={() => onInputFocusChange(true)}
+                    onBlur={() => onInputFocusChange(false)}
+                    onChange={(e) => {
+                      setAreaCodeTouched(true);
+                      setPbxHomeAreaCode(e.target.value);
+                    }}
+                    className="glass-input relative z-0 w-full px-3 py-2 text-xs rounded-xl"
+                  >
+                    {availableAreaCodes.map((a) => (
+                      <option key={a.area_code} value={a.area_code}>
+                        {a.area_code} — {a.area_name} ({a.subscriber_length}-digit local)
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            {/* Password & optional Confirm Password */}
-            <div className={mode === 'bootstrap' ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5' : ''}>
-              <div>
-                <label
-                  htmlFor="micas-login-password"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
-                >
-                  Password
-                </label>
-                <div className="relative">
-                  <Lock
-                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-slate-500"
-                    aria-hidden="true"
-                  />
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="col-span-2">
+                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      MiVoice Business IP Address
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={pbxIpAddress}
+                      onFocus={() => onInputFocusChange(true)}
+                      onBlur={() => onInputFocusChange(false)}
+                      onChange={(e) => {
+                        bumpActivity();
+                        setPbxIpAddress(e.target.value);
+                      }}
+                      placeholder="e.g. 192.168.10.10"
+                      className="glass-input relative z-0 w-full px-3 py-2 text-xs font-mono rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      SMDR Port
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      max={65535}
+                      value={pbxSmdrPort}
+                      onFocus={() => onInputFocusChange(true)}
+                      onBlur={() => onInputFocusChange(false)}
+                      onChange={(e) => {
+                        bumpActivity();
+                        setPbxSmdrPort(e.target.value);
+                      }}
+                      className="glass-input relative z-0 w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl"
+                    />
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                  MiVoice Business controllers typically stream SMDR on TCP port 1752.
+                </p>
+
+                <label className="flex items-start gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer select-none pt-0.5">
                   <input
-                    id="micas-login-password"
-                    type={showPassword ? 'text' : 'password'}
+                    type="checkbox"
+                    checked={clearSampleCalls}
+                    onChange={(e) => setClearSampleCalls(e.target.checked)}
+                    className="mt-0.5 rounded accent-[var(--accent-primary)]"
+                  />
+                  <span>
+                    Start clean for production (clear sample calls, demo departments, employees, extensions, and trunks while keeping tariff plans &amp; area codes)
+                  </span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Full Name
+                  </label>
+                  <input
+                    type="text"
                     required
-                    autoComplete={mode === 'bootstrap' ? 'new-password' : 'current-password'}
-                    value={password}
-                    disabled={submitting}
+                    value={fullName}
                     onFocus={() => onInputFocusChange(true)}
                     onBlur={() => onInputFocusChange(false)}
                     onChange={(e) => {
                       bumpActivity();
-                      onClearError();
-                      setPassword(e.target.value);
+                      setFullName(e.target.value);
                     }}
-                    placeholder={mode === 'bootstrap' ? 'Minimum 8 characters' : 'Enter password'}
-                    className="glass-input w-full pl-9 pr-10 py-2.5 text-sm rounded-xl placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
+                    placeholder="e.g. Juan Dela Cruz"
+                    className="glass-input relative z-0 w-full px-3 py-2 text-xs rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Email
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onFocus={() => onInputFocusChange(true)}
+                    onBlur={() => onInputFocusChange(false)}
+                    onChange={(e) => {
+                      bumpActivity();
+                      setEmail(e.target.value);
+                    }}
+                    placeholder="e.g. admin@company.com"
+                    className="glass-input relative z-0 w-full px-3 py-2 text-xs rounded-xl"
+                  />
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* Username field */}
+          <div>
+            <label
+              htmlFor="micas-login-username"
+              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+            >
+              Username
+            </label>
+            <div className="relative">
+              <User
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 z-10 w-4 h-4 text-slate-500 dark:text-slate-400"
+                aria-hidden="true"
+              />
+              <input
+                id="micas-login-username"
+                ref={usernameInputRef}
+                type="text"
+                required
+                autoComplete="username"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={username}
+                disabled={submitting}
+                onFocus={() => onInputFocusChange(true)}
+                onBlur={() => onInputFocusChange(false)}
+                onChange={(e) => {
+                  bumpActivity();
+                  onClearError();
+                  setUsername(e.target.value);
+                }}
+                placeholder="Enter username"
+                className="glass-input relative z-0 w-full pl-9 pr-3.5 py-2 text-sm rounded-xl placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
+              />
+            </div>
+          </div>
+
+          {/* Password & optional Confirm Password */}
+          <div className={mode === 'bootstrap' ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5' : ''}>
+            <div>
+              <label
+                htmlFor="micas-login-password"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+              >
+                Password
+              </label>
+              <div className="relative">
+                <Lock
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 z-10 w-4 h-4 text-slate-500 dark:text-slate-400"
+                  aria-hidden="true"
+                />
+                <input
+                  id="micas-login-password"
+                  ref={passwordInputRef}
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  autoComplete={mode === 'bootstrap' ? 'new-password' : 'current-password'}
+                  value={password}
+                  disabled={submitting}
+                  onFocus={() => onInputFocusChange(true)}
+                  onBlur={() => {
+                    onInputFocusChange(false);
+                    setCapsLockOn(false);
+                  }}
+                  onKeyDown={handlePasswordKeyEvent}
+                  onKeyUp={handlePasswordKeyEvent}
+                  onChange={(e) => {
+                    bumpActivity();
+                    onClearError();
+                    setPassword(e.target.value);
+                  }}
+                  placeholder={mode === 'bootstrap' ? 'Minimum 8 characters' : 'Enter password'}
+                  className="glass-input relative z-0 w-full pl-9 pr-10 py-2 text-sm rounded-xl placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
+                />
+                <button
+                  type="button"
+                  onClick={() => onShowPasswordChange(!showPassword)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 z-10 p-1 rounded-md text-slate-500 dark:text-slate-400 hover:text-[var(--dashboard-accent)] transition-colors cursor-pointer"
+                >
+                  {showPassword ? (
+                    <EyeOff className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="w-4 h-4" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+              {capsLockOn && (
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="mt-1 flex items-center gap-1.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+                >
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Caps Lock is on</span>
+                </p>
+              )}
+            </div>
+
+            {mode === 'bootstrap' && (
+              <div>
+                <label
+                  htmlFor="micas-login-confirm-password"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Confirm Password
+                </label>
+                <div className="relative">
+                  <Lock
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 z-10 w-4 h-4 text-slate-500 dark:text-slate-400"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="micas-login-confirm-password"
+                    type={showConfirmPassword ? 'text' : 'password'}
+                    required
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    disabled={submitting}
+                    onFocus={() => onInputFocusChange(true)}
+                    onBlur={() => {
+                      onInputFocusChange(false);
+                      setCapsLockOn(false);
+                    }}
+                    onKeyDown={handlePasswordKeyEvent}
+                    onKeyUp={handlePasswordKeyEvent}
+                    onChange={(e) => {
+                      bumpActivity();
+                      onClearError();
+                      setConfirmPassword(e.target.value);
+                    }}
+                    placeholder="Repeat password"
+                    className="glass-input relative z-0 w-full pl-9 pr-10 py-2 text-sm rounded-xl placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
                   />
                   <button
                     type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-[var(--dashboard-accent)] transition-colors cursor-pointer"
+                    onClick={() => setShowConfirmPassword((prev) => !prev)}
+                    aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 z-10 p-1 rounded-md text-slate-500 dark:text-slate-400 hover:text-[var(--dashboard-accent)] transition-colors cursor-pointer"
                   >
-                    {showPassword ? (
+                    {showConfirmPassword ? (
                       <EyeOff className="w-4 h-4" aria-hidden="true" />
                     ) : (
                       <Eye className="w-4 h-4" aria-hidden="true" />
@@ -683,186 +820,143 @@ export function PhoneTouchscreen({
                   </button>
                 </div>
               </div>
-
-              {mode === 'bootstrap' && (
-                <div>
-                  <label
-                    htmlFor="micas-login-confirm-password"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
-                  >
-                    Confirm Password
-                  </label>
-                  <div className="relative">
-                    <Lock
-                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-slate-500"
-                      aria-hidden="true"
-                    />
-                    <input
-                      id="micas-login-confirm-password"
-                      type={showConfirmPassword ? 'text' : 'password'}
-                      required
-                      autoComplete="new-password"
-                      value={confirmPassword}
-                      disabled={submitting}
-                      onFocus={() => onInputFocusChange(true)}
-                      onBlur={() => onInputFocusChange(false)}
-                      onChange={(e) => {
-                        bumpActivity();
-                        onClearError();
-                        setConfirmPassword(e.target.value);
-                      }}
-                      placeholder="Repeat password"
-                      className="glass-input w-full pl-9 pr-10 py-2.5 text-sm rounded-xl placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowConfirmPassword((prev) => !prev)}
-                      aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-[var(--dashboard-accent)] transition-colors cursor-pointer"
-                    >
-                      {showConfirmPassword ? (
-                        <EyeOff className="w-4 h-4" aria-hidden="true" />
-                      ) : (
-                        <Eye className="w-4 h-4" aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Remember username + Forgot password assistance (login mode) */}
-            {mode === 'login' && (
-              <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
-                <label className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-400 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={rememberUsername}
-                    onChange={(e) => {
-                      const checked = e.target.checked;
-                      setRememberUsername(checked);
-                      persistRememberedUsername(username, checked);
-                    }}
-                    className="w-4 h-4 rounded border-slate-300 accent-[var(--accent-primary)] cursor-pointer"
-                  />
-                  <span>Remember username</span>
-                </label>
-
-                <button
-                  type="button"
-                  onClick={() => setShowForgotHelp((prev) => !prev)}
-                  className="text-xs font-medium text-[var(--dashboard-accent)] hover:underline cursor-pointer"
-                >
-                  Forgot password?
-                </button>
-              </div>
             )}
+          </div>
 
-            {mode === 'login' && showForgotHelp && (
-              <div
-                role="note"
-                className="flex items-start gap-2 rounded-xl glass-notice px-3 py-2 text-[11px] text-slate-700 dark:text-slate-300"
-              >
-                <HelpCircle
-                  className="w-3.5 h-3.5 text-[var(--dashboard-accent)] shrink-0 mt-0.5"
-                  aria-hidden="true"
+          {/* Remember username + Forgot password assistance (login mode) */}
+          {mode === 'login' && (
+            <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
+              <label className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-400 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={rememberUsername}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setRememberUsername(checked);
+                    persistRememberedUsername(username, checked);
+                  }}
+                  className="w-4 h-4 rounded border-slate-300 accent-[var(--accent-primary)] cursor-pointer"
                 />
-                <span>
-                  Contact your MiCAS Super Administrator to reset your credentials under{' '}
-                  <strong className="font-semibold text-slate-900 dark:text-slate-100">
-                    Administration &rarr; Users
-                  </strong>.
-                </span>
-              </div>
-            )}
+                <span>Remember username</span>
+              </label>
 
-            {/* Authentication / Connection error banner */}
-            {error && (
-              <div
-                role="alert"
-                aria-live="assertive"
-                className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-xs border ${
-                  isConnError
-                    ? 'bg-amber-500/15 border-amber-400/40 text-amber-800 dark:text-amber-200'
-                    : 'bg-red-500/15 border-red-400/40 text-red-700 dark:text-red-300'
-                }`}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  {isConnError ? (
-                    <OfflinePhoneBadge />
-                  ) : (
-                    <>
-                      <AlertCircle className="w-4 h-4 shrink-0 text-red-500 dark:text-red-400" aria-hidden="true" />
-                      <span>{error}</span>
-                    </>
-                  )}
-                </div>
-
-                {isConnError && (
-                  <button
-                    type="button"
-                    onClick={() => void executeSubmit()}
-                    className="inline-flex items-center gap-1 shrink-0 font-semibold text-amber-900 dark:text-amber-200 hover:underline cursor-pointer"
-                  >
-                    <RefreshCw className="w-3 h-3" aria-hidden="true" />
-                    <span>Retry</span>
-                  </button>
-                )}
-              </div>
-            )}
-
-            {isConnError && (
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {error} Verify the MiCAS service is running and try again.
-              </p>
-            )}
-
-            {/* Primary Burgundy Sign In / Connected / Setup CTA */}
-            <button
-              type="submit"
-              disabled={submitting}
-              className={`w-full py-2.5 px-4 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-all duration-200 ${
-                isConnected
-                  ? 'bg-emerald-600 text-white border border-emerald-500 shadow-[0_0_24px_rgba(20,184,166,0.38)]'
-                  : 'glass-btn-primary disabled:opacity-65 disabled:cursor-not-allowed'
-              }`}
-            >
-              {isConnected ? (
-                <motion.span
-                  role="status"
-                  aria-live="polite"
-                  className="inline-flex items-center gap-2"
-                  initial={reducedMotion ? false : { scale: 0.78, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1 }}
-                  transition={{ duration: reducedMotion ? 0.01 : 0.2, ease: [0.16, 1, 0.3, 1] }}
-                >
-                  <Check className="w-4 h-4 stroke-[2.6]" aria-hidden="true" />
-                  <span>Connected</span>
-                </motion.span>
-              ) : phoneState === 'AUTHENTICATING' ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                  <PhoneCall className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Connecting...</span>
-                </>
-              ) : mode === 'bootstrap' ? (
-                <span>Claim Super Administrator &amp; Launch</span>
-              ) : (
-                <span>Sign in</span>
-              )}
-            </button>
-
-            {needsBootstrap && (
               <button
                 type="button"
-                onClick={() => onModeChange(mode === 'bootstrap' ? 'login' : 'bootstrap')}
-                className="w-full text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 pt-1 cursor-pointer transition-colors"
+                aria-expanded={showForgotHelp}
+                aria-controls="micas-forgot-password-help"
+                onClick={() => onShowForgotHelpChange(!showForgotHelp)}
+                className="text-xs font-medium text-[var(--dashboard-accent)] hover:underline cursor-pointer"
               >
-                {mode === 'bootstrap' ? 'Already have an account? Sign in' : 'Back to first-time setup'}
+                Forgot password?
               </button>
+            </div>
+          )}
+
+          {mode === 'login' && showForgotHelp && (
+            <div
+              id="micas-forgot-password-help"
+              role="note"
+              className="flex items-start gap-2 rounded-xl glass-notice px-3 py-2 text-[11px] text-slate-700 dark:text-slate-300"
+            >
+              <HelpCircle
+                className="w-3.5 h-3.5 text-[var(--dashboard-accent)] shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+              <span>
+                Contact your MiCAS Super Administrator to reset your credentials under{' '}
+                <strong className="font-semibold text-slate-900 dark:text-slate-100">
+                  Administration &rarr; Users
+                </strong>.
+              </span>
+            </div>
+          )}
+
+          {/* Authentication / Connection error banner */}
+          {error && (
+            <div
+              role="alert"
+              aria-live="assertive"
+              className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-xs border ${
+                isConnError
+                  ? 'bg-amber-500/15 border-amber-400/40 text-amber-800 dark:text-amber-200'
+                  : 'bg-red-500/15 border-red-400/40 text-red-700 dark:text-red-300'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {isConnError ? (
+                  <OfflinePhoneBadge />
+                ) : (
+                  <>
+                    <AlertCircle className="w-4 h-4 shrink-0 text-red-500 dark:text-red-400" aria-hidden="true" />
+                    <span>{error}</span>
+                  </>
+                )}
+              </div>
+
+              {isConnError && (
+                <button
+                  type="button"
+                  onClick={() => void executeSubmit()}
+                  className="inline-flex items-center gap-1 shrink-0 font-semibold text-amber-900 dark:text-amber-200 hover:underline cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {isConnError && (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {error} Verify the MiCAS service is running and try again.
+            </p>
+          )}
+
+          {/* Primary Burgundy Sign In / Connected / Setup CTA */}
+          <button
+            type="submit"
+            disabled={submitting}
+            className={`w-full py-2 px-4 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-all duration-200 ${
+              isConnected
+                ? 'bg-emerald-600 text-white border border-emerald-500 shadow-[0_0_24px_rgba(20,184,166,0.38)]'
+                : 'glass-btn-primary disabled:opacity-65 disabled:cursor-not-allowed'
+            }`}
+          >
+            {isConnected ? (
+              <motion.span
+                role="status"
+                aria-live="polite"
+                className="inline-flex items-center gap-2"
+                initial={reducedMotion ? false : { scale: 0.78, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                transition={{ duration: reducedMotion ? 0.01 : 0.2, ease: [0.16, 1, 0.3, 1] }}
+              >
+                <Check className="w-4 h-4 stroke-[2.6]" aria-hidden="true" />
+                <span>Connected</span>
+              </motion.span>
+            ) : phoneState === 'AUTHENTICATING' ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                <PhoneCall className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Connecting...</span>
+              </>
+            ) : mode === 'bootstrap' ? (
+              <span>Claim Super Administrator &amp; Launch</span>
+            ) : (
+              <span>Sign in</span>
             )}
-          </form>
-        </motion.div>
+          </button>
+
+          {needsBootstrap && (
+            <button
+              type="button"
+              onClick={() => onModeChange(mode === 'bootstrap' ? 'login' : 'bootstrap')}
+              className="w-full text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 pt-0.5 cursor-pointer transition-colors"
+            >
+              {mode === 'bootstrap' ? 'Already have an account? Sign in' : 'Back to first-time setup'}
+            </button>
+          )}
+        </form>
       </motion.div>
     </motion.div>
   );

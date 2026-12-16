@@ -126,10 +126,12 @@ export function msUntilNextMinute(date: Date): number {
 
 interface PhoneDigitalClockProps {
   reducedMotion: boolean;
+  compact?: boolean;
 }
 
 export const PhoneDigitalClock = memo(function PhoneDigitalClock({
   reducedMotion,
+  compact = false,
 }: PhoneDigitalClockProps) {
   const [now, setNow] = useState<Date>(() => new Date());
   const [formatMode, setFormatMode] = useState<ClockFormatMode>(() => readStoredClockFormat());
@@ -185,7 +187,7 @@ export const PhoneDigitalClock = memo(function PhoneDigitalClock({
 
   return (
     <div
-      className="flex flex-col items-end text-right shrink-0 select-none"
+      className="flex flex-col items-end text-right shrink-0 select-none min-w-0"
       aria-live="off"
       aria-atomic="false"
     >
@@ -195,7 +197,13 @@ export const PhoneDigitalClock = memo(function PhoneDigitalClock({
           className="inline-flex items-baseline gap-1 font-display tabular-nums tracking-tight text-slate-900 dark:text-slate-100"
         >
           {reducedMotion ? (
-            <span className="text-lg sm:text-[21px] font-bold leading-none">
+            <span
+              className={
+                compact
+                  ? 'text-[13px] sm:text-sm font-bold leading-none'
+                  : 'text-lg sm:text-[21px] font-bold leading-none'
+              }
+            >
               {parts.timeMain}
             </span>
           ) : (
@@ -206,14 +214,24 @@ export const PhoneDigitalClock = memo(function PhoneDigitalClock({
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -2 }}
                 transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                className="text-lg sm:text-[21px] font-bold leading-none"
+                className={
+                  compact
+                    ? 'text-[13px] sm:text-sm font-bold leading-none'
+                    : 'text-lg sm:text-[21px] font-bold leading-none'
+                }
               >
                 {parts.timeMain}
               </motion.span>
             </AnimatePresence>
           )}
           {parts.period && (
-            <span className="text-[11px] font-semibold tracking-wide text-slate-600 dark:text-slate-300 leading-none">
+            <span
+              className={
+                compact
+                  ? 'text-[10px] font-semibold tracking-wide text-slate-600 dark:text-slate-300 leading-none'
+                  : 'text-[11px] font-semibold tracking-wide text-slate-600 dark:text-slate-300 leading-none'
+              }
+            >
               {parts.period}
             </span>
           )}
@@ -224,13 +242,17 @@ export const PhoneDigitalClock = memo(function PhoneDigitalClock({
           onClick={handleToggleFormat}
           aria-label={`Switch to ${parts.resolvedHour12 ? '24-hour' : '12-hour'} clock format`}
           title={`Clock format: ${parts.resolvedHour12 ? '12-hour' : '24-hour'} (click to switch)`}
-          className="text-[10px] font-mono font-semibold text-slate-500 dark:text-slate-400 hover:text-[var(--dashboard-accent)] transition-colors cursor-pointer whitespace-nowrap shrink-0 px-1 py-0.5 rounded focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+          className="text-[10px] font-mono font-semibold text-slate-600 dark:text-slate-300 hover:text-[var(--dashboard-accent)] bg-black/[0.04] dark:bg-white/[0.07] transition-colors cursor-pointer whitespace-nowrap shrink-0 px-1.5 py-0.5 rounded focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
         >
           {parts.resolvedHour12 ? '12H' : '24H'}
         </button>
       </div>
 
-      <span className="mt-0.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-tight whitespace-nowrap">
+      <span
+        className={`mt-0.5 font-medium text-slate-500 dark:text-slate-400 leading-tight whitespace-nowrap ${
+          compact ? 'text-[10px]' : 'text-[11px]'
+        }`}
+      >
         {parts.dateLabel}
       </span>
     </div>
