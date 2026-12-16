@@ -1,5 +1,4 @@
 import { PhoneCall, PhoneOff, SignalHigh, Volume2, VolumeX, WifiOff } from 'lucide-react';
-import { useEffect, useState } from 'react';
 import type { PhoneAuthState } from './types.ts';
 
 interface ConnectionIndicatorProps {
@@ -8,31 +7,18 @@ interface ConnectionIndicatorProps {
   onToggleSound: () => void;
 }
 
-function formatClock(date: Date): string {
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-}
-
 export function ConnectionIndicator({
   phoneState,
   soundEnabled,
   onToggleSound,
 }: ConnectionIndicatorProps) {
-  const [clockText, setClockText] = useState(() => formatClock(new Date()));
-
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      setClockText(formatClock(new Date()));
-    }, 30_000);
-    return () => window.clearInterval(id);
-  }, []);
-
   const isOffHook = phoneState === 'OFF_HOOK';
   const isConnecting = phoneState === 'AUTHENTICATING';
   const isConnected = phoneState === 'AUTHENTICATED';
   const isOffline = phoneState === 'CONNECTION_FAILED';
 
   return (
-    <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 pb-3 mb-3 border-b border-[var(--glass-line)] select-none">
+    <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 pb-2.5 mb-3 border-b border-[var(--glass-line)] select-none">
       <div className="flex items-center gap-2">
         {isOffline ? (
           <span className="inline-flex items-center gap-1 font-medium text-amber-600 dark:text-amber-400">
@@ -62,10 +48,7 @@ export function ConnectionIndicator({
         )}
       </div>
 
-      <div className="flex items-center gap-2.5">
-        <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
-          {clockText}
-        </span>
+      <div className="flex items-center gap-2">
         <button
           type="button"
           onClick={onToggleSound}

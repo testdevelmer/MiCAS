@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  Check,
   Eye,
   EyeOff,
   HelpCircle,
@@ -11,12 +12,12 @@ import {
   User,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { AudioWaveform } from './AudioWaveform.tsx';
 import { ConnectionIndicator, OfflinePhoneBadge } from './ConnectionIndicator.tsx';
-import { LoginTransition } from './LoginTransition.tsx';
+import { PhoneDigitalClock } from './PhoneDigitalClock.tsx';
 import { REMEMBERED_USERNAME_KEY } from './hooks.ts';
-import type { AreaCodeOption, PhoneAuthState } from './types.ts';
+import type { AreaCodeOption, AuthTransitionMode, PhoneAuthState } from './types.ts';
 
 const FALLBACK_PH_AREA_CODES: AreaCodeOption[] = [
   { area_code: '02', area_name: 'Metro Manila / NCR, Rizal, Bacoor, San Pedro', subscriber_length: 8 },
@@ -125,6 +126,8 @@ interface PhoneTouchscreenProps {
   reducedMotion: boolean;
   pageVisible: boolean;
   soundEnabled: boolean;
+  transitionMode?: AuthTransitionMode;
+  touchscreenRef?: RefObject<HTMLDivElement | null>;
   onToggleSound: () => void;
   onInputFocusChange: (focused: boolean) => void;
   onClearError: () => void;
@@ -179,6 +182,8 @@ export function PhoneTouchscreen({
   reducedMotion,
   pageVisible,
   soundEnabled,
+  transitionMode = 'none',
+  touchscreenRef,
   onToggleSound,
   onInputFocusChange,
   onClearError,
@@ -282,19 +287,39 @@ export function PhoneTouchscreen({
   const isAuthError = phoneState === 'AUTHENTICATION_FAILED';
   const isConnError = phoneState === 'CONNECTION_FAILED';
   const isConnected = phoneState === 'AUTHENTICATED';
+  const isEntering = transitionMode === 'entering';
+  const isExiting = transitionMode === 'exiting';
 
   return (
-    <div className="relative flex-1 min-w-0 rounded-[20px] bg-[#0B0E12] p-[5px] shadow-[inset_0_2px_8px_rgba(0,0,0,0.85),0_1px_0_rgba(255,255,255,0.08)]">
+    <motion.div
+      className="relative flex-1 min-w-0 rounded-[20px] bg-[#0B0E12] p-[5px] shadow-[inset_0_2px_8px_rgba(0,0,0,0.85),0_1px_0_rgba(255,255,255,0.08)]"
+      initial={isExiting && !reducedMotion ? { opacity: 0 } : false}
+      animate={
+        isEntering
+          ? { opacity: 0 }
+          : { opacity: 1 }
+      }
+      transition={
+        isEntering
+          ? { duration: 0.24, delay: 0.26, ease: 'easeOut' }
+          : isExiting
+            ? { duration: 0.28, delay: 0.50, ease: 'easeOut' }
+            : { duration: 0.16 }
+      }
+    >
       {/* Recessed touchscreen LCD matching the logged-in MiCAS light/dark glass theme */}
       <motion.div
+        ref={touchscreenRef}
         className={`relative rounded-[16px] bg-white/95 dark:bg-[#160c13]/95 text-slate-900 dark:text-slate-100 px-5 py-4 sm:px-8 sm:py-6 flex flex-col justify-between overflow-hidden ${
           mode === 'bootstrap' ? 'max-h-[78vh] overflow-y-auto' : 'min-h-[420px] sm:min-h-[448px]'
         }`}
         style={{
-          boxShadow:
-            'inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -10px 24px rgba(24,10,20,0.04), 0 0 28px rgba(136, 19, 55, 0.10)',
+          boxShadow: isConnected
+            ? '0 0 0 1.5px rgba(20, 184, 166, 0.55), 0 0 34px rgba(20, 184, 166, 0.32), inset 0 0 22px rgba(20, 184, 166, 0.10)'
+            : 'inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -10px 24px rgba(24,10,20,0.04), 0 0 28px rgba(136, 19, 55, 0.10)',
+          transition: 'box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1)',
         }}
-        initial={reducedMotion ? false : { opacity: 0.2 }}
+        initial={reducedMotion ? false : { opacity: isExiting ? 0 : 0.2 }}
         animate={
           isAuthError && shakeTick > 0 && !reducedMotion
             ? {
@@ -306,19 +331,31 @@ export function PhoneTouchscreen({
         transition={
           isAuthError && shakeTick > 0
             ? { duration: 0.38, ease: 'easeInOut' }
-            : { duration: 0.55, ease: 'easeOut' }
+            : isExiting
+              ? { duration: 0.26, delay: 0.54, ease: 'easeOut' }
+              : { duration: 0.55, ease: 'easeOut' }
         }
       >
         {/* Subtle glass reflection sheen across top-left corner */}
-        <div
+        <motion.div
           aria-hidden="true"
           className="pointer-events-none absolute -top-12 -left-12 w-64 h-44 rotate-[-16deg] bg-gradient-to-b from-white/55 via-white/10 to-transparent dark:from-white/[0.06] dark:via-white/[0.01]"
+          animate={{ opacity: isEntering ? 0 : 1 }}
+          transition={{ duration: 0.22, delay: isEntering ? 0.18 : 0 }}
         />
 
-        {/* Connected confirmation screen overlay */}
-        <LoginTransition visible={isConnected} reducedMotion={reducedMotion} />
-
-        <div className="relative z-10 flex flex-col h-full">
+        <motion.div
+          className="relative z-10 flex flex-col h-full"
+          initial={isExiting && !reducedMotion ? { opacity: 0 } : false}
+          animate={{ opacity: isEntering ? 0 : 1 }}
+          transition={
+            isEntering
+              ? { duration: 0.22, delay: 0.28, ease: 'easeOut' }
+              : isExiting
+                ? { duration: 0.28, delay: 0.62, ease: 'easeOut' }
+                : { duration: 0.15 }
+          }
+        >
           {/* LCD micro status bar */}
           <ConnectionIndicator
             phoneState={phoneState}
@@ -326,32 +363,36 @@ export function PhoneTouchscreen({
             onToggleSound={onToggleSound}
           />
 
-          {/* MiCAS emblem + animated audio waveform + wordmark */}
-          <div className="flex items-center gap-3 mb-5">
-            <div className="w-10 h-10 rounded-xl shrink-0 grid place-items-center border border-[var(--accent-soft-border)] bg-[var(--accent-soft)] shadow-sm">
-              <img
-                src="/micas.png"
-                alt=""
-                referrerPolicy="no-referrer"
-                className="w-7 h-7 rounded-md object-contain"
+          {/* MiCAS emblem + animated audio waveform + wordmark + upper-right digital clock */}
+          <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2.5 mb-5">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl shrink-0 grid place-items-center border border-[var(--accent-soft-border)] bg-[var(--accent-soft)] shadow-sm">
+                <img
+                  src="/micas.png"
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="w-7 h-7 rounded-md object-contain"
+                />
+              </div>
+
+              <AudioWaveform
+                phoneState={phoneState}
+                activityTick={activityTick}
+                reducedMotion={reducedMotion}
+                pageVisible={pageVisible}
               />
+
+              <div className="min-w-0">
+                <h1 className="text-xl sm:text-[22px] font-bold tracking-tight text-slate-900 dark:text-slate-100 font-display leading-none">
+                  MiCAS
+                </h1>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 truncate">
+                  Mitel MiVoice Business Call Accounting
+                </p>
+              </div>
             </div>
 
-            <AudioWaveform
-              phoneState={phoneState}
-              activityTick={activityTick}
-              reducedMotion={reducedMotion}
-              pageVisible={pageVisible}
-            />
-
-            <div className="min-w-0">
-              <h1 className="text-xl sm:text-[22px] font-bold tracking-tight text-slate-900 dark:text-slate-100 font-display leading-none">
-                MiCAS
-              </h1>
-              <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 truncate">
-                Mitel MiVoice Business Call Accounting
-              </p>
-            </div>
+            <PhoneDigitalClock reducedMotion={reducedMotion} />
           </div>
 
           {mode === 'bootstrap' ? (
@@ -776,13 +817,29 @@ export function PhoneTouchscreen({
               </p>
             )}
 
-            {/* Primary Burgundy Sign In / Setup CTA */}
+            {/* Primary Burgundy Sign In / Connected / Setup CTA */}
             <button
               type="submit"
               disabled={submitting}
-              className="glass-btn-primary w-full py-2.5 px-4 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-65 disabled:cursor-not-allowed whitespace-nowrap"
+              className={`w-full py-2.5 px-4 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-all duration-200 ${
+                isConnected
+                  ? 'bg-emerald-600 text-white border border-emerald-500 shadow-[0_0_24px_rgba(20,184,166,0.38)]'
+                  : 'glass-btn-primary disabled:opacity-65 disabled:cursor-not-allowed'
+              }`}
             >
-              {phoneState === 'AUTHENTICATING' ? (
+              {isConnected ? (
+                <motion.span
+                  role="status"
+                  aria-live="polite"
+                  className="inline-flex items-center gap-2"
+                  initial={reducedMotion ? false : { scale: 0.78, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ duration: reducedMotion ? 0.01 : 0.2, ease: [0.16, 1, 0.3, 1] }}
+                >
+                  <Check className="w-4 h-4 stroke-[2.6]" aria-hidden="true" />
+                  <span>Connected</span>
+                </motion.span>
+              ) : phoneState === 'AUTHENTICATING' ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                   <PhoneCall className="w-3.5 h-3.5" aria-hidden="true" />
@@ -805,8 +862,8 @@ export function PhoneTouchscreen({
               </button>
             )}
           </form>
-        </div>
+        </motion.div>
       </motion.div>
-    </div>
+    </motion.div>
   );
 }

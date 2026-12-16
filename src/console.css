@@ -1075,7 +1075,127 @@
     .dash-footer > div { margin-left: 0; }
   }
 
+  .dash-skeleton-block {
+    background: linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--workspace-muted) 12%, transparent) 25%,
+      color-mix(in srgb, var(--workspace-muted) 20%, transparent) 50%,
+      color-mix(in srgb, var(--workspace-muted) 12%, transparent) 75%
+    );
+    background-size: 200% 100%;
+    animation: micasSkeletonSweep 1.4s ease-in-out infinite;
+    border-radius: 10px;
+  }
+
+  @keyframes micasSkeletonSweep {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+  }
+
+  @keyframes micasShellFadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  @keyframes micasRevealLeft {
+    from { opacity: 0; transform: translate3d(-18px, 0, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+
+  @keyframes micasRevealDown {
+    from { opacity: 0; transform: translate3d(0, -10px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+
+  @keyframes micasRevealUp {
+    from { opacity: 0; transform: translate3d(0, 14px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+
+  /* Phase 4 (650-1,200ms): Staggered MiCAS Dashboard Reveal */
+  .app-shell[data-login-reveal='entering'] {
+    pointer-events: none;
+    animation: micasShellFadeIn 220ms cubic-bezier(0.22, 1, 0.36, 1) 630ms both;
+  }
+
+  .app-shell[data-login-reveal='entering'] .app-rail {
+    animation: micasRevealLeft 320ms cubic-bezier(0.22, 1, 0.36, 1) 650ms both;
+  }
+
+  .app-shell[data-login-reveal='entering'] .app-topbar {
+    animation: micasRevealDown 300ms cubic-bezier(0.22, 1, 0.36, 1) 700ms both;
+  }
+
+  .app-shell[data-login-reveal='entering'] .dash-heading {
+    animation: micasRevealDown 300ms cubic-bezier(0.22, 1, 0.36, 1) 730ms both;
+  }
+
+  .app-shell[data-login-reveal='entering'] .dash-metrics > *:nth-child(1) {
+    animation: micasRevealUp 300ms cubic-bezier(0.22, 1, 0.36, 1) 760ms both;
+  }
+
+  .app-shell[data-login-reveal='entering'] .dash-metrics > *:nth-child(2) {
+    animation: micasRevealUp 300ms cubic-bezier(0.22, 1, 0.36, 1) 815ms both;
+  }
+
+  .app-shell[data-login-reveal='entering'] .dash-metrics > *:nth-child(3) {
+    animation: micasRevealUp 300ms cubic-bezier(0.22, 1, 0.36, 1) 870ms both;
+  }
+
+  .app-shell[data-login-reveal='entering'] .dash-metrics > *:nth-child(4) {
+    animation: micasRevealUp 300ms cubic-bezier(0.22, 1, 0.36, 1) 925ms both;
+  }
+
+  .app-shell[data-login-reveal='entering'] .dash-traffic {
+    animation: micasRevealUp 320ms cubic-bezier(0.22, 1, 0.36, 1) 900ms both;
+  }
+
+  .app-shell[data-login-reveal='entering'] .dash-direction {
+    animation: micasRevealUp 320ms cubic-bezier(0.22, 1, 0.36, 1) 945ms both;
+  }
+
+  .app-shell[data-login-reveal='entering'] .dash-destination {
+    animation: micasRevealUp 320ms cubic-bezier(0.22, 1, 0.36, 1) 985ms both;
+  }
+
+  .app-shell[data-login-reveal='entering'] .dash-departments {
+    animation: micasRevealUp 310ms cubic-bezier(0.22, 1, 0.36, 1) 970ms both;
+  }
+
+  .app-shell[data-login-reveal='entering'] .dash-triad {
+    animation: micasRevealUp 310ms cubic-bezier(0.22, 1, 0.36, 1) 1010ms both;
+  }
+
+  .app-shell[data-login-reveal='entering'] .dash-health {
+    animation: micasRevealUp 310ms cubic-bezier(0.22, 1, 0.36, 1) 1045ms both;
+  }
+
+  .app-shell[data-login-reveal='entering'] .dash-outcomes {
+    animation: micasRevealUp 300ms cubic-bezier(0.22, 1, 0.36, 1) 1030ms both;
+  }
+
+  .app-shell[data-login-reveal='entering'] .dash-progression {
+    animation: micasRevealUp 300ms cubic-bezier(0.22, 1, 0.36, 1) 1065ms both;
+  }
+
+  .app-shell[data-login-reveal='entering'] .dash-activity {
+    animation: micasRevealUp 280ms cubic-bezier(0.22, 1, 0.36, 1) 1060ms both;
+  }
+
+  .app-shell[data-login-reveal='entering'] .dash-table-card {
+    animation: micasRevealUp 280ms cubic-bezier(0.22, 1, 0.36, 1) 1095ms both;
+  }
+
+  .app-shell[data-login-reveal='entering'] .dash-footer {
+    animation: micasShellFadeIn 260ms ease-out 1110ms both;
+  }
+
+  .app-shell[data-login-reveal='entering-reduced'] {
+    animation: micasShellFadeIn 180ms ease-out both;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .app-rail { transition: none; }
+    .dash-skeleton-block { animation: none; }
   }
 }

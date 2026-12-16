@@ -153,6 +153,7 @@ export function isConnectionFailureError(err: unknown): boolean {
 
 interface UseAuthStateOptions {
   reducedMotion: boolean;
+  skipBoot?: boolean;
   offHook: boolean;
   inputFocused: boolean;
   onAuthenticated: (user: SessionUser, enterpriseName?: string) => void;
@@ -161,36 +162,28 @@ interface UseAuthStateOptions {
 
 export function useAuthenticationState({
   reducedMotion,
+  skipBoot = false,
   offHook,
   inputFocused,
   onAuthenticated,
   onSoundCue,
 }: UseAuthStateOptions) {
-  const [booting, setBooting] = useState(!reducedMotion);
+  const [booting, setBooting] = useState(!reducedMotion && !skipBoot);
   const [authPhase, setAuthPhase] = useState<
     'idle' | 'authenticating' | 'authenticated' | 'auth_failed' | 'connection_failed'
   >('idle');
   const [error, setError] = useState('');
   const [shakeTick, setShakeTick] = useState(0);
   const inFlightRef = useRef(false);
-  const transitionTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (reducedMotion) {
+    if (reducedMotion || skipBoot) {
       setBooting(false);
       return;
     }
     const timer = window.setTimeout(() => setBooting(false), 900);
     return () => window.clearTimeout(timer);
-  }, [reducedMotion]);
-
-  useEffect(() => {
-    return () => {
-      if (transitionTimerRef.current !== null) {
-        window.clearTimeout(transitionTimerRef.current);
-      }
-    };
-  }, []);
+  }, [reducedMotion, skipBoot]);
 
   const clearErrorState = useCallback(() => {
     setError('');
@@ -215,11 +208,7 @@ export function useAuthenticationState({
         setAuthToken(res.token);
         setAuthPhase('authenticated');
         onSoundCue?.('connected');
-
-        const delayMs = reducedMotion ? 120 : 520;
-        transitionTimerRef.current = window.setTimeout(() => {
-          onAuthenticated(res.user);
-        }, delayMs);
+        onAuthenticated(res.user);
       } catch (err) {
         inFlightRef.current = false;
         onSoundCue?.('error');
@@ -233,7 +222,7 @@ export function useAuthenticationState({
         }
       }
     },
-    [onAuthenticated, onSoundCue, reducedMotion]
+    [onAuthenticated, onSoundCue]
   );
 
   const submitBootstrap = useCallback(
@@ -266,11 +255,7 @@ export function useAuthenticationState({
         setAuthToken(res.token);
         setAuthPhase('authenticated');
         onSoundCue?.('connected');
-
-        const delayMs = reducedMotion ? 120 : 520;
-        transitionTimerRef.current = window.setTimeout(() => {
-          onAuthenticated(res.user, res.enterpriseName ?? payload.enterpriseName);
-        }, delayMs);
+        onAuthenticated(res.user, res.enterpriseName ?? payload.enterpriseName);
       } catch (err) {
         inFlightRef.current = false;
         onSoundCue?.('error');
@@ -284,7 +269,7 @@ export function useAuthenticationState({
         }
       }
     },
-    [onAuthenticated, onSoundCue, reducedMotion]
+    [onAuthenticated, onSoundCue]
   );
 
   const triggerValidationError = useCallback(

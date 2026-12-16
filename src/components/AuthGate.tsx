@@ -1,7 +1,8 @@
 import { motion } from 'motion/react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { SessionUser } from '../types/smdr.ts';
 import { AnimatedBackground } from './login/AnimatedBackground.tsx';
+import { LoginTransition, measureTouchscreenRect } from './login/LoginTransition.tsx';
 import { PhoneChassis } from './login/PhoneChassis.tsx';
 import { PhoneTouchscreen } from './login/PhoneTouchscreen.tsx';
 import {
@@ -11,7 +12,7 @@ import {
   usePhoneSound,
   useReducedMotion,
 } from './login/hooks.ts';
-import type { AreaCodeOption } from './login/types.ts';
+import type { AreaCodeOption, AuthTransitionMode, TouchscreenRect } from './login/types.ts';
 
 interface AuthGateProps {
   needsBootstrap: boolean;
@@ -23,7 +24,14 @@ interface AuthGateProps {
   defaultPbxSmdrPort?: number;
   areaCodes?: AreaCodeOption[];
   sessionNotice?: string;
-  onAuthenticated: (user: SessionUser, enterpriseName?: string) => void;
+  transitionMode?: AuthTransitionMode;
+  originRect?: TouchscreenRect | null;
+  skipBoot?: boolean;
+  onAuthenticated: (
+    user: SessionUser,
+    enterpriseName?: string,
+    originRect?: TouchscreenRect | null
+  ) => void;
 }
 
 export function AuthGate({
@@ -36,10 +44,14 @@ export function AuthGate({
   defaultPbxSmdrPort,
   areaCodes,
   sessionNotice,
+  transitionMode = 'none',
+  originRect = null,
+  skipBoot = false,
   onAuthenticated,
 }: AuthGateProps) {
   const [mode, setMode] = useState<'bootstrap' | 'login'>(needsBootstrap ? 'bootstrap' : 'login');
   const [inputFocused, setInputFocused] = useState(false);
+  const touchscreenRef = useRef<HTMLDivElement>(null);
 
   const reducedMotion = useReducedMotion();
   const pageVisible = usePageVisibility();
@@ -48,9 +60,13 @@ export function AuthGate({
 
   const auth = useAuthenticationState({
     reducedMotion,
+    skipBoot,
     offHook: handset.offHook,
     inputFocused,
-    onAuthenticated,
+    onAuthenticated: (u, updatedCompanyName) => {
+      const rect = measureTouchscreenRect(touchscreenRef.current);
+      onAuthenticated(u, updatedCompanyName, rect);
+    },
     onSoundCue: playTone,
   });
 
@@ -60,23 +76,52 @@ export function AuthGate({
     playTone(nextOffHook ? 'pickup' : 'hangup');
   }
 
+  const isTransitioning = transitionMode !== 'none';
+  const isEntering = transitionMode === 'entering';
+  const isEnteringReduced = transitionMode === 'entering-reduced';
+  const isExiting = transitionMode === 'exiting';
+  const isExitingReduced = transitionMode === 'exiting-reduced';
+
+  const footerOpacity = isEntering || isEnteringReduced ? 0 : 1;
+  const footerTransition = isEntering
+    ? { duration: 0.25, delay: 0.15, ease: 'easeOut' as const }
+    : isExiting
+      ? { duration: 0.3, delay: 0.48, ease: 'easeOut' as const }
+      : { duration: 0.15, ease: 'easeOut' as const };
+
   return (
-    <div className="relative min-h-screen w-full overflow-x-hidden flex items-center justify-center px-4 py-8 sm:px-6 sm:py-10">
+    <motion.div
+      aria-hidden={isEntering || isEnteringReduced ? true : undefined}
+      className={`${
+        isTransitioning ? 'fixed inset-0 z-40 pointer-events-none' : 'relative min-h-screen w-full'
+      } overflow-x-hidden flex items-center justify-center px-4 py-8 sm:px-6 sm:py-10`}
+      animate={
+        isEnteringReduced
+          ? { opacity: 0 }
+          : isExitingReduced
+            ? { opacity: 1 }
+            : isEntering
+              ? { opacity: [1, 1, 0] }
+              : { opacity: 1 }
+      }
+      transition={
+        isEnteringReduced || isExitingReduced
+          ? { duration: 0.16, ease: 'easeOut' }
+          : isEntering
+            ? { duration: 0.92, times: [0, 0.70, 1], ease: 'easeOut' }
+            : { duration: 0.2 }
+      }
+    >
       <AnimatedBackground
         phoneState={auth.phoneState}
         reducedMotion={reducedMotion}
         pageVisible={pageVisible}
+        transitionMode={transitionMode}
       />
 
-      <motion.main
+      <main
         aria-label="MiCAS IP Phone Login"
         className="relative z-10 w-full flex flex-col items-center justify-center"
-        animate={
-          auth.phoneState === 'AUTHENTICATED' && !reducedMotion
-            ? { scale: 1.02, opacity: 0.96 }
-            : { scale: 1, opacity: 1 }
-        }
-        transition={{ duration: 0.38, ease: [0.16, 1, 0.3, 1] }}
       >
         <PhoneChassis
           phoneState={auth.phoneState}
@@ -86,6 +131,7 @@ export function AuthGate({
           shakeTick={auth.shakeTick}
           reducedMotion={reducedMotion}
           pageVisible={pageVisible}
+          transitionMode={transitionMode}
           onHoverChange={handset.setHovered}
           onToggleOffHook={handleToggleOffHook}
         >
@@ -112,6 +158,8 @@ export function AuthGate({
             reducedMotion={reducedMotion}
             pageVisible={pageVisible}
             soundEnabled={soundEnabled}
+            transitionMode={transitionMode}
+            touchscreenRef={touchscreenRef}
             onToggleSound={toggleSound}
             onInputFocusChange={setInputFocused}
             onClearError={auth.clearErrorState}
@@ -121,10 +169,21 @@ export function AuthGate({
           />
         </PhoneChassis>
 
-        <p className="mt-6 text-[11px] text-slate-500 dark:text-slate-400 text-center select-none">
+        <motion.p
+          initial={isExiting ? { opacity: 0 } : false}
+          animate={{ opacity: footerOpacity }}
+          transition={footerTransition}
+          className="mt-6 text-[11px] text-slate-500 dark:text-slate-400 text-center select-none"
+        >
           Develop by: elmertech.work
-        </p>
-      </motion.main>
-    </div>
+        </motion.p>
+      </main>
+
+      <LoginTransition
+        transitionMode={transitionMode}
+        originRect={originRect}
+        touchscreenRef={touchscreenRef}
+      />
+    </motion.div>
   );
 }

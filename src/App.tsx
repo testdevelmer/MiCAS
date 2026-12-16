@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthGate } from './components/AuthGate.tsx';
+import type { AuthTransitionMode, TouchscreenRect } from './components/login/types.ts';
 import { ChangePasswordModal } from './components/ChangePasswordModal.tsx';
 import { apiFetch, setAuthToken, setUnauthorizedHandler } from './lib/api.ts';
 import { isDepartmentScopedRole } from './lib/permissions.ts';
@@ -102,6 +103,15 @@ function readStoredSiteFilter(): string {
   return 'all';
 }
 
+function readPrefersReducedMotion(): boolean {
+  try {
+    return typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
   const [authStatus, setAuthStatus] = useState<{
     needsBootstrap: boolean;
@@ -136,9 +146,42 @@ export default function App() {
   const [savingColorMode, setSavingColorMode] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [uiTheme, setUiTheme] = useState<UiThemeSettings>(FALLBACK_UI_THEME);
+  const [transitionMode, setTransitionMode] = useState<AuthTransitionMode>('none');
+  const [originRect, setOriginRect] = useState<TouchscreenRect | null>(null);
+  const [skipLoginBoot, setSkipLoginBoot] = useState(false);
+  const transitionTimerRef = useRef<number | null>(null);
+  const mainContentRef = useRef<HTMLElement | null>(null);
+
+  const scheduleTransitionEnd = useCallback((durationMs: number, onComplete?: () => void) => {
+    if (transitionTimerRef.current !== null) {
+      window.clearTimeout(transitionTimerRef.current);
+      transitionTimerRef.current = null;
+    }
+    transitionTimerRef.current = window.setTimeout(() => {
+      transitionTimerRef.current = null;
+      setTransitionMode('none');
+      setOriginRect(null);
+      onComplete?.();
+    }, durationMs);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (transitionTimerRef.current !== null) {
+        window.clearTimeout(transitionTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
+      if (transitionTimerRef.current !== null) {
+        window.clearTimeout(transitionTimerRef.current);
+        transitionTimerRef.current = null;
+      }
+      setTransitionMode('none');
+      setOriginRect(null);
+      setSkipLoginBoot(true);
       setUser(null);
       setActiveTab('dashboard');
       try {
@@ -307,29 +350,67 @@ export default function App() {
     }
   }
 
-  async function handleSignOut() {
+  function handleSignOut() {
+    // 1. Immediately invalidate server session (reads in-memory bearer token synchronously)
+    void apiFetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => {
+      // Clear local state regardless of server logout failure
+    });
+
+    // 2. Immediately clear client credentials, cached state, URL history state, and unmount workspace
+    setAuthToken(null);
+    alertsRequest.current?.abort();
+    setSessionNotice('');
+    setActiveTab('dashboard');
+    setSiteFilter('all');
+    setSites([]);
+    setCallFilterPreset(null);
+    setQuarantineSite(null);
+    setSimulatorPreset(null);
+    setAlertBadge(null);
+    setChangePasswordOpen(false);
+    setMobileNavOpen(false);
     try {
-      await apiFetch('/api/v1/auth/logout', { method: 'POST' });
+      window.sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
+      window.sessionStorage.removeItem(SITE_FILTER_STORAGE_KEY);
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
     } catch {
-      // Clear local state even if server logout fails
-    } finally {
-      setAuthToken(null);
-      setSessionNotice('');
-      setActiveTab('dashboard');
-      setSiteFilter('all');
-      setSites([]);
-      setCallFilterPreset(null);
-      setQuarantineSite(null);
-      setSimulatorPreset(null);
-      setAlertBadge(null);
-      try {
-        window.sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
-        window.sessionStorage.removeItem(SITE_FILTER_STORAGE_KEY);
-      } catch {
-        // Ignore storage access errors
-      }
-      setUser(null);
+      // Ignore storage/history access errors
     }
+
+    // 3. Unmount sensitive dashboard immediately before playing scrubbed reverse transition
+    setUser(null);
+    setOriginRect(null);
+    setSkipLoginBoot(true);
+
+    const reduced = readPrefersReducedMotion();
+    const exitMode: AuthTransitionMode = reduced ? 'exiting-reduced' : 'exiting';
+    setTransitionMode(exitMode);
+    scheduleTransitionEnd(reduced ? 180 : 900);
+  }
+
+  function handleAuthenticated(
+    u: SessionUser,
+    updatedCompanyName?: string,
+    rect?: TouchscreenRect | null
+  ) {
+    setSessionNotice('');
+    if (updatedCompanyName) {
+      setAuthStatus((prev) =>
+        prev ? { ...prev, enterpriseName: updatedCompanyName, needsBootstrap: false } : prev
+      );
+    }
+    setSkipLoginBoot(false);
+    setOriginRect(rect ?? null);
+
+    // Mount dashboard & trigger authenticated data fetches immediately at t = 0ms
+    setUser(u);
+
+    const reduced = readPrefersReducedMotion();
+    const enterMode: AuthTransitionMode = reduced ? 'entering-reduced' : 'entering';
+    setTransitionMode(enterMode);
+    scheduleTransitionEnd(reduced ? 180 : 1220, () => {
+      mainContentRef.current?.focus({ preventScroll: true });
+    });
   }
 
   if (!authStatus || sessionRestoring) {
@@ -342,27 +423,29 @@ export default function App() {
     );
   }
 
+  const showAuthGate =
+    !user || transitionMode === 'entering' || transitionMode === 'entering-reduced';
+  const authGateElement = showAuthGate ? (
+    <AuthGate
+      key="micas-auth-gate"
+      needsBootstrap={authStatus.needsBootstrap}
+      envPasscodeActive={authStatus.envPasscodeActive}
+      enterpriseName={authStatus.enterpriseName}
+      defaultPbxLocation={authStatus.pbxLocation}
+      defaultPbxHomeAreaCode={authStatus.pbxHomeAreaCode}
+      defaultPbxIpAddress={authStatus.pbxIpAddress}
+      defaultPbxSmdrPort={authStatus.pbxSmdrPort}
+      areaCodes={authStatus.areaCodes}
+      sessionNotice={sessionNotice}
+      transitionMode={transitionMode}
+      originRect={originRect}
+      skipBoot={skipLoginBoot}
+      onAuthenticated={handleAuthenticated}
+    />
+  ) : null;
+
   if (!user) {
-    return (
-      <AuthGate
-        needsBootstrap={authStatus.needsBootstrap}
-        envPasscodeActive={authStatus.envPasscodeActive}
-        enterpriseName={authStatus.enterpriseName}
-        defaultPbxLocation={authStatus.pbxLocation}
-        defaultPbxHomeAreaCode={authStatus.pbxHomeAreaCode}
-        defaultPbxIpAddress={authStatus.pbxIpAddress}
-        defaultPbxSmdrPort={authStatus.pbxSmdrPort}
-        areaCodes={authStatus.areaCodes}
-        sessionNotice={sessionNotice}
-        onAuthenticated={(u, updatedCompanyName) => {
-          setSessionNotice('');
-          if (updatedCompanyName) {
-            setAuthStatus((prev) => (prev ? { ...prev, enterpriseName: updatedCompanyName, needsBootstrap: false } : prev));
-          }
-          setUser(u);
-        }}
-      />
-    );
+    return <>{authGateElement}</>;
   }
 
   const visibleNavItems = NAV_ITEMS.filter((item) => {
@@ -457,8 +540,17 @@ export default function App() {
     );
   }
 
+  const loginRevealAttr =
+    transitionMode === 'entering' || transitionMode === 'entering-reduced'
+      ? transitionMode
+      : undefined;
+
   return (
-    <div className="app-shell min-h-screen flex">
+    <>
+      <div
+        className="app-shell min-h-screen flex"
+        data-login-reveal={loginRevealAttr}
+      >
       <aside data-app-sidebar="desktop"
         className={`app-rail hidden shrink-0 md:flex ${sidebarCollapsed ? 'app-rail-collapsed' : ''}`}>
         {renderSidebarContent(false, user)}
@@ -509,7 +601,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="app-content flex-1">
+        <main ref={mainContentRef} tabIndex={-1} className="app-content flex-1 focus:outline-none">
           <div key={activeTab} className="ui-view-enter">
             {activeTab === 'dashboard' && (
               <DashboardView
@@ -621,6 +713,8 @@ export default function App() {
           setUser(updatedUser);
         }}
       />
-    </div>
+      </div>
+      {authGateElement}
+    </>
   );
 }

@@ -847,7 +847,38 @@ export function DashboardView({
       {error && <div role="alert" className="dash-message dash-message-error">{error} <button type="button" className="dash-link" onClick={refresh}>Retry</button></div>}
       {notice && <p role="status" className="dash-message">{notice}</p>}
 
-      {!data && !error && <div className="dash-panel"><Empty>Loading call activity…</Empty></div>}
+      {!data && !error && (
+        <div aria-label="Loading call activity" className="grid gap-3.5">
+          <div className="dash-metrics">
+            {[0, 1, 2, 3].map((idx) => (
+              <div key={idx} className="dash-panel dash-metric">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="dash-skeleton-block h-4 w-28" />
+                  <div className="dash-skeleton-block h-4 w-10" />
+                </div>
+                <div className="mt-5 space-y-2">
+                  <div className="dash-skeleton-block h-7 w-32" />
+                  <div className="dash-skeleton-block h-3 w-24" />
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="dash-grid dash-grid-primary">
+            <div className="dash-panel dash-traffic min-h-[270px] flex flex-col justify-between">
+              <div className="dash-skeleton-block h-5 w-44" />
+              <div className="dash-skeleton-block h-44 w-full" />
+            </div>
+            <div className="dash-panel dash-direction min-h-[270px] flex flex-col justify-between">
+              <div className="dash-skeleton-block h-5 w-32" />
+              <div className="dash-skeleton-block h-40 w-full" />
+            </div>
+            <div className="dash-panel dash-destination min-h-[270px] flex flex-col justify-between">
+              <div className="dash-skeleton-block h-5 w-32" />
+              <div className="dash-skeleton-block h-40 w-full" />
+            </div>
+          </div>
+        </div>
+      )}
 
       {data && (
         <>

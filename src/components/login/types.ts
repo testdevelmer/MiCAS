@@ -33,3 +33,18 @@ export interface AreaCodeOption {
   region?: string;
   subscriber_length: number;
 }
+
+export type AuthTransitionMode =
+  | 'none'
+  | 'entering'
+  | 'entering-reduced'
+  | 'exiting'
+  | 'exiting-reduced';
+
+export interface TouchscreenRect {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+}
+
