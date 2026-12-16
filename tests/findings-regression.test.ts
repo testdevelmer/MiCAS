@@ -20,6 +20,7 @@ import {
   appendToDiskSpool,
   importHistoricalSmdrContent,
   ingestRawSmdrLine,
+  inspectBillingAndRecoveryDiscrepancies,
   listSpoolSegments,
   listUncommittedSpoolEntries,
   markSpoolEntryCommitted,
@@ -78,20 +79,6 @@ describe('MiCAS Findings Regression Suite (Findings 1–5)', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
-  });
-
-  afterAll(() => {
-    try {
-      smdrCollector.stopAll();
-    } catch {
-      // ignore
-    }
-    try {
-      db.close();
-    } catch {
-      // ignore
-    }
-    fs.rmSync(isolatedDir, { recursive: true, force: true });
   });
 
   describe('Finding 1: Locked billing periods reject mutations across import, TCP, transfers, and reprocess', () => {
@@ -918,3 +905,889 @@ describe('MiCAS Findings Regression Suite (Findings 1–5)', () => {
     });
   });
 });
+
+describe('MiCAS Review 2026-12-16 Regressions (Review Items 1–5)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    try {
+      db.exec('DROP TRIGGER IF EXISTS trg_test_abort_raw_insert; DROP TRIGGER IF EXISTS trg_test_abort_line2;');
+    } catch {
+      // ignore cleanup
+    }
+  });
+
+  it('Item 1: assigns identical billing_period_id and period-filtered totals for cross-month calls in forward and reverse orders, respects locks, and clears period when earlier month is absent', async () => {
+    ensureInitialized();
+    resetOperationalTables();
+    const pbxId = getDefaultPbxId();
+
+    const suffix = `${Date.now()}`;
+    const adminUser = `rev1_admin_${suffix}`;
+    const adminId = Number(
+      db
+        .prepare(
+          "INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, 'Rev1 Admin', ?, 'System Administrator', NULL, ?, 1)"
+        )
+        .run(adminUser, `${adminUser}@example.com`, hashPassword('Pass1234!')).lastInsertRowid
+    );
+    const token = signToken({
+      id: adminId,
+      username: adminUser,
+      fullName: 'Rev1 Admin',
+      email: `${adminUser}@example.com`,
+      role: 'System Administrator',
+      departmentId: null,
+    });
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1', apiRouter);
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}/api/v1`;
+    const headers = { Authorization: `Bearer ${token}` };
+
+    const novTrunkLeg = encodeFixedWidthRecord('mivb_level2_207', {
+      date: '11/30',
+      start_time: '11:59:00P',
+      duration: '0000:05:15',
+      calling_party: '1001',
+      dialed_digits: '09175550199',
+      completion_status: 'A',
+      called_party: 'T001',
+      transfer_flag: 'T',
+      call_identifier: 'A0010042',
+    });
+    const decInternalLeg = encodeFixedWidthRecord('mivb_level2_207', {
+      date: '12/01',
+      start_time: '12:01:00A',
+      duration: '0000:01:30',
+      calling_party: '1001',
+      called_party: '1002',
+      completion_status: 'T',
+      transfer_flag: 'T',
+      call_identifier: 'A0010042',
+    });
+    const novInternalLeg = encodeFixedWidthRecord('mivb_level2_207', {
+      date: '11/30',
+      start_time: '11:59:00P',
+      duration: '0000:01:30',
+      calling_party: '1001',
+      called_party: '1002',
+      completion_status: 'T',
+      transfer_flag: 'T',
+      call_identifier: 'B0010042',
+    });
+    const decTrunkLeg = encodeFixedWidthRecord('mivb_level2_207', {
+      date: '12/01',
+      start_time: '12:01:00A',
+      duration: '0000:05:15',
+      calling_party: '1002',
+      dialed_digits: '09175550199',
+      completion_status: 'A',
+      called_party: 'T001',
+      transfer_flag: 'T',
+      call_identifier: 'B0010042',
+    });
+
+    try {
+      const runPair = async (
+        firstName: string,
+        firstRaw: string,
+        secondName: string,
+        secondRaw: string,
+        cid: string
+      ) => {
+        resetOperationalTables();
+        const novId = insertPeriod('2026-11', '2026-11-01', '2026-11-30', 'open');
+        const decId = insertPeriod('2026-12', '2026-12-01', '2026-12-31', 'open');
+
+        expect(
+          importHistoricalSmdrContent(pbxId, firstName, firstRaw, {
+            importYear: 2026,
+            receivedAt: new Date('2026-12-02T01:00:00Z'),
+          }).imported
+        ).toBe(1);
+        expect(
+          importHistoricalSmdrContent(pbxId, secondName, secondRaw, {
+            importYear: 2026,
+            receivedAt: new Date('2026-12-02T01:00:00Z'),
+          }).imported
+        ).toBe(1);
+
+        const row = db
+          .prepare(
+            'SELECT started_at, billing_period_id, total_duration_sec, subscriber_charge_centavos FROM logical_calls WHERE call_identifier = ?'
+          )
+          .get(cid) as {
+          started_at: string;
+          billing_period_id: number | null;
+          total_duration_sec: number;
+          subscriber_charge_centavos: number;
+        };
+
+        const novCalls = (await (await fetch(`${baseUrl}/calls?billingPeriodId=${novId}`, { headers })).json()) as {
+          total: number;
+          directionSummary: { ALL: { count: number; subscriberChargeCentavos: number } };
+        };
+        const decCalls = (await (await fetch(`${baseUrl}/calls?billingPeriodId=${decId}`, { headers })).json()) as {
+          total: number;
+          directionSummary: { ALL: { count: number; subscriberChargeCentavos: number } };
+        };
+
+        return { novId, decId, row, novCalls, decCalls };
+      };
+
+      // Non-upgrade else branch: Nov trunk -> Dec internal (forward) vs Dec internal/trunk reverse
+      const forwardElse = await runPair('nov-a.log', novTrunkLeg, 'dec-a.log', decInternalLeg, 'A0010042');
+      const reverseElse = await runPair('dec-a.log', decInternalLeg, 'nov-a.log', novTrunkLeg, 'A0010042');
+
+      expect(forwardElse.row.billing_period_id).toBe(forwardElse.novId);
+      expect(reverseElse.row.billing_period_id).toBe(reverseElse.novId);
+      expect(reverseElse.row).toEqual({ ...forwardElse.row, billing_period_id: reverseElse.novId });
+      expect(reverseElse.novCalls.directionSummary.ALL).toMatchObject({ count: 1, subscriberChargeCentavos: 4680 });
+      expect(forwardElse.novCalls.directionSummary.ALL).toMatchObject({ count: 1, subscriberChargeCentavos: 4680 });
+      expect(reverseElse.decCalls.directionSummary.ALL).toMatchObject({ count: 0, subscriberChargeCentavos: 0 });
+      expect(forwardElse.decCalls.directionSummary.ALL).toMatchObject({ count: 0, subscriberChargeCentavos: 0 });
+
+      // Reverse with Dec trunk arriving first, Nov internal second (specifically hits else branch with minStart moving back to Nov)
+      const reverseDecTrunkFirst = await runPair('dec-b.log', decTrunkLeg, 'nov-b.log', novInternalLeg, 'B0010042');
+      const forwardNovInternalFirst = await runPair('nov-b.log', novInternalLeg, 'dec-b.log', decTrunkLeg, 'B0010042');
+
+      expect(reverseDecTrunkFirst.row.billing_period_id).toBe(reverseDecTrunkFirst.novId);
+      expect(forwardNovInternalFirst.row.billing_period_id).toBe(forwardNovInternalFirst.novId);
+      expect(reverseDecTrunkFirst.novCalls.directionSummary.ALL).toMatchObject({ count: 1, subscriberChargeCentavos: 4680 });
+      expect(forwardNovInternalFirst.novCalls.directionSummary.ALL).toMatchObject({ count: 1, subscriberChargeCentavos: 4680 });
+      expect(reverseDecTrunkFirst.decCalls.directionSummary.ALL).toMatchObject({ count: 0, subscriberChargeCentavos: 0 });
+      expect(forwardNovInternalFirst.decCalls.directionSummary.ALL).toMatchObject({ count: 0, subscriberChargeCentavos: 0 });
+
+      // Earlier period (November) absent, December present: reverse order must NOT leave billing_period_id stuck on December
+      resetOperationalTables();
+      const decOnlyId = insertPeriod('2026-12', '2026-12-01', '2026-12-31', 'open');
+      expect(
+        importHistoricalSmdrContent(pbxId, 'dec-only-1.log', decTrunkLeg, {
+          importYear: 2026,
+          receivedAt: new Date('2026-12-02T01:00:00Z'),
+        }).imported
+      ).toBe(1);
+      expect(
+        importHistoricalSmdrContent(pbxId, 'nov-absent-2.log', novInternalLeg, {
+          importYear: 2026,
+          receivedAt: new Date('2026-12-02T01:00:00Z'),
+        }).imported
+      ).toBe(1);
+
+      const absentRow = db
+        .prepare("SELECT started_at, billing_period_id FROM logical_calls WHERE call_identifier = 'B0010042'")
+        .get() as { started_at: string; billing_period_id: number | null };
+      expect(absentRow).toEqual({
+        started_at: '2026-11-30T23:59:00.000Z',
+        billing_period_id: null,
+      });
+      const decOnlyRes = (await (await fetch(`${baseUrl}/calls?billingPeriodId=${decOnlyId}`, { headers })).json()) as {
+        total: number;
+        directionSummary: { ALL: { count: number; subscriberChargeCentavos: number } };
+      };
+      expect(decOnlyRes.total).toBe(0);
+      expect(decOnlyRes.directionSummary.ALL.subscriberChargeCentavos).toBe(0);
+
+      // Repeat with either month locked -> blocked/quarantined, existing call untouched
+      for (const lockMonth of ['2026-11', '2026-12'] as const) {
+        resetOperationalTables();
+        insertPeriod('2026-11', '2026-11-01', '2026-11-30', 'open');
+        insertPeriod('2026-12', '2026-12-01', '2026-12-31', 'open');
+        expect(
+          importHistoricalSmdrContent(pbxId, 'first.log', decTrunkLeg, {
+            importYear: 2026,
+            receivedAt: new Date('2026-12-02T01:00:00Z'),
+          }).imported
+        ).toBe(1);
+        db.prepare('UPDATE billing_periods SET status = ? WHERE period_code = ?').run('locked', lockMonth);
+        const secondRes = importHistoricalSmdrContent(pbxId, 'second.log', novInternalLeg, {
+          importYear: 2026,
+          receivedAt: new Date('2026-12-02T01:00:00Z'),
+        });
+        expect(secondRes).toEqual({ imported: 0, quarantined: 1, skippedDuplicateFile: false });
+        const untouched = db
+          .prepare("SELECT leg_count, started_at FROM logical_calls WHERE call_identifier = 'B0010042'")
+          .get();
+        expect(untouched).toEqual({ leg_count: 1, started_at: '2026-12-01T00:01:00.000Z' });
+      }
+    } finally {
+      db.prepare('DELETE FROM audit_logs WHERE username = ?').run(adminUser);
+      db.prepare('DELETE FROM users WHERE id = ?').run(adminId);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('Item 2: skips re-imports with equivalent resolved calendar dates while preserving distinct years, PBXs, repeated lines, different call IDs, audit metadata, and quarantine recovery', () => {
+    ensureInitialized();
+    resetOperationalTables();
+    const pbx1 = getDefaultPbxId();
+    const pbx2 = Number(
+      db
+        .prepare(
+          `INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, collection_enabled, status)
+           VALUES (1, 'Secondary PBX', '192.168.50.99', 1752, '012', 0, 'disabled')`
+        )
+        .run().lastInsertRowid
+    );
+
+    try {
+      insertPeriod('2025-12', '2025-12-01', '2025-12-31', 'open');
+      insertPeriod('2026-12', '2026-12-01', '2026-12-31', 'open');
+      insertPeriod('2026-10', '2026-10-01', '2026-10-31', 'locked');
+
+      const dec14Raw = encodeFixedWidthRecord('mivb_level2_207', {
+        date: '12/14',
+        start_time: '04:53:02P',
+        duration: '0000:05:15',
+        calling_party: '1001',
+        dialed_digits: '09175550199',
+        completion_status: 'A',
+        called_party: 'T001',
+        call_identifier: 'A0010042',
+      });
+
+      // Import with importYear: 2026, then same bytes with startDate..endDate resolving to Dec 14, 2026
+      expect(
+        importHistoricalSmdrContent(pbx1, 'dec14-year.log', dec14Raw, {
+          importYear: 2026,
+          receivedAt: new Date('2026-12-16T08:00:00Z'),
+        })
+      ).toEqual({ imported: 1, quarantined: 0, skippedDuplicateFile: false });
+
+      const equivRangeRes = importHistoricalSmdrContent(pbx1, 'dec14-range.log', dec14Raw, {
+        startDate: '2026-12-01',
+        endDate: '2026-12-15',
+        receivedAt: new Date('2026-12-16T09:00:00Z'),
+      });
+      expect(equivRangeRes).toEqual({ imported: 0, quarantined: 0, skippedDuplicateFile: true });
+
+      const decCall = db
+        .prepare(
+          "SELECT leg_count, total_duration_sec, subscriber_charge_centavos FROM logical_calls WHERE call_identifier = 'A0010042'"
+        )
+        .get();
+      expect(decCall).toEqual({ leg_count: 1, total_duration_sec: 315, subscriber_charge_centavos: 4680 });
+
+      // Preserves audit fields on stored raw record
+      const auditRow = db
+        .prepare("SELECT import_year, source_file FROM raw_smdr_records WHERE pbx_id = ? AND parse_status = 'parsed' LIMIT 1")
+        .get(pbx1) as { import_year: number | null; source_file: string };
+      expect(auditRow).toEqual({ import_year: 2026, source_file: 'dec14-year.log' });
+
+      // Preserves distinct years (2025 vs 2026)
+      expect(
+        importHistoricalSmdrContent(pbx1, 'dec14-2025.log', dec14Raw, {
+          importYear: 2025,
+          receivedAt: new Date('2026-12-16T08:00:00Z'),
+        })
+      ).toEqual({ imported: 1, quarantined: 0, skippedDuplicateFile: false });
+
+      // Preserves separate PBXs
+      expect(
+        importHistoricalSmdrContent(pbx2, 'dec14-pbx2.log', dec14Raw, {
+          importYear: 2026,
+          receivedAt: new Date('2026-12-16T08:00:00Z'),
+        })
+      ).toEqual({ imported: 1, quarantined: 0, skippedDuplicateFile: false });
+
+      // Preserves valid repeated identical lines within one export
+      expect(
+        importHistoricalSmdrContent(pbx1, 'dec14-doubled.log', `${dec14Raw}\n${dec14Raw}`, {
+          importYear: 2026,
+          receivedAt: new Date('2026-12-16T08:00:00Z'),
+        }).skippedDuplicateFile
+      ).toBe(false);
+
+      // Preserves different call IDs
+      const diffIdRaw = encodeFixedWidthRecord('mivb_level2_207', {
+        date: '12/14',
+        start_time: '04:53:02P',
+        duration: '0000:05:15',
+        calling_party: '1001',
+        dialed_digits: '09175550199',
+        completion_status: 'A',
+        called_party: 'T001',
+        call_identifier: 'A0010043',
+      });
+      expect(
+        importHistoricalSmdrContent(pbx1, 'dec14-diff-id.log', diffIdRaw, {
+          importYear: 2026,
+          receivedAt: new Date('2026-12-16T08:00:00Z'),
+        })
+      ).toEqual({ imported: 1, quarantined: 0, skippedDuplicateFile: false });
+
+      // Previously quarantined import must still have a path to correction (both reprocess and re-import after unlock)
+      const octLockedRaw = encodeFixedWidthRecord('mivb_level2_207', {
+        date: '10/14',
+        start_time: '10:00:00A',
+        duration: '0000:02:00',
+        calling_party: '1001',
+        dialed_digits: '09175550777',
+        completion_status: 'A',
+        called_party: 'T001',
+        call_identifier: 'OCTQUAR1',
+      });
+      expect(
+        importHistoricalSmdrContent(pbx1, 'oct-locked.log', octLockedRaw, {
+          importYear: 2026,
+          receivedAt: new Date('2026-12-16T08:00:00Z'),
+        })
+      ).toEqual({ imported: 0, quarantined: 1, skippedDuplicateFile: false });
+
+      // Unlock October and re-import same content via equivalent date range -> must NOT be skipped as duplicate!
+      db.prepare("UPDATE billing_periods SET status = 'open' WHERE period_code = '2026-10'").run();
+      expect(
+        importHistoricalSmdrContent(pbx1, 'oct-unlocked-range.log', octLockedRaw, {
+          startDate: '2026-10-01',
+          endDate: '2026-10-31',
+          receivedAt: new Date('2026-12-16T08:00:00Z'),
+        })
+      ).toEqual({ imported: 1, quarantined: 0, skippedDuplicateFile: false });
+
+      // Once corrected/parsed, repeating with importYear: 2026 now skips cleanly
+      expect(
+        importHistoricalSmdrContent(pbx1, 'oct-repeat.log', octLockedRaw, {
+          importYear: 2026,
+          receivedAt: new Date('2026-12-16T08:00:00Z'),
+        })
+      ).toEqual({ imported: 0, quarantined: 0, skippedDuplicateFile: true });
+    } finally {
+      resetOperationalTables();
+      db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(pbx2);
+    }
+  });
+
+  it('Item 3: fingerprints canonical grouped records so intact vs 80/80/47 wrapped exports skip in both orders while preserving checksums, ambiguous fragment quarantine, and pre-upgrade fingerprints', () => {
+    ensureInitialized();
+    resetOperationalTables();
+    const pbxId = getDefaultPbxId();
+    insertPeriod('2026-12', '2026-12-01', '2026-12-31', 'open');
+
+    const raw = encodeFixedWidthRecord('mivb_level2_207', {
+      date: '12/14',
+      start_time: '04:53:02P',
+      duration: '0000:05:15',
+      calling_party: '1001',
+      dialed_digits: '09175550199',
+      completion_status: 'A',
+      called_party: 'T001',
+      call_identifier: 'A0010042',
+    });
+    const wrapped80 = `${raw.slice(0, 80)}\n${raw.slice(80, 160)}\r\n${raw.slice(160)}`;
+    const checksumIntact = crypto.createHash('sha256').update(raw).digest('hex');
+    const checksumWrapped = crypto.createHash('sha256').update(wrapped80).digest('hex');
+
+    // Order A: Intact 207 first, wrapped 80/80/47 second
+    expect(
+      importHistoricalSmdrContent(pbxId, 'intact.log', raw, {
+        importYear: 2026,
+        receivedAt: new Date('2026-12-16T08:00:00Z'),
+      })
+    ).toEqual({ imported: 1, quarantined: 0, skippedDuplicateFile: false });
+    expect(
+      importHistoricalSmdrContent(pbxId, 'wrapped.log', wrapped80, {
+        startDate: '2026-12-01',
+        endDate: '2026-12-31',
+        receivedAt: new Date('2026-12-16T08:00:00Z'),
+      })
+    ).toEqual({ imported: 0, quarantined: 0, skippedDuplicateFile: true });
+    expect(
+      db.prepare("SELECT source_checksum FROM raw_smdr_records WHERE source_file = 'intact.log'").get()
+    ).toEqual({ source_checksum: checksumIntact });
+    expect(
+      db.prepare("SELECT leg_count, total_duration_sec, subscriber_charge_centavos FROM logical_calls WHERE call_identifier = 'A0010042'").get()
+    ).toEqual({ leg_count: 1, total_duration_sec: 315, subscriber_charge_centavos: 4680 });
+
+    // Order B: Wrapped 80/80/47 first, intact 207 second
+    resetOperationalTables();
+    insertPeriod('2026-12', '2026-12-01', '2026-12-31', 'open');
+    expect(
+      importHistoricalSmdrContent(pbxId, 'wrapped-first.log', wrapped80, {
+        importYear: 2026,
+        receivedAt: new Date('2026-12-16T08:00:00Z'),
+      })
+    ).toEqual({ imported: 1, quarantined: 0, skippedDuplicateFile: false });
+    expect(
+      importHistoricalSmdrContent(pbxId, 'intact-second.log', raw, {
+        importYear: 2026,
+        receivedAt: new Date('2026-12-16T08:00:00Z'),
+      })
+    ).toEqual({ imported: 0, quarantined: 0, skippedDuplicateFile: true });
+    expect(
+      db.prepare("SELECT source_checksum FROM raw_smdr_records WHERE source_file = 'wrapped-first.log'").get()
+    ).toEqual({ source_checksum: checksumWrapped });
+    expect(
+      db.prepare("SELECT leg_count, total_duration_sec, subscriber_charge_centavos FROM logical_calls WHERE call_identifier = 'A0010042'").get()
+    ).toEqual({ leg_count: 1, total_duration_sec: 315, subscriber_charge_centavos: 4680 });
+
+    // Ambiguous fragments still held for review
+    const ambiguous = `${raw.slice(0, 50)}\n${raw.slice(50)}`;
+    expect(
+      importHistoricalSmdrContent(pbxId, 'ambig.log', ambiguous, {
+        importYear: 2026,
+        receivedAt: new Date('2026-12-16T08:00:00Z'),
+      })
+    ).toEqual({ imported: 0, quarantined: 1, skippedDuplicateFile: false });
+
+    // Pre-upgrade fingerprint compatibility (old intact content_fingerprint = sha256(raw), import_year = 2026, no resolved_dates_signature)
+    resetOperationalTables();
+    insertPeriod('2026-12', '2026-12-01', '2026-12-31', 'open');
+    db.prepare(
+      `INSERT INTO raw_smdr_records (
+        pbx_id, received_at, source_type, source_file, source_checksum, content_fingerprint,
+        import_year, source_line, raw_text, record_length, parse_status
+      ) VALUES (?, '2026-12-15T10:00:00.000Z', 'import', 'preupgrade.log', ?, ?, 2026, 1, ?, ?, 'parsed')`
+    ).run(pbxId, checksumIntact, checksumIntact, raw, raw.length);
+
+    expect(
+      importHistoricalSmdrContent(pbxId, 'postupgrade-wrap.log', wrapped80, {
+        startDate: '2026-12-01',
+        endDate: '2026-12-15',
+        receivedAt: new Date('2026-12-16T08:00:00Z'),
+      })
+    ).toEqual({ imported: 0, quarantined: 0, skippedDuplicateFile: true });
+
+    // Pre-upgrade wrapped export (old physical-line fingerprint != canonical sha256(raw)) -> initSchema() normalizes content_fingerprint while preserving source_checksum
+    resetOperationalTables();
+    insertPeriod('2026-12', '2026-12-01', '2026-12-31', 'open');
+    const oldPhysicalWrappedFp = crypto.createHash('sha256').update(wrapped80.replace(/\r\n/g, '\n')).digest('hex');
+    db.prepare(
+      `INSERT INTO raw_smdr_records (
+        pbx_id, received_at, source_type, source_file, source_checksum, content_fingerprint,
+        import_year, source_line, raw_text, record_length, parse_status
+      ) VALUES (?, '2026-12-15T10:00:00.000Z', 'import', 'preupgrade-wrapped.log', ?, ?, 2026, 1, ?, ?, 'parsed')`
+    ).run(pbxId, checksumWrapped, oldPhysicalWrappedFp, raw, raw.length);
+
+    initSchema();
+    const migratedWrapped = db
+      .prepare("SELECT source_checksum, content_fingerprint FROM raw_smdr_records WHERE source_file = 'preupgrade-wrapped.log'")
+      .get() as { source_checksum: string; content_fingerprint: string };
+    expect(migratedWrapped.source_checksum).toBe(checksumWrapped);
+    expect(migratedWrapped.content_fingerprint).not.toBe(oldPhysicalWrappedFp);
+
+    expect(
+      importHistoricalSmdrContent(pbxId, 'postupgrade-intact.log', raw, {
+        startDate: '2026-12-01',
+        endDate: '2026-12-15',
+        receivedAt: new Date('2026-12-16T08:00:00Z'),
+      })
+    ).toEqual({ imported: 0, quarantined: 0, skippedDuplicateFile: true });
+  });
+
+  it('Item 4: tracks spool_entry_id atomically so lost acknowledgements do not duplicate committed legs while preserving pre-commit recovery and duplicate raw_text live calls', () => {
+    ensureInitialized();
+    resetOperationalTables();
+    const pbxId = getDefaultPbxId();
+    insertPeriod('2026-12', '2026-12-01', '2026-12-31', 'open');
+
+    const raw = encodeFixedWidthRecord('mivb_level2_207', {
+      date: '12/14',
+      start_time: '04:53:02P',
+      duration: '0000:05:15',
+      calling_party: '1001',
+      dialed_digits: '09175550199',
+      completion_status: 'A',
+      called_party: 'T001',
+      call_identifier: 'A0010042',
+    });
+
+    // Mode ack: commit via ingestRawSmdrLine, then strip newest ack line to simulate crash before ack
+    const res1 = ingestRawSmdrLine(pbxId, raw, 'tcp', {
+      receivedAt: new Date('2026-12-15T10:00:00Z'),
+    });
+    expect(res1.parseStatus).toBe('parsed');
+
+    const ackPath = path.join(SPOOL_DIR, `pbx_${pbxId}.acks`);
+    const ackLines = fs.readFileSync(ackPath, 'utf8').trimEnd().split(/\r?\n/);
+    expect(ackLines.length).toBeGreaterThanOrEqual(1);
+    ackLines.pop();
+    fs.writeFileSync(ackPath, ackLines.length > 0 ? ackLines.join('\n') + '\n' : '', 'utf8');
+    expect(listUncommittedSpoolEntries(pbxId)).toHaveLength(1);
+
+    // Replay must acknowledge existing committed ID WITHOUT inserting another leg or doubling duration
+    const ackReplay = replayUncommittedSpoolEntries(pbxId);
+    expect(ackReplay.failed).toBe(0);
+    expect(ackReplay.recovered).toBe(0);
+    expect(listUncommittedSpoolEntries(pbxId)).toHaveLength(0);
+    expect(
+      db.prepare("SELECT leg_count, total_duration_sec, subscriber_charge_centavos FROM logical_calls WHERE call_identifier = 'A0010042'").get()
+    ).toEqual({ leg_count: 1, total_duration_sec: 315, subscriber_charge_centavos: 4680 });
+
+    // Repeated replay is a clean no-op
+    const repeatReplay = replayUncommittedSpoolEntries(pbxId);
+    expect(repeatReplay.recovered).toBe(0);
+    expect(repeatReplay.failed).toBe(0);
+    expect(repeatReplay.entries).toHaveLength(0);
+
+    // Pre-commit interruption (entry only in spool, nothing in SQLite) still recovers once
+    const rawPreCommit = encodeFixedWidthRecord('mivb_level2_207', {
+      date: '12/14',
+      start_time: '05:10:00P',
+      duration: '0000:02:00',
+      calling_party: '1002',
+      dialed_digits: '09175550888',
+      completion_status: 'A',
+      called_party: 'T001',
+      call_identifier: 'PRECOMM1',
+    });
+    appendToDiskSpool(pbxId, rawPreCommit, {
+      sourceType: 'tcp',
+      ts: '2026-12-15T11:00:00.000Z',
+    });
+    const preCommitReplay = replayUncommittedSpoolEntries(pbxId);
+    expect(preCommitReplay.recovered).toBe(1);
+    expect(preCommitReplay.failed).toBe(0);
+    expect(listUncommittedSpoolEntries(pbxId)).toHaveLength(0);
+    expect(
+      db.prepare("SELECT leg_count, total_duration_sec FROM logical_calls WHERE call_identifier = 'PRECOMM1'").get()
+    ).toEqual({ leg_count: 1, total_duration_sec: 120 });
+
+    // Live TCP identical raw_text calls are NEVER deduplicated solely by raw text
+    const liveDup1 = encodeFixedWidthRecord('mivb_level2_207', {
+      date: '12/14',
+      start_time: '06:00:00P',
+      duration: '0000:01:00',
+      calling_party: '1003',
+      dialed_digits: '09175550999',
+      completion_status: 'A',
+      called_party: 'T001',
+      call_identifier: 'LIVETXT1',
+    });
+    ingestRawSmdrLine(pbxId, liveDup1, 'tcp', { receivedAt: new Date('2026-12-15T12:00:00Z') });
+    ingestRawSmdrLine(pbxId, liveDup1, 'tcp', { receivedAt: new Date('2026-12-15T12:00:05Z') });
+    expect(
+      db.prepare("SELECT leg_count, total_duration_sec FROM logical_calls WHERE call_identifier = 'LIVETXT1'").get()
+    ).toEqual({ leg_count: 2, total_duration_sec: 120 });
+  });
+
+  it('Item 5: preserves historical import context in spool so rolled-back imports recover to the right year/period, quarantines missing legacy metadata & incomplete batches, enforces locks, and deduplicates original file retries', () => {
+    ensureInitialized();
+    resetOperationalTables();
+    const pbxId = getDefaultPbxId();
+    insertPeriod('2025-11', '2025-11-01', '2025-11-30', 'locked');
+    insertPeriod('2025-12', '2025-12-01', '2025-12-31', 'open');
+    insertPeriod('2026-12', '2026-12-01', '2026-12-31', 'open');
+
+    const dec14Raw = encodeFixedWidthRecord('mivb_level2_207', {
+      date: '12/14',
+      start_time: '04:53:02P',
+      duration: '0000:05:15',
+      calling_party: '1001',
+      dialed_digits: '09175550199',
+      completion_status: 'A',
+      called_party: 'T001',
+      call_identifier: 'A0010042',
+    });
+
+    // Mode year: simulate SQLite trigger aborting insert on Dec 14, 2025 received in Dec 2026
+    db.exec(`
+      CREATE TRIGGER trg_test_abort_raw_insert BEFORE INSERT ON raw_smdr_records
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated raw insert failure');
+      END;
+    `);
+    expect(() =>
+      importHistoricalSmdrContent(pbxId, 'dec-2025.log', dec14Raw, {
+        importYear: 2025,
+        receivedAt: new Date('2026-12-15T10:00:00Z'),
+      })
+    ).toThrow(/simulated raw insert failure/);
+    db.exec('DROP TRIGGER IF EXISTS trg_test_abort_raw_insert;');
+    expect((db.prepare('SELECT COUNT(*) as c FROM logical_calls').get() as { c: number }).c).toBe(0);
+
+    // Replay recovers 1 call dated 2025-12-14 (NOT 2026-12-14!)
+    const yearReplay = replayUncommittedSpoolEntries(pbxId);
+    expect(yearReplay.failed).toBe(0);
+    expect(yearReplay.recovered).toBe(1);
+    const recoveredCall = db
+      .prepare("SELECT started_at, subscriber_charge_centavos FROM logical_calls WHERE call_identifier = 'A0010042'")
+      .get();
+    expect(recoveredCall).toEqual({
+      started_at: '2025-12-14T16:53:02.000Z',
+      subscriber_charge_centavos: 4680,
+    });
+    expect(db.prepare("SELECT id FROM logical_calls WHERE started_at LIKE '2026%'").get()).toBeUndefined();
+
+    // Retry of the original file afterwards MUST skip duplicate cleanly (both explicit year & equivalent range)
+    expect(
+      importHistoricalSmdrContent(pbxId, 'dec-2025.log', dec14Raw, {
+        importYear: 2025,
+        receivedAt: new Date('2026-12-16T08:00:00Z'),
+      })
+    ).toEqual({ imported: 0, quarantined: 0, skippedDuplicateFile: true });
+    expect(
+      importHistoricalSmdrContent(pbxId, 'dec-2025-range.log', dec14Raw, {
+        startDate: '2025-12-01',
+        endDate: '2025-12-31',
+        receivedAt: new Date('2026-12-16T08:00:00Z'),
+      })
+    ).toEqual({ imported: 0, quarantined: 0, skippedDuplicateFile: true });
+
+    // Missing legacy metadata on an import spool entry MUST quarantine instead of mis-dating into 2026
+    const legacyLostMetaRaw = encodeFixedWidthRecord('mivb_level2_207', {
+      date: '12/10',
+      start_time: '09:00:00A',
+      duration: '0000:01:30',
+      calling_party: '1002',
+      dialed_digits: '09175550200',
+      completion_status: 'A',
+      called_party: 'T001',
+      call_identifier: 'LEGMISS1',
+    });
+    appendToDiskSpool(pbxId, legacyLostMetaRaw, {
+      sourceType: 'import',
+      ts: '2026-12-15T10:00:00.000Z',
+    });
+    replayUncommittedSpoolEntries(pbxId);
+    expect(db.prepare("SELECT id FROM logical_calls WHERE call_identifier = 'LEGMISS1'").get()).toBeUndefined();
+    expect(
+      db.prepare("SELECT e.id FROM smdr_parse_errors e JOIN raw_smdr_records r ON r.id = e.raw_record_id WHERE r.raw_text = ? AND e.resolved = 0").get(legacyLostMetaRaw)
+    ).toBeDefined();
+
+    // Locked historical period during replay quarantines safely without posting calls
+    const novLocked2025 = encodeFixedWidthRecord('mivb_level2_207', {
+      date: '11/20',
+      start_time: '09:00:00A',
+      duration: '0000:01:30',
+      calling_party: '1003',
+      dialed_digits: '09175550300',
+      completion_status: 'A',
+      called_party: 'T001',
+      call_identifier: 'NOVLOCK25',
+    });
+    db.exec(`
+      CREATE TRIGGER trg_test_abort_raw_insert BEFORE INSERT ON raw_smdr_records
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated lock abort');
+      END;
+    `);
+    expect(() =>
+      importHistoricalSmdrContent(pbxId, 'nov-2025-locked.log', novLocked2025, {
+        importYear: 2025,
+        receivedAt: new Date('2026-12-15T10:00:00Z'),
+      })
+    ).toThrow(/simulated lock abort/);
+    db.exec('DROP TRIGGER IF EXISTS trg_test_abort_raw_insert;');
+    replayUncommittedSpoolEntries(pbxId);
+    expect(db.prepare("SELECT id FROM logical_calls WHERE call_identifier = 'NOVLOCK25'").get()).toBeUndefined();
+    expect(
+      db.prepare("SELECT id FROM smdr_parse_errors WHERE error_code = 'LOCKED_BILLING_PERIOD' AND resolved = 0").get()
+    ).toBeDefined();
+
+    // Multi-line batch failure (abort on line 2): replay either restores complete batch into 2025 or quarantines incomplete batch
+    const batchLine1 = encodeFixedWidthRecord('mivb_level2_207', {
+      date: '12/11',
+      start_time: '10:00:00A',
+      duration: '0000:01:00',
+      calling_party: '1004',
+      dialed_digits: '09175550401',
+      completion_status: 'A',
+      called_party: 'T001',
+      call_identifier: 'BATCH25A',
+    });
+    const batchLine2 = encodeFixedWidthRecord('mivb_level2_207', {
+      date: '12/12',
+      start_time: '11:00:00A',
+      duration: '0000:02:00',
+      calling_party: '1004',
+      dialed_digits: '09175550402',
+      completion_status: 'A',
+      called_party: 'T001',
+      call_identifier: 'BATCH25B',
+    });
+    db.exec(`
+      CREATE TRIGGER trg_test_abort_line2 BEFORE INSERT ON raw_smdr_records
+      WHEN NEW.source_line = 2
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated mid-batch abort');
+      END;
+    `);
+    expect(() =>
+      importHistoricalSmdrContent(pbxId, 'batch-2025.log', `${batchLine1}\n${batchLine2}`, {
+        importYear: 2025,
+        receivedAt: new Date('2026-12-15T10:00:00Z'),
+      })
+    ).toThrow(/simulated mid-batch abort/);
+    db.exec('DROP TRIGGER IF EXISTS trg_test_abort_line2;');
+
+    // Whole transaction rolled back -> zero calls exist before replay
+    expect(db.prepare("SELECT id FROM logical_calls WHERE call_identifier IN ('BATCH25A', 'BATCH25B')").all()).toHaveLength(0);
+
+    // Replay restores both batch entries cleanly to 2025
+    replayUncommittedSpoolEntries(pbxId);
+    const restoredBatch = db
+      .prepare("SELECT call_identifier, started_at FROM logical_calls WHERE call_identifier IN ('BATCH25A', 'BATCH25B') ORDER BY call_identifier")
+      .all();
+    expect(restoredBatch).toEqual([
+      { call_identifier: 'BATCH25A', started_at: '2025-12-11T10:00:00.000Z' },
+      { call_identifier: 'BATCH25B', started_at: '2025-12-12T11:00:00.000Z' },
+    ]);
+
+    // Retry of original multi-line file skips duplicate
+    expect(
+      importHistoricalSmdrContent(pbxId, 'batch-2025.log', `${batchLine1}\n${batchLine2}`, {
+        importYear: 2025,
+        receivedAt: new Date('2026-12-16T08:00:00Z'),
+      })
+    ).toEqual({ imported: 0, quarantined: 0, skippedDuplicateFile: true });
+
+    // Incomplete batch (truncated before completion) written directly to spool MUST hold in quarantine for review!
+    const spoolPath = path.join(SPOOL_DIR, `pbx_${pbxId}.spool`);
+    const incompleteEntry = JSON.stringify({
+      id: crypto.randomUUID(),
+      ts: '2026-12-15T10:00:00.000Z',
+      sourceType: 'import',
+      raw: encodeFixedWidthRecord('mivb_level2_207', {
+        date: '12/13',
+        start_time: '09:30:00A',
+        duration: '0000:01:00',
+        calling_party: '1005',
+        dialed_digits: '09175550500',
+        completion_status: 'A',
+        called_party: 'T001',
+        call_identifier: 'INCOMP25',
+      }),
+      meta: {
+        hasImportContext: true,
+        importYear: 2025,
+        sourceFile: 'incomplete-2025.log',
+        batchId: 'incomplete-batch-1',
+        batchIndex: 0,
+        batchTotal: 2,
+      },
+    });
+    fs.appendFileSync(spoolPath, incompleteEntry + '\n', 'utf8');
+    replayUncommittedSpoolEntries(pbxId);
+    expect(db.prepare("SELECT id FROM logical_calls WHERE call_identifier = 'INCOMP25'").get()).toBeUndefined();
+    expect(
+      db.prepare("SELECT id FROM smdr_parse_errors WHERE error_code = 'INCOMPLETE_IMPORT_BATCH' AND resolved = 0").get()
+    ).toBeDefined();
+  });
+
+  it('inspectBillingAndRecoveryDiscrepancies reports existing cross-month drift, duplicate historical imports, and spool findings read-only without mutating locked periods', () => {
+    ensureInitialized();
+    resetOperationalTables();
+    const pbxId = getDefaultPbxId();
+    const novId = insertPeriod('2026-11', '2026-11-01', '2026-11-30', 'locked');
+    const decId = insertPeriod('2026-12', '2026-12-01', '2026-12-31', 'open');
+
+    // Seed pre-upgrade cross-month drift: call started Nov 30, 2026 but billing_period_id points to Dec
+    const driftedCallId = Number(
+      db
+        .prepare(
+          `INSERT INTO logical_calls (
+            correlation_key, pbx_id, site_id, call_identifier, calling_party, called_party,
+            extension_number, direction, destination_type, outcome, billing_status,
+            started_at, ended_at, total_duration_sec, billable_duration_sec, leg_count,
+            base_cost_centavos, subscriber_charge_centavos, tax_centavos, billing_period_id
+          ) VALUES (?, ?, 1, 'DRIFT01', '1001', 'T001', '1001', 'OUTBOUND', 'MOBILE', 'ANSWERED', 'RATED', '2026-11-30T23:59:00.000Z', '2026-12-01T00:04:15.000Z', 315, 315, 2, 3600, 4680, 432, ?)`
+        )
+        .run('drift-corr-1', pbxId, decId).lastInsertRowid
+    );
+
+    // Seed two pre-upgrade duplicate historical import records for Dec 14, 2026
+    const dupRaw = encodeFixedWidthRecord('mivb_level2_207', {
+      date: '12/14',
+      start_time: '04:53:02P',
+      duration: '0000:05:15',
+      calling_party: '1001',
+      dialed_digits: '09175550199',
+      completion_status: 'A',
+      called_party: 'T001',
+      call_identifier: 'DUPHIST1',
+    });
+    for (const [idx, fname] of ['hist-year.log', 'hist-range.log'].entries()) {
+      const rId = Number(
+        db
+          .prepare(
+            `INSERT INTO raw_smdr_records (
+              pbx_id, received_at, source_type, source_file, source_checksum,
+              import_year, import_start_date, import_end_date, source_line, raw_text, record_length, parse_status
+            ) VALUES (?, ?, 'import', ?, ?, ?, ?, ?, 1, ?, ?, 'parsed')`
+          )
+          .run(
+            pbxId,
+            `2026-12-15T1${idx}:00:00.000Z`,
+            fname,
+            `chk-${idx}`,
+            idx === 0 ? 2026 : null,
+            idx === 1 ? '2026-12-01' : null,
+            idx === 1 ? '2026-12-15' : null,
+            dupRaw,
+            dupRaw.length
+          ).lastInsertRowid
+      );
+      const lcId = Number(
+        db
+          .prepare(
+            `INSERT INTO logical_calls (
+              correlation_key, pbx_id, site_id, call_identifier, calling_party, called_party,
+              extension_number, direction, destination_type, outcome, billing_status,
+              started_at, ended_at, total_duration_sec, billable_duration_sec, leg_count,
+              base_cost_centavos, subscriber_charge_centavos, tax_centavos, billing_period_id
+            ) VALUES (?, ?, 1, 'DUPHIST1', '1001', 'T001', '1001', 'OUTBOUND', 'MOBILE', 'ANSWERED', 'RATED', '2026-12-14T16:53:02.000Z', '2026-12-14T16:58:17.000Z', 315, 315, 1, 3600, 4680, 432, ?)`
+          )
+          .run(`dup-corr-${idx}`, pbxId, decId).lastInsertRowid
+      );
+      db.prepare(
+        `INSERT INTO call_legs (
+          raw_record_id, logical_call_id, pbx_id, parser_profile, record_type, started_at, year_inferred, duration_sec,
+          calling_party, called_party, completion_status, parsed_fields_json
+        ) VALUES (?, ?, ?, 'mivb_level2_207', 'call', '2026-12-14T16:53:02.000Z', 0, 315, '1001', 'T001', 'A', '[]')`
+      ).run(rId, lcId, pbxId);
+    }
+
+    // Seed a legacy uncommitted import spool entry
+    appendToDiskSpool(pbxId, dupRaw, { sourceType: 'import', ts: '2026-12-15T10:00:00.000Z' });
+
+    const audit = inspectBillingAndRecoveryDiscrepancies();
+    expect(audit.crossMonthPeriodMismatches).toEqual([
+      expect.objectContaining({
+        logicalCallId: driftedCallId,
+        callIdentifier: 'DRIFT01',
+        storedBillingPeriodId: decId,
+        storedPeriodCode: '2026-12',
+        expectedBillingPeriodId: novId,
+        expectedPeriodCode: '2026-11',
+        expectedPeriodStatus: 'locked',
+        touchesLockedPeriod: true,
+      }),
+    ]);
+    expect(audit.duplicateHistoricalBatches).toHaveLength(1);
+    expect(audit.duplicateHistoricalBatches[0].occurrences).toHaveLength(2);
+    expect(audit.uncommittedSpoolFindings).toEqual([
+      expect.objectContaining({
+        pbxId,
+        sourceType: 'import',
+        issue: 'MISSING_IMPORT_METADATA',
+      }),
+    ]);
+
+    // Verify strictly read-only: drifted call and locked period were NOT modified
+    expect(
+      db.prepare('SELECT billing_period_id FROM logical_calls WHERE id = ?').get(driftedCallId)
+    ).toEqual({ billing_period_id: decId });
+    expect(db.prepare('SELECT status FROM billing_periods WHERE id = ?').get(novId)).toEqual({ status: 'locked' });
+  });
+});
+
+afterAll(() => {
+  try {
+    smdrCollector.stopAll();
+  } catch {
+    // ignore
+  }
+  try {
+    db.close();
+  } catch {
+    // ignore
+  }
+  fs.rmSync(isolatedDir, { recursive: true, force: true });
+});
+
+

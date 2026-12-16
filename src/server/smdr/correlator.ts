@@ -344,7 +344,15 @@ export function processAndCorrelateParsedLeg(params: {
       }) as typeof logicalCall;
     }
 
+    let minStart = startedAtIso;
+    let maxEnd = endedAtIso;
+    let targetPeriodInfo = periodInfo;
+
     if (logicalCall) {
+      minStart = logicalCall.started_at < startedAtIso ? logicalCall.started_at : startedAtIso;
+      maxEnd = logicalCall.ended_at > endedAtIso ? logicalCall.ended_at : endedAtIso;
+      targetPeriodInfo = findBillingPeriodInfo(minStart);
+
       const matchedById =
         logicalCall.billing_period_id !== null ? findBillingPeriodById(logicalCall.billing_period_id) : null;
       const matchedByStart = findBillingPeriodInfo(logicalCall.started_at);
@@ -353,13 +361,15 @@ export function processAndCorrelateParsedLeg(params: {
           ? matchedById
           : matchedByStart.status === 'locked'
             ? matchedByStart
-            : null;
+            : targetPeriodInfo.status === 'locked'
+              ? targetPeriodInfo
+              : null;
       if (lockedMatchedPeriod) {
         return {
           logicalCallId: null,
           legId: null,
           blockedReason: 'LOCKED_BILLING_PERIOD' as const,
-          blockedMessage: `Matched call #${logicalCall.id} belongs to locked billing period ${lockedMatchedPeriod.periodCode ?? lockedMatchedPeriod.id} (${logicalCall.started_at.slice(0, 10)}); leg held in quarantine for review.`,
+          blockedMessage: `Matched call #${logicalCall.id} belongs to locked billing period ${lockedMatchedPeriod.periodCode ?? lockedMatchedPeriod.id} (${(lockedMatchedPeriod.startDate ?? minStart).slice(0, 10)}); leg held in quarantine for review.`,
         };
       }
     }
@@ -404,8 +414,6 @@ export function processAndCorrelateParsedLeg(params: {
     if (logicalCall) {
       logicalCallId = logicalCall.id;
       const newLegCount = logicalCall.leg_count + 1;
-      const minStart = logicalCall.started_at < startedAtIso ? logicalCall.started_at : startedAtIso;
-      const maxEnd = logicalCall.ended_at > endedAtIso ? logicalCall.ended_at : endedAtIso;
       const newTotalDuration = logicalCall.total_duration_sec + durationSec;
 
       // Avoid double-charging internal transfer segments: prefer external trunk leg metadata & charges even when FREE (e.g. local/toll-free/inbound)
@@ -416,7 +424,7 @@ export function processAndCorrelateParsedLeg(params: {
       if (shouldUpgradeFromTransferLeg) {
         db.prepare(
           `UPDATE logical_calls
-           SET started_at = ?, ended_at = ?, total_duration_sec = ?, billable_duration_sec = ?,
+           SET started_at = ?, ended_at = ?, billing_period_id = ?, total_duration_sec = ?, billable_duration_sec = ?,
                leg_count = ?, has_transfer = ?, has_conference = ?,
                direction = ?, destination_type = ?, outcome = ?, billing_status = ?,
                base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ?,
@@ -432,6 +440,7 @@ export function processAndCorrelateParsedLeg(params: {
         ).run(
           minStart,
           maxEnd,
+          targetPeriodInfo.id,
           newTotalDuration,
           durationSec,
           newLegCount,
@@ -489,7 +498,7 @@ export function processAndCorrelateParsedLeg(params: {
       } else {
         db.prepare(
           `UPDATE logical_calls
-           SET started_at = ?, ended_at = ?, total_duration_sec = ?,
+           SET started_at = ?, ended_at = ?, billing_period_id = ?, total_duration_sec = ?,
                leg_count = ?, has_transfer = ?, has_conference = ?,
                dialed_digits = COALESCE(dialed_digits, ?),
                trunk_identifier = COALESCE(trunk_identifier, ?),
@@ -503,6 +512,7 @@ export function processAndCorrelateParsedLeg(params: {
         ).run(
           minStart,
           maxEnd,
+          targetPeriodInfo.id,
           newTotalDuration,
           newLegCount,
           logicalCall.has_transfer || (isTransfer ? 1 : 0),

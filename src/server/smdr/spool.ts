@@ -5,11 +5,34 @@ import { SPOOL_DIR } from '../db.ts';
 
 export const DEFAULT_MAX_SPOOL_SEGMENT_BYTES = 5 * 1024 * 1024; // 5 MiB
 
+export interface SpoolImportMeta {
+  hasImportContext?: boolean;
+  sourceFile?: string | null;
+  sourceChecksum?: string | null;
+  contentFingerprint?: string | null;
+  resolvedDatesSignature?: string | null;
+  sourceLine?: number | null;
+  importYear?: number | null;
+  importStartDate?: string | null;
+  importEndDate?: string | null;
+  wasWrapped?: boolean;
+  rawGroupLines?: string[] | null;
+  forceQuarantine?: {
+    errorCode: string;
+    errorMessage: string;
+    profileCode?: string | null;
+  } | null;
+  batchId?: string | null;
+  batchIndex?: number | null;
+  batchTotal?: number | null;
+}
+
 export interface SpoolEntryRecord {
   id: string;
   ts: string;
   sourceType: 'tcp' | 'import' | 'simulator';
   raw: string;
+  meta?: SpoolImportMeta;
 }
 
 export interface UncommittedSpoolEntry {
@@ -20,6 +43,7 @@ export interface UncommittedSpoolEntry {
   ts: string;
   sourceType: 'tcp' | 'import' | 'simulator';
   raw: string;
+  meta?: SpoolImportMeta;
 }
 
 export interface SpoolSegmentInfo {
@@ -41,12 +65,15 @@ export interface ExpiredSpoolSegment {
 
 export interface SpoolReplayResult {
   recovered: number;
+  acknowledged?: number;
+  quarantined?: number;
   failed: number;
   entries: Array<{
     pbxId: number;
     entryId: string;
     fileName: string;
-    status: 'recovered' | 'failed';
+    status: 'recovered' | 'acknowledged' | 'failed';
+    parseStatus?: 'parsed' | 'quarantined';
     error?: string;
   }>;
 }
@@ -117,6 +144,7 @@ function parseSpoolLine(rawLine: string, fallbackFileName: string, lineIndex: nu
       ts?: unknown;
       sourceType?: unknown;
       raw?: unknown;
+      meta?: unknown;
     };
     if (typeof parsed.raw !== 'string') return null;
     const id =
@@ -126,7 +154,11 @@ function parseSpoolLine(rawLine: string, fallbackFileName: string, lineIndex: nu
     const ts = typeof parsed.ts === 'string' && parsed.ts.trim().length > 0 ? parsed.ts : fallbackIso;
     const sourceType: 'tcp' | 'import' | 'simulator' =
       parsed.sourceType === 'import' || parsed.sourceType === 'simulator' ? parsed.sourceType : 'tcp';
-    return { id, ts, sourceType, raw: parsed.raw };
+    const meta =
+      parsed.meta && typeof parsed.meta === 'object' && !Array.isArray(parsed.meta)
+        ? (parsed.meta as SpoolImportMeta)
+        : undefined;
+    return meta ? { id, ts, sourceType, raw: parsed.raw, meta } : { id, ts, sourceType, raw: parsed.raw };
   } catch {
     return null;
   }
@@ -146,9 +178,13 @@ export function readCommittedSpoolIds(pbxId: number): Set<string> {
 
 export function markSpoolEntriesCommitted(pbxId: number, entryIds: string[]): void {
   assertValidPbxId(pbxId);
-  const cleanIds = entryIds
-    .map((id) => id.trim())
-    .filter((id) => id.length > 0 && !/[\r\n]/.test(id));
+  const cleanIds = Array.from(
+    new Set(
+      entryIds
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0 && !/[\r\n]/.test(id))
+    )
+  );
   if (cleanIds.length === 0) return;
   const ackPath = resolveSpoolFile(ackFileName(pbxId));
   fs.appendFileSync(ackPath, cleanIds.join('\n') + '\n', 'utf8');
@@ -186,13 +222,18 @@ export function appendToDiskSpool(
     sourceType?: 'tcp' | 'import' | 'simulator';
     ts?: string;
     maxSegmentBytes?: number;
+    meta?: SpoolImportMeta;
   }
 ): string {
   assertValidPbxId(pbxId);
   const entryId = crypto.randomUUID();
   const ts = options?.ts ?? new Date().toISOString();
   const sourceType = options?.sourceType ?? 'tcp';
-  const serialized = JSON.stringify({ id: entryId, ts, sourceType, raw: rawLine }) + '\n';
+  const payload: Record<string, unknown> = { id: entryId, ts, sourceType, raw: rawLine };
+  if (options?.meta) {
+    payload.meta = options.meta;
+  }
+  const serialized = JSON.stringify(payload) + '\n';
   const entryBytes = Buffer.byteLength(serialized, 'utf8');
   const maxBytes = resolveMaxSegmentBytes(options?.maxSegmentBytes);
 
@@ -299,6 +340,7 @@ export function listUncommittedSpoolEntries(filterPbxId?: number): UncommittedSp
           ts: parsed.ts,
           sourceType: parsed.sourceType,
           raw: parsed.raw,
+          ...(parsed.meta ? { meta: parsed.meta } : {}),
         });
       }
     }

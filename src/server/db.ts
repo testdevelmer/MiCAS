@@ -197,6 +197,8 @@ export function initSchema(): void {
       source_file TEXT,
       source_checksum TEXT,
       content_fingerprint TEXT,
+      resolved_dates_signature TEXT,
+      spool_entry_id TEXT,
       import_year INTEGER,
       import_start_date TEXT,
       import_end_date TEXT,
@@ -576,6 +578,12 @@ function migrateRawImportFields(): void {
   if (!hasColumn('raw_smdr_records', 'content_fingerprint')) {
     db.exec('ALTER TABLE raw_smdr_records ADD COLUMN content_fingerprint TEXT');
   }
+  if (!hasColumn('raw_smdr_records', 'resolved_dates_signature')) {
+    db.exec('ALTER TABLE raw_smdr_records ADD COLUMN resolved_dates_signature TEXT');
+  }
+  if (!hasColumn('raw_smdr_records', 'spool_entry_id')) {
+    db.exec('ALTER TABLE raw_smdr_records ADD COLUMN spool_entry_id TEXT');
+  }
   if (!hasColumn('raw_smdr_records', 'import_year')) {
     db.exec('ALTER TABLE raw_smdr_records ADD COLUMN import_year INTEGER');
   }
@@ -589,31 +597,57 @@ function migrateRawImportFields(): void {
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_raw_smdr_pbx_checksum ON raw_smdr_records(pbx_id, source_checksum);
     CREATE INDEX IF NOT EXISTS idx_raw_smdr_pbx_fingerprint ON raw_smdr_records(pbx_id, content_fingerprint);
+    CREATE INDEX IF NOT EXISTS idx_raw_smdr_pbx_fp_dates ON raw_smdr_records(pbx_id, content_fingerprint, resolved_dates_signature);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_raw_smdr_pbx_spool_entry ON raw_smdr_records(pbx_id, spool_entry_id) WHERE spool_entry_id IS NOT NULL;
   `);
 
   const legacyRows = db
     .prepare(
-      `SELECT id, pbx_id, source_checksum, raw_text
+      `SELECT id, pbx_id, source_checksum, received_at, COALESCE(import_year, 0) as iy,
+              COALESCE(import_start_date, '') as isd, COALESCE(import_end_date, '') as ied,
+              raw_text, content_fingerprint
        FROM raw_smdr_records
        WHERE source_type = 'import'
-         AND content_fingerprint IS NULL
+         AND resolved_dates_signature IS NULL
          AND source_checksum IS NOT NULL
-       ORDER BY pbx_id ASC, source_checksum ASC, COALESCE(source_line, id) ASC, id ASC`
+       ORDER BY pbx_id ASC, source_checksum ASC, received_at ASC, COALESCE(source_line, id) ASC, id ASC`
     )
-    .all() as Array<{ id: number; pbx_id: number; source_checksum: string; raw_text: string }>;
+    .all() as Array<{
+    id: number;
+    pbx_id: number;
+    source_checksum: string;
+    received_at: string;
+    iy: number;
+    isd: string;
+    ied: string;
+    raw_text: string;
+    content_fingerprint: string | null;
+  }>;
 
   if (legacyRows.length === 0) return;
 
-  const grouped = new Map<string, { pbxId: number; sourceChecksum: string; lines: string[]; ids: number[] }>();
+  const grouped = new Map<
+    string,
+    { pbxId: number; sourceChecksum: string; lines: string[]; ids: number[]; needsUpdate: boolean }
+  >();
   for (const row of legacyRows) {
-    const key = `${row.pbx_id}:${row.source_checksum}`;
+    const key = `${row.pbx_id}:${row.source_checksum}:${row.received_at}:${row.iy}:${row.isd}:${row.ied}`;
     let entry = grouped.get(key);
     if (!entry) {
-      entry = { pbxId: row.pbx_id, sourceChecksum: row.source_checksum, lines: [], ids: [] };
+      entry = {
+        pbxId: row.pbx_id,
+        sourceChecksum: row.source_checksum,
+        lines: [],
+        ids: [],
+        needsUpdate: false,
+      };
       grouped.set(key, entry);
     }
     entry.lines.push(row.raw_text);
     entry.ids.push(row.id);
+    if (!row.content_fingerprint) {
+      entry.needsUpdate = true;
+    }
   }
 
   const updateStmt = db.prepare('UPDATE raw_smdr_records SET content_fingerprint = ? WHERE id = ?');
@@ -622,8 +656,10 @@ function migrateRawImportFields(): void {
       const nonEmpty = group.lines.filter((l) => l.length > 0);
       if (nonEmpty.length === 0) continue;
       const fingerprint = crypto.createHash('sha256').update(nonEmpty.join('\n'), 'utf8').digest('hex');
-      for (const id of group.ids) {
-        updateStmt.run(fingerprint, id);
+      if (group.needsUpdate || legacyRows.some((r) => group.ids.includes(r.id) && r.content_fingerprint !== fingerprint)) {
+        for (const id of group.ids) {
+          updateStmt.run(fingerprint, id);
+        }
       }
     }
   })();
