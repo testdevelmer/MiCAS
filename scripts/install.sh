@@ -284,7 +284,10 @@ main() {
   chmod +x scripts/*.sh
 
   if [[ -f package-lock.json ]]; then
-    NODE_ENV=development npm ci --include=dev --no-audit --no-fund </dev/null
+    if ! NODE_ENV=development npm ci --include=dev --no-audit --no-fund </dev/null; then
+      echo "WARNING: npm ci failed (package-lock.json may be out of sync with package.json); falling back to npm install..." >&2
+      NODE_ENV=development npm install --include=dev --no-audit --no-fund </dev/null
+    fi
   else
     NODE_ENV=development npm install --include=dev --no-audit --no-fund </dev/null
   fi
