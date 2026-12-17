@@ -1505,11 +1505,12 @@ describe('MiCAS Review 2026-12-16 Regressions (Review Items 1–5)', () => {
     expect(yearReplay.failed).toBe(0);
     expect(yearReplay.recovered).toBe(1);
     const recoveredCall = db
-      .prepare("SELECT started_at, subscriber_charge_centavos FROM logical_calls WHERE call_identifier = 'A0010042'")
+      .prepare("SELECT started_at, billing_status, subscriber_charge_centavos FROM logical_calls WHERE call_identifier = 'A0010042'")
       .get();
     expect(recoveredCall).toEqual({
       started_at: '2025-12-14T16:53:02.000Z',
-      subscriber_charge_centavos: 4680,
+      billing_status: 'UNRATED',
+      subscriber_charge_centavos: 0,
     });
     expect(db.prepare("SELECT id FROM logical_calls WHERE started_at LIKE '2026%'").get()).toBeUndefined();
 

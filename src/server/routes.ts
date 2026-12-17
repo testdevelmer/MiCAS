@@ -49,8 +49,10 @@ import {
 import { normalizeReportCadence, reportRecipients, runReportSchedule } from './report-scheduler.ts';
 import { classifyPhilippineNumber, getSmdrOutcome, type AreaCodeRule } from './smdr/classifier.ts';
 import {
+  dismissQuarantinedOverlapRecords,
   getSpoolStorageStats,
   importHistoricalSmdrContent,
+  inspectBillingAndRecoveryDiscrepancies,
   reprocessQuarantinedRecords,
   smdrCollector,
   testTcpConnectivity,
@@ -62,6 +64,7 @@ import {
   SMDR_PROFILES,
 } from './smdr/profiles.ts';
 import { calculateChargeFromRule, rateClassifiedCall, type RatingPatternRule } from './smdr/rating.ts';
+import { refreshActiveRateVersionForPlan, resolveEffectiveTariffForCall } from './smdr/tariffs.ts';
 import { emitSimulatedBurst, getSimulatorStatus } from './smdr/simulator.ts';
 import type { SmdrLiveCapture, SmdrLiveController } from '../types/smdr.ts';
 import { getUiThemeSettings, saveUiThemeSettings } from './theme.ts';
@@ -2295,6 +2298,8 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
   const schema = z.object({
     callIds: z.array(z.number().int().positive()).max(500).optional(),
     onlyUnrated: z.boolean().optional(),
+    useCurrentActiveTariff: z.boolean().optional(),
+    overrideReason: z.string().trim().max(240).optional(),
   });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
@@ -2302,8 +2307,17 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
     return;
   }
 
+  const useCurrentActiveTariff = Boolean(parsed.data.useCurrentActiveTariff);
+  const overrideReason = parsed.data.overrideReason?.trim() ?? '';
+  if (useCurrentActiveTariff && overrideReason.length < 3) {
+    res.status(400).json({
+      error: 'Provide an audit reason (minimum 3 characters) when overriding effective-date validity with the current active tariff.',
+    });
+    return;
+  }
+
   let callsSql =
-    `SELECT lc.id, lc.pbx_id, lc.direction, lc.destination_type, lc.outcome, lc.billable_duration_sec,
+    `SELECT lc.id, lc.pbx_id, lc.started_at, lc.direction, lc.destination_type, lc.outcome, lc.billable_duration_sec,
             lc.normalized_number, lc.trunk_identifier, lc.trunk_group_id, bp.status as period_status
      FROM logical_calls lc
      LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
@@ -2327,6 +2341,7 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
   ) as Array<{
     id: number;
     pbx_id: number;
+    started_at: string;
     direction: string;
     destination_type: string;
     outcome: string;
@@ -2336,53 +2351,50 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
     trunk_group_id: number | null;
   }>;
 
+  const todayIso = new Date().toISOString().slice(0, 10);
   let rerated = 0;
+  let overrideAppliedCount = 0;
   db.transaction(() => {
     for (const c of calls) {
-      const ctx = resolveTrunkAndPlanForCall(c, true);
-      if (ctx.isPrivateTieTrunk) {
+      const tariffCtx = resolveEffectiveTariffForCall(
+        {
+          callId: c.id,
+          pbxId: c.pbx_id,
+          trunkIdentifier: c.trunk_identifier,
+          trunkGroupId: c.trunk_group_id,
+          callStartedAt: c.started_at,
+        },
+        {
+          syncTrunkGroup: true,
+          useCurrentActiveTariff,
+          todayIso,
+        }
+      );
+
+      if (tariffCtx.isPrivateTieTrunk) {
         enforcePrivateTieTrunkFree(c.id, c.billable_duration_sec);
         rerated++;
         continue;
       }
 
-      const planId = ctx.planId;
-      if (!planId) continue;
+      if (!tariffCtx.tariffPlanId) continue;
 
-      const planRow = db
-        .prepare('SELECT local_calls_free FROM tariff_plans WHERE id = ?')
-        .get(planId) as { local_calls_free: number } | undefined;
-      const localCallsFree = planRow ? Boolean(planRow.local_calls_free) : true;
-
-      const rv = db
-        .prepare('SELECT id FROM rate_versions WHERE tariff_plan_id = ? AND is_active = 1 ORDER BY effective_from DESC LIMIT 1')
-        .get(planId) as { id: number } | undefined;
-      if (!rv) continue;
-
-      const rawPatterns = db
-        .prepare(
-          `SELECT id, rate_name as rateName, call_type as callType, pattern, priority,
-                  initial_charge_centavos as initialChargeCentavos, initial_interval_sec as initialIntervalSec,
-                  subsequent_charge_centavos as subsequentChargeCentavos, subsequent_interval_sec as subsequentIntervalSec,
-                  subscriber_markup_pct as subscriberMarkupPct, min_duration_sec as minDurationSec,
-                  connection_fee_centavos as connectionFeeCentavos,
-                  minimum_charge_centavos as minimumChargeCentavos,
-                  fixed_fee_centavos as fixedFeeCentavos,
-                  rounding_mode as roundingMode,
-                  time_band as timeBand, tax_percent as taxPercent, enabled
-           FROM digit_patterns WHERE rate_version_id = ?`
-        )
-        .all(rv.id) as Array<Omit<RatingPatternRule, 'enabled'> & { enabled: number }>;
-
+      const tariffOverrideNote = useCurrentActiveTariff && tariffCtx.rateVersionId ? overrideReason : null;
       const trace = rateClassifiedCall({
         direction: c.direction,
         destinationType: c.destination_type,
         outcome: c.outcome,
         durationSec: c.billable_duration_sec,
         normalizedDigits: c.normalized_number ?? '',
-        patterns: rawPatterns.map((p) => ({ ...p, enabled: Boolean(p.enabled) })),
-        localCallsFree,
+        patterns: tariffCtx.patterns,
+        localCallsFree: tariffCtx.localCallsFree,
+        noEffectiveTariffReason: tariffCtx.noEffectiveTariffReason,
+        tariffOverrideNote,
       });
+
+      if (trace.overrideUsed) {
+        overrideAppliedCount++;
+      }
 
       db.prepare(
         'UPDATE logical_calls SET billing_status = ?, base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ? WHERE id = ?'
@@ -2394,8 +2406,8 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         c.id,
-        planId,
-        rv.id,
+        tariffCtx.tariffPlanId,
+        tariffCtx.rateVersionId,
         trace.matchedPatternId,
         trace.baseSubtotalCentavos,
         trace.subscriberChargeCentavos,
@@ -2406,8 +2418,18 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
     }
   })();
 
-  logAudit(req.user!.username, 'RERATE_CALLS', 'logical_calls', null, `Re-rated ${rerated} open-period call records.`);
-  res.json({ rerated });
+  if (useCurrentActiveTariff) {
+    logAudit(
+      req.user!.username,
+      'RERATE_CALLS_OVERRIDE',
+      'logical_calls',
+      null,
+      `Re-rated ${rerated} open-period call(s) using current active tariff override (${overrideAppliedCount} rated under override). Reason: ${overrideReason}`
+    );
+  } else {
+    logAudit(req.user!.username, 'RERATE_CALLS', 'logical_calls', null, `Re-rated ${rerated} open-period call records.`);
+  }
+  res.json({ rerated, overrideAppliedCount });
 });
 
 // PBX Systems & Collector Management
@@ -3214,6 +3236,7 @@ apiRouter.post('/smdr/reprocess', requireAuth, requireRole('System Administrator
     importYear: z.union([z.number().int().min(2000).max(2100), z.string(), z.null()]).optional(),
     startDate: z.string().nullable().optional(),
     endDate: z.string().nullable().optional(),
+    acceptOverlapDuplicate: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -3237,10 +3260,47 @@ apiRouter.post('/smdr/reprocess', requireAuth, requireRole('System Administrator
     importYear: scope.importYear,
     startDate: scope.startDate,
     endDate: scope.endDate,
+    acceptOverlapDuplicate: Boolean(parsed.data.acceptOverlapDuplicate),
   });
-  logAudit(req.user!.username, 'REPROCESS_SMDR', 'smdr_parse_errors', null, `Reprocessed ${parsed.data.errorIds.length} records: ${result.resolved} resolved`);
+  logAudit(
+    req.user!.username,
+    parsed.data.acceptOverlapDuplicate ? 'ACCEPT_OVERLAP_SMDR' : 'REPROCESS_SMDR',
+    'smdr_parse_errors',
+    null,
+    `${parsed.data.acceptOverlapDuplicate ? 'Accepted repeat call(s) from overlap quarantine' : 'Reprocessed'} (${parsed.data.errorIds.length} record(s)): ${result.resolved} resolved, ${result.stillFailing} unresolved`
+  );
   res.json(result);
 });
+
+apiRouter.post('/smdr/quarantine/dismiss', requireAuth, requireRole('System Administrator'), (req, res) => {
+  const schema = z.object({
+    errorIds: z.array(z.number().int().positive()).min(1).max(200),
+    reason: z.string().trim().max(240).optional(),
+  });
+  const parsed = schema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid quarantine dismiss payload' });
+    return;
+  }
+  const result = dismissQuarantinedOverlapRecords(parsed.data.errorIds, parsed.data.reason);
+  logAudit(
+    req.user!.username,
+    'DISMISS_OVERLAP_SMDR',
+    'smdr_parse_errors',
+    null,
+    `Dismissed ${result.dismissed} overlapping export duplicate(s)${parsed.data.reason ? `: ${parsed.data.reason}` : ''}`
+  );
+  res.json(result);
+});
+
+apiRouter.get(
+  '/smdr/discrepancies',
+  requireAuth,
+  requireRole('System Administrator', 'Billing Administrator', 'Auditor'),
+  (_req, res) => {
+    res.json(inspectBillingAndRecoveryDiscrepancies());
+  }
+);
 
 // Carrier-Neutral Tariff Plans, Outbound Rules & Billing Periods
 apiRouter.get('/tariffs', requireAuth, (_req, res) => {
@@ -3291,6 +3351,8 @@ apiRouter.post('/tariffs/plans', requireAuth, requireRole('Billing Administrator
     taxPercent: z.number().int().min(0).max(50).default(12),
     isDefault: z.boolean().default(false),
     seedDefaultRules: z.boolean().default(true),
+    effectiveFrom: z.string().trim().optional(),
+    effectiveTo: z.string().trim().nullable().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -3298,6 +3360,16 @@ apiRouter.post('/tariffs/plans', requireAuth, requireRole('Billing Administrator
     return;
   }
   const d = parsed.data;
+  const initialEffectiveFrom = d.effectiveFrom?.trim() || '2026-01-01';
+  const initialEffectiveTo = d.effectiveTo?.trim() ? d.effectiveTo.trim() : null;
+  if (!isValidIsoDate(initialEffectiveFrom) || (initialEffectiveTo && !isValidIsoDate(initialEffectiveTo))) {
+    res.status(400).json({ error: 'Enter tariff dates as YYYY-MM-DD' });
+    return;
+  }
+  if (initialEffectiveTo && initialEffectiveTo < initialEffectiveFrom) {
+    res.status(400).json({ error: 'Effective-to date must be on or after effective-from date' });
+    return;
+  }
   const dupPlan = db.prepare('SELECT id FROM tariff_plans WHERE name = ?').get(d.name.trim());
   if (dupPlan) {
     res.status(409).json({ error: `Tariff plan "${d.name.trim()}" already exists.` });
@@ -3315,9 +3387,9 @@ apiRouter.post('/tariffs/plans', requireAuth, requireRole('Billing Administrator
     const id = Number(info.lastInsertRowid);
     const rvInfo = db
       .prepare(
-        "INSERT INTO rate_versions (tariff_plan_id, version_name, effective_from, is_active) VALUES (?, 'Initial Effective Tariff v1', '2026-01-01', 1)"
+        "INSERT INTO rate_versions (tariff_plan_id, version_name, effective_from, effective_to, is_active, status) VALUES (?, 'Initial Effective Tariff v1', ?, ?, 0, 'published')"
       )
-      .run(id);
+      .run(id, initialEffectiveFrom, initialEffectiveTo);
     const rvId = Number(rvInfo.lastInsertRowid);
 
     if (d.seedDefaultRules) {
@@ -3333,6 +3405,7 @@ apiRouter.post('/tariffs/plans', requireAuth, requireRole('Billing Administrator
       ins.run(rvId, 'Philippine Mobile Outbound', 'MOBILE', '^09', 30, 650, 60, 650, 60, 20, d.taxPercent);
       ins.run(rvId, 'International IDD Standard', 'IDD', '^00', 35, 2000, 60, 2000, 60, 20, d.taxPercent);
     }
+    refreshActiveRateVersionForPlan(id);
     return id;
   })();
   logAudit(req.user!.username, 'CREATE_TARIFF_PLAN', 'tariff_plans', planId, `Created tariff plan ${d.name}`);
@@ -3739,6 +3812,7 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, (req, res) => {
   const schema = z.object({
     tariffPlanId: z.number().int().positive(),
     effectiveFrom: z.string().trim(),
+    effectiveTo: z.string().trim().nullable().optional(),
     patterns: z.array(draftPatternInputSchema).min(1).max(100),
   });
   const parsed = schema.safeParse(req.body ?? {});
@@ -3747,8 +3821,13 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, (req, res) => {
     return;
   }
   const { tariffPlanId, effectiveFrom, patterns } = parsed.data;
-  if (!isValidIsoDate(effectiveFrom)) {
-    res.status(400).json({ error: 'Enter the effective date as YYYY-MM-DD' });
+  const effectiveTo = parsed.data.effectiveTo?.trim() ? parsed.data.effectiveTo.trim() : null;
+  if (!isValidIsoDate(effectiveFrom) || (effectiveTo && !isValidIsoDate(effectiveTo))) {
+    res.status(400).json({ error: 'Enter effective dates as YYYY-MM-DD' });
+    return;
+  }
+  if (effectiveTo && effectiveTo < effectiveFrom) {
+    res.status(400).json({ error: 'Effective-to date must be on or after effective-from date' });
     return;
   }
   const plan = db.prepare('SELECT id, local_calls_free FROM tariff_plans WHERE id = ?').get(tariffPlanId) as
@@ -3794,20 +3873,31 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, (req, res) => {
     enabled: p.enabled,
   }));
 
+  const laterPublishedVersions = db
+    .prepare(
+      `SELECT effective_from, effective_to
+       FROM rate_versions
+       WHERE tariff_plan_id = ?
+         AND COALESCE(status, 'published') = 'published'
+         AND effective_from > ?`
+    )
+    .all(tariffPlanId, effectiveFrom) as Array<{ effective_from: string; effective_to: string | null }>;
+
   const calls = db
     .prepare(
-      `SELECT lc.id, lc.pbx_id, lc.trunk_identifier, lc.trunk_group_id, lc.direction, lc.destination_type, lc.outcome,
+      `SELECT lc.id, lc.pbx_id, lc.started_at, lc.trunk_identifier, lc.trunk_group_id, lc.direction, lc.destination_type, lc.outcome,
               lc.billable_duration_sec, lc.normalized_number, lc.subscriber_charge_centavos, lc.tax_centavos
        FROM logical_calls lc
        LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
        WHERE COALESCE(bp.status, 'open') = 'open'
          AND lc.direction = 'OUTBOUND'
          AND lc.billing_status = 'RATED'
-         AND lc.started_at >= ?`
+         AND substr(lc.started_at, 1, 10) >= ?`
     )
     .all(effectiveFrom) as Array<{
     id: number;
     pbx_id: number;
+    started_at: string;
     trunk_identifier: string | null;
     trunk_group_id: number | null;
     direction: string;
@@ -3824,6 +3914,13 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, (req, res) => {
   let deltaTotalCentavos = 0;
 
   for (const c of calls) {
+    const callDate = c.started_at.slice(0, 10);
+    if (effectiveTo && callDate > effectiveTo) continue;
+    const supersededByLater = laterPublishedVersions.some(
+      (v) => callDate >= v.effective_from && (v.effective_to === null || callDate <= v.effective_to)
+    );
+    if (supersededByLater) continue;
+
     const ctx = resolveTrunkAndPlanForCall(c, false);
     if (ctx.isPrivateTieTrunk || ctx.planId !== tariffPlanId) continue;
     const trace = rateClassifiedCall({
@@ -3853,10 +3950,91 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, (req, res) => {
   });
 });
 
+function reRateOpenCallsForPlanFromDate(planId: number, effectiveFrom: string, todayIso: string): number {
+  let rerated = 0;
+  const calls = db
+    .prepare(
+      `SELECT lc.id, lc.pbx_id, lc.started_at, lc.trunk_identifier, lc.trunk_group_id, lc.direction, lc.destination_type, lc.outcome,
+              lc.billable_duration_sec, lc.normalized_number
+       FROM logical_calls lc
+       LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
+       WHERE COALESCE(bp.status, 'open') = 'open'
+         AND NOT EXISTS (
+           SELECT 1 FROM billing_periods bp_lock
+           WHERE bp_lock.status = 'locked'
+             AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
+             AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
+         )
+         AND substr(lc.started_at, 1, 10) >= ?`
+    )
+    .all(effectiveFrom) as Array<{
+    id: number;
+    pbx_id: number;
+    started_at: string;
+    trunk_identifier: string | null;
+    trunk_group_id: number | null;
+    direction: string;
+    destination_type: string;
+    outcome: string;
+    billable_duration_sec: number;
+    normalized_number: string | null;
+  }>;
+
+  for (const c of calls) {
+    const tariffCtx = resolveEffectiveTariffForCall(
+      {
+        callId: c.id,
+        pbxId: c.pbx_id,
+        trunkIdentifier: c.trunk_identifier,
+        trunkGroupId: c.trunk_group_id,
+        callStartedAt: c.started_at,
+      },
+      { syncTrunkGroup: true, todayIso }
+    );
+    if (tariffCtx.isPrivateTieTrunk) {
+      if (enforcePrivateTieTrunkFree(c.id, c.billable_duration_sec)) rerated++;
+      continue;
+    }
+    if (tariffCtx.tariffPlanId !== planId) continue;
+
+    const trace = rateClassifiedCall({
+      direction: c.direction,
+      destinationType: c.destination_type,
+      outcome: c.outcome,
+      durationSec: c.billable_duration_sec,
+      normalizedDigits: c.normalized_number ?? '',
+      patterns: tariffCtx.patterns,
+      localCallsFree: tariffCtx.localCallsFree,
+      noEffectiveTariffReason: tariffCtx.noEffectiveTariffReason,
+    });
+    db.prepare(
+      'UPDATE logical_calls SET billing_status = ?, base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ? WHERE id = ?'
+    ).run(trace.status, trace.baseSubtotalCentavos, trace.subscriberChargeCentavos, trace.taxCentavos, c.id);
+    db.prepare(
+      `INSERT INTO call_charges (logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id,
+         base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      c.id,
+      planId,
+      tariffCtx.rateVersionId,
+      trace.matchedPatternId,
+      trace.baseSubtotalCentavos,
+      trace.subscriberChargeCentavos,
+      trace.taxCentavos,
+      JSON.stringify(trace)
+    );
+    rerated++;
+  }
+  return rerated;
+}
+
 apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administrator'), (req, res) => {
   const schema = z.object({
     tariffPlanId: z.number().int().positive(),
     effectiveFrom: z.string().trim(),
+    effectiveTo: z.string().trim().nullable().optional(),
+    status: z.enum(['draft', 'published']).default('published'),
     note: z.string().trim().max(240).default(''),
     patterns: z.array(draftPatternInputSchema).min(1).max(100),
   });
@@ -3866,9 +4044,14 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
     return;
   }
 
-  const { tariffPlanId, effectiveFrom, note, patterns } = parsed.data;
-  if (!isValidIsoDate(effectiveFrom)) {
-    res.status(400).json({ error: 'Enter the effective date as YYYY-MM-DD' });
+  const { tariffPlanId, effectiveFrom, status, note, patterns } = parsed.data;
+  const effectiveTo = parsed.data.effectiveTo?.trim() ? parsed.data.effectiveTo.trim() : null;
+  if (!isValidIsoDate(effectiveFrom) || (effectiveTo && !isValidIsoDate(effectiveTo))) {
+    res.status(400).json({ error: 'Enter effective dates as YYYY-MM-DD' });
+    return;
+  }
+  if (effectiveTo && effectiveTo < effectiveFrom) {
+    res.status(400).json({ error: 'Effective-to date must be on or after effective-from date' });
     return;
   }
 
@@ -3880,14 +4063,16 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
     return;
   }
 
-  const lockedPeriod = db
-    .prepare("SELECT period_code, end_date FROM billing_periods WHERE status = 'locked' AND end_date >= ? ORDER BY end_date DESC LIMIT 1")
-    .get(effectiveFrom) as { period_code: string; end_date: string } | undefined;
-  if (lockedPeriod) {
-    res.status(409).json({
-      error: `Closed billing periods cannot be re-priced. Use a date after ${lockedPeriod.end_date}.`,
-    });
-    return;
+  if (status === 'published') {
+    const lockedPeriod = db
+      .prepare("SELECT period_code, end_date FROM billing_periods WHERE status = 'locked' AND end_date >= ? ORDER BY end_date DESC LIMIT 1")
+      .get(effectiveFrom) as { period_code: string; end_date: string } | undefined;
+    if (lockedPeriod) {
+      res.status(409).json({
+        error: `Closed billing periods cannot be re-priced. Use a date after ${lockedPeriod.end_date}.`,
+      });
+      return;
+    }
   }
 
   for (const p of patterns) {
@@ -3914,8 +4099,8 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
       versionId = existingSameDate.id;
       versionName = existingSameDate.version_name;
       db.prepare(
-        "UPDATE rate_versions SET note = ?, created_by = ?, created_at = datetime('now') WHERE id = ?"
-      ).run(note || 'Tariff update', req.user!.username, versionId);
+        "UPDATE rate_versions SET effective_to = ?, status = ?, note = ?, created_by = ?, created_at = datetime('now') WHERE id = ?"
+      ).run(effectiveTo, status, note || 'Tariff update', req.user!.username, versionId);
       db.prepare('UPDATE call_charges SET digit_pattern_id = NULL WHERE digit_pattern_id IN (SELECT id FROM digit_patterns WHERE rate_version_id = ?)').run(versionId);
       db.prepare('DELETE FROM digit_patterns WHERE rate_version_id = ?').run(versionId);
     } else {
@@ -3925,9 +4110,9 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
       versionName = `Version ${cnt + 1}`;
       const ins = db
         .prepare(
-          'INSERT INTO rate_versions (tariff_plan_id, version_name, effective_from, is_active, note, created_by) VALUES (?, ?, ?, 0, ?, ?)'
+          'INSERT INTO rate_versions (tariff_plan_id, version_name, effective_from, effective_to, is_active, status, note, created_by) VALUES (?, ?, ?, ?, 0, ?, ?, ?)'
         )
-        .run(tariffPlanId, versionName, effectiveFrom, note || 'Tariff update', req.user!.username);
+        .run(tariffPlanId, versionName, effectiveFrom, effectiveTo, status, note || 'Tariff update', req.user!.username);
       versionId = Number(ins.lastInsertRowid);
     }
 
@@ -3961,101 +4146,11 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
       );
     }
 
-    // Activate latest version in force today (or earliest if all are scheduled for future)
-    db.prepare('UPDATE rate_versions SET is_active = 0 WHERE tariff_plan_id = ?').run(tariffPlanId);
-    const inForce =
-      (db
-        .prepare(
-          'SELECT id FROM rate_versions WHERE tariff_plan_id = ? AND effective_from <= ? ORDER BY effective_from DESC, id DESC LIMIT 1'
-        )
-        .get(tariffPlanId, todayIso) as { id: number } | undefined) ??
-      (db
-        .prepare('SELECT id FROM rate_versions WHERE tariff_plan_id = ? ORDER BY effective_from ASC, id ASC LIMIT 1')
-        .get(tariffPlanId) as { id: number } | undefined);
+    // Activate strictly the published version covering today (never drafts or future-dated versions)
+    refreshActiveRateVersionForPlan(tariffPlanId, todayIso);
 
-    if (inForce) {
-      db.prepare('UPDATE rate_versions SET is_active = 1 WHERE id = ?').run(inForce.id);
-    }
-
-    // Re-rate open-period calls for this plan from effectiveFrom onward if this version is currently in force
-    if (inForce && inForce.id === versionId) {
-      const rawPatterns = db
-        .prepare(
-          `SELECT id, rate_name as rateName, call_type as callType, pattern, priority,
-                  initial_charge_centavos as initialChargeCentavos, initial_interval_sec as initialIntervalSec,
-                  subsequent_charge_centavos as subsequentChargeCentavos, subsequent_interval_sec as subsequentIntervalSec,
-                  subscriber_markup_pct as subscriberMarkupPct, min_duration_sec as minDurationSec,
-                  connection_fee_centavos as connectionFeeCentavos,
-                  minimum_charge_centavos as minimumChargeCentavos,
-                  fixed_fee_centavos as fixedFeeCentavos,
-                  rounding_mode as roundingMode,
-                  time_band as timeBand, tax_percent as taxPercent, enabled
-           FROM digit_patterns WHERE rate_version_id = ?`
-        )
-        .all(versionId) as Array<Omit<RatingPatternRule, 'enabled'> & { enabled: number }>;
-
-      const calls = db
-        .prepare(
-          `SELECT lc.id, lc.pbx_id, lc.trunk_identifier, lc.trunk_group_id, lc.direction, lc.destination_type, lc.outcome,
-                  lc.billable_duration_sec, lc.normalized_number
-           FROM logical_calls lc
-           LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
-           WHERE COALESCE(bp.status, 'open') = 'open'
-             AND NOT EXISTS (
-               SELECT 1 FROM billing_periods bp_lock
-               WHERE bp_lock.status = 'locked'
-                 AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
-                 AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
-             )
-             AND lc.started_at >= ?`
-        )
-        .all(effectiveFrom) as Array<{
-        id: number;
-        pbx_id: number;
-        trunk_identifier: string | null;
-        trunk_group_id: number | null;
-        direction: string;
-        destination_type: string;
-        outcome: string;
-        billable_duration_sec: number;
-        normalized_number: string | null;
-      }>;
-
-      for (const c of calls) {
-        const ctx = resolveTrunkAndPlanForCall(c, true);
-        if (ctx.isPrivateTieTrunk) {
-          if (enforcePrivateTieTrunkFree(c.id, c.billable_duration_sec)) rerated++;
-          continue;
-        }
-        if (ctx.planId !== tariffPlanId) continue;
-        const trace = rateClassifiedCall({
-          direction: c.direction,
-          destinationType: c.destination_type,
-          outcome: c.outcome,
-          durationSec: c.billable_duration_sec,
-          normalizedDigits: c.normalized_number ?? '',
-          patterns: rawPatterns.map((p) => ({ ...p, enabled: Boolean(p.enabled) })),
-          localCallsFree: Boolean(plan.local_calls_free),
-        });
-        db.prepare(
-          'UPDATE logical_calls SET billing_status = ?, base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ? WHERE id = ?'
-        ).run(trace.status, trace.baseSubtotalCentavos, trace.subscriberChargeCentavos, trace.taxCentavos, c.id);
-        db.prepare(
-          `INSERT INTO call_charges (logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id,
-             base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-        ).run(
-          c.id,
-          tariffPlanId,
-          versionId,
-          trace.matchedPatternId,
-          trace.baseSubtotalCentavos,
-          trace.subscriberChargeCentavos,
-          trace.taxCentavos,
-          JSON.stringify(trace)
-        );
-        rerated++;
-      }
+    if (status === 'published') {
+      rerated = reRateOpenCallsForPlanFromDate(tariffPlanId, effectiveFrom, todayIso);
     }
   })();
 
@@ -4064,9 +4159,69 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
     'SAVE_TARIFF_VERSION',
     'rate_versions',
     versionId,
-    `${replaced ? 'Updated' : 'Published'} ${versionName} for ${plan.name} (effective ${effectiveFrom}${note ? `: ${note}` : ''}); re-rated ${rerated} open call(s).`
+    `${replaced ? 'Updated' : 'Saved'} ${versionName} (${status}) for ${plan.name} (effective ${effectiveFrom}${effectiveTo ? `..${effectiveTo}` : ''}${note ? `: ${note}` : ''}); re-rated ${rerated} open call(s).`
   );
-  res.status(201).json({ ok: true, versionId, versionName, replaced, rerated });
+  res.status(201).json({ ok: true, versionId, versionName, status, effectiveTo, replaced, rerated });
+});
+
+apiRouter.post('/tariffs/versions/:id/publish', requireAuth, requireRole('Billing Administrator'), (req, res) => {
+  const versionId = parsePositiveInt(req.params.id);
+  if (!versionId) {
+    res.status(400).json({ error: 'Invalid rate version ID' });
+    return;
+  }
+
+  const versionRow = db
+    .prepare(
+      `SELECT rv.id, rv.tariff_plan_id, rv.version_name, rv.effective_from, rv.effective_to, COALESCE(rv.status, 'published') as status,
+              tp.name as plan_name
+       FROM rate_versions rv
+       JOIN tariff_plans tp ON tp.id = rv.tariff_plan_id
+       WHERE rv.id = ?`
+    )
+    .get(versionId) as
+    | {
+        id: number;
+        tariff_plan_id: number;
+        version_name: string;
+        effective_from: string;
+        effective_to: string | null;
+        status: string;
+        plan_name: string;
+      }
+    | undefined;
+
+  if (!versionRow) {
+    res.status(404).json({ error: 'Tariff version not found' });
+    return;
+  }
+
+  const lockedPeriod = db
+    .prepare("SELECT period_code, end_date FROM billing_periods WHERE status = 'locked' AND end_date >= ? ORDER BY end_date DESC LIMIT 1")
+    .get(versionRow.effective_from) as { period_code: string; end_date: string } | undefined;
+  if (lockedPeriod) {
+    res.status(409).json({
+      error: `Closed billing periods cannot be re-priced. Adjust effective date after ${lockedPeriod.end_date}.`,
+    });
+    return;
+  }
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  let rerated = 0;
+  db.transaction(() => {
+    db.prepare("UPDATE rate_versions SET status = 'published' WHERE id = ?").run(versionId);
+    refreshActiveRateVersionForPlan(versionRow.tariff_plan_id, todayIso);
+    rerated = reRateOpenCallsForPlanFromDate(versionRow.tariff_plan_id, versionRow.effective_from, todayIso);
+  })();
+
+  logAudit(
+    req.user!.username,
+    'PUBLISH_TARIFF_VERSION',
+    'rate_versions',
+    versionId,
+    `Published ${versionRow.version_name} for ${versionRow.plan_name} (effective ${versionRow.effective_from}${versionRow.effective_to ? `..${versionRow.effective_to}` : ''}); re-rated ${rerated} open call(s).`
+  );
+  res.json({ ok: true, versionId, rerated });
 });
 
 apiRouter.post('/accounting/periods', requireAuth, requireRole('Billing Administrator'), (req, res) => {
@@ -4399,7 +4554,7 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
     .prepare(
       `SELECT dp.subscriber_markup_pct, dp.tax_percent
        FROM digit_patterns dp
-       JOIN rate_versions rv ON rv.id = dp.rate_version_id AND rv.is_active = 1
+       JOIN rate_versions rv ON rv.id = dp.rate_version_id AND rv.is_active = 1 AND COALESCE(rv.status, 'published') = 'published'
        JOIN tariff_plans tp ON tp.id = rv.tariff_plan_id
        WHERE dp.call_type = ? AND dp.enabled = 1
        ORDER BY tp.is_default DESC, dp.priority DESC, dp.id ASC
@@ -4516,7 +4671,7 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
   }
 
   const callsSql = periodRow
-    ? `SELECT lc.id, lc.pbx_id, lc.direction, lc.destination_type, lc.outcome, lc.billable_duration_sec,
+    ? `SELECT lc.id, lc.pbx_id, lc.started_at, lc.direction, lc.destination_type, lc.outcome, lc.billable_duration_sec,
               lc.normalized_number, lc.trunk_identifier, lc.trunk_group_id
        FROM logical_calls lc
        LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
@@ -4530,7 +4685,7 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
          AND lc.billing_status = 'RATED'
          AND lc.destination_type = ?
          AND (lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND lc.started_at >= ? AND lc.started_at <= ?))`
-    : `SELECT lc.id, lc.pbx_id, lc.direction, lc.destination_type, lc.outcome, lc.billable_duration_sec,
+    : `SELECT lc.id, lc.pbx_id, lc.started_at, lc.direction, lc.destination_type, lc.outcome, lc.billable_duration_sec,
               lc.normalized_number, lc.trunk_identifier, lc.trunk_group_id
        FROM logical_calls lc
        LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
@@ -4551,6 +4706,7 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
   ) as Array<{
     id: number;
     pbx_id: number;
+    started_at: string;
     direction: string;
     destination_type: string;
     outcome: string;
@@ -4568,44 +4724,30 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
         `UPDATE digit_patterns
          SET subscriber_markup_pct = ?
          WHERE call_type = ?
-           AND rate_version_id IN (SELECT id FROM rate_versions WHERE is_active = 1)`
+           AND rate_version_id IN (
+             SELECT id FROM rate_versions
+             WHERE is_active = 1 AND COALESCE(status, 'published') = 'published'
+           )`
       )
       .run(newMarkupPct, callType);
     patternsUpdated = upd.changes;
 
     for (const c of calls) {
-      const ctx = resolveTrunkAndPlanForCall(c, true);
-      if (ctx.isPrivateTieTrunk) {
+      const tariffCtx = resolveEffectiveTariffForCall(
+        {
+          callId: c.id,
+          pbxId: c.pbx_id,
+          trunkIdentifier: c.trunk_identifier,
+          trunkGroupId: c.trunk_group_id,
+          callStartedAt: c.started_at,
+        },
+        { syncTrunkGroup: true }
+      );
+      if (tariffCtx.isPrivateTieTrunk) {
         if (enforcePrivateTieTrunkFree(c.id, c.billable_duration_sec)) rerated++;
         continue;
       }
-      const planId = ctx.planId;
-      if (!planId) continue;
-
-      const planRow = db
-        .prepare('SELECT local_calls_free FROM tariff_plans WHERE id = ?')
-        .get(planId) as { local_calls_free: number } | undefined;
-      const localCallsFree = planRow ? Boolean(planRow.local_calls_free) : true;
-
-      const rv = db
-        .prepare('SELECT id FROM rate_versions WHERE tariff_plan_id = ? AND is_active = 1 ORDER BY effective_from DESC LIMIT 1')
-        .get(planId) as { id: number } | undefined;
-      if (!rv) continue;
-
-      const rawPatterns = db
-        .prepare(
-          `SELECT id, rate_name as rateName, call_type as callType, pattern, priority,
-                  initial_charge_centavos as initialChargeCentavos, initial_interval_sec as initialIntervalSec,
-                  subsequent_charge_centavos as subsequentChargeCentavos, subsequent_interval_sec as subsequentIntervalSec,
-                  subscriber_markup_pct as subscriberMarkupPct, min_duration_sec as minDurationSec,
-                  connection_fee_centavos as connectionFeeCentavos,
-                  minimum_charge_centavos as minimumChargeCentavos,
-                  fixed_fee_centavos as fixedFeeCentavos,
-                  rounding_mode as roundingMode,
-                  time_band as timeBand, tax_percent as taxPercent, enabled
-           FROM digit_patterns WHERE rate_version_id = ?`
-        )
-        .all(rv.id) as Array<Omit<RatingPatternRule, 'enabled'> & { enabled: number }>;
+      if (!tariffCtx.tariffPlanId) continue;
 
       const trace = rateClassifiedCall({
         direction: c.direction,
@@ -4613,8 +4755,9 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
         outcome: c.outcome,
         durationSec: c.billable_duration_sec,
         normalizedDigits: c.normalized_number ?? '',
-        patterns: rawPatterns.map((p) => ({ ...p, enabled: Boolean(p.enabled) })),
-        localCallsFree,
+        patterns: tariffCtx.patterns,
+        localCallsFree: tariffCtx.localCallsFree,
+        noEffectiveTariffReason: tariffCtx.noEffectiveTariffReason,
       });
 
       db.prepare(
@@ -4627,8 +4770,8 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         c.id,
-        planId,
-        rv.id,
+        tariffCtx.tariffPlanId,
+        tariffCtx.rateVersionId,
         trace.matchedPatternId,
         trace.baseSubtotalCentavos,
         trace.subscriberChargeCentavos,

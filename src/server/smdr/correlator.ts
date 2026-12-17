@@ -1,7 +1,8 @@
 import { db } from '../db.ts';
 import { classifyCallLeg, type AreaCodeRule } from './classifier.ts';
 import type { ParsedSmdrResult } from './parser.ts';
-import { rateClassifiedCall, type RatingPatternRule } from './rating.ts';
+import { rateClassifiedCall } from './rating.ts';
+import { resolveEffectiveTariffForCall } from './tariffs.ts';
 
 function getActiveAreaCodes(): AreaCodeRule[] {
   return db
@@ -11,117 +12,12 @@ function getActiveAreaCodes(): AreaCodeRule[] {
     .all() as AreaCodeRule[];
 }
 
-function getRatingPatternsForController(pbxId: number, trunkNumber: string | null, callStartedAt: string): {
-  tariffPlanId: number | null;
-  localCallsFree: boolean;
-  rateVersionId: number | null;
-  patterns: RatingPatternRule[];
-  isPrivateTieTrunk: boolean;
-  trunkGroupId: number | null;
-} {
-  let tariffPlanId: number | null = null;
-  let isPrivateTieTrunk = false;
-  let trunkGroupId: number | null = null;
-
-  if (trunkNumber) {
-    const trunkRow = db
-      .prepare(
-        `SELECT tg.id as trunk_group_id, tg.trunk_type, tg.tariff_plan_id
-         FROM trunks t
-         JOIN trunk_groups tg ON tg.id = t.trunk_group_id
-         WHERE t.pbx_id = ? AND UPPER(TRIM(t.trunk_identifier)) = UPPER(TRIM(?))`
-      )
-      .get(pbxId, trunkNumber) as
-      | { trunk_group_id: number; trunk_type: string; tariff_plan_id: number | null }
-      | undefined;
-
-    if (trunkRow) {
-      trunkGroupId = trunkRow.trunk_group_id;
-      isPrivateTieTrunk = trunkRow.trunk_type === 'private';
-      tariffPlanId = trunkRow.tariff_plan_id;
-    }
-  }
-
-  if (!tariffPlanId) {
-    const pbxRow = db
-      .prepare('SELECT default_tariff_plan_id FROM pbx_systems WHERE id = ?')
-      .get(pbxId) as { default_tariff_plan_id: number | null } | undefined;
-    tariffPlanId = pbxRow?.default_tariff_plan_id ?? null;
-  }
-
-  if (!tariffPlanId) {
-    const defPlan = db
-      .prepare('SELECT id FROM tariff_plans WHERE is_default = 1 LIMIT 1')
-      .get() as { id: number } | undefined;
-    tariffPlanId = defPlan?.id ?? null;
-  }
-
-  if (!tariffPlanId) {
-    return {
-      tariffPlanId: null,
-      localCallsFree: true,
-      rateVersionId: null,
-      patterns: [],
-      isPrivateTieTrunk,
-      trunkGroupId,
-    };
-  }
-
-  const planRow = db
-    .prepare('SELECT local_calls_free FROM tariff_plans WHERE id = ?')
-    .get(tariffPlanId) as { local_calls_free: number } | undefined;
-  const localCallsFree = planRow ? Boolean(planRow.local_calls_free) : true;
-
-  const rv = db
-    .prepare(
-      `SELECT id FROM rate_versions
-       WHERE tariff_plan_id = ? AND is_active = 1
-         AND effective_from <= ?
-         AND (effective_to IS NULL OR effective_to >= ?)
-       ORDER BY effective_from DESC LIMIT 1`
-    )
-    .get(tariffPlanId, callStartedAt.slice(0, 10), callStartedAt.slice(0, 10)) as
-    | { id: number }
-    | undefined;
-
-  const fallbackRv =
-    rv ??
-    (db
-      .prepare('SELECT id FROM rate_versions WHERE tariff_plan_id = ? AND is_active = 1 ORDER BY effective_from DESC LIMIT 1')
-      .get(tariffPlanId) as { id: number } | undefined);
-
-  if (!fallbackRv) {
-    return { tariffPlanId, localCallsFree, rateVersionId: null, patterns: [], isPrivateTieTrunk, trunkGroupId };
-  }
-
-  const rawPatterns = db
-    .prepare(
-      `SELECT id, rate_name as rateName, call_type as callType, pattern, priority,
-              initial_charge_centavos as initialChargeCentavos,
-              initial_interval_sec as initialIntervalSec,
-              subsequent_charge_centavos as subsequentChargeCentavos,
-              subsequent_interval_sec as subsequentIntervalSec,
-              subscriber_markup_pct as subscriberMarkupPct,
-              min_duration_sec as minDurationSec,
-              connection_fee_centavos as connectionFeeCentavos,
-              minimum_charge_centavos as minimumChargeCentavos,
-              fixed_fee_centavos as fixedFeeCentavos,
-              rounding_mode as roundingMode,
-              time_band as timeBand,
-              tax_percent as taxPercent,
-              enabled
-       FROM digit_patterns WHERE rate_version_id = ?`
-    )
-    .all(fallbackRv.id) as Array<Omit<RatingPatternRule, 'enabled'> & { enabled: number }>;
-
-  return {
-    tariffPlanId,
-    localCallsFree,
-    rateVersionId: fallbackRv.id,
-    patterns: rawPatterns.map((p) => ({ ...p, enabled: Boolean(p.enabled) })),
-    isPrivateTieTrunk,
-    trunkGroupId,
-  };
+function getRatingPatternsForController(pbxId: number, trunkNumber: string | null, callStartedAt: string) {
+  return resolveEffectiveTariffForCall({
+    pbxId,
+    trunkIdentifier: trunkNumber,
+    callStartedAt,
+  });
 }
 
 function resolveEmployeeForExtension(
@@ -403,6 +299,7 @@ export function processAndCorrelateParsedLeg(params: {
       normalizedDigits: classification.normalizedDigits,
       patterns: ratingCtx.patterns,
       localCallsFree: ratingCtx.localCallsFree,
+      noEffectiveTariffReason: ratingCtx.noEffectiveTariffReason,
     });
 
     const transferFlag = parsed.transferFlag?.toUpperCase();
@@ -455,7 +352,9 @@ export function processAndCorrelateParsedLeg(params: {
           rateResult.taxCentavos,
           parsed.dialedDigits ?? null,
           classification.normalizedDigits || null,
-          classification.reason,
+          rateResult.status === 'UNRATED' && ratingCtx.noEffectiveTariffReason
+            ? `${classification.reason} ${ratingCtx.noEffectiveTariffReason}`
+            : classification.reason,
           parsed.trunkNumber ?? null,
           ratingCtx.trunkGroupId,
           parsed.accountCode ?? null,
@@ -563,7 +462,9 @@ export function processAndCorrelateParsedLeg(params: {
           parsed.calledParty ?? 'UNKNOWN',
           parsed.dialedDigits ?? null,
           classification.normalizedDigits || null,
-          classification.reason,
+          rateResult.status === 'UNRATED' && ratingCtx.noEffectiveTariffReason
+            ? `${classification.reason} ${ratingCtx.noEffectiveTariffReason}`
+            : classification.reason,
           primaryExt || null,
           owner.employeeId,
           owner.departmentId,

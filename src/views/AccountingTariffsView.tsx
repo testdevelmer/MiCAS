@@ -27,6 +27,8 @@ interface RateVersion {
   tariff_plan_id: number;
   version_name: string;
   effective_from: string;
+  effective_to?: string | null;
+  status?: 'draft' | 'published';
   is_active: number;
   note?: string;
   created_by?: string;
@@ -555,6 +557,7 @@ export function AccountingTariffsView({
   const [draftPatterns, setDraftPatterns] = useState<DraftTariffRule[]>([]);
   const [selectedDraftKey, setSelectedDraftKey] = useState<string>('');
   const [versionEffectiveFrom, setVersionEffectiveFrom] = useState(() => new Date().toISOString().slice(0, 10));
+  const [versionEffectiveTo, setVersionEffectiveTo] = useState('');
   const [versionNote, setVersionNote] = useState('');
   const [savingVersion, setSavingVersion] = useState(false);
   const [tarImpact, setTarImpact] = useState<{
@@ -773,6 +776,11 @@ export function AccountingTariffsView({
       setTarImpact(null);
       return;
     }
+    const cleanTo = versionEffectiveTo.trim();
+    if (cleanTo && !/^\d{4}-\d{2}-\d{2}$/.test(cleanTo)) {
+      setTarImpact(null);
+      return;
+    }
     const timer = setTimeout(() => {
       apiFetch<{
         closedPeriod: boolean;
@@ -785,6 +793,7 @@ export function AccountingTariffsView({
         body: JSON.stringify({
           tariffPlanId: selectedPlanId,
           effectiveFrom: versionEffectiveFrom.trim(),
+          effectiveTo: cleanTo || null,
           patterns: draftPatterns.map((p) => ({
             rateName: p.rate_name,
             callType: p.call_type,
@@ -809,7 +818,7 @@ export function AccountingTariffsView({
         .catch(() => setTarImpact(null));
     }, 150);
     return () => clearTimeout(timer);
-  }, [mode, tariffTab, selectedPlanId, versionEffectiveFrom, draftPatterns]);
+  }, [mode, tariffTab, selectedPlanId, versionEffectiveFrom, versionEffectiveTo, draftPatterns]);
 
   // Live dialing classifier evaluation & batch test suite on Dialing Classifier tab
   useEffect(() => {
@@ -1088,52 +1097,89 @@ export function AccountingTariffsView({
     }
   }
 
-  async function handleSaveNewVersion() {
+  async function handleSaveNewVersion(versionStatus: 'published' | 'draft' = 'published') {
     if (!selectedPlan || draftPatterns.length === 0) return;
     setNotice('');
     setErrorMsg('');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(versionEffectiveFrom.trim())) {
-      setErrorMsg('Enter the effective date as YYYY-MM-DD.');
+    const effFrom = versionEffectiveFrom.trim();
+    const effTo = versionEffectiveTo.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(effFrom)) {
+      setErrorMsg('Enter the effective-from date as YYYY-MM-DD.');
+      return;
+    }
+    if (effTo && !/^\d{4}-\d{2}-\d{2}$/.test(effTo)) {
+      setErrorMsg('Enter the effective-to date as YYYY-MM-DD.');
+      return;
+    }
+    if (effTo && effTo < effFrom) {
+      setErrorMsg('Effective-to date must be on or after effective-from date.');
       return;
     }
     setSavingVersion(true);
     try {
-      const res = await apiFetch<{ ok: boolean; versionId: number; versionName: string; replaced: boolean; rerated: number }>(
-        '/api/v1/tariffs/versions',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            tariffPlanId: selectedPlan.id,
-            effectiveFrom: versionEffectiveFrom.trim(),
-            note: versionNote.trim(),
-            patterns: draftPatterns.map((p) => ({
-              rateName: p.rate_name,
-              callType: p.call_type,
-              pattern: p.pattern,
-              priority: p.priority,
-              initialChargeCentavos: p.initial_charge_centavos,
-              initialIntervalSec: p.initial_interval_sec,
-              subsequentChargeCentavos: p.subsequent_charge_centavos,
-              subsequentIntervalSec: p.subsequent_interval_sec,
-              connectionFeeCentavos: p.connection_fee_centavos,
-              minimumChargeCentavos: p.minimum_charge_centavos,
-              minDurationSec: p.min_duration_sec,
-              subscriberMarkupPct: p.subscriber_markup_pct,
-              fixedFeeCentavos: p.fixed_fee_centavos,
-              roundingMode: p.rounding_mode,
-              taxPercent: p.tax_percent,
-              enabled: p.enabled,
-            })),
-          }),
-        }
-      );
+      const res = await apiFetch<{
+        ok: boolean;
+        versionId: number;
+        versionName: string;
+        status: string;
+        replaced: boolean;
+        rerated: number;
+      }>('/api/v1/tariffs/versions', {
+        method: 'POST',
+        body: JSON.stringify({
+          tariffPlanId: selectedPlan.id,
+          effectiveFrom: effFrom,
+          effectiveTo: effTo || null,
+          status: versionStatus,
+          note: versionNote.trim(),
+          patterns: draftPatterns.map((p) => ({
+            rateName: p.rate_name,
+            callType: p.call_type,
+            pattern: p.pattern,
+            priority: p.priority,
+            initialChargeCentavos: p.initial_charge_centavos,
+            initialIntervalSec: p.initial_interval_sec,
+            subsequentChargeCentavos: p.subsequent_charge_centavos,
+            subsequentIntervalSec: p.subsequent_interval_sec,
+            connectionFeeCentavos: p.connection_fee_centavos,
+            minimumChargeCentavos: p.minimum_charge_centavos,
+            minDurationSec: p.min_duration_sec,
+            subscriberMarkupPct: p.subscriber_markup_pct,
+            fixedFeeCentavos: p.fixed_fee_centavos,
+            roundingMode: p.rounding_mode,
+            taxPercent: p.tax_percent,
+            enabled: p.enabled,
+          })),
+        }),
+      });
       setVersionNote('');
       setNotice(
-        `${res.versionName} ${res.replaced ? 'updated' : 'saved'}, effective ${versionEffectiveFrom.trim()}. ${res.rerated} open-period call(s) re-rated.`
+        versionStatus === 'draft'
+          ? `${res.versionName} saved as draft (not active for call rating until published).`
+          : `${res.versionName} ${res.replaced ? 'updated' : 'saved'}, effective ${effFrom}${effTo ? `..${effTo}` : ''}. ${res.rerated} open-period call(s) evaluated.`
       );
       await loadData(selectedPlan.id);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save tariff version');
+    } finally {
+      setSavingVersion(false);
+    }
+  }
+
+  async function handlePublishDraftVersion(version: RateVersion) {
+    if (!selectedPlan) return;
+    setNotice('');
+    setErrorMsg('');
+    setSavingVersion(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; versionId: number; rerated: number }>(
+        `/api/v1/tariffs/versions/${version.id}/publish`,
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+      setNotice(`Published ${version.version_name} (eff. ${version.effective_from}). ${res.rerated} open-period call(s) evaluated.`);
+      await loadData(selectedPlan.id);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to publish draft version');
     } finally {
       setSavingVersion(false);
     }
@@ -2663,6 +2709,16 @@ export function AccountingTariffsView({
                           className="glass-input w-36 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
                         />
                       </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Effective to (optional)</span>
+                        <input
+                          type="text"
+                          value={versionEffectiveTo}
+                          onChange={(e) => setVersionEffectiveTo(e.target.value)}
+                          placeholder="Open-ended"
+                          className="glass-input w-36 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                        />
+                      </label>
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
@@ -2724,10 +2780,18 @@ export function AccountingTariffsView({
                         <button
                           type="button"
                           disabled={(!tarDirty && !isEditingHistoricalVersion) || savingVersion || Boolean(tarImpact?.closedPeriod)}
-                          onClick={handleSaveNewVersion}
+                          onClick={() => handleSaveNewVersion('published')}
                           className="glass-btn-primary px-3.5 py-2 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
                         >
                           {savingVersion ? 'Saving version...' : 'Save as new version'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={(!tarDirty && !isEditingHistoricalVersion) || savingVersion}
+                          onClick={() => handleSaveNewVersion('draft')}
+                          className="glass-btn-secondary px-3 py-2 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
+                        >
+                          Save as draft
                         </button>
                         <button
                           type="button"
@@ -2771,7 +2835,7 @@ export function AccountingTariffsView({
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                       <tr>
                         <th className="text-left px-4 py-2.5 font-medium">Version</th>
-                        <th className="text-left px-3 py-2.5 font-medium">Effective from</th>
+                        <th className="text-left px-3 py-2.5 font-medium">Effective dates</th>
                         <th className="text-left px-3 py-2.5 font-medium">Status</th>
                         <th className="text-left px-3 py-2.5 font-medium">Note</th>
                         <th className="text-left px-3 py-2.5 font-medium">Saved by</th>
@@ -2782,13 +2846,25 @@ export function AccountingTariffsView({
                     <tbody className="divide-y divide-[var(--glass-line)]">
                       {planVersions.map((v) => {
                         const vPatterns = data.patterns.filter((p) => p.rate_version_id === v.id);
-                        const isScheduled = v.effective_from > todayIso;
-                        const statusText = isScheduled ? 'Scheduled' : v.is_active ? 'In force' : 'Superseded';
-                        const statusColor = isScheduled
-                          ? 'text-sky-700 dark:text-sky-300'
-                          : v.is_active
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-slate-500 dark:text-slate-400';
+                        const isDraft = v.status === 'draft';
+                        const isScheduled = !isDraft && v.effective_from > todayIso;
+                        const isExpired = !isDraft && !isScheduled && Boolean(v.effective_to && v.effective_to < todayIso);
+                        const statusText = isDraft
+                          ? 'Draft'
+                          : isScheduled
+                            ? 'Scheduled'
+                            : isExpired
+                              ? 'Expired'
+                              : v.is_active
+                                ? 'In force'
+                                : 'Superseded';
+                        const statusColor = isDraft
+                          ? 'text-amber-700 dark:text-amber-300'
+                          : isScheduled
+                            ? 'text-sky-700 dark:text-sky-300'
+                            : v.is_active && !isExpired
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-slate-500 dark:text-slate-400';
                         const markupSummary = ['LOCAL', 'NDD', 'MOBILE', 'IDD']
                           .map((k) => {
                             const match = vPatterns.find((p) => p.call_type === k);
@@ -2801,7 +2877,10 @@ export function AccountingTariffsView({
                             <td className="px-4 py-2.5 font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                               {v.version_name}
                             </td>
-                            <td className="px-3 py-2.5 font-mono tabular-nums whitespace-nowrap">{v.effective_from}</td>
+                            <td className="px-3 py-2.5 font-mono tabular-nums whitespace-nowrap">
+                              {v.effective_from}
+                              {v.effective_to ? ` .. ${v.effective_to}` : ' .. open'}
+                            </td>
                             <td className={`px-3 py-2.5 font-medium whitespace-nowrap ${statusColor}`}>
                               {statusText}
                             </td>
@@ -2815,7 +2894,17 @@ export function AccountingTariffsView({
                               </div>
                             </td>
                             <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">{markupSummary || '—'}</td>
-                            <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                            <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-2">
+                              {isDraft && canManageTariffs && (
+                                <button
+                                  type="button"
+                                  disabled={savingVersion}
+                                  onClick={() => handlePublishDraftVersion(v)}
+                                  className="glass-btn-primary px-2.5 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap disabled:opacity-50"
+                                >
+                                  Publish
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => {
@@ -2823,6 +2912,8 @@ export function AccountingTariffsView({
                                   setBaseVersionId(v.id);
                                   setDraftPatterns(loaded);
                                   setSelectedDraftKey(loaded[0]?.draftKey ?? '');
+                                  setVersionEffectiveFrom(v.effective_from);
+                                  setVersionEffectiveTo(v.effective_to ?? '');
                                   setNotice(`${v.version_name} loaded into the editor. Save as new version to make these prices current.`);
                                 }}
                                 className="glass-btn-secondary px-2.5 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap"

@@ -45,6 +45,8 @@ export interface RatingTrace {
   totalBaseWithTaxCentavos: number;
   totalSubscriberWithTaxCentavos: number;
   traceSteps?: Array<[string, string]>;
+  overrideUsed?: boolean;
+  overrideReason?: string;
 }
 
 function fmtPhpCentavos(centavos: number): string {
@@ -181,6 +183,8 @@ export function rateClassifiedCall(params: {
   normalizedDigits: string;
   patterns: RatingPatternRule[];
   localCallsFree?: boolean;
+  noEffectiveTariffReason?: string | null;
+  tariffOverrideNote?: string | null;
 }): RatingTrace {
   if (params.outcome !== 'ANSWERED' || params.durationSec <= 0) {
     return {
@@ -282,6 +286,30 @@ export function rateClassifiedCall(params: {
     };
   }
 
+  if (params.noEffectiveTariffReason) {
+    return {
+      status: 'UNRATED',
+      reason: params.noEffectiveTariffReason,
+      matchedPatternId: null,
+      matchedRateName: null,
+      durationSec: params.durationSec,
+      initialChargeCentavos: 0,
+      subsequentUnits: '0',
+      subsequentChargeCentavos: 0,
+      connectionFeeCentavos: 0,
+      baseSubtotalCentavos: 0,
+      subscriberChargeCentavos: 0,
+      taxPercent: 0,
+      taxCentavos: 0,
+      totalBaseWithTaxCentavos: 0,
+      totalSubscriberWithTaxCentavos: 0,
+      traceSteps: [
+        ['Tariff coverage check', params.noEffectiveTariffReason],
+        ['Billed price (incl. VAT)', fmtPhpCentavos(0)],
+      ],
+    };
+  }
+
   // Match active digit patterns by specificity/priority — NEVER fall back to arbitrary local rate for unknown destinations!
   const enabledPatterns = params.patterns
     .filter((p) => p.enabled)
@@ -334,10 +362,15 @@ export function rateClassifiedCall(params: {
   });
 
   const baseTax = Math.round((calc.baseCostCentavos * matched.taxPercent) / 100);
+  const overrideSteps: Array<[string, string]> = params.tariffOverrideNote
+    ? [['Current tariff override', params.tariffOverrideNote]]
+    : [];
 
   return {
     status: 'RATED',
-    reason: `Matched '${matched.rateName}' (${matched.callType})`,
+    reason: params.tariffOverrideNote
+      ? `Matched '${matched.rateName}' (${matched.callType}) [Override: ${params.tariffOverrideNote}]`
+      : `Matched '${matched.rateName}' (${matched.callType})`,
     matchedPatternId: matched.id,
     matchedRateName: matched.rateName,
     matchedPattern: matched.pattern,
@@ -360,6 +393,7 @@ export function rateClassifiedCall(params: {
     taxCentavos: calc.taxCentavos,
     totalBaseWithTaxCentavos: calc.baseCostCentavos + baseTax,
     totalSubscriberWithTaxCentavos: calc.subscriberChargeCentavos + calc.taxCentavos,
-    traceSteps: calc.traceSteps,
+    traceSteps: [...overrideSteps, ...calc.traceSteps],
+    ...(params.tariffOverrideNote ? { overrideUsed: true, overrideReason: params.tariffOverrideNote } : {}),
   };
 }

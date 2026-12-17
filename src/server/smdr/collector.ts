@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import net from 'net';
 import { db } from '../db.ts';
 import { processAndCorrelateParsedLeg } from './correlator.ts';
+import { resolveEffectiveTariffForCall } from './tariffs.ts';
 import {
   cleanTelnetAndLineEndings,
   isSmdrCallRecordHeader,
@@ -94,6 +95,7 @@ export interface ReprocessOptions {
   startDate?: string | null;
   endDate?: string | null;
   referenceDate?: Date;
+  acceptOverlapDuplicate?: boolean;
 }
 
 function sanitizePreservingNewlines(rawInput: string): string {
@@ -213,8 +215,8 @@ export function ingestRawSmdrLine(
           `INSERT INTO raw_smdr_records (
             pbx_id, received_at, source_type, source_file, source_checksum, content_fingerprint,
             resolved_dates_signature, spool_entry_id, source_line, import_year, import_start_date, import_end_date,
-            raw_text, record_length, parse_status
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`
+            import_batch_id, raw_text, record_length, parse_status
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`
         )
         .run(
           pbxId,
@@ -229,6 +231,7 @@ export function ingestRawSmdrLine(
           sourceMeta?.importYear ?? null,
           sourceMeta?.importStartDate ?? null,
           sourceMeta?.importEndDate ?? null,
+          sourceMeta?.batchId ?? null,
           cleanedLine,
           cleanedLine.length
         );
@@ -493,6 +496,184 @@ function canAnyPreparedUnitProgress(preparedUnits: PreparedImportUnit[]): boolea
   return false;
 }
 
+function normOccurrenceVal(val: string | null | undefined): string {
+  return (val ?? '').trim();
+}
+
+function buildOccurrenceKeyFromFields(fields: {
+  pbxId: number;
+  recordType: string;
+  startedAt: string;
+  durationSec: number;
+  callingParty: string | null | undefined;
+  calledParty: string | null | undefined;
+  dialedDigits: string | null | undefined;
+  trunkNumber: string | null | undefined;
+  completionStatus: string | null | undefined;
+  transferFlag: string | null | undefined;
+  thirdParty: string | null | undefined;
+  accountCode: string | null | undefined;
+  callIdentifier: string | null | undefined;
+  callSequenceId: string | null | undefined;
+  associatedCallId: string | null | undefined;
+  ani: string | null | undefined;
+  dnis: string | null | undefined;
+}): string {
+  if (fields.recordType === 'time_change' || fields.recordType === 'clock_malfunction') {
+    return JSON.stringify([
+      fields.pbxId,
+      fields.recordType,
+      normOccurrenceVal(fields.startedAt),
+      normOccurrenceVal(fields.callingParty) || 'SYSTEM',
+      normOccurrenceVal(fields.calledParty) || 'EVENT',
+      normOccurrenceVal(fields.completionStatus) || 'S',
+    ]);
+  }
+  return JSON.stringify([
+    fields.pbxId,
+    fields.recordType || 'call',
+    normOccurrenceVal(fields.startedAt),
+    Number(fields.durationSec) || 0,
+    normOccurrenceVal(fields.callingParty) || 'UNKNOWN',
+    normOccurrenceVal(fields.calledParty) || 'UNKNOWN',
+    normOccurrenceVal(fields.dialedDigits),
+    normOccurrenceVal(fields.trunkNumber),
+    normOccurrenceVal(fields.completionStatus) || 'A',
+    normOccurrenceVal(fields.transferFlag),
+    normOccurrenceVal(fields.thirdParty),
+    normOccurrenceVal(fields.accountCode),
+    normOccurrenceVal(fields.callIdentifier),
+    normOccurrenceVal(fields.callSequenceId),
+    normOccurrenceVal(fields.associatedCallId),
+    normOccurrenceVal(fields.ani),
+    normOccurrenceVal(fields.dnis),
+  ]);
+}
+
+function buildOccurrenceKeyFromParsed(
+  pbxId: number,
+  parsed: ParsedSmdrResult,
+  fallbackReceivedAt?: Date
+): string | null {
+  if (!parsed.ok) return null;
+  const startedAt =
+    parsed.recordType === 'time_change' || parsed.recordType === 'clock_malfunction'
+      ? parsed.startedAtIso ?? (fallbackReceivedAt ?? new Date()).toISOString()
+      : parsed.startedAtIso ?? '';
+  if (!startedAt) return null;
+  return buildOccurrenceKeyFromFields({
+    pbxId,
+    recordType: parsed.recordType,
+    startedAt,
+    durationSec: parsed.durationSec ?? 0,
+    callingParty: parsed.callingParty,
+    calledParty: parsed.calledParty,
+    dialedDigits: parsed.dialedDigits,
+    trunkNumber: parsed.trunkNumber,
+    completionStatus: parsed.completionStatus,
+    transferFlag: parsed.transferFlag,
+    thirdParty: parsed.thirdParty,
+    accountCode: parsed.accountCode,
+    callIdentifier: parsed.callIdentifier,
+    callSequenceId: parsed.callSequenceId,
+    associatedCallId: parsed.associatedCallId,
+    ani: parsed.ani,
+    dnis: parsed.dnis,
+  });
+}
+
+function findLockedPeriodBlockForParsed(
+  pbxId: number,
+  parsed: ParsedSmdrResult
+): { message: string } | null {
+  if (!parsed.ok || (parsed.recordType !== 'call') || !parsed.startedAtIso) return null;
+  const startedAtIso = parsed.startedAtIso;
+  const day = startedAtIso.slice(0, 10);
+  const directPeriod = db
+    .prepare('SELECT id, period_code, start_date, status FROM billing_periods WHERE start_date <= ? AND end_date >= ? LIMIT 1')
+    .get(day, day) as { id: number; period_code: string; start_date: string; status: string } | undefined;
+
+  if (directPeriod?.status === 'locked') {
+    return {
+      message: `Billing period ${directPeriod.period_code ?? directPeriod.id} (${day}) is locked; SMDR record held in quarantine for review.`,
+    };
+  }
+
+  const callId = parsed.callIdentifier ?? null;
+  const associatedId = parsed.associatedCallId ?? null;
+  if (callId || associatedId) {
+    const durationSec = parsed.durationSec ?? 0;
+    const endedAtIso = new Date(Date.parse(startedAtIso) + durationSec * 1000).toISOString();
+    const precisionMarginMs = 60_000;
+    const matchedCall = db
+      .prepare(
+        `WITH matching_calls AS (
+           SELECT id FROM logical_calls WHERE pbx_id = @pbx AND call_identifier IN (@callId, @associatedId)
+           UNION
+           SELECT id FROM logical_calls WHERE pbx_id = @pbx AND associated_call_id IN (@callId, @associatedId)
+           UNION
+           SELECT logical_call_id FROM call_legs WHERE pbx_id = @pbx AND call_identifier IN (@callId, @associatedId)
+           UNION
+           SELECT logical_call_id FROM call_legs WHERE pbx_id = @pbx AND associated_call_id IN (@callId, @associatedId)
+         )
+         SELECT lc.id, lc.started_at, lc.billing_period_id
+         FROM matching_calls m JOIN logical_calls lc ON lc.id = m.id
+         WHERE julianday(lc.started_at) <= julianday(@latestStart)
+           AND julianday(lc.ended_at) >= julianday(@earliestEnd)
+         ORDER BY abs(julianday(lc.ended_at) - julianday(@start)), lc.id DESC LIMIT 1`
+      )
+      .get({
+        pbx: pbxId,
+        callId,
+        associatedId,
+        start: startedAtIso,
+        latestStart: new Date(Date.parse(endedAtIso) + precisionMarginMs).toISOString(),
+        earliestEnd: new Date(Date.parse(startedAtIso) - precisionMarginMs).toISOString(),
+      }) as { id: number; started_at: string; billing_period_id: number | null } | undefined;
+
+    if (matchedCall) {
+      const matchedById =
+        matchedCall.billing_period_id !== null
+          ? (db
+              .prepare('SELECT id, period_code, start_date, status FROM billing_periods WHERE id = ? LIMIT 1')
+              .get(matchedCall.billing_period_id) as
+              | { id: number; period_code: string; start_date: string; status: string }
+              | undefined)
+          : undefined;
+      const matchedStartDay = matchedCall.started_at.slice(0, 10);
+      const matchedByStart = db
+        .prepare('SELECT id, period_code, start_date, status FROM billing_periods WHERE start_date <= ? AND end_date >= ? LIMIT 1')
+        .get(matchedStartDay, matchedStartDay) as
+        | { id: number; period_code: string; start_date: string; status: string }
+        | undefined;
+      const minStart = matchedCall.started_at < startedAtIso ? matchedCall.started_at : startedAtIso;
+      const minStartDay = minStart.slice(0, 10);
+      const matchedByMin = db
+        .prepare('SELECT id, period_code, start_date, status FROM billing_periods WHERE start_date <= ? AND end_date >= ? LIMIT 1')
+        .get(minStartDay, minStartDay) as
+        | { id: number; period_code: string; start_date: string; status: string }
+        | undefined;
+
+      const lockedMatched =
+        matchedById?.status === 'locked'
+          ? matchedById
+          : matchedByStart?.status === 'locked'
+            ? matchedByStart
+            : matchedByMin?.status === 'locked'
+              ? matchedByMin
+              : null;
+
+      if (lockedMatched) {
+        return {
+          message: `Matched call #${matchedCall.id} belongs to locked billing period ${lockedMatched.period_code ?? lockedMatched.id} (${(lockedMatched.start_date ?? minStart).slice(0, 10)}); leg held in quarantine for review.`,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
 function hasEquivalentHistoricalDuplicate(params: {
   pbxId: number;
   checksum: string;
@@ -502,6 +683,37 @@ function hasEquivalentHistoricalDuplicate(params: {
   configuredProfile: string;
   preparedUnits: PreparedImportUnit[];
 }): boolean {
+  const cleanlyCompletedBatch = db
+    .prepare(
+      `SELECT 1 FROM raw_smdr_records r
+       WHERE r.pbx_id = ?
+         AND r.source_type = 'import'
+         AND r.content_fingerprint = ?
+         AND r.resolved_dates_signature = ?
+         AND r.parse_status = 'parsed'
+         AND NOT EXISTS (
+           SELECT 1
+           FROM raw_smdr_records rq
+           JOIN smdr_parse_errors eq ON eq.raw_record_id = rq.id AND eq.resolved = 0
+           WHERE rq.pbx_id = r.pbx_id
+             AND rq.source_type = 'import'
+             AND rq.content_fingerprint = r.content_fingerprint
+             AND rq.resolved_dates_signature = r.resolved_dates_signature
+             AND rq.parse_status = 'quarantined'
+             AND eq.error_code != 'OVERLAP_DUPLICATE_REVIEW'
+             AND (
+               (r.import_batch_id IS NOT NULL AND rq.import_batch_id = r.import_batch_id)
+               OR (r.import_batch_id IS NULL AND rq.import_batch_id IS NULL)
+             )
+         )
+       LIMIT 1`
+    )
+    .get(params.pbxId, params.contentFingerprint, params.resolvedDatesSignature);
+
+  if (cleanlyCompletedBatch) {
+    return true;
+  }
+
   const modernParsedMatch = db
     .prepare(
       `SELECT 1 FROM raw_smdr_records
@@ -514,7 +726,43 @@ function hasEquivalentHistoricalDuplicate(params: {
     )
     .get(params.pbxId, params.contentFingerprint, params.resolvedDatesSignature);
 
-  if (modernParsedMatch) return true;
+  if (modernParsedMatch && !canAnyPreparedUnitProgress(params.preparedUnits)) {
+    return true;
+  }
+
+  // If every unit in this exact batch already landed in overlap review quarantine (no non-overlap errors), treat a repeat upload as already handled
+  const modernOverlapHeld = db
+    .prepare(
+      `SELECT 1 FROM raw_smdr_records r
+       JOIN smdr_parse_errors e ON e.raw_record_id = r.id AND e.resolved = 0
+       WHERE r.pbx_id = ?
+         AND r.source_type = 'import'
+         AND r.content_fingerprint = ?
+         AND r.resolved_dates_signature = ?
+         AND r.parse_status = 'quarantined'
+         AND e.error_code = 'OVERLAP_DUPLICATE_REVIEW'
+       LIMIT 1`
+    )
+    .get(params.pbxId, params.contentFingerprint, params.resolvedDatesSignature);
+
+  if (modernOverlapHeld) {
+    const otherQuarantined = db
+      .prepare(
+        `SELECT 1 FROM raw_smdr_records r
+         JOIN smdr_parse_errors e ON e.raw_record_id = r.id AND e.resolved = 0
+         WHERE r.pbx_id = ?
+           AND r.source_type = 'import'
+           AND r.content_fingerprint = ?
+           AND r.resolved_dates_signature = ?
+           AND r.parse_status = 'quarantined'
+           AND e.error_code != 'OVERLAP_DUPLICATE_REVIEW'
+         LIMIT 1`
+      )
+      .get(params.pbxId, params.contentFingerprint, params.resolvedDatesSignature);
+    if (!otherQuarantined) {
+      return true;
+    }
+  }
 
   // Check if an identical/equivalent batch landed entirely in quarantine.
   // Skip repeated unparseable/still-locked uploads, but keep a correction path open whenever
@@ -675,7 +923,7 @@ export function importHistoricalSmdrContent(
   }
 
   // Persist every batch unit to disk spool with full historical context & batch state BEFORE SQLite inserts
-  const batchId = preparedUnits.length > 1 ? crypto.randomUUID() : null;
+  const batchId = crypto.randomUUID();
   const batchTotal = preparedUnits.length;
   const spooledEntryIds: string[] = [];
 
@@ -730,12 +978,130 @@ export function importHistoricalSmdrContent(
       };
     }
 
+    const dateFilterSet = new Set<string>();
+    for (const unit of preparedUnits) {
+      if (!unit.forceQuarantine && unit.preParsed?.ok) {
+        const d = (unit.preParsed.startedAtIso ?? receivedIso).slice(0, 10);
+        dateFilterSet.add(d);
+      }
+    }
+
+    interface PriorImportLegMatch {
+      legId: number;
+      rawRecordId: number;
+      logicalCallId: number | null;
+      pbxId: number;
+      recordType: string;
+      startedAt: string;
+      durationSec: number;
+      callingParty: string;
+      calledParty: string;
+      dialedDigits: string | null;
+      trunkNumber: string | null;
+      completionStatus: string;
+      transferFlag: string | null;
+      thirdParty: string | null;
+      accountCode: string | null;
+      callIdentifier: string | null;
+      callSequenceId: string | null;
+      associatedCallId: string | null;
+      ani: string | null;
+      dnis: string | null;
+      sourceFile: string | null;
+      receivedAt: string;
+      billingPeriodId: number | null;
+      periodCode: string | null;
+      periodStatus: string | null;
+    }
+
+    const priorByKey = new Map<string, PriorImportLegMatch[]>();
+    if (dateFilterSet.size > 0) {
+      const dateParams = Array.from(dateFilterSet);
+      const priorLegs = db
+        .prepare(
+          `SELECT cl.id as legId,
+                  cl.raw_record_id as rawRecordId,
+                  cl.logical_call_id as logicalCallId,
+                  cl.pbx_id as pbxId,
+                  cl.record_type as recordType,
+                  cl.started_at as startedAt,
+                  cl.duration_sec as durationSec,
+                  cl.calling_party as callingParty,
+                  cl.called_party as calledParty,
+                  cl.dialed_digits as dialedDigits,
+                  cl.trunk_number as trunkNumber,
+                  cl.completion_status as completionStatus,
+                  cl.transfer_flag as transferFlag,
+                  cl.third_party as thirdParty,
+                  cl.account_code as accountCode,
+                  cl.call_identifier as callIdentifier,
+                  cl.call_sequence_id as callSequenceId,
+                  cl.associated_call_id as associatedCallId,
+                  cl.ani,
+                  cl.dnis,
+                  r.source_file as sourceFile,
+                  r.received_at as receivedAt,
+                  COALESCE(lc.billing_period_id, bp.id) as billingPeriodId,
+                  bp.period_code as periodCode,
+                  bp.status as periodStatus
+           FROM call_legs cl
+           JOIN raw_smdr_records r ON r.id = cl.raw_record_id
+           LEFT JOIN logical_calls lc ON lc.id = cl.logical_call_id
+           LEFT JOIN billing_periods bp ON bp.id = COALESCE(
+             lc.billing_period_id,
+             (SELECT bp2.id FROM billing_periods bp2
+              WHERE bp2.start_date <= substr(cl.started_at, 1, 10)
+                AND bp2.end_date >= substr(cl.started_at, 1, 10)
+              ORDER BY bp2.start_date DESC, bp2.id DESC LIMIT 1)
+           )
+           WHERE cl.pbx_id = ?
+             AND r.source_type = 'import'
+             AND r.parse_status = 'parsed'
+             AND substr(cl.started_at, 1, 10) IN (${dateParams.map(() => '?').join(',')})
+           ORDER BY cl.id ASC`
+        )
+        .all(pbxId, ...dateParams) as PriorImportLegMatch[];
+
+      for (const leg of priorLegs) {
+        const key = buildOccurrenceKeyFromFields(leg);
+        const list = priorByKey.get(key) ?? [];
+        list.push(leg);
+        priorByKey.set(key, list);
+      }
+    }
+
+    const seenInBatchCount = new Map<string, number>();
     const deferredSpoolCommits: string[] = [];
     let imported = 0;
     let quarantined = 0;
 
     for (let idx = 0; idx < preparedUnits.length; idx++) {
       const unit = preparedUnits[idx];
+      let unitForceQuarantine = unit.forceQuarantine;
+
+      if (!unitForceQuarantine && unit.preParsed?.ok) {
+        const occKey = buildOccurrenceKeyFromParsed(pbxId, unit.preParsed, receivedAt);
+        if (occKey) {
+          const priorMatches = priorByKey.get(occKey) ?? [];
+          const priorIdx = seenInBatchCount.get(occKey) ?? 0;
+          seenInBatchCount.set(occKey, priorIdx + 1);
+          if (priorIdx < priorMatches.length) {
+            const matched = priorMatches[priorIdx];
+            const idPart = unit.preParsed.callIdentifier
+              ? `call ID ${unit.preParsed.callIdentifier}`
+              : 'blank call identifier';
+            const periodLabel = matched.periodCode
+              ? `${matched.periodCode} (${matched.periodStatus ?? 'open'}, period #${matched.billingPeriodId})`
+              : 'open/unassigned';
+            unitForceQuarantine = {
+              errorCode: 'OVERLAP_DUPLICATE_REVIEW',
+              profileCode: unit.preParsed.profileCode,
+              errorMessage: `Overlapping historical export detected for PBX #${pbxId} (${idPart} at ${matched.startedAt}): equivalent occurrence already posted from ${matched.sourceFile || 'earlier import'} (raw #${matched.rawRecordId}, leg #${matched.legId}${matched.logicalCallId ? `, call #${matched.logicalCallId}` : ''}, period ${periodLabel}). Held in quarantine before billing; accept as legitimate repeat or dismiss duplicate.`,
+            };
+          }
+        }
+      }
+
       const res = ingestRawSmdrLine(pbxId, unit.canonicalRawLine, 'import', {
         sourceFile: fileName,
         sourceChecksum: checksum,
@@ -754,7 +1120,7 @@ export function importHistoricalSmdrContent(
         batchIndex: idx,
         batchTotal,
         deferredSpoolCommits,
-        ...(unit.forceQuarantine ? { forceQuarantine: unit.forceQuarantine } : { preParsed: unit.preParsed }),
+        ...(unitForceQuarantine ? { forceQuarantine: unitForceQuarantine } : { preParsed: unit.preParsed }),
       });
       if (res.parseStatus === 'parsed') imported++;
       else quarantined++;
@@ -1135,11 +1501,14 @@ export function reprocessQuarantinedRecords(
   const hasExplicitRange = Boolean(options?.startDate && options?.endDate);
   const hasExplicitYear =
     !hasExplicitRange && typeof options?.importYear === 'number' && Number.isInteger(options.importYear);
+  const acceptOverlapDuplicate = Boolean(options?.acceptOverlapDuplicate);
 
   for (const errId of errorIds) {
     const errRow = db
       .prepare(
-        `SELECT e.id, e.raw_record_id, e.pbx_id, e.raw_text, r.received_at, r.source_type,
+        `SELECT e.id, e.raw_record_id, e.pbx_id, e.error_code, e.error_message, e.raw_text,
+                r.received_at, r.source_type, r.source_checksum, r.content_fingerprint,
+                r.import_batch_id, r.source_line,
                 r.import_year, r.import_start_date, r.import_end_date,
                 p.site_id, p.parser_profile, p.home_area_code, p.trunk_access_code, p.digit_input_mode
          FROM smdr_parse_errors e
@@ -1152,9 +1521,15 @@ export function reprocessQuarantinedRecords(
           id: number;
           raw_record_id: number;
           pbx_id: number;
+          error_code: string;
+          error_message: string;
           raw_text: string;
           received_at: string;
           source_type: 'tcp' | 'import' | 'simulator';
+          source_checksum: string | null;
+          content_fingerprint: string | null;
+          import_batch_id: string | null;
+          source_line: number | null;
           import_year: number | null;
           import_start_date: string | null;
           import_end_date: string | null;
@@ -1167,6 +1542,11 @@ export function reprocessQuarantinedRecords(
       | undefined;
 
     if (!errRow) continue;
+
+    if (errRow.error_code === 'OVERLAP_DUPLICATE_REVIEW' && !acceptOverlapDuplicate) {
+      stillFailing++;
+      continue;
+    }
 
     const effectiveImportYear = hasExplicitRange
       ? null
@@ -1230,6 +1610,207 @@ export function reprocessQuarantinedRecords(
 
     if (parsed.ok) {
       const outcome = db.transaction(() => {
+        // Always guard locked periods BEFORE occurrence reconciliation so relocked totals never change
+        const lockBlock = findLockedPeriodBlockForParsed(errRow.pbx_id, parsed);
+        if (lockBlock) {
+          db.prepare("UPDATE raw_smdr_records SET parse_status = 'quarantined', detected_profile = ? WHERE id = ?").run(
+            parsed.profileCode,
+            errRow.raw_record_id
+          );
+          db.prepare('UPDATE smdr_parse_errors SET error_code = ?, error_message = ? WHERE id = ?').run(
+            'LOCKED_BILLING_PERIOD',
+            lockBlock.message,
+            errRow.id
+          );
+          return false;
+        }
+
+        // Reconcile exact occurrence inside the posting transaction (unless operator explicitly accepted an overlap duplicate)
+        if (errRow.error_code !== 'OVERLAP_DUPLICATE_REVIEW') {
+          const targetOccKey = buildOccurrenceKeyFromParsed(errRow.pbx_id, parsed, referenceDate);
+          if (targetOccKey) {
+            const isoDay = (parsed.startedAtIso ?? referenceDate.toISOString()).slice(0, 10);
+            const candidateLegs = db
+              .prepare(
+                `SELECT cl.id as legId,
+                        cl.raw_record_id as rawRecordId,
+                        cl.logical_call_id as logicalCallId,
+                        cl.pbx_id as pbxId,
+                        cl.record_type as recordType,
+                        cl.started_at as startedAt,
+                        cl.duration_sec as durationSec,
+                        cl.calling_party as callingParty,
+                        cl.called_party as calledParty,
+                        cl.dialed_digits as dialedDigits,
+                        cl.trunk_number as trunkNumber,
+                        cl.completion_status as completionStatus,
+                        cl.transfer_flag as transferFlag,
+                        cl.third_party as thirdParty,
+                        cl.account_code as accountCode,
+                        cl.call_identifier as callIdentifier,
+                        cl.call_sequence_id as callSequenceId,
+                        cl.associated_call_id as associatedCallId,
+                        cl.ani,
+                        cl.dnis,
+                        r.source_type as sourceType,
+                        r.source_file as sourceFile,
+                        r.received_at as receivedAt,
+                        r.source_checksum as sourceChecksum,
+                        r.content_fingerprint as contentFingerprint,
+                        r.import_batch_id as importBatchId,
+                        r.source_line as sourceLine,
+                        r.import_year as importYear,
+                        r.import_start_date as importStartDate,
+                        r.import_end_date as importEndDate
+                 FROM call_legs cl
+                 JOIN raw_smdr_records r ON r.id = cl.raw_record_id
+                 WHERE cl.pbx_id = ?
+                   AND cl.raw_record_id != ?
+                   AND r.parse_status = 'parsed'
+                   AND substr(cl.started_at, 1, 10) = ?
+                 ORDER BY cl.id ASC`
+              )
+              .all(errRow.pbx_id, errRow.raw_record_id, isoDay) as Array<{
+              legId: number;
+              rawRecordId: number;
+              logicalCallId: number | null;
+              pbxId: number;
+              recordType: string;
+              startedAt: string;
+              durationSec: number;
+              callingParty: string;
+              calledParty: string;
+              dialedDigits: string | null;
+              trunkNumber: string | null;
+              completionStatus: string;
+              transferFlag: string | null;
+              thirdParty: string | null;
+              accountCode: string | null;
+              callIdentifier: string | null;
+              callSequenceId: string | null;
+              associatedCallId: string | null;
+              ani: string | null;
+              dnis: string | null;
+              sourceType: string;
+              sourceFile: string | null;
+              receivedAt: string;
+              sourceChecksum: string | null;
+              contentFingerprint: string | null;
+              importBatchId: string | null;
+              sourceLine: number | null;
+              importYear: number | null;
+              importStartDate: string | null;
+              importEndDate: string | null;
+            }>;
+
+            const isSameBatchAsError = (row: {
+              sourceType: string;
+              importBatchId: string | null;
+              sourceLine: number | null;
+              receivedAt: string;
+              sourceChecksum: string | null;
+              contentFingerprint: string | null;
+              importYear: number | null;
+              importStartDate: string | null;
+              importEndDate: string | null;
+            }) => {
+              if (errRow.source_type !== 'import' || row.sourceType !== 'import') return false;
+              if (errRow.import_batch_id && row.importBatchId) {
+                return errRow.import_batch_id === row.importBatchId;
+              }
+              if (errRow.source_line !== null && row.sourceLine !== null && errRow.source_line === row.sourceLine) {
+                return false;
+              }
+              return (
+                Boolean(errRow.content_fingerprint) &&
+                row.contentFingerprint === errRow.content_fingerprint &&
+                (row.sourceChecksum ?? '') === (errRow.source_checksum ?? '') &&
+                row.receivedAt === errRow.received_at &&
+                (row.importYear ?? null) === (errRow.import_year ?? null) &&
+                (row.importStartDate ?? null) === (errRow.import_start_date ?? null) &&
+                (row.importEndDate ?? null) === (errRow.import_end_date ?? null)
+              );
+            };
+
+            // Track raw_record_ids already claimed by sibling errors in the same batch (so [A, A] reconciles 1-to-1)
+            const claimedBySiblingStmt = errRow.import_batch_id
+              ? db.prepare(
+                  `SELECT 1
+                   FROM smdr_parse_errors e2
+                   JOIN raw_smdr_records r2 ON r2.id = e2.raw_record_id
+                   WHERE e2.id != ?
+                     AND e2.superseded_by_raw_record_id = ?
+                     AND r2.pbx_id = ?
+                     AND r2.source_type = 'import'
+                     AND r2.import_batch_id = ?
+                   LIMIT 1`
+                )
+              : db.prepare(
+                  `SELECT 1
+                   FROM smdr_parse_errors e2
+                   JOIN raw_smdr_records r2 ON r2.id = e2.raw_record_id
+                   WHERE e2.id != ?
+                     AND e2.superseded_by_raw_record_id = ?
+                     AND r2.pbx_id = ?
+                     AND r2.source_type = 'import'
+                     AND r2.import_batch_id IS NULL
+                     AND COALESCE(r2.content_fingerprint, '') = COALESCE(?, '')
+                     AND COALESCE(r2.source_checksum, '') = COALESCE(?, '')
+                     AND r2.received_at = ?
+                     AND COALESCE(r2.import_year, -1) = COALESCE(?, -1)
+                     AND COALESCE(r2.import_start_date, '') = COALESCE(?, '')
+                     AND COALESCE(r2.import_end_date, '') = COALESCE(?, '')
+                   LIMIT 1`
+                );
+
+            const supersededBy = candidateLegs.find((leg) => {
+              if (buildOccurrenceKeyFromFields(leg) !== targetOccKey) return false;
+              if (isSameBatchAsError(leg)) return false;
+              if (errRow.source_type === 'import') {
+                const claimedBySibling = errRow.import_batch_id
+                  ? claimedBySiblingStmt.get(errRow.id, leg.rawRecordId, errRow.pbx_id, errRow.import_batch_id)
+                  : errRow.content_fingerprint
+                    ? claimedBySiblingStmt.get(
+                        errRow.id,
+                        leg.rawRecordId,
+                        errRow.pbx_id,
+                        errRow.content_fingerprint,
+                        errRow.source_checksum,
+                        errRow.received_at,
+                        errRow.import_year,
+                        errRow.import_start_date,
+                        errRow.import_end_date
+                      )
+                    : undefined;
+                if (claimedBySibling) return false;
+              }
+              return true;
+            });
+
+            if (supersededBy) {
+              const note = `Superseded by already-posted record raw #${supersededBy.rawRecordId} (leg #${supersededBy.legId}${supersededBy.logicalCallId ? `, call #${supersededBy.logicalCallId}` : ''}${supersededBy.sourceFile ? ` from ${supersededBy.sourceFile}` : ''}); avoided duplicate posting on quarantine retry.`;
+              db.prepare("UPDATE raw_smdr_records SET parse_status = 'superseded', detected_profile = ? WHERE id = ?").run(
+                parsed.profileCode,
+                errRow.raw_record_id
+              );
+              db.prepare(
+                `UPDATE smdr_parse_errors
+                 SET resolved = 1,
+                     resolved_at = datetime('now'),
+                     resolution_status = 'superseded',
+                     superseded_by_raw_record_id = ?,
+                     superseded_by_logical_call_id = ?,
+                     resolution_note = ?
+                 WHERE id = ?`
+              ).run(supersededBy.rawRecordId, supersededBy.logicalCallId, note, errRow.id);
+              db.prepare('UPDATE pbx_systems SET error_count = MAX(0, error_count - 1) WHERE id = ?').run(
+                errRow.pbx_id
+              );
+              return true;
+            }
+          }
+        }
+
         const corr = processAndCorrelateParsedLeg({
           rawRecordId: errRow.raw_record_id,
           pbxId: errRow.pbx_id,
@@ -1260,11 +1841,23 @@ export function reprocessQuarantinedRecords(
           | { content_fingerprint: string | null; resolved_dates_signature: string | null; source_checksum: string | null }
           | undefined;
 
+        const isAcceptedRepeat = errRow.error_code === 'OVERLAP_DUPLICATE_REVIEW' && acceptOverlapDuplicate;
         db.prepare("UPDATE raw_smdr_records SET parse_status = 'parsed', detected_profile = ? WHERE id = ?").run(
           parsed.profileCode,
           errRow.raw_record_id
         );
-        db.prepare("UPDATE smdr_parse_errors SET resolved = 1, resolved_at = datetime('now') WHERE id = ?").run(
+        db.prepare(
+          `UPDATE smdr_parse_errors
+           SET resolved = 1,
+               resolved_at = datetime('now'),
+               resolution_status = ?,
+               resolution_note = ?
+           WHERE id = ?`
+        ).run(
+          isAcceptedRepeat ? 'accepted_repeat' : 'resolved',
+          isAcceptedRepeat
+            ? `Operator explicitly accepted overlapping record as a legitimate repeat call${corr.logicalCallId ? ` (call #${corr.logicalCallId})` : ''}.`
+            : `Reprocessed into posted call${corr.logicalCallId ? ` #${corr.logicalCallId}` : ''}.`,
           errRow.id
         );
         db.prepare(
@@ -1292,7 +1885,7 @@ export function reprocessQuarantinedRecords(
               leg_record_type: string | null;
             }>;
 
-            if (siblings.length > 0 && siblings.every((s) => s.parse_status === 'parsed')) {
+            if (siblings.length > 0 && siblings.every((s) => s.parse_status === 'parsed' || s.parse_status === 'superseded')) {
               const tokens = siblings.map((s) => {
                 if (s.id === errRow.raw_record_id) return resolvedToken;
                 if (s.leg_started_at) {
@@ -1316,7 +1909,7 @@ export function reprocessQuarantinedRecords(
           }
         }
         return true;
-      })();
+      }).immediate();
 
       if (outcome) resolved++;
       else stillFailing++;
@@ -1337,6 +1930,46 @@ export function reprocessQuarantinedRecords(
   }
 
   return { resolved, stillFailing };
+}
+
+export function dismissQuarantinedOverlapRecords(
+  errorIds: number[],
+  reason = 'Operator dismissed overlapping export duplicate without posting.'
+): { dismissed: number; skipped: number } {
+  let dismissed = 0;
+  let skipped = 0;
+  const cleanNote = reason.trim() || 'Operator dismissed overlapping export duplicate without posting.';
+
+  db.transaction(() => {
+    for (const errId of errorIds) {
+      const row = db
+        .prepare(
+          `SELECT id, raw_record_id, pbx_id
+           FROM smdr_parse_errors
+           WHERE id = ? AND resolved = 0 AND error_code = 'OVERLAP_DUPLICATE_REVIEW'`
+        )
+        .get(errId) as { id: number; raw_record_id: number; pbx_id: number } | undefined;
+
+      if (!row) {
+        skipped++;
+        continue;
+      }
+
+      db.prepare("UPDATE raw_smdr_records SET parse_status = 'dismissed' WHERE id = ?").run(row.raw_record_id);
+      db.prepare(
+        `UPDATE smdr_parse_errors
+         SET resolved = 1,
+             resolved_at = datetime('now'),
+             resolution_status = 'dismissed',
+             resolution_note = ?
+         WHERE id = ?`
+      ).run(cleanNote, row.id);
+      db.prepare('UPDATE pbx_systems SET error_count = MAX(0, error_count - 1) WHERE id = ?').run(row.pbx_id);
+      dismissed++;
+    }
+  }).immediate();
+
+  return { dismissed, skipped };
 }
 
 export async function testTcpConnectivity(
@@ -1556,6 +2189,69 @@ export interface BillingAndRecoveryDiscrepancyReport {
     fileName: string;
     issue: 'ALREADY_COMMITTED_UNACKED' | 'MISSING_IMPORT_METADATA' | 'INCOMPLETE_BATCH' | 'PENDING_RECOVERY';
   }>;
+  outOfRangeTariffCharges: Array<{
+    pbxId: number;
+    sources: Array<{ sourceType: string | null; sourceFile: string | null }>;
+    rawRecordIds: number[];
+    legIds: number[];
+    logicalCallId: number;
+    callIdentifier: string | null;
+    billingPeriodId: number | null;
+    periodCode: string | null;
+    periodStatus: string | null;
+    touchesLockedPeriod: boolean;
+    tariffPlanId: number | null;
+    tariffPlanName: string | null;
+    rateVersionId: number | null;
+    rateVersionName: string | null;
+    effectiveFrom: string | null;
+    effectiveTo: string | null;
+    startedAt: string;
+    billingStatus: string;
+    subscriberChargeCentavos: number;
+    reason: string;
+  }>;
+  reprocessedQuarantineImports: Array<{
+    errorId: number;
+    errorCode: string;
+    resolutionStatus: string;
+    pbxId: number;
+    sourceType: string;
+    sourceFile: string | null;
+    rawRecordId: number;
+    supersededByRawRecordId: number | null;
+    legId: number | null;
+    logicalCallId: number | null;
+    billingPeriodId: number | null;
+    periodCode: string | null;
+    periodStatus: string | null;
+    touchesLockedPeriod: boolean;
+    resolutionNote: string | null;
+    resolvedAt: string | null;
+  }>;
+  possibleCrossFileDuplicates: Array<{
+    pbxId: number;
+    occurrenceKey: string;
+    startedAt: string;
+    callIdentifier: string | null;
+    touchesLockedPeriod: boolean;
+    hasPendingReview: boolean;
+    occurrences: Array<{
+      kind: 'posted' | 'quarantined_review';
+      sourceType: string;
+      sourceFile: string | null;
+      rawRecordId: number;
+      errorId: number | null;
+      resolutionStatus: string | null;
+      legId: number | null;
+      logicalCallId: number | null;
+      billingPeriodId: number | null;
+      periodCode: string | null;
+      periodStatus: string | null;
+      touchesLockedPeriod: boolean;
+      receivedAt: string;
+    }>;
+  }>;
 }
 
 /**
@@ -1609,16 +2305,35 @@ export function inspectBillingAndRecoveryDiscrepancies(): BillingAndRecoveryDisc
       `SELECT
          r.id as rawId,
          r.pbx_id as pbxId,
+         r.source_type as sourceType,
          r.source_file as sourceFile,
          r.source_checksum as sourceChecksum,
          r.received_at as receivedAt,
          r.import_year as importYear,
          r.import_start_date as importStartDate,
          r.import_end_date as importEndDate,
+         r.import_batch_id as importBatchId,
          r.raw_text as rawText,
+         cl.id as legId,
          cl.logical_call_id as logicalCallId,
-         cl.started_at as legStartedAt,
          cl.record_type as legRecordType,
+         cl.started_at as legStartedAt,
+         cl.duration_sec as durationSec,
+         cl.calling_party as callingParty,
+         cl.called_party as calledParty,
+         cl.dialed_digits as dialedDigits,
+         cl.trunk_number as trunkNumber,
+         cl.completion_status as completionStatus,
+         cl.transfer_flag as transferFlag,
+         cl.third_party as thirdParty,
+         cl.account_code as accountCode,
+         cl.call_identifier as callIdentifier,
+         cl.call_sequence_id as callSequenceId,
+         cl.associated_call_id as associatedCallId,
+         cl.ani as ani,
+         cl.dnis as dnis,
+         bp.id as billingPeriodId,
+         bp.period_code as periodCode,
          bp.status as periodStatus
        FROM raw_smdr_records r
        LEFT JOIN call_legs cl ON cl.raw_record_id = r.id
@@ -1637,29 +2352,50 @@ export function inspectBillingAndRecoveryDiscrepancies(): BillingAndRecoveryDisc
     .all() as Array<{
     rawId: number;
     pbxId: number;
+    sourceType: string;
     sourceFile: string | null;
     sourceChecksum: string | null;
     receivedAt: string;
     importYear: number | null;
     importStartDate: string | null;
     importEndDate: string | null;
+    importBatchId: string | null;
     rawText: string;
+    legId: number | null;
     logicalCallId: number | null;
-    legStartedAt: string | null;
     legRecordType: string | null;
+    legStartedAt: string | null;
+    durationSec: number | null;
+    callingParty: string | null;
+    calledParty: string | null;
+    dialedDigits: string | null;
+    trunkNumber: string | null;
+    completionStatus: string | null;
+    transferFlag: string | null;
+    thirdParty: string | null;
+    accountCode: string | null;
+    callIdentifier: string | null;
+    callSequenceId: string | null;
+    associatedCallId: string | null;
+    ani: string | null;
+    dnis: string | null;
+    billingPeriodId: number | null;
+    periodCode: string | null;
     periodStatus: string | null;
   }>;
 
   const batchMap = new Map<string, typeof parsedImportRows>();
   for (const row of parsedImportRows) {
-    const batchKey = [
-      row.pbxId,
-      row.sourceChecksum ?? `row:${row.rawId}`,
-      row.receivedAt,
-      row.importYear ?? '',
-      row.importStartDate ?? '',
-      row.importEndDate ?? '',
-    ].join('|');
+    const batchKey =
+      row.importBatchId ??
+      [
+        row.pbxId,
+        row.sourceChecksum ?? `row:${row.rawId}`,
+        row.receivedAt,
+        row.importYear ?? '',
+        row.importStartDate ?? '',
+        row.importEndDate ?? '',
+      ].join('|');
     const list = batchMap.get(batchKey) ?? [];
     list.push(row);
     batchMap.set(batchKey, list);
@@ -1753,9 +2489,405 @@ export function inspectBillingAndRecoveryDiscrepancies(): BillingAndRecoveryDisc
     });
   }
 
+  // 1) Read-only check for historical charges rated outside tariff validity
+  const ratedCallRows = db
+    .prepare(
+      `SELECT
+         lc.id as logicalCallId,
+         lc.pbx_id as pbxId,
+         lc.call_identifier as callIdentifier,
+         lc.started_at as startedAt,
+         lc.billing_status as billingStatus,
+         lc.trunk_identifier as trunkIdentifier,
+         lc.trunk_group_id as trunkGroupId,
+         lc.subscriber_charge_centavos as subscriberChargeCentavos,
+         lc.base_cost_centavos as baseCostCentavos,
+         bp.id as billingPeriodId,
+         bp.period_code as periodCode,
+         bp.status as periodStatus,
+         cc.tariff_plan_id as tariffPlanId,
+         tp.name as tariffPlanName,
+         cc.rate_version_id as rateVersionId,
+         rv.version_name as rateVersionName,
+         rv.effective_from as effectiveFrom,
+         rv.effective_to as effectiveTo,
+         COALESCE(rv.status, 'published') as rateVersionStatus,
+         cc.trace_json as traceJson
+       FROM logical_calls lc
+       LEFT JOIN billing_periods bp ON bp.id = COALESCE(
+         lc.billing_period_id,
+         (SELECT bp2.id FROM billing_periods bp2
+          WHERE bp2.start_date <= substr(lc.started_at, 1, 10)
+            AND bp2.end_date >= substr(lc.started_at, 1, 10)
+          ORDER BY bp2.start_date DESC, bp2.id DESC LIMIT 1)
+       )
+       LEFT JOIN call_charges cc ON cc.id = (
+         SELECT MAX(cc2.id) FROM call_charges cc2 WHERE cc2.logical_call_id = lc.id
+       )
+       LEFT JOIN rate_versions rv ON rv.id = cc.rate_version_id
+       LEFT JOIN tariff_plans tp ON tp.id = COALESCE(cc.tariff_plan_id, rv.tariff_plan_id)
+       WHERE lc.billing_status = 'RATED'
+          OR lc.subscriber_charge_centavos > 0
+          OR lc.base_cost_centavos > 0
+          OR cc.rate_version_id IS NOT NULL
+       ORDER BY lc.id ASC`
+    )
+    .all() as Array<{
+    logicalCallId: number;
+    pbxId: number;
+    callIdentifier: string | null;
+    startedAt: string;
+    billingStatus: string;
+    trunkIdentifier: string | null;
+    trunkGroupId: number | null;
+    subscriberChargeCentavos: number;
+    baseCostCentavos: number;
+    billingPeriodId: number | null;
+    periodCode: string | null;
+    periodStatus: string | null;
+    tariffPlanId: number | null;
+    tariffPlanName: string | null;
+    rateVersionId: number | null;
+    rateVersionName: string | null;
+    effectiveFrom: string | null;
+    effectiveTo: string | null;
+    rateVersionStatus: string | null;
+    traceJson: string | null;
+  }>;
+
+  const legSourceStmt = db.prepare(
+    `SELECT cl.id as legId, r.id as rawRecordId, r.source_type as sourceType, r.source_file as sourceFile
+     FROM call_legs cl
+     JOIN raw_smdr_records r ON r.id = cl.raw_record_id
+     WHERE cl.logical_call_id = ?
+     ORDER BY cl.id ASC`
+  );
+
+  const outOfRangeTariffCharges: BillingAndRecoveryDiscrepancyReport['outOfRangeTariffCharges'] = [];
+  for (const row of ratedCallRows) {
+    let overrideUsed = false;
+    if (row.traceJson) {
+      try {
+        const parsedTrace = JSON.parse(row.traceJson) as { overrideUsed?: boolean };
+        overrideUsed = Boolean(parsedTrace?.overrideUsed);
+      } catch {
+        overrideUsed = false;
+      }
+    }
+    if (overrideUsed) continue;
+
+    const callDate = row.startedAt.slice(0, 10);
+    let reason: string | null = null;
+    if (row.rateVersionId !== null) {
+      if (row.rateVersionStatus && row.rateVersionStatus !== 'published') {
+        reason = `Charged against non-published rate version #${row.rateVersionId} (status=${row.rateVersionStatus}).`;
+      } else if (row.effectiveFrom && callDate < row.effectiveFrom) {
+        reason = `Call date ${callDate} precedes applied tariff version effective_from ${row.effectiveFrom}.`;
+      } else if (row.effectiveTo && callDate > row.effectiveTo) {
+        reason = `Call date ${callDate} exceeds applied tariff version effective_to ${row.effectiveTo}.`;
+      }
+    }
+
+    if (!reason && (row.billingStatus === 'RATED' || row.subscriberChargeCentavos > 0 || row.baseCostCentavos > 0)) {
+      const effective = resolveEffectiveTariffForCall(
+        {
+          callId: row.logicalCallId,
+          pbxId: row.pbxId,
+          trunkIdentifier: row.trunkIdentifier,
+          trunkGroupId: row.trunkGroupId,
+          callStartedAt: row.startedAt,
+        },
+        { syncTrunkGroup: false }
+      );
+      if (!effective.isPrivateTieTrunk && effective.noEffectiveTariffReason) {
+        reason = effective.noEffectiveTariffReason;
+      }
+    }
+
+    if (!reason) continue;
+
+    const provenance = legSourceStmt.all(row.logicalCallId) as Array<{
+      legId: number;
+      rawRecordId: number;
+      sourceType: string | null;
+      sourceFile: string | null;
+    }>;
+    const seenSources = new Set<string>();
+    const sources: Array<{ sourceType: string | null; sourceFile: string | null }> = [];
+    for (const p of provenance) {
+      const sk = `${p.sourceType ?? ''}|${p.sourceFile ?? ''}`;
+      if (!seenSources.has(sk)) {
+        seenSources.add(sk);
+        sources.push({ sourceType: p.sourceType, sourceFile: p.sourceFile });
+      }
+    }
+
+    outOfRangeTariffCharges.push({
+      pbxId: row.pbxId,
+      sources,
+      rawRecordIds: provenance.map((p) => p.rawRecordId),
+      legIds: provenance.map((p) => p.legId),
+      logicalCallId: row.logicalCallId,
+      callIdentifier: row.callIdentifier,
+      billingPeriodId: row.billingPeriodId,
+      periodCode: row.periodCode,
+      periodStatus: row.periodStatus,
+      touchesLockedPeriod: row.periodStatus === 'locked',
+      tariffPlanId: row.tariffPlanId,
+      tariffPlanName: row.tariffPlanName,
+      rateVersionId: row.rateVersionId,
+      rateVersionName: row.rateVersionName,
+      effectiveFrom: row.effectiveFrom,
+      effectiveTo: row.effectiveTo,
+      startedAt: row.startedAt,
+      billingStatus: row.billingStatus,
+      subscriberChargeCentavos: row.subscriberChargeCentavos,
+      reason,
+    });
+  }
+
+  // 2) Read-only list of reprocessed/superseded/accepted/dismissed quarantine imports
+  const reprocessedRows = db
+    .prepare(
+      `SELECT
+         e.id as errorId,
+         e.error_code as errorCode,
+         COALESCE(e.resolution_status, CASE WHEN r.parse_status = 'superseded' THEN 'superseded' ELSE 'resolved' END) as resolutionStatus,
+         e.pbx_id as pbxId,
+         r.source_type as sourceType,
+         r.source_file as sourceFile,
+         e.raw_record_id as rawRecordId,
+         e.superseded_by_raw_record_id as supersededByRawRecordId,
+         cl.id as legId,
+         COALESCE(e.superseded_by_logical_call_id, cl.logical_call_id) as logicalCallId,
+         bp.id as billingPeriodId,
+         bp.period_code as periodCode,
+         bp.status as periodStatus,
+         e.resolution_note as resolutionNote,
+         e.resolved_at as resolvedAt
+       FROM smdr_parse_errors e
+       JOIN raw_smdr_records r ON r.id = e.raw_record_id
+       LEFT JOIN call_legs cl ON cl.raw_record_id = COALESCE(e.superseded_by_raw_record_id, r.id)
+       LEFT JOIN logical_calls lc ON lc.id = COALESCE(e.superseded_by_logical_call_id, cl.logical_call_id)
+       LEFT JOIN billing_periods bp ON bp.id = COALESCE(
+         lc.billing_period_id,
+         (SELECT bp2.id FROM billing_periods bp2
+          WHERE lc.started_at IS NOT NULL
+            AND bp2.start_date <= substr(lc.started_at, 1, 10)
+            AND bp2.end_date >= substr(lc.started_at, 1, 10)
+          ORDER BY bp2.start_date DESC, bp2.id DESC LIMIT 1)
+       )
+       WHERE r.source_type = 'import'
+         AND (e.resolved = 1 OR r.parse_status = 'superseded' OR e.resolution_status IS NOT NULL)
+       ORDER BY e.id ASC`
+    )
+    .all() as Array<{
+    errorId: number;
+    errorCode: string;
+    resolutionStatus: string;
+    pbxId: number;
+    sourceType: string;
+    sourceFile: string | null;
+    rawRecordId: number;
+    supersededByRawRecordId: number | null;
+    legId: number | null;
+    logicalCallId: number | null;
+    billingPeriodId: number | null;
+    periodCode: string | null;
+    periodStatus: string | null;
+    resolutionNote: string | null;
+    resolvedAt: string | null;
+  }>;
+
+  const reprocessedQuarantineImports: BillingAndRecoveryDiscrepancyReport['reprocessedQuarantineImports'] =
+    reprocessedRows.map((r) => ({
+      ...r,
+      touchesLockedPeriod: r.periodStatus === 'locked',
+    }));
+
+  // 3) Read-only detection of possible cross-file duplicates (both already posted across distinct batches and held overlap reviews)
+  const occGroups = new Map<
+    string,
+    {
+      pbxId: number;
+      occurrenceKey: string;
+      startedAt: string;
+      callIdentifier: string | null;
+      batchKeys: Set<string>;
+      hasPendingReview: boolean;
+      hasOverlapReviewRow: boolean;
+      occurrences: BillingAndRecoveryDiscrepancyReport['possibleCrossFileDuplicates'][number]['occurrences'];
+    }
+  >();
+
+  for (const row of parsedImportRows) {
+    if (!row.legStartedAt) continue;
+    const occKey = buildOccurrenceKeyFromFields({
+      pbxId: row.pbxId,
+      recordType: row.legRecordType ?? 'call',
+      startedAt: row.legStartedAt,
+      durationSec: row.durationSec ?? 0,
+      callingParty: row.callingParty,
+      calledParty: row.calledParty,
+      dialedDigits: row.dialedDigits,
+      trunkNumber: row.trunkNumber,
+      completionStatus: row.completionStatus,
+      transferFlag: row.transferFlag,
+      thirdParty: row.thirdParty,
+      accountCode: row.accountCode,
+      callIdentifier: row.callIdentifier,
+      callSequenceId: row.callSequenceId,
+      associatedCallId: row.associatedCallId,
+      ani: row.ani,
+      dnis: row.dnis,
+    });
+    const batchKey =
+      row.importBatchId ??
+      [
+        row.pbxId,
+        row.sourceChecksum ?? `row:${row.rawId}`,
+        row.receivedAt,
+        row.importYear ?? '',
+        row.importStartDate ?? '',
+        row.importEndDate ?? '',
+      ].join('|');
+    const existing = occGroups.get(occKey) ?? {
+      pbxId: row.pbxId,
+      occurrenceKey: occKey,
+      startedAt: row.legStartedAt,
+      callIdentifier: row.callIdentifier,
+      batchKeys: new Set<string>(),
+      hasPendingReview: false,
+      hasOverlapReviewRow: false,
+      occurrences: [],
+    };
+    existing.batchKeys.add(batchKey);
+    existing.occurrences.push({
+      kind: 'posted',
+      sourceType: row.sourceType,
+      sourceFile: row.sourceFile,
+      rawRecordId: row.rawId,
+      errorId: null,
+      resolutionStatus: null,
+      legId: row.legId,
+      logicalCallId: row.logicalCallId,
+      billingPeriodId: row.billingPeriodId,
+      periodCode: row.periodCode,
+      periodStatus: row.periodStatus,
+      touchesLockedPeriod: row.periodStatus === 'locked',
+      receivedAt: row.receivedAt,
+    });
+    occGroups.set(occKey, existing);
+  }
+
+  const overlapReviewRows = db
+    .prepare(
+      `SELECT
+         e.id as errorId,
+         e.resolved as resolved,
+         e.resolution_status as resolutionStatus,
+         r.id as rawId,
+         r.pbx_id as pbxId,
+         r.source_type as sourceType,
+         r.source_file as sourceFile,
+         r.received_at as receivedAt,
+         r.import_year as importYear,
+         r.import_start_date as importStartDate,
+         r.import_end_date as importEndDate,
+         r.raw_text as rawText,
+         p.parser_profile as parserProfile
+       FROM smdr_parse_errors e
+       JOIN raw_smdr_records r ON r.id = e.raw_record_id
+       JOIN pbx_systems p ON p.id = r.pbx_id
+       WHERE r.source_type = 'import' AND e.error_code = 'OVERLAP_DUPLICATE_REVIEW'
+       ORDER BY e.id ASC`
+    )
+    .all() as Array<{
+    errorId: number;
+    resolved: number;
+    resolutionStatus: string | null;
+    rawId: number;
+    pbxId: number;
+    sourceType: string;
+    sourceFile: string | null;
+    receivedAt: string;
+    importYear: number | null;
+    importStartDate: string | null;
+    importEndDate: string | null;
+    rawText: string;
+    parserProfile: string;
+  }>;
+
+  const periodByDayStmt = db.prepare(
+    `SELECT id, period_code as periodCode, status
+     FROM billing_periods
+     WHERE start_date <= ? AND end_date >= ?
+     ORDER BY start_date DESC, id DESC LIMIT 1`
+  );
+
+  for (const ov of overlapReviewRows) {
+    const parsedOv = parseSmdrRecord(ov.rawText, ov.parserProfile, new Date(ov.receivedAt), {
+      mode: 'historical',
+      importYear: ov.importYear,
+      startDate: ov.importStartDate,
+      endDate: ov.importEndDate,
+    });
+    const occKey = buildOccurrenceKeyFromParsed(ov.pbxId, parsedOv, new Date(ov.receivedAt));
+    if (!occKey || !parsedOv.ok) continue;
+
+    const day = (parsedOv.startedAtIso ?? ov.receivedAt).slice(0, 10);
+    const bp = periodByDayStmt.get(day, day) as { id: number; periodCode: string; status: string } | undefined;
+
+    const existing = occGroups.get(occKey) ?? {
+      pbxId: ov.pbxId,
+      occurrenceKey: occKey,
+      startedAt: parsedOv.startedAtIso ?? ov.receivedAt,
+      callIdentifier: parsedOv.callIdentifier ?? null,
+      batchKeys: new Set<string>(),
+      hasPendingReview: false,
+      hasOverlapReviewRow: false,
+      occurrences: [],
+    };
+    existing.hasOverlapReviewRow = true;
+    if (!ov.resolved) existing.hasPendingReview = true;
+    existing.occurrences.push({
+      kind: 'quarantined_review',
+      sourceType: ov.sourceType,
+      sourceFile: ov.sourceFile,
+      rawRecordId: ov.rawId,
+      errorId: ov.errorId,
+      resolutionStatus: ov.resolutionStatus ?? (ov.resolved ? 'resolved' : 'pending_review'),
+      legId: null,
+      logicalCallId: null,
+      billingPeriodId: bp?.id ?? null,
+      periodCode: bp?.periodCode ?? null,
+      periodStatus: bp?.status ?? null,
+      touchesLockedPeriod: bp?.status === 'locked',
+      receivedAt: ov.receivedAt,
+    });
+    occGroups.set(occKey, existing);
+  }
+
+  const possibleCrossFileDuplicates: BillingAndRecoveryDiscrepancyReport['possibleCrossFileDuplicates'] = Array.from(
+    occGroups.values()
+  )
+    .filter((g) => g.batchKeys.size > 1 || g.hasOverlapReviewRow)
+    .map((g) => ({
+      pbxId: g.pbxId,
+      occurrenceKey: g.occurrenceKey,
+      startedAt: g.startedAt,
+      callIdentifier: g.callIdentifier,
+      touchesLockedPeriod: g.occurrences.some((o) => o.touchesLockedPeriod),
+      hasPendingReview: g.hasPendingReview,
+      occurrences: g.occurrences,
+    }));
+
   return {
     crossMonthPeriodMismatches,
     duplicateHistoricalBatches,
     uncommittedSpoolFindings,
+    outOfRangeTariffCharges,
+    reprocessedQuarantineImports,
+    possibleCrossFileDuplicates,
   };
 }

@@ -15,6 +15,10 @@ interface QuarantineError {
   raw_text: string;
   record_length: number;
   resolved: number;
+  resolution_status?: string | null;
+  superseded_by_raw_record_id?: number | null;
+  superseded_by_logical_call_id?: number | null;
+  resolution_note?: string | null;
   created_at: string;
   source_type?: string;
   import_year?: number | null;
@@ -97,6 +101,52 @@ export function SmdrInspectorView({
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [discrepancyLoading, setDiscrepancyLoading] = useState(false);
+  const [discrepancyReport, setDiscrepancyReport] = useState<{
+    outOfRangeTariffCharges: Array<{
+      pbxId: number;
+      logicalCallId: number;
+      billingPeriodId: number | null;
+      periodCode: string | null;
+      touchesLockedPeriod: boolean;
+      startedAt: string;
+      subscriberChargeCentavos: number;
+      reason: string;
+      rawRecordIds: number[];
+      legIds: number[];
+      sources: Array<{ sourceType: string | null; sourceFile: string | null }>;
+    }>;
+    reprocessedQuarantineImports: Array<{
+      errorId: number;
+      resolutionStatus: string;
+      pbxId: number;
+      sourceType: string;
+      sourceFile: string | null;
+      rawRecordId: number;
+      supersededByRawRecordId: number | null;
+      legId: number | null;
+      logicalCallId: number | null;
+      billingPeriodId: number | null;
+      periodCode: string | null;
+      touchesLockedPeriod: boolean;
+      resolutionNote: string | null;
+    }>;
+    possibleCrossFileDuplicates: Array<{
+      pbxId: number;
+      startedAt: string;
+      callIdentifier: string | null;
+      touchesLockedPeriod: boolean;
+      hasPendingReview: boolean;
+      occurrences: Array<{
+        kind: string;
+        sourceFile: string | null;
+        rawRecordId: number;
+        legId: number | null;
+        logicalCallId: number | null;
+        periodCode: string | null;
+      }>;
+    }>;
+  } | null>(null);
 
   const [streamRefreshKey, setStreamRefreshKey] = useState(0);
   const [burstSending, setBurstSending] = useState(false);
@@ -271,7 +321,7 @@ export function SmdrInspectorView({
     }
   }
 
-  async function handleReprocess(errId: number) {
+  async function handleReprocess(errId: number, acceptOverlapDuplicate = false) {
     setNotice('');
     setErrorMsg('');
     const scope = buildReprocessScope();
@@ -285,10 +335,15 @@ export function SmdrInspectorView({
         body: JSON.stringify({
           errorIds: [errId],
           overrideProfileCode: reprocessProfile,
+          acceptOverlapDuplicate,
           ...scope.payload,
         }),
       });
-      setNotice(`Reprocessed: ${res.resolved} resolved, ${res.stillFailing} still failing.`);
+      setNotice(
+        acceptOverlapDuplicate
+          ? `Accepted repeat call review: ${res.resolved} posted, ${res.stillFailing} unresolved.`
+          : `Reprocessed: ${res.resolved} resolved, ${res.stillFailing} still failing.`
+      );
       loadData();
       onAlertsChanged?.();
     } catch (err) {
@@ -296,8 +351,39 @@ export function SmdrInspectorView({
     }
   }
 
+  async function handleDismissOverlap(errId: number) {
+    setNotice('');
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ dismissed: number; skipped: number }>('/api/v1/smdr/quarantine/dismiss', {
+        method: 'POST',
+        body: JSON.stringify({ errorIds: [errId] }),
+      });
+      setNotice(`Dismissed ${res.dismissed} overlapping export duplicate without posting.`);
+      loadData();
+      onAlertsChanged?.();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Dismiss failed');
+    }
+  }
+
+  async function handleRunDiscrepancyAudit() {
+    setDiscrepancyLoading(true);
+    setErrorMsg('');
+    try {
+      const report = await apiFetch<NonNullable<typeof discrepancyReport>>('/api/v1/smdr/discrepancies');
+      setDiscrepancyReport(report);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to run read-only discrepancy audit');
+    } finally {
+      setDiscrepancyLoading(false);
+    }
+  }
+
   async function handleReprocessAllOpen() {
-    const openIds = errors.filter((e) => !e.resolved).map((e) => e.id);
+    const openIds = errors
+      .filter((e) => !e.resolved && e.error_code !== 'OVERLAP_DUPLICATE_REVIEW')
+      .map((e) => e.id);
     if (openIds.length === 0) return;
     setNotice('');
     setErrorMsg('');
@@ -704,6 +790,16 @@ export function SmdrInspectorView({
                   )}
                 </>
               )}
+              {canManageSmdr && (
+                <button
+                  type="button"
+                  onClick={handleRunDiscrepancyAudit}
+                  disabled={discrepancyLoading}
+                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[11px] font-medium whitespace-nowrap"
+                >
+                  <span>{discrepancyLoading ? 'Auditing…' : 'Read-Only Discrepancy Audit'}</span>
+                </button>
+              )}
               {canManageSmdr && unresolvedCount > 0 && (
                 <button
                   type="button"
@@ -722,36 +818,144 @@ export function SmdrInspectorView({
             ) : errors.length === 0 ? (
               <div className="p-6 text-center text-slate-500 dark:text-slate-400">No quarantined SMDR records.</div>
             ) : (
-              errors.map((err) => (
-                <div key={err.id} className="p-4 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="font-semibold">
-                      {err.pbx_name} · {err.error_code} · Length {err.record_length} chars
-                      {err.import_year ? ` · Import Year ${err.import_year}` : ''}
-                      {err.import_start_date && err.import_end_date
-                        ? ` · Range ${err.import_start_date}..${err.import_end_date}`
-                        : ''}
+              errors.map((err) => {
+                const isOverlapReview = err.error_code === 'OVERLAP_DUPLICATE_REVIEW';
+                const resolvedLabel =
+                  err.resolution_status === 'superseded'
+                    ? 'Superseded'
+                    : err.resolution_status === 'dismissed'
+                      ? 'Dismissed'
+                      : err.resolution_status === 'accepted_repeat'
+                        ? 'Accepted Repeat'
+                        : 'Resolved';
+                return (
+                  <div key={err.id} className="p-4 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-semibold">
+                        {err.pbx_name} · {err.error_code} · Length {err.record_length} chars
+                        {err.import_year ? ` · Import Year ${err.import_year}` : ''}
+                        {err.import_start_date && err.import_end_date
+                          ? ` · Range ${err.import_start_date}..${err.import_end_date}`
+                          : ''}
+                      </div>
+                      {err.resolved ? (
+                        <span className="text-emerald-700 dark:text-emerald-400 font-medium">{resolvedLabel}</span>
+                      ) : canManageSmdr ? (
+                        isOverlapReview ? (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleReprocess(err.id, true)}
+                              className="glass-btn-primary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
+                            >
+                              <Check className="w-3 h-3" />
+                              <span>Accept Repeat Call</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDismissOverlap(err.id)}
+                              className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
+                            >
+                              <span>Dismiss Duplicate</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleReprocess(err.id)}
+                            className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            <span>Reprocess</span>
+                          </button>
+                        )
+                      ) : (
+                        <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
+                      )}
                     </div>
-                    {err.resolved ? (
-                      <span className="text-emerald-700 dark:text-emerald-400 font-medium">Resolved</span>
-                    ) : canManageSmdr ? (
-                      <button
-                        onClick={() => handleReprocess(err.id)}
-                        className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
-                      >
-                        <RefreshCw className="w-3 h-3" />
-                        <span>Reprocess</span>
-                      </button>
-                    ) : (
-                      <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
+                    <div className="text-slate-600 dark:text-slate-400">{err.error_message}</div>
+                    {err.resolution_note && (
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400 font-medium">
+                        {err.resolution_note}
+                      </div>
                     )}
+                    <pre className="raw-smdr-block text-amber-700 dark:text-amber-300">{err.raw_text}</pre>
                   </div>
-                  <div className="text-slate-600 dark:text-slate-400">{err.error_message}</div>
-                  <pre className="raw-smdr-block text-amber-700 dark:text-amber-300">{err.raw_text}</pre>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
+          {discrepancyReport && (
+            <div className="border-t border-[var(--glass-line)] p-4 space-y-3 bg-[var(--glass-subsurface)] text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold">
+                  Read-Only Billing &amp; Recovery Discrepancy Audit (no records modified)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDiscrepancyReport(null)}
+                  className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
+                >
+                  Close
+                </button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="glass-panel rounded-[12px] p-3">
+                  <div className="text-slate-500 dark:text-slate-400">Out-of-Range Tariff Charges</div>
+                  <div className="text-base font-bold tabular-nums mt-0.5">
+                    {discrepancyReport.outOfRangeTariffCharges.length}
+                  </div>
+                </div>
+                <div className="glass-panel rounded-[12px] p-3">
+                  <div className="text-slate-500 dark:text-slate-400">Reprocessed Quarantine Imports</div>
+                  <div className="text-base font-bold tabular-nums mt-0.5">
+                    {discrepancyReport.reprocessedQuarantineImports.length}
+                  </div>
+                </div>
+                <div className="glass-panel rounded-[12px] p-3">
+                  <div className="text-slate-500 dark:text-slate-400">Possible Cross-File Duplicates</div>
+                  <div className="text-base font-bold tabular-nums mt-0.5">
+                    {discrepancyReport.possibleCrossFileDuplicates.length}
+                  </div>
+                </div>
+              </div>
+              {discrepancyReport.outOfRangeTariffCharges.map((item) => (
+                <div key={`oor-${item.logicalCallId}`} className="glass-panel rounded-[12px] p-2.5 space-y-1">
+                  <div className="font-medium">
+                    Out-of-Range Call #{item.logicalCallId} · PBX #{item.pbxId} · Period{' '}
+                    {item.periodCode ?? item.billingPeriodId ?? 'N/A'}
+                    {item.touchesLockedPeriod ? ' (Locked — review before adjustment)' : ''}
+                  </div>
+                  <div className="text-slate-600 dark:text-slate-400">{item.reason}</div>
+                  <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                    Raw IDs: [{item.rawRecordIds.join(', ')}] · Leg IDs: [{item.legIds.join(', ')}] · Sources:{' '}
+                    {item.sources.map((s) => s.sourceFile || s.sourceType || 'unknown').join(', ')}
+                  </div>
+                </div>
+              ))}
+              {discrepancyReport.possibleCrossFileDuplicates.map((dup, idx) => (
+                <div key={`dup-${idx}`} className="glass-panel rounded-[12px] p-2.5 space-y-1">
+                  <div className="font-medium">
+                    Possible Cross-File Duplicate · PBX #{dup.pbxId} · {dup.startedAt.slice(0, 10)}
+                    {dup.callIdentifier ? ` · Call ID ${dup.callIdentifier}` : ''}
+                    {dup.touchesLockedPeriod ? ' · Touches Locked Period' : ''}
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                    {dup.occurrences
+                      .map(
+                        (o) =>
+                          `${o.kind} (${o.sourceFile ?? 'import'} raw#${o.rawRecordId}${
+                            o.legId ? `/leg#${o.legId}` : ''
+                          }${o.logicalCallId ? `/call#${o.logicalCallId}` : ''}${
+                            o.periodCode ? `/period:${o.periodCode}` : ''
+                          })`
+                      )
+                      .join(' | ')}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

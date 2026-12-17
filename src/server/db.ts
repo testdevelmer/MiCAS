@@ -202,6 +202,7 @@ export function initSchema(): void {
       import_year INTEGER,
       import_start_date TEXT,
       import_end_date TEXT,
+      import_batch_id TEXT,
       source_line INTEGER,
       raw_text TEXT NOT NULL,
       record_length INTEGER NOT NULL,
@@ -224,6 +225,10 @@ export function initSchema(): void {
       record_length INTEGER NOT NULL,
       resolved INTEGER NOT NULL DEFAULT 0,
       resolved_at TEXT,
+      resolution_status TEXT,
+      superseded_by_raw_record_id INTEGER REFERENCES raw_smdr_records(id) ON DELETE SET NULL,
+      superseded_by_logical_call_id INTEGER REFERENCES logical_calls(id) ON DELETE SET NULL,
+      resolution_note TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -338,6 +343,7 @@ export function initSchema(): void {
       effective_from TEXT NOT NULL,
       effective_to TEXT,
       is_active INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'published',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -593,6 +599,9 @@ function migrateRawImportFields(): void {
   if (!hasColumn('raw_smdr_records', 'import_end_date')) {
     db.exec('ALTER TABLE raw_smdr_records ADD COLUMN import_end_date TEXT');
   }
+  if (!hasColumn('raw_smdr_records', 'import_batch_id')) {
+    db.exec('ALTER TABLE raw_smdr_records ADD COLUMN import_batch_id TEXT');
+  }
 
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_raw_smdr_pbx_checksum ON raw_smdr_records(pbx_id, source_checksum);
@@ -600,6 +609,21 @@ function migrateRawImportFields(): void {
     CREATE INDEX IF NOT EXISTS idx_raw_smdr_pbx_fp_dates ON raw_smdr_records(pbx_id, content_fingerprint, resolved_dates_signature);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_raw_smdr_pbx_spool_entry ON raw_smdr_records(pbx_id, spool_entry_id) WHERE spool_entry_id IS NOT NULL;
   `);
+
+  if (tableExists('smdr_parse_errors')) {
+    if (!hasColumn('smdr_parse_errors', 'resolution_status')) {
+      db.exec('ALTER TABLE smdr_parse_errors ADD COLUMN resolution_status TEXT');
+    }
+    if (!hasColumn('smdr_parse_errors', 'superseded_by_raw_record_id')) {
+      db.exec('ALTER TABLE smdr_parse_errors ADD COLUMN superseded_by_raw_record_id INTEGER REFERENCES raw_smdr_records(id) ON DELETE SET NULL');
+    }
+    if (!hasColumn('smdr_parse_errors', 'superseded_by_logical_call_id')) {
+      db.exec('ALTER TABLE smdr_parse_errors ADD COLUMN superseded_by_logical_call_id INTEGER REFERENCES logical_calls(id) ON DELETE SET NULL');
+    }
+    if (!hasColumn('smdr_parse_errors', 'resolution_note')) {
+      db.exec('ALTER TABLE smdr_parse_errors ADD COLUMN resolution_note TEXT');
+    }
+  }
 
   const legacyRows = db
     .prepare(
@@ -944,6 +968,9 @@ function migrateTariffVersioningFields(): void {
     }
     if (!hasColumn('rate_versions', 'created_by')) {
       db.exec("ALTER TABLE rate_versions ADD COLUMN created_by TEXT NOT NULL DEFAULT 'system'");
+    }
+    if (!hasColumn('rate_versions', 'status')) {
+      db.exec("ALTER TABLE rate_versions ADD COLUMN status TEXT NOT NULL DEFAULT 'published'");
     }
   }
 }
