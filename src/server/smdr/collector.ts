@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import net from 'net';
-import { db } from '../db.ts';
+import { db, spoolScope } from '../db.ts';
 import { processAndCorrelateParsedLeg } from './correlator.ts';
 import { resolveEffectiveTariffForCall } from './tariffs.ts';
 import {
@@ -113,6 +113,10 @@ function sanitizePreservingNewlines(rawInput: string): string {
   return cleaned;
 }
 
+function isCommittedStatus(status: string) {
+  return ['parsed', 'quarantined', 'dismissed', 'superseded'].includes(status);
+}
+
 export function ingestRawSmdrLine(
   pbxId: number,
   rawLineInput: string,
@@ -158,7 +162,9 @@ export function ingestRawSmdrLine(
                 batchTotal: sourceMeta?.batchTotal ?? null,
               },
             }
-          : {}),
+          : sourceMeta?.forceQuarantine
+            ? { meta: { forceQuarantine: sourceMeta.forceQuarantine } }
+            : {}),
       });
 
   const commitSpool = () => {
@@ -188,7 +194,7 @@ export function ingestRawSmdrLine(
         .prepare('SELECT id, parse_status FROM raw_smdr_records WHERE pbx_id = ? AND spool_entry_id = ? LIMIT 1')
         .get(pbxId, spoolEntryId) as { id: number; parse_status: string } | undefined;
 
-      if (existingRaw && (existingRaw.parse_status === 'parsed' || existingRaw.parse_status === 'quarantined')) {
+      if (existingRaw && isCommittedStatus(existingRaw.parse_status)) {
         const leg =
           existingRaw.parse_status === 'parsed'
             ? (db
@@ -197,7 +203,7 @@ export function ingestRawSmdrLine(
             : undefined;
         return {
           rawRecordId: existingRaw.id,
-          parseStatus: existingRaw.parse_status as 'parsed' | 'quarantined',
+          parseStatus: existingRaw.parse_status === 'parsed' ? 'parsed' as const : 'quarantined' as const,
           logicalCallId: leg?.logical_call_id ?? null,
           alreadyCommitted: true,
           errorMessage: undefined,
@@ -248,7 +254,7 @@ export function ingestRawSmdrLine(
           raw_record_id, pbx_id, error_code, error_message, raw_text, record_length
         ) VALUES (?, ?, ?, ?, ?, ?)`
       ).run(rawRecordId, pbxId, errorCode, errorMessage, cleanedLine, cleanedLine.length);
-      db.prepare('UPDATE pbx_systems SET error_count = error_count + 1, last_record_at = ? WHERE id = ?').run(
+      db.prepare("UPDATE pbx_systems SET error_count = error_count + 1, last_record_at = MAX(COALESCE(last_record_at, ''), ?) WHERE id = ?").run(
         receivedIso,
         pbxId
       );
@@ -309,7 +315,7 @@ export function ingestRawSmdrLine(
       parsed.profileCode,
       rawRecordId
     );
-    db.prepare('UPDATE pbx_systems SET records_received = records_received + 1, last_record_at = ? WHERE id = ?').run(
+    db.prepare("UPDATE pbx_systems SET records_received = records_received + 1, last_record_at = MAX(COALESCE(last_record_at, ''), ?) WHERE id = ?").run(
       receivedIso,
       pbxId
     );
@@ -868,6 +874,136 @@ function hasEquivalentHistoricalDuplicate(params: {
   return false;
 }
 
+// Match one prior occurrence per new row before posting any rows in this batch.
+// Structured legs can outlive raw captures. If provenance expired, hold a match
+// for operator review instead of silently billing it again.
+function checkImportOverlaps(
+  pbxId: number,
+  preparedUnits: Pick<PreparedImportUnit, 'preParsed' | 'forceQuarantine'>[],
+  receivedAt: Date
+) {
+  const dateFilterSet = new Set<string>();
+  for (const unit of preparedUnits) {
+    if (!unit.forceQuarantine && unit.preParsed?.ok) {
+      const d = (unit.preParsed.startedAtIso ?? receivedAt.toISOString()).slice(0, 10);
+      dateFilterSet.add(d);
+    }
+  }
+
+  interface PriorImportLegMatch {
+    legId: number;
+    rawRecordId: number;
+    logicalCallId: number | null;
+    pbxId: number;
+    recordType: string;
+    startedAt: string;
+    durationSec: number;
+    callingParty: string;
+    calledParty: string;
+    dialedDigits: string | null;
+    trunkNumber: string | null;
+    completionStatus: string;
+    transferFlag: string | null;
+    thirdParty: string | null;
+    accountCode: string | null;
+    callIdentifier: string | null;
+    callSequenceId: string | null;
+    associatedCallId: string | null;
+    ani: string | null;
+    dnis: string | null;
+    sourceFile: string | null;
+    receivedAt: string | null;
+    billingPeriodId: number | null;
+    periodCode: string | null;
+    periodStatus: string | null;
+  }
+
+  const priorByKey = new Map<string, PriorImportLegMatch[]>();
+  if (dateFilterSet.size > 0) {
+    const dateParams = Array.from(dateFilterSet);
+    const priorLegs = db
+      .prepare(
+        `SELECT cl.id as legId,
+                cl.raw_record_id as rawRecordId,
+                cl.logical_call_id as logicalCallId,
+                cl.pbx_id as pbxId,
+                cl.record_type as recordType,
+                cl.started_at as startedAt,
+                cl.duration_sec as durationSec,
+                cl.calling_party as callingParty,
+                cl.called_party as calledParty,
+                cl.dialed_digits as dialedDigits,
+                cl.trunk_number as trunkNumber,
+                cl.completion_status as completionStatus,
+                cl.transfer_flag as transferFlag,
+                cl.third_party as thirdParty,
+                cl.account_code as accountCode,
+                cl.call_identifier as callIdentifier,
+                cl.call_sequence_id as callSequenceId,
+                cl.associated_call_id as associatedCallId,
+                cl.ani,
+                cl.dnis,
+                r.source_file as sourceFile,
+                r.received_at as receivedAt,
+                COALESCE(lc.billing_period_id, bp.id) as billingPeriodId,
+                bp.period_code as periodCode,
+                bp.status as periodStatus
+         FROM call_legs cl
+         LEFT JOIN raw_smdr_records r ON r.id = cl.raw_record_id
+         LEFT JOIN logical_calls lc ON lc.id = cl.logical_call_id
+         LEFT JOIN billing_periods bp ON bp.id = COALESCE(
+           lc.billing_period_id,
+           (SELECT bp2.id FROM billing_periods bp2
+            WHERE bp2.start_date <= substr(cl.started_at, 1, 10)
+              AND bp2.end_date >= substr(cl.started_at, 1, 10)
+            ORDER BY bp2.start_date DESC, bp2.id DESC LIMIT 1)
+         )
+         WHERE cl.pbx_id = ?
+           AND (r.id IS NULL OR (r.source_type = 'import' AND r.parse_status = 'parsed'))
+           AND substr(cl.started_at, 1, 10) IN (${dateParams.map(() => '?').join(',')})
+         ORDER BY cl.id ASC`
+      )
+      .all(pbxId, ...dateParams) as PriorImportLegMatch[];
+
+    for (const leg of priorLegs) {
+      const key = buildOccurrenceKeyFromFields(leg);
+      const list = priorByKey.get(key) ?? [];
+      list.push(leg);
+      priorByKey.set(key, list);
+    }
+  }
+
+  const seenInBatchCount = new Map<string, number>();
+  return preparedUnits.map((unit) => {
+    let unitForceQuarantine = unit.forceQuarantine;
+
+    if (!unitForceQuarantine && unit.preParsed?.ok) {
+      const occKey = buildOccurrenceKeyFromParsed(pbxId, unit.preParsed, receivedAt);
+      if (occKey) {
+        const priorMatches = priorByKey.get(occKey) ?? [];
+        const priorIdx = seenInBatchCount.get(occKey) ?? 0;
+        seenInBatchCount.set(occKey, priorIdx + 1);
+        if (priorIdx < priorMatches.length) {
+          const matched = priorMatches[priorIdx];
+          const idPart = unit.preParsed.callIdentifier
+            ? `call ID ${unit.preParsed.callIdentifier}`
+            : 'blank call identifier';
+          const periodLabel = matched.periodCode
+            ? `${matched.periodCode} (${matched.periodStatus ?? 'open'}, period #${matched.billingPeriodId})`
+            : 'open/unassigned';
+          unitForceQuarantine = {
+            errorCode: 'OVERLAP_DUPLICATE_REVIEW',
+            profileCode: unit.preParsed.profileCode,
+            errorMessage: `Overlapping historical export detected for PBX #${pbxId} (${idPart} at ${matched.startedAt}): equivalent occurrence already posted from ${matched.sourceFile || 'earlier capture'} (raw #${matched.rawRecordId}, leg #${matched.legId}${matched.logicalCallId ? `, call #${matched.logicalCallId}` : ''}, period ${periodLabel}). Held in quarantine before billing; accept as legitimate repeat or dismiss duplicate.`,
+          };
+        }
+      }
+    }
+
+    return unitForceQuarantine;
+  });
+}
+
 export function importHistoricalSmdrContent(
   pbxId: number,
   fileName: string,
@@ -978,130 +1114,14 @@ export function importHistoricalSmdrContent(
       };
     }
 
-    const dateFilterSet = new Set<string>();
-    for (const unit of preparedUnits) {
-      if (!unit.forceQuarantine && unit.preParsed?.ok) {
-        const d = (unit.preParsed.startedAtIso ?? receivedIso).slice(0, 10);
-        dateFilterSet.add(d);
-      }
-    }
-
-    interface PriorImportLegMatch {
-      legId: number;
-      rawRecordId: number;
-      logicalCallId: number | null;
-      pbxId: number;
-      recordType: string;
-      startedAt: string;
-      durationSec: number;
-      callingParty: string;
-      calledParty: string;
-      dialedDigits: string | null;
-      trunkNumber: string | null;
-      completionStatus: string;
-      transferFlag: string | null;
-      thirdParty: string | null;
-      accountCode: string | null;
-      callIdentifier: string | null;
-      callSequenceId: string | null;
-      associatedCallId: string | null;
-      ani: string | null;
-      dnis: string | null;
-      sourceFile: string | null;
-      receivedAt: string;
-      billingPeriodId: number | null;
-      periodCode: string | null;
-      periodStatus: string | null;
-    }
-
-    const priorByKey = new Map<string, PriorImportLegMatch[]>();
-    if (dateFilterSet.size > 0) {
-      const dateParams = Array.from(dateFilterSet);
-      const priorLegs = db
-        .prepare(
-          `SELECT cl.id as legId,
-                  cl.raw_record_id as rawRecordId,
-                  cl.logical_call_id as logicalCallId,
-                  cl.pbx_id as pbxId,
-                  cl.record_type as recordType,
-                  cl.started_at as startedAt,
-                  cl.duration_sec as durationSec,
-                  cl.calling_party as callingParty,
-                  cl.called_party as calledParty,
-                  cl.dialed_digits as dialedDigits,
-                  cl.trunk_number as trunkNumber,
-                  cl.completion_status as completionStatus,
-                  cl.transfer_flag as transferFlag,
-                  cl.third_party as thirdParty,
-                  cl.account_code as accountCode,
-                  cl.call_identifier as callIdentifier,
-                  cl.call_sequence_id as callSequenceId,
-                  cl.associated_call_id as associatedCallId,
-                  cl.ani,
-                  cl.dnis,
-                  r.source_file as sourceFile,
-                  r.received_at as receivedAt,
-                  COALESCE(lc.billing_period_id, bp.id) as billingPeriodId,
-                  bp.period_code as periodCode,
-                  bp.status as periodStatus
-           FROM call_legs cl
-           JOIN raw_smdr_records r ON r.id = cl.raw_record_id
-           LEFT JOIN logical_calls lc ON lc.id = cl.logical_call_id
-           LEFT JOIN billing_periods bp ON bp.id = COALESCE(
-             lc.billing_period_id,
-             (SELECT bp2.id FROM billing_periods bp2
-              WHERE bp2.start_date <= substr(cl.started_at, 1, 10)
-                AND bp2.end_date >= substr(cl.started_at, 1, 10)
-              ORDER BY bp2.start_date DESC, bp2.id DESC LIMIT 1)
-           )
-           WHERE cl.pbx_id = ?
-             AND r.source_type = 'import'
-             AND r.parse_status = 'parsed'
-             AND substr(cl.started_at, 1, 10) IN (${dateParams.map(() => '?').join(',')})
-           ORDER BY cl.id ASC`
-        )
-        .all(pbxId, ...dateParams) as PriorImportLegMatch[];
-
-      for (const leg of priorLegs) {
-        const key = buildOccurrenceKeyFromFields(leg);
-        const list = priorByKey.get(key) ?? [];
-        list.push(leg);
-        priorByKey.set(key, list);
-      }
-    }
-
-    const seenInBatchCount = new Map<string, number>();
+    const holds = checkImportOverlaps(pbxId, preparedUnits, receivedAt);
     const deferredSpoolCommits: string[] = [];
     let imported = 0;
     let quarantined = 0;
 
     for (let idx = 0; idx < preparedUnits.length; idx++) {
       const unit = preparedUnits[idx];
-      let unitForceQuarantine = unit.forceQuarantine;
-
-      if (!unitForceQuarantine && unit.preParsed?.ok) {
-        const occKey = buildOccurrenceKeyFromParsed(pbxId, unit.preParsed, receivedAt);
-        if (occKey) {
-          const priorMatches = priorByKey.get(occKey) ?? [];
-          const priorIdx = seenInBatchCount.get(occKey) ?? 0;
-          seenInBatchCount.set(occKey, priorIdx + 1);
-          if (priorIdx < priorMatches.length) {
-            const matched = priorMatches[priorIdx];
-            const idPart = unit.preParsed.callIdentifier
-              ? `call ID ${unit.preParsed.callIdentifier}`
-              : 'blank call identifier';
-            const periodLabel = matched.periodCode
-              ? `${matched.periodCode} (${matched.periodStatus ?? 'open'}, period #${matched.billingPeriodId})`
-              : 'open/unassigned';
-            unitForceQuarantine = {
-              errorCode: 'OVERLAP_DUPLICATE_REVIEW',
-              profileCode: unit.preParsed.profileCode,
-              errorMessage: `Overlapping historical export detected for PBX #${pbxId} (${idPart} at ${matched.startedAt}): equivalent occurrence already posted from ${matched.sourceFile || 'earlier import'} (raw #${matched.rawRecordId}, leg #${matched.legId}${matched.logicalCallId ? `, call #${matched.logicalCallId}` : ''}, period ${periodLabel}). Held in quarantine before billing; accept as legitimate repeat or dismiss duplicate.`,
-            };
-          }
-        }
-      }
-
+      const unitForceQuarantine = holds[idx];
       const res = ingestRawSmdrLine(pbxId, unit.canonicalRawLine, 'import', {
         sourceFile: fileName,
         sourceChecksum: checksum,
@@ -1204,25 +1224,49 @@ function hasParsedHistoricalBatch(
   pbxId: number,
   contentFingerprint: string | null | undefined,
   resolvedDatesSignature: string | null | undefined,
-  excludeEntryIds: string[]
+  excludeEntryIds: string[],
+  expectedRows = 1
 ): boolean {
   if (!contentFingerprint || !resolvedDatesSignature) return false;
   const rows = db
     .prepare(
-      `SELECT id, spool_entry_id FROM raw_smdr_records
+      `SELECT import_batch_id, spool_entry_id FROM raw_smdr_records
        WHERE pbx_id = ?
          AND source_type = 'import'
          AND content_fingerprint = ?
          AND resolved_dates_signature = ?
          AND parse_status = 'parsed'`
     )
-    .all(pbxId, contentFingerprint, resolvedDatesSignature) as Array<{ id: number; spool_entry_id: string | null }>;
+    .all(pbxId, contentFingerprint, resolvedDatesSignature) as Array<{ import_batch_id: string | null; spool_entry_id: string | null }>;
+  // A retry may only have posted part of the file (e.g. a locked month).
+  // Never acknowledge the whole batch based on one matching row.
   const excluded = new Set(excludeEntryIds);
-  return rows.some((r) => !r.spool_entry_id || !excluded.has(r.spool_entry_id));
+  const posted = new Map<string, number>();
+  for (const row of rows) {
+    if (row.spool_entry_id && excluded.has(row.spool_entry_id)) continue;
+    if (expectedRows === 1) return true;
+    if (!row.import_batch_id) continue;
+    const count = (posted.get(row.import_batch_id) ?? 0) + 1;
+    if (count >= expectedRows) return true;
+    posted.set(row.import_batch_id, count);
+  }
+  return false;
 }
 
 export function replayUncommittedSpoolEntries(filterPbxId?: number): SpoolReplayResult {
-  const entries = listUncommittedSpoolEntries(filterPbxId);
+  return replayEntries(listUncommittedSpoolEntries(filterPbxId));
+}
+
+export function recoverStartupCaptures(): SpoolReplayResult {
+  const pending = listUncommittedSpoolEntries();
+  const eligible = pending.filter((entry) => spoolScope && entry.scope === spoolScope && !entry.invalidCaptureMetadata);
+  if (eligible.length < pending.length) {
+    console.warn(`[SMDR] Left ${pending.length - eligible.length} pending captures with unverified origin or invalid metadata on disk for review.`);
+  }
+  return replayEntries(eligible);
+}
+
+function replayEntries(entries: UncommittedSpoolEntry[]): SpoolReplayResult {
   const results: SpoolReplayResult['entries'] = [];
   let recovered = 0;
   let acknowledged = 0;
@@ -1287,7 +1331,6 @@ export function replayUncommittedSpoolEntries(filterPbxId?: number): SpoolReplay
         }
 
         const res = ingestRawSmdrLine(entry.pbxId, entry.raw, entry.sourceType, prepared.meta);
-        markSpoolEntryCommitted(entry.pbxId, entry.entryId);
 
         if (res.alreadyCommitted) {
           acknowledged++;
@@ -1337,8 +1380,8 @@ export function replayUncommittedSpoolEntries(filterPbxId?: number): SpoolReplay
 
     for (const entry of batchEntries) {
       const row = existingCheckStmt.get(unit.pbxId, entry.entryId) as { id: number; parse_status: string } | undefined;
-      if (row && (row.parse_status === 'parsed' || row.parse_status === 'quarantined')) {
-        alreadyCommittedEntries.push({ entry, parseStatus: row.parse_status });
+      if (row && isCommittedStatus(row.parse_status)) {
+        alreadyCommittedEntries.push({ entry, parseStatus: row.parse_status === 'parsed' ? 'parsed' : 'quarantined' });
       } else {
         uncommittedInDb.push(entry);
       }
@@ -1376,7 +1419,7 @@ export function replayUncommittedSpoolEntries(filterPbxId?: number): SpoolReplay
       seenIndices.add(idx);
     }
 
-    let isBatchComplete = batchMetaConsistent && expectedTotal !== null && seenIndices.size === expectedTotal;
+    let isBatchComplete = batchMetaConsistent && expectedTotal !== null && seenIndices.size === expectedTotal && batchEntries.length === expectedTotal;
     if (isBatchComplete && expectedTotal !== null) {
       for (let i = 0; i < expectedTotal; i++) {
         if (!seenIndices.has(i)) {
@@ -1393,7 +1436,8 @@ export function replayUncommittedSpoolEntries(filterPbxId?: number): SpoolReplay
         unit.pbxId,
         firstMeta?.contentFingerprint,
         firstMeta?.resolvedDatesSignature,
-        batchEntries.map((e) => e.entryId)
+        batchEntries.map((e) => e.entryId),
+        batchEntries.length
       );
 
     if (batchAlreadyParsedViaRetry) {
@@ -1414,6 +1458,9 @@ export function replayUncommittedSpoolEntries(filterPbxId?: number): SpoolReplay
     }
 
     try {
+      // Nested ingest transactions are savepoints. Acknowledge only after the
+      // outer SQLite transaction succeeds, even when quarantining a partial file.
+      const deferredSpoolCommits: string[] = [];
       const batchOutcomes = db.transaction(() => {
         const outcomes: Array<{
           entry: UncommittedSpoolEntry;
@@ -1427,6 +1474,7 @@ export function replayUncommittedSpoolEntries(filterPbxId?: number): SpoolReplay
             const prepared = replayMetaFromEntry(entry);
             const res = ingestRawSmdrLine(entry.pbxId, entry.raw, entry.sourceType, {
               ...prepared.meta,
+              deferredSpoolCommits,
               forceQuarantine: {
                 errorCode: 'INCOMPLETE_IMPORT_BATCH',
                 errorMessage: incompleteMsg,
@@ -1437,18 +1485,28 @@ export function replayUncommittedSpoolEntries(filterPbxId?: number): SpoolReplay
           return outcomes;
         }
 
-        for (const entry of uncommittedInDb) {
-          const prepared = replayMetaFromEntry(entry);
-          const res = ingestRawSmdrLine(entry.pbxId, entry.raw, entry.sourceType, prepared.meta);
+        const profile = db.prepare('SELECT parser_profile FROM pbx_systems WHERE id = ?')
+          .pluck().get(unit.pbxId) as string | undefined;
+        if (!profile) throw new Error(`PBX controller #${unit.pbxId} not found`);
+        const prepared = uncommittedInDb.map((entry) => {
+          const { receivedAt, meta } = replayMetaFromEntry(entry);
+          const preParsed = meta.forceQuarantine ? undefined : parseSmdrRecord(entry.raw, profile, receivedAt, {
+            mode: 'historical', importYear: meta.importYear,
+            startDate: meta.importStartDate, endDate: meta.importEndDate,
+          });
+          return { ...meta, receivedAt, preParsed };
+        });
+        const holds = checkImportOverlaps(unit.pbxId, prepared, prepared[0].receivedAt);
+        for (const [index, entry] of uncommittedInDb.entries()) {
+          const res = ingestRawSmdrLine(entry.pbxId, entry.raw, entry.sourceType, {
+            ...prepared[index], forceQuarantine: holds[index], deferredSpoolCommits,
+          });
           outcomes.push({ entry, parseStatus: res.parseStatus, alreadyCommitted: res.alreadyCommitted });
         }
         return outcomes;
       }).immediate();
 
-      markSpoolEntriesCommitted(
-        unit.pbxId,
-        batchOutcomes.map((o) => o.entry.entryId)
-      );
+      markSpoolEntriesCommitted(unit.pbxId, deferredSpoolCommits);
 
       for (const o of batchOutcomes) {
         if (o.alreadyCommitted) {
@@ -1652,6 +1710,7 @@ export function reprocessQuarantinedRecords(
                         cl.associated_call_id as associatedCallId,
                         cl.ani,
                         cl.dnis,
+                        r.id as retainedRawId,
                         r.source_type as sourceType,
                         r.source_file as sourceFile,
                         r.received_at as receivedAt,
@@ -1663,10 +1722,10 @@ export function reprocessQuarantinedRecords(
                         r.import_start_date as importStartDate,
                         r.import_end_date as importEndDate
                  FROM call_legs cl
-                 JOIN raw_smdr_records r ON r.id = cl.raw_record_id
+                 LEFT JOIN raw_smdr_records r ON r.id = cl.raw_record_id
                  WHERE cl.pbx_id = ?
                    AND cl.raw_record_id != ?
-                   AND r.parse_status = 'parsed'
+                   AND (r.id IS NULL OR r.parse_status = 'parsed')
                    AND substr(cl.started_at, 1, 10) = ?
                  ORDER BY cl.id ASC`
               )
@@ -1691,6 +1750,7 @@ export function reprocessQuarantinedRecords(
               associatedCallId: string | null;
               ani: string | null;
               dnis: string | null;
+              retainedRawId: number | null;
               sourceType: string;
               sourceFile: string | null;
               receivedAt: string;
@@ -1787,6 +1847,14 @@ export function reprocessQuarantinedRecords(
               return true;
             });
 
+            if (supersededBy?.retainedRawId === null) {
+              db.prepare('UPDATE smdr_parse_errors SET error_code = ?, error_message = ? WHERE id = ?').run(
+                'OVERLAP_DUPLICATE_REVIEW',
+                `Matches retained leg #${supersededBy.legId} after its raw capture expired. Review before posting.`,
+                errRow.id
+              );
+              return false;
+            }
             if (supersededBy) {
               const note = `Superseded by already-posted record raw #${supersededBy.rawRecordId} (leg #${supersededBy.legId}${supersededBy.logicalCallId ? `, call #${supersededBy.logicalCallId}` : ''}${supersededBy.sourceFile ? ` from ${supersededBy.sourceFile}` : ''}); avoided duplicate posting on quarantine retry.`;
               db.prepare("UPDATE raw_smdr_records SET parse_status = 'superseded', detected_profile = ? WHERE id = ?").run(
@@ -2004,6 +2072,24 @@ interface ActiveConnection {
   stopped: boolean;
 }
 
+// An abrupt disconnect is not a valid end-of-record marker. Even a prefix
+// matching a shorter profile must be reviewed before it can affect billing.
+function holdInterruptedRecord(pbxId: number, state: ActiveConnection): void {
+  if (!state.buffer || !db.open) return;
+  const partial = state.buffer;
+  state.buffer = '';
+  try {
+    ingestRawSmdrLine(pbxId, partial, 'tcp', {
+      forceQuarantine: {
+        errorCode: 'INTERRUPTED_TCP_RECORD',
+        errorMessage: 'The connection stopped before the SMDR record terminator. Check the capture before retrying.',
+      },
+    });
+  } catch (err) {
+    console.error(`[SMDR Collector PBX #${pbxId}] Unable to quarantine interrupted capture:`, err);
+  }
+}
+
 class SmdrCollectorManager {
   private connections = new Map<number, ActiveConnection>();
 
@@ -2031,6 +2117,7 @@ class SmdrCollectorManager {
     const conn = this.connections.get(pbxId);
     if (!conn) return;
     conn.stopped = true;
+    holdInterruptedRecord(pbxId, conn);
     if (conn.timer) clearTimeout(conn.timer);
     if (conn.socket) conn.socket.destroy();
     this.connections.delete(pbxId);
@@ -2134,15 +2221,16 @@ class SmdrCollectorManager {
         state.timer = setTimeout(openSocket, (baseDelay + jitter) * 1000);
       };
 
+      let closeReason = 'Remote MiVB SMDR TCP socket closed.';
       socket.on('error', (err) => {
+        closeReason = `Socket error: ${err.message}`;
         socket.destroy();
-        scheduleReconnect(`Socket error: ${err.message}`);
       });
 
-      socket.on('close', (hadError) => {
-        if (!hadError && !state.stopped) {
-          scheduleReconnect('Remote MiVB SMDR TCP socket closed.');
-        }
+      socket.on('close', () => {
+        if (state.stopped || state.socket !== socket) return;
+        holdInterruptedRecord(pbxId, state);
+        scheduleReconnect(closeReason);
       });
 
       socket.connect(latest.smdr_port, latest.ip_address);
@@ -2187,7 +2275,7 @@ export interface BillingAndRecoveryDiscrepancyReport {
     entryId: string;
     sourceType: 'tcp' | 'import' | 'simulator';
     fileName: string;
-    issue: 'ALREADY_COMMITTED_UNACKED' | 'MISSING_IMPORT_METADATA' | 'INCOMPLETE_BATCH' | 'PENDING_RECOVERY';
+    issue: 'UNVERIFIED_DATABASE' | 'INVALID_CAPTURE_METADATA' | 'ALREADY_COMMITTED_UNACKED' | 'MISSING_IMPORT_METADATA' | 'INCOMPLETE_BATCH' | 'PENDING_RECOVERY';
   }>;
   outOfRangeTariffCharges: Array<{
     pbxId: number;
@@ -2460,7 +2548,11 @@ export function inspectBillingAndRecoveryDiscrepancies(): BillingAndRecoveryDisc
 
   for (const entry of uncommitted) {
     let issue: BillingAndRecoveryDiscrepancyReport['uncommittedSpoolFindings'][number]['issue'] = 'PENDING_RECOVERY';
-    if (committedCheck.get(entry.pbxId, entry.entryId)) {
+    if (!spoolScope || entry.scope !== spoolScope) {
+      issue = 'UNVERIFIED_DATABASE';
+    } else if (entry.invalidCaptureMetadata) {
+      issue = 'INVALID_CAPTURE_METADATA';
+    } else if (committedCheck.get(entry.pbxId, entry.entryId)) {
       issue = 'ALREADY_COMMITTED_UNACKED';
     } else if (
       entry.sourceType === 'import' &&

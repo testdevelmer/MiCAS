@@ -26,7 +26,7 @@ import {
   verifyToken,
   type UserRole,
 } from './auth.ts';
-import { ARCHIVES_DIR, BACKUPS_DIR, db, DB_PATH, hasActiveDatabaseTasks, IMPORTS_DIR, REPORTS_DIR, restoreDatabaseFromBackupFile, isDatabaseRestoreInProgress, runDatabaseTask, SPOOL_DIR, validateBackupDatabaseFile } from './db.ts';
+import { ARCHIVES_DIR, BACKUPS_DIR, refreshSpoolScope, db, DB_PATH, hasActiveDatabaseTasks, IMPORTS_DIR, REPORTS_DIR, restoreDatabaseFromBackupFile, isDatabaseRestoreInProgress, runDatabaseTask, SPOOL_DIR, validateBackupDatabaseFile } from './db.ts';
 import {
   getDataRetentionPolicy,
   listArchiveFiles,
@@ -386,6 +386,7 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
       }
 
       if (clearSampleCalls) {
+        db.prepare("UPDATE system_settings SET value = ? WHERE key = 'spool_scope'").run(crypto.randomUUID());
         db.prepare('DELETE FROM alert_events').run();
         db.prepare('DELETE FROM call_charges').run();
         db.prepare('DELETE FROM call_legs').run();
@@ -415,6 +416,7 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
     throw err;
   }
 
+  if (clearSampleCalls) refreshSpoolScope();
   if (shouldReconnectPbx && updatedPbxId !== null) {
     smdrCollector.connectController(updatedPbxId);
   }
@@ -2881,6 +2883,19 @@ apiRouter.delete('/pbx/:id', requireAuth, requireRole('System Administrator'), (
     return;
   }
 
+  // Older or cross-month calls can disagree with their assigned period.
+  // Protect both the recorded assignment and the actual start date.
+  const locked = db.prepare(`
+    SELECT bp.period_code FROM logical_calls lc
+    JOIN billing_periods bp ON bp.status = 'locked'
+      AND (bp.id = lc.billing_period_id OR substr(lc.started_at, 1, 10) BETWEEN bp.start_date AND bp.end_date)
+    WHERE lc.pbx_id = ? LIMIT 1
+  `).get(id) as { period_code: string } | undefined;
+  if (locked) {
+    res.status(409).json({ error: `Cannot delete a controller with calls in locked period ${locked.period_code}. Disable collection instead.` });
+    return;
+  }
+
   smdrCollector.disconnectController(id);
   db.transaction(() => {
     db.prepare('DELETE FROM alert_events WHERE pbx_id = ? OR logical_call_id IN (SELECT id FROM logical_calls WHERE pbx_id = ?)').run(id, id);
@@ -2933,7 +2948,10 @@ apiRouter.post('/pbx/:id/toggle', requireAuth, requireRole('System Administrator
   const nextState = pbx.collection_enabled ? 0 : 1;
   db.prepare('UPDATE pbx_systems SET collection_enabled = ? WHERE id = ?').run(nextState, id);
   if (nextState) smdrCollector.connectController(id);
-  else smdrCollector.disconnectController(id);
+  else {
+    smdrCollector.disconnectController(id);
+    db.prepare("UPDATE pbx_systems SET status = 'disabled' WHERE id = ?").run(id);
+  }
   logAudit(req.user!.username, 'TOGGLE_PBX_COLLECTOR', 'pbx_system', id, `${pbx.name} collection ${nextState ? 'enabled' : 'disabled'}`);
   res.json({ collectionEnabled: Boolean(nextState) });
 });

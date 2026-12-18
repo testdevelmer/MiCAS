@@ -289,3 +289,22 @@ describe('Report workflows', () => {
     }
   });
 });
+
+it('protects locked call history on controller deletion and shows disabled collection immediately', async () => {
+  const id = db.prepare(`INSERT INTO pbx_systems (site_id, name, ip_address, smdr_port, system_id, collection_enabled, status)
+    VALUES (?, 'Protected PBX', '127.0.0.1', 1752, '099', 1, 'connected')`).run(pbx.site_id).lastInsertRowid;
+  const toggle = await post('/pbx/' + id + '/toggle', {});
+  expect(toggle.status).toBe(200);
+  expect(db.prepare('SELECT status FROM pbx_systems WHERE id = ?').pluck().get(id)).toBe('disabled');
+  const period = db.prepare(`INSERT INTO billing_periods (period_code, start_date, end_date, status)
+    VALUES ('2023-01', '2023-01-01', '2023-01-31', 'locked')`).run().lastInsertRowid;
+  db.prepare(`INSERT INTO logical_calls (pbx_id, site_id, correlation_key, started_at, ended_at,
+    calling_party, called_party, direction, destination_type, outcome, billing_status)
+    VALUES (?, ?, 'locked-test', '2023-01-14T09:00:00Z', '2023-01-14T09:01:00Z',
+    '1234', 'T001', 'OUTBOUND', 'MOBILE', 'ANSWERED', 'RATED')`).run(id, pbx.site_id);
+  const remove = () => fetch(base + '/pbx/' + id, { method: 'DELETE', headers });
+  expect((await remove()).status).toBe(409);
+  db.prepare("UPDATE logical_calls SET billing_period_id = ?, started_at = '2022-12-31T23:59:00Z' WHERE pbx_id = ?").run(period, id);
+  expect((await remove()).status).toBe(409);
+  expect(db.prepare('SELECT count(*) FROM logical_calls WHERE pbx_id = ?').pluck().get(id)).toBe(1);
+});

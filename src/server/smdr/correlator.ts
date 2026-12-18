@@ -211,6 +211,7 @@ export function processAndCorrelateParsedLeg(params: {
           direction: string;
           destination_type: string;
           base_cost_centavos: number;
+          subscriber_charge_centavos: number;
           billing_period_id: number | null;
         }
       | undefined;
@@ -228,7 +229,7 @@ export function processAndCorrelateParsedLeg(params: {
          )
          SELECT lc.id, lc.total_duration_sec, lc.billable_duration_sec, lc.leg_count, lc.has_transfer,
                 lc.has_conference, lc.started_at, lc.ended_at, lc.direction, lc.destination_type,
-                lc.base_cost_centavos, lc.billing_period_id
+                lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.billing_period_id
          FROM matching_calls m JOIN logical_calls lc ON lc.id = m.id
          WHERE julianday(lc.started_at) <= julianday(@latestStart)
            AND julianday(lc.ended_at) >= julianday(@earliestEnd)
@@ -427,6 +428,13 @@ export function processAndCorrelateParsedLeg(params: {
           resolvedCostCenterId,
           logicalCallId
         );
+        // Even an uncharged transfer can cross the duration threshold or
+        // move the start outside business hours. Keep the rated direction.
+        evaluateAlertsForCall(
+          logicalCallId, params.pbxId, logicalCall.destination_type, newTotalDuration,
+          logicalCall.subscriber_charge_centavos,
+          { direction: logicalCall.direction, startedAtIso: minStart, timingOnly: true }
+        );
       }
     } else {
       const corrKey = parsed.callIdentifier
@@ -584,6 +592,7 @@ function evaluateAlertsForCall(
     direction?: string;
     startedAtIso?: string;
     targetNumber?: string | null;
+    timingOnly?: boolean;
   }
 ): void {
   const rules = db.prepare('SELECT id, name, rule_type, threshold_value, severity FROM alert_rules WHERE enabled = 1').all() as Array<{
@@ -598,6 +607,7 @@ function evaluateAlertsForCall(
   const targetNum = context?.targetNumber?.trim() || '';
 
   for (const r of rules) {
+    if (context?.timingOnly && r.rule_type !== 'long_duration_sec' && r.rule_type !== 'after_hours') continue;
     const existingAlert = db
       .prepare('SELECT id FROM alert_events WHERE alert_rule_id = ? AND logical_call_id = ? LIMIT 1')
       .get(r.id, logicalCallId);

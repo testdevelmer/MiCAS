@@ -100,3 +100,9 @@ After installation, open the MiCAS HTTPS address and complete the setup wizard.
 - **Restart service:** `sudo systemctl restart smdr-insight`
 - **Run manual DB backup:** `sudo systemctl start smdr-insight-backup.service`
 - **Check application readiness:** `curl --fail http://127.0.0.1:3000/api/v1/health`
+
+### Recovering interrupted SMDR captures
+
+At startup MiCAS checks pending disk captures before reconnecting to PBX controllers. It recovers entries associated with the current database and checks for existing records before posting. Incomplete imports, interrupted TCP fragments and potential duplicate charges go to **SMDR Inspector → Quarantine** for review.
+
+Check **Quarantine → Read-Only Discrepancy Audit → Pending SMDR captures** for entries still on disk. MiCAS leaves captures on disk for manual review if they lack a verified database identifier, predate a restore or first-run reset, or have an invalid ID, timestamp or source. Check the source controller and existing call history before importing any matching records. The service log records startup recovery counts and warnings.

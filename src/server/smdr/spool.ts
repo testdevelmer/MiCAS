@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { SPOOL_DIR } from '../db.ts';
+import { SPOOL_DIR, spoolScope } from '../db.ts';
 
 export const DEFAULT_MAX_SPOOL_SEGMENT_BYTES = 5 * 1024 * 1024; // 5 MiB
 
@@ -33,6 +33,8 @@ export interface SpoolEntryRecord {
   sourceType: 'tcp' | 'import' | 'simulator';
   raw: string;
   meta?: SpoolImportMeta;
+  scope?: string;
+  invalidCaptureMetadata?: boolean;
 }
 
 export interface UncommittedSpoolEntry {
@@ -44,6 +46,8 @@ export interface UncommittedSpoolEntry {
   sourceType: 'tcp' | 'import' | 'simulator';
   raw: string;
   meta?: SpoolImportMeta;
+  scope?: string;
+  invalidCaptureMetadata?: boolean;
 }
 
 export interface SpoolSegmentInfo {
@@ -144,6 +148,7 @@ function parseSpoolLine(rawLine: string, fallbackFileName: string, lineIndex: nu
       ts?: unknown;
       sourceType?: unknown;
       raw?: unknown;
+      scope?: unknown;
       meta?: unknown;
     };
     if (typeof parsed.raw !== 'string') return null;
@@ -154,11 +159,21 @@ function parseSpoolLine(rawLine: string, fallbackFileName: string, lineIndex: nu
     const ts = typeof parsed.ts === 'string' && parsed.ts.trim().length > 0 ? parsed.ts : fallbackIso;
     const sourceType: 'tcp' | 'import' | 'simulator' =
       parsed.sourceType === 'import' || parsed.sourceType === 'simulator' ? parsed.sourceType : 'tcp';
+    // The fallback fields support reading legacy files, but must never
+    // determine the identity, date or parser mode of an automatic posting.
+    const invalidCaptureMetadata = typeof parsed.id !== 'string' || !parsed.id.trim() ||
+      typeof parsed.ts !== 'string' || !Number.isFinite(Date.parse(parsed.ts)) ||
+      sourceType !== parsed.sourceType;
     const meta =
       parsed.meta && typeof parsed.meta === 'object' && !Array.isArray(parsed.meta)
         ? (parsed.meta as SpoolImportMeta)
         : undefined;
-    return meta ? { id, ts, sourceType, raw: parsed.raw, meta } : { id, ts, sourceType, raw: parsed.raw };
+    return {
+      id, ts, sourceType, raw: parsed.raw,
+      ...(meta ? { meta } : {}),
+      ...(invalidCaptureMetadata ? { invalidCaptureMetadata } : {}),
+      ...(typeof parsed.scope === 'string' ? { scope: parsed.scope } : {}),
+    };
   } catch {
     return null;
   }
@@ -176,6 +191,23 @@ export function readCommittedSpoolIds(pbxId: number): Set<string> {
   return ids;
 }
 
+// A crash can leave the final JSON or acknowledgement line unterminated.
+// Preserve those bytes for inspection and start the next entry on its own line.
+function appendLines(file: string, lines: string): void {
+  const fd = fs.openSync(file, 'a+');
+  try {
+    const size = fs.fstatSync(fd).size;
+    if (size > 0) {
+      const tail = Buffer.alloc(1);
+      fs.readSync(fd, tail, 0, 1, size - 1);
+      if (tail[0] !== 10) lines = '\n' + lines;
+    }
+    fs.writeFileSync(fd, lines, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export function markSpoolEntriesCommitted(pbxId: number, entryIds: string[]): void {
   assertValidPbxId(pbxId);
   const cleanIds = Array.from(
@@ -187,7 +219,7 @@ export function markSpoolEntriesCommitted(pbxId: number, entryIds: string[]): vo
   );
   if (cleanIds.length === 0) return;
   const ackPath = resolveSpoolFile(ackFileName(pbxId));
-  fs.appendFileSync(ackPath, cleanIds.join('\n') + '\n', 'utf8');
+  appendLines(ackPath, cleanIds.join('\n') + '\n');
 }
 
 export function markSpoolEntryCommitted(pbxId: number, entryId: string): void {
@@ -229,7 +261,7 @@ export function appendToDiskSpool(
   const entryId = crypto.randomUUID();
   const ts = options?.ts ?? new Date().toISOString();
   const sourceType = options?.sourceType ?? 'tcp';
-  const payload: Record<string, unknown> = { id: entryId, ts, sourceType, raw: rawLine };
+  const payload: Record<string, unknown> = { id: entryId, ts, sourceType, raw: rawLine, scope: spoolScope };
   if (options?.meta) {
     payload.meta = options.meta;
   }
@@ -245,7 +277,7 @@ export function appendToDiskSpool(
     }
   }
 
-  fs.appendFileSync(activePath, serialized, 'utf8');
+  appendLines(activePath, serialized);
   return entryId;
 }
 
@@ -337,6 +369,8 @@ export function listUncommittedSpoolEntries(filterPbxId?: number): UncommittedSp
           fileName: seg.fileName,
           isActive: seg.isActive,
           entryId: parsed.id,
+          scope: parsed.scope,
+          invalidCaptureMetadata: parsed.invalidCaptureMetadata,
           ts: parsed.ts,
           sourceType: parsed.sourceType,
           raw: parsed.raw,

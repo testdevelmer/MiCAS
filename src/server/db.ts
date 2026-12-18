@@ -85,6 +85,14 @@ export function openVerifiedDatabase(
 
 export let db = openVerifiedDatabase();
 
+// A replacement database can reuse PBX IDs. Never automatically post a capture
+// from another installation or from before an intentional reset.
+export let spoolScope: string | undefined;
+
+export function refreshSpoolScope(): void {
+  spoolScope = db.prepare("SELECT value FROM system_settings WHERE key = 'spool_scope'").pluck().get() as string;
+}
+
 // The raw capture may expire before its correlated call. Keep its immutable
 // identifier for provenance while retaining structured legs with the call.
 const CALL_LEGS_SCHEMA = `(
@@ -532,6 +540,8 @@ export function initSchema(): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE INDEX IF NOT EXISTS idx_alert_events_call_rule ON alert_events(logical_call_id, alert_rule_id);
+
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       username TEXT NOT NULL UNIQUE,
@@ -576,6 +586,8 @@ export function initSchema(): void {
   migrateUserSecurityFields();
   migrateCallLegRetention();
   migrateRawImportFields();
+  db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('spool_scope', ?)").run(crypto.randomUUID());
+  refreshSpoolScope();
 }
 
 function migrateRawImportFields(): void {
@@ -1160,6 +1172,8 @@ async function replaceDatabaseFromBackup(candidatePath: string): Promise<{
     fs.copyFileSync(candidatePath, DB_PATH);
     db = configureVerifiedDatabase(DB_PATH);
     initSchema();
+    db.prepare("UPDATE system_settings SET value = ? WHERE key = 'spool_scope'").run(crypto.randomUUID());
+    refreshSpoolScope();
   } catch (err) {
     // Close a replacement handle if schema migration failed before restoring the snapshot.
     if (db.open) db.close();

@@ -4,6 +4,15 @@ import { SmdrLiveVerification } from '../components/SmdrLiveVerification.tsx';
 import { apiFetch, formatTimestamp } from '../lib/api.ts';
 import type { UserRole } from '../types/smdr.ts';
 
+const recoveryIssues = {
+  INVALID_CAPTURE_METADATA: 'Missing or invalid capture ID, timestamp or source. Automatic recovery skipped this capture.',
+  UNVERIFIED_DATABASE: 'Database origin unverified. Automatic recovery skipped this capture.',
+  ALREADY_COMMITTED_UNACKED: 'Already stored. Waiting for disk acknowledgment.',
+  MISSING_IMPORT_METADATA: 'Missing historical import details.',
+  INCOMPLETE_BATCH: 'Incomplete historical import.',
+  PENDING_RECOVERY: 'Awaiting recovery.',
+};
+
 interface QuarantineError {
   id: number;
   raw_record_id: number;
@@ -103,6 +112,12 @@ export function SmdrInspectorView({
   const [errorMsg, setErrorMsg] = useState('');
   const [discrepancyLoading, setDiscrepancyLoading] = useState(false);
   const [discrepancyReport, setDiscrepancyReport] = useState<{
+    uncommittedSpoolFindings: Array<{
+      pbxId: number;
+      entryId: string;
+      fileName: string;
+      issue: keyof typeof recoveryIssues;
+    }>;
     outOfRangeTariffCharges: Array<{
       pbxId: number;
       logicalCallId: number;
@@ -919,6 +934,21 @@ export function SmdrInspectorView({
                   </div>
                 </div>
               </div>
+              {discrepancyReport.uncommittedSpoolFindings.length > 0 && (
+                <details className="glass-panel rounded-[12px] p-3">
+                  <summary className="cursor-pointer font-semibold">
+                    Pending SMDR captures ({discrepancyReport.uncommittedSpoolFindings.length})
+                  </summary>
+                  <ul className="mt-2 max-h-60 overflow-auto divide-y divide-[var(--glass-line)]">
+                    {discrepancyReport.uncommittedSpoolFindings.map((item) => (
+                      <li key={`${item.fileName}-${item.entryId}`} className="py-2">
+                        PBX #{item.pbxId} · {recoveryIssues[item.issue]}
+                        <div className="font-mono break-all">{item.fileName} · {item.entryId}</div>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
               {discrepancyReport.outOfRangeTariffCharges.map((item) => (
                 <div key={`oor-${item.logicalCallId}`} className="glass-panel rounded-[12px] p-2.5 space-y-1">
                   <div className="font-medium">

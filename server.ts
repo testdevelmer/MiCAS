@@ -8,7 +8,7 @@ import { startRetentionScheduler, stopRetentionScheduler } from './src/server/re
 import { startReportScheduler, stopReportScheduler } from './src/server/report-scheduler.ts';
 import { apiRouter } from './src/server/routes.ts';
 import { seedInitialData } from './src/server/seed.ts';
-import { smdrCollector } from './src/server/smdr/collector.ts';
+import { smdrCollector, recoverStartupCaptures } from './src/server/smdr/collector.ts';
 import { startSmdrSimulator, stopSmdrSimulator } from './src/server/smdr/simulator.ts';
 
 async function bootstrapServer() {
@@ -27,6 +27,14 @@ async function bootstrapServer() {
 
   initSchema();
   seedInitialData();
+  try {
+    const replay = recoverStartupCaptures();
+    if (replay.entries.length) {
+      console.log(`[SMDR] Startup recovery: ${replay.recovered} recovered, ${replay.quarantined} quarantined, ${replay.acknowledged} already stored, ${replay.failed} failed.`);
+    }
+  } catch (err) {
+    console.error('[SMDR] Startup recovery incomplete. Check the spool directory.', err);
+  }
   try {
     db.pragma('wal_checkpoint(TRUNCATE)');
   } catch {

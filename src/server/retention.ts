@@ -3,7 +3,7 @@ import path from 'path';
 import zlib from 'zlib';
 import { logAudit } from './auth.ts';
 import { ARCHIVES_DIR, BACKUPS_DIR, db, isDatabaseRestoreInProgress } from './db.ts';
-import { listExpiredCommittedSpoolSegments, pruneExpiredCommittedSpoolSegments } from './smdr/spool.ts';
+import { listExpiredCommittedSpoolSegments, listUncommittedSpoolEntries, pruneExpiredCommittedSpoolSegments } from './smdr/spool.ts';
 
 export interface DataRetentionPolicy {
   enabled: boolean;
@@ -206,6 +206,17 @@ function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): Elig
         .all(cutoff, eventCutoff) as Array<{ id: number }>
     ).map((r) => r.id);
 
+    // If SQLite committed but the acknowledgement failed, this row is the
+    // proof that replay must not post a second leg.
+    if (rawRecordIds.length) {
+      const lookup = db.prepare('SELECT id FROM raw_smdr_records WHERE pbx_id = ? AND spool_entry_id = ?').pluck();
+      const pending = new Set<number>();
+      for (const entry of listUncommittedSpoolEntries()) {
+        const id = lookup.get(entry.pbxId, entry.entryId);
+        if (typeof id === 'number') pending.add(id);
+      }
+      if (pending.size) rawRecordIds = rawRecordIds.filter((id) => !pending.has(id));
+    }
   }
 
   let logicalCallIds: number[] = [];
