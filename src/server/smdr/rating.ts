@@ -1,3 +1,4 @@
+import { percentageCentavos } from '../../lib/money.ts';
 export interface RatingPatternRule {
   id: number;
   rateName: string;
@@ -144,7 +145,7 @@ export function calculateChargeFromRule(params: {
 
   traceSteps.push(['Provider cost', fmtPhpCentavos(baseCostCentavos)]);
 
-  const markupSubtotal = Math.round((baseCostCentavos * (100 + params.subscriberMarkupPct)) / 100);
+  const markupSubtotal = baseCostCentavos + percentageCentavos(baseCostCentavos, params.subscriberMarkupPct);
   const markupAmountCentavos = markupSubtotal - baseCostCentavos;
   if (params.subscriberMarkupPct > 0 || markupAmountCentavos > 0) {
     traceSteps.push([`Markup ${params.subscriberMarkupPct}%`, fmtPhpCentavos(markupAmountCentavos)]);
@@ -156,7 +157,7 @@ export function calculateChargeFromRule(params: {
   }
 
   const subscriberChargeCentavos = markupSubtotal + fixedFeeCentavos;
-  const taxCentavos = Math.round((subscriberChargeCentavos * params.taxPercent) / 100);
+  const taxCentavos = percentageCentavos(subscriberChargeCentavos, params.taxPercent);
   if (params.taxPercent > 0 || taxCentavos > 0) {
     traceSteps.push([`VAT ${params.taxPercent}%`, fmtPhpCentavos(taxCentavos)]);
   }
@@ -361,7 +362,7 @@ export function rateClassifiedCall(params: {
     fixedFeeCentavos: matched.fixedFeeCentavos,
   });
 
-  const baseTax = Math.round((calc.baseCostCentavos * matched.taxPercent) / 100);
+  const baseTax = percentageCentavos(calc.baseCostCentavos, matched.taxPercent);
   const overrideSteps: Array<[string, string]> = params.tariffOverrideNote
     ? [['Current tariff override', params.tariffOverrideNote]]
     : [];

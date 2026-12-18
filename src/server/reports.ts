@@ -178,7 +178,7 @@ function getGroupMetadata(groupBy: ReportGroupBy): { label: string; sqlExpr: str
     case 'ext':
       return {
         label: 'Extension',
-        sqlExpr: "COALESCE(NULLIF(TRIM(lc.extension_number), ''), lc.calling_party, 'Trunk/System')",
+        sqlExpr: `COALESCE(NULLIF(${REPORT_CALL_EXT_EXPR}, ''), 'Trunk/System')`,
         ascSort: false,
       };
     case 'emp':
@@ -202,8 +202,7 @@ function getGroupMetadata(groupBy: ReportGroupBy): { label: string; sqlExpr: str
     case 'dest':
       return {
         label: 'Destination type',
-        sqlExpr:
-          "CASE lc.destination_type WHEN 'LOCAL' THEN 'Local' WHEN 'NDD' THEN 'National (NDD)' WHEN 'MOBILE' THEN 'Mobile' WHEN 'IDD' THEN 'International (IDD)' WHEN 'TOLL_FREE' THEN 'Toll-Free' WHEN 'SPECIAL_SERVICE' THEN 'Special Service' WHEN 'INVALID' THEN 'Invalid' ELSE 'Internal / Private' END",
+        sqlExpr: DEST_LABEL_SQL,
         ascSort: false,
       };
     case 'day':
@@ -292,7 +291,7 @@ export function buildReportWhereClause(
   }
   if (filters.direction) {
     const normalizedDir = filters.direction.toUpperCase();
-    if (['OUTBOUND', 'INBOUND', 'INTERNAL'].includes(normalizedDir)) {
+    if (['OUTBOUND', 'INBOUND', 'INTERNAL', 'TRANSIT', 'UNKNOWN'].includes(normalizedDir)) {
       where.push('lc.direction = ?');
       params.push(normalizedDir);
     }
@@ -338,9 +337,9 @@ export function buildReportWhereClause(
   if (filters.search && filters.search.trim()) {
     const q = `%${filters.search.trim()}%`;
     where.push(
-      `(lc.calling_party LIKE ? OR lc.called_party LIKE ? OR COALESCE(lc.dialed_digits, '') LIKE ? OR COALESCE(lc.normalized_number, '') LIKE ? OR COALESCE(lc.account_code, '') LIKE ? OR COALESCE(${REPORT_EFFECTIVE_EMP_NAME_SQL}, '') LIKE ?)`
+      `(lc.calling_party LIKE ? OR lc.called_party LIKE ? OR lc.ani LIKE ? OR lc.dnis LIKE ? OR lc.extension_number LIKE ? OR COALESCE(lc.dialed_digits, '') LIKE ? OR COALESCE(lc.normalized_number, '') LIKE ? OR COALESCE(lc.account_code, '') LIKE ? OR COALESCE(${REPORT_EFFECTIVE_EMP_NAME_SQL}, '') LIKE ?)`
     );
-    params.push(q, q, q, q, q, q);
+    params.push(q, q, q, q, q, q, q, q, q);
   }
 
   if (filters.comparisonMetric === 'unanswered') where.push("lc.outcome = 'UNANSWERED'");
@@ -891,9 +890,12 @@ function buildUnprojectedReportDataset(reportType: string, filters: ReportFilter
     const rows = db
       .prepare(
         `SELECT lc.started_at, p.name as pbx_name,
-                COALESCE(NULLIF(TRIM(lc.extension_number), ''), lc.calling_party) as ext,
+                COALESCE(NULLIF(${REPORT_CALL_EXT_EXPR}, ''), 'Trunk/System') as ext,
                 COALESCE(${REPORT_EFFECTIVE_EMP_NAME_SQL}, '') as emp_name,
-                COALESCE(NULLIF(TRIM(lc.normalized_number), ''), NULLIF(TRIM(lc.dialed_digits), ''), lc.called_party, '-') as other_party,
+                CASE WHEN lc.direction = 'INBOUND'
+                     THEN COALESCE(NULLIF(TRIM(lc.normalized_number), ''), NULLIF(TRIM(lc.ani), ''), '-')
+                     ELSE COALESCE(NULLIF(TRIM(lc.normalized_number), ''), NULLIF(TRIM(lc.dialed_digits), ''), lc.called_party, '-')
+                END as other_party,
                 lc.direction, lc.destination_type, lc.outcome,
                 lc.total_duration_sec, lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.tax_centavos
          FROM logical_calls lc

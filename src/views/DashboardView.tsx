@@ -1,3 +1,4 @@
+import { formatMarkup } from '../lib/money.ts';
 import {
   Activity, ArrowDownLeft, ArrowRight, ArrowUpRight, CircleDollarSign,
   Clock3, GitCompareArrows, Pause, PhoneCall, PhoneMissed, Play, RefreshCw, Wallet,
@@ -1119,9 +1120,7 @@ export function DashboardView({
                       {formatPhp(billingMarginCentavos)}
                     </div>
                     <div className="dash-triad-item-sub">
-                      {data.kpis.subscriberChargeCentavos > 0
-                        ? `${Math.round((billingMarginCentavos * 100) / data.kpis.subscriberChargeCentavos)}% markup`
-                        : '0% markup'}
+                      {formatMarkup(data.kpis.baseCostCentavos, data.kpis.subscriberChargeCentavos)}
                     </div>
                   </div>
                   <div className="mt-2">

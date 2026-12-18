@@ -13,7 +13,7 @@ const dataDir = vi.hoisted(() => {
 import { signToken } from '../src/server/auth.ts';
 import { db, initSchema, REPORTS_DIR, restoreDatabaseFromBackupFile, runDatabaseTask } from '../src/server/db.ts';
 import { getReportSchedulePeriod, runReportSchedule } from '../src/server/report-scheduler.ts';
-import { runDataRetention } from '../src/server/retention.ts';
+import { previewDataRetention, runDataRetention } from '../src/server/retention.ts';
 import { buildReportDataset, writeReportExportFile } from '../src/server/reports.ts';
 import { apiRouter } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
@@ -128,6 +128,7 @@ describe('Report workflows', () => {
         { recipient: 'audit@example.invalid', status: 'submitted' },
       ] });
       const job = db.prepare('SELECT file_name FROM report_jobs WHERE id = ?').get(history.runs[0].job_id) as { file_name: string };
+      expect(history.runs[0].file_name).toBe(job.file_name);
       expect(fs.readFileSync(path.join(REPORTS_DIR, job.file_name), 'utf8').split('\n')[0]).toBe('Calls');
       expect(fs.readFileSync(mail, 'utf8')).toContain('Content-Transfer-Encoding: base64');
     } finally {
@@ -227,4 +228,64 @@ describe('Report workflows', () => {
   });
 
 
+
+  it('keeps the receiving extension separate from withheld or available inbound ANI', () => {
+    const incoming = capture({ date: '09/01', calling_party: 'T011', called_party: '4210' });
+    const filters = { startDate: '2026-09-01', endDate: '2026-09-01' };
+    db.prepare("UPDATE logical_calls SET extension_number = NULL WHERE id = ?").run(incoming.logicalCallId);
+    expect(buildReportDataset('inbound_detail', filters).rows[0].slice(2, 4)).toEqual(['4210', '-']);
+    expect(buildReportDataset('inbound_detail', { ...filters, groupBy: 'dest' }).rows[0][0]).toBe('Unknown');
+    expect(buildReportDataset('extension_summary', filters).rows[0][0]).toBe('4210');
+    db.prepare("UPDATE logical_calls SET ani = '09171234567' WHERE id = ?").run(incoming.logicalCallId);
+    expect(buildReportDataset('inbound_detail', filters).rows[0][3]).toBe('09171234567');
+    expect(buildReportDataset('inbound_detail', { ...filters, search: '09171234567' }).totalCalls).toBe(1);
+  });
+
+  it('protects quarantine and recently resolved errors when raw SMDR expires first', () => {
+    const raw = captureRaw('invalid SMDR line');
+    const id = raw.rawRecordId;
+    db.prepare("UPDATE raw_smdr_records SET received_at = '2020-01-01' WHERE id = ?").run(id);
+    const policy = { rawRecordsDays: 7, callRecordsDays: 0, eventsAndAlertsDays: 30, archiveBeforePurge: false };
+    const now = Date.parse('2020-03-01T00:00:00Z');
+    const error = db.prepare('SELECT resolved FROM smdr_parse_errors WHERE raw_record_id = ?');
+    expect(error.get(id)).toEqual({ resolved: 0 });
+    expect(previewDataRetention(policy, now).counts.rawRecords).toBe(0);
+    runDataRetention({ policyOverride: policy, now });
+    expect(error.get(id)).toEqual({ resolved: 0 });
+    db.prepare("UPDATE smdr_parse_errors SET resolved = 1, resolved_at = '2020-02-28' WHERE raw_record_id = ?").run(id);
+    runDataRetention({ policyOverride: policy, now });
+    expect(error.get(id)).toEqual({ resolved: 1 });
+    const later = Date.parse('2020-05-01T00:00:00Z');
+    expect(previewDataRetention({ ...policy, eventsAndAlertsDays: 0 }, later).counts.rawRecords).toBe(0);
+    expect(previewDataRetention(policy, later).counts.rawRecords).toBe(1);
+    runDataRetention({ policyOverride: policy, now: later });
+    expect(error.get(id)).toBeUndefined();
+    expect(db.prepare('SELECT id FROM raw_smdr_records WHERE id = ?').get(id)).toBeUndefined();
+  });
+
+  it('stops a broken schedule before export and retains the file if mail submission fails', async () => {
+    const config = {
+      name: 'Daily calls', reportType: 'detailed_calls', frequency: 'daily', format: 'csv',
+      activateExecution: true, recipients: 'finance@example.invalid',
+    };
+    expect((await post('/reports/schedules', { ...config, filters: { direction: 'typo' } })).status).toBe(400);
+    const { id } = await (await post('/reports/schedules', config)).json();
+    const update = db.prepare('UPDATE report_schedule_settings SET filters_json = ? WHERE schedule_id = ?');
+    const run = db.prepare('SELECT * FROM report_schedule_runs WHERE id = ?');
+    vi.stubEnv('SMDR_REPORT_SENDMAIL', '/bin/false');
+    vi.stubEnv('SMDR_REPORT_FROM', 'micas@example.invalid');
+    try {
+      for (const broken of ['{', 'null', '{"siteId":"oops"}', '{"department":10}']) {
+        update.run(broken, id);
+        const result = run.get(await runReportSchedule(id, true));
+        expect(result).toMatchObject({ status: 'failed', job_id: null, delivery_json: '[]' });
+      }
+      update.run('{}', id);
+      const failure = run.get(await runReportSchedule(id, true)) as { delivery_json: string };
+      expect(failure).toMatchObject({ status: 'failed', job_id: expect.any(Number) });
+      expect(JSON.parse(failure.delivery_json)).toMatchObject([{ status: 'failed' }]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

@@ -1,3 +1,4 @@
+import { percentageCentavos, phpToCentavos } from '../lib/money.ts';
 import {
   Check,
   ExternalLink,
@@ -388,10 +389,10 @@ function computeDraftRuleSample(rule: DraftTariffRule, durationSec: number, loca
   if (rule.minimum_charge_centavos > 0 && baseCost < rule.minimum_charge_centavos) {
     baseCost = rule.minimum_charge_centavos;
   }
-  const withPct = Math.round((baseCost * (100 + rule.subscriber_markup_pct)) / 100);
+  const withPct = baseCost + percentageCentavos(baseCost, rule.subscriber_markup_pct);
   const markupOnly = withPct - baseCost + rule.fixed_fee_centavos;
   const subscriberCharge = withPct + rule.fixed_fee_centavos;
-  const taxCentavos = Math.round((subscriberCharge * rule.tax_percent) / 100);
+  const taxCentavos = percentageCentavos(subscriberCharge, rule.tax_percent);
   return {
     baseCostCentavos: baseCost,
     markupTotalCentavos: markupOnly,
@@ -497,7 +498,7 @@ function CentavosInput({
       onBlur={() => {
         setFocused(false);
         const parsed = parseFloat(text);
-        const clamped = Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed * 100) : 0;
+        const clamped = Number.isFinite(parsed) && parsed >= 0 ? phpToCentavos(parsed) : 0;
         onChangeCentavos(clamped);
         setText((clamped / 100).toFixed(2));
       }}
@@ -507,7 +508,7 @@ function CentavosInput({
         if (nextText === '' || nextText === '.') return;
         const parsed = parseFloat(nextText);
         if (Number.isFinite(parsed) && parsed >= 0) {
-          onChangeCentavos(Math.round(parsed * 100));
+          onChangeCentavos(phpToCentavos(parsed));
         }
       }}
       className={className}
@@ -2308,7 +2309,7 @@ export function AccountingTariffsView({
                           const bm =
                             localFree || r.call_type === 'TOLL_FREE'
                               ? 0
-                              : Math.round((pm * (100 + r.subscriber_markup_pct)) / 100) + r.fixed_fee_centavos;
+                              : pm + percentageCentavos(pm, r.subscriber_markup_pct) + r.fixed_fee_centavos;
                           const callCount = data.ratedCallCounts?.[r.call_type] ?? 0;
                           return (
                             <tr
@@ -2549,7 +2550,7 @@ export function AccountingTariffsView({
                               type="number"
                               min={0}
                               max={300}
-                              step="0.5"
+                              step="0.01"
                               disabled={!canManageTariffs}
                               value={selectedDraftRule.subscriber_markup_pct}
                               onChange={(e) =>
@@ -2583,12 +2584,12 @@ export function AccountingTariffsView({
                               type="number"
                               min={0}
                               max={50}
-                              step={1}
+                              step="0.01"
                               disabled={!canManageTariffs}
                               value={selectedDraftRule.tax_percent}
                               onChange={(e) =>
                                 updateDraftRule(selectedDraftRule.draftKey, {
-                                  tax_percent: Math.max(0, Math.min(50, Math.round(parseFloat(e.target.value) || 0))),
+                                  tax_percent: Math.max(0, Math.min(50, parseFloat(e.target.value) || 0)),
                                 })
                               }
                               className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"

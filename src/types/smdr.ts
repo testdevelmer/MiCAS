@@ -292,6 +292,7 @@ export interface ReportScheduleRun {
   started_at: string;
   status: string;
   job_id: number | null;
+  file_name: string | null;
   error: string | null;
   deliveries: Array<{ recipient: string; status: string; at: string; error?: string }>;
 }

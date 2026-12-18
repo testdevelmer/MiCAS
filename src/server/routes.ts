@@ -1,3 +1,4 @@
+import { percentageCentavos, phpToCentavos } from '../lib/money.ts';
 import crypto from 'crypto';
 import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import fs from 'fs';
@@ -46,7 +47,7 @@ import {
   type ReportViewMode,
   writeReportExportFile,
 } from './reports.ts';
-import { normalizeReportCadence, reportRecipients, runReportSchedule } from './report-scheduler.ts';
+import { scheduleFilters, normalizeReportCadence, reportRecipients, runReportSchedule } from './report-scheduler.ts';
 import { classifyPhilippineNumber, getSmdrOutcome, type AreaCodeRule } from './smdr/classifier.ts';
 import {
   dismissQuarantinedOverlapRecords,
@@ -2279,15 +2280,15 @@ apiRouter.post('/rating/preview', requireAuth, (req, res) => {
   const d = parsed.data;
   const result = calculateChargeFromRule({
     durationSec: d.durationSec,
-    initialChargeCentavos: Math.round(d.initialChargePhp * 100),
+    initialChargeCentavos: phpToCentavos(d.initialChargePhp),
     initialIntervalSec: d.initialIntervalSec,
-    subsequentChargeCentavos: Math.round(d.subsequentChargePhp * 100),
+    subsequentChargeCentavos: phpToCentavos(d.subsequentChargePhp),
     subsequentIntervalSec: d.subsequentIntervalSec,
-    connectionFeeCentavos: Math.round(d.connectionFeePhp * 100),
-    minimumChargeCentavos: Math.round(d.minimumChargePhp * 100),
+    connectionFeeCentavos: phpToCentavos(d.connectionFeePhp),
+    minimumChargeCentavos: phpToCentavos(d.minimumChargePhp),
     minDurationSec: d.minDurationSec,
     subscriberMarkupPct: d.subscriberMarkupPct,
-    fixedFeeCentavos: Math.round(d.fixedFeePhp * 100),
+    fixedFeeCentavos: phpToCentavos(d.fixedFeePhp),
     roundingMode: d.roundingMode,
     taxPercent: d.taxPercent,
   });
@@ -3544,15 +3545,15 @@ apiRouter.post('/tariffs/patterns', requireAuth, requireRole('Billing Administra
       d.callType,
       cleanPattern,
       d.priority,
-      Math.round(d.initialChargePhp * 100),
+      phpToCentavos(d.initialChargePhp),
       d.initialIntervalSec,
-      Math.round(d.subsequentChargePhp * 100),
+      phpToCentavos(d.subsequentChargePhp),
       d.subsequentIntervalSec,
-      Math.round(d.connectionFeePhp * 100),
-      Math.round(d.minimumChargePhp * 100),
+      phpToCentavos(d.connectionFeePhp),
+      phpToCentavos(d.minimumChargePhp),
       d.minDurationSec,
       d.subscriberMarkupPct,
-      Math.round(d.fixedFeePhp * 100),
+      phpToCentavos(d.fixedFeePhp),
       d.roundingMode,
       d.taxPercent,
       d.enabled ? 1 : 0
@@ -3636,15 +3637,15 @@ apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Adminis
     d.callType ?? existing.call_type,
     d.pattern?.trim() ?? existing.pattern,
     d.priority ?? existing.priority,
-    d.initialChargePhp !== undefined ? Math.round(d.initialChargePhp * 100) : existing.initial_charge_centavos,
+    d.initialChargePhp !== undefined ? phpToCentavos(d.initialChargePhp) : existing.initial_charge_centavos,
     d.initialIntervalSec ?? existing.initial_interval_sec,
-    d.subsequentChargePhp !== undefined ? Math.round(d.subsequentChargePhp * 100) : existing.subsequent_charge_centavos,
+    d.subsequentChargePhp !== undefined ? phpToCentavos(d.subsequentChargePhp) : existing.subsequent_charge_centavos,
     d.subsequentIntervalSec ?? existing.subsequent_interval_sec,
-    d.connectionFeePhp !== undefined ? Math.round(d.connectionFeePhp * 100) : existing.connection_fee_centavos,
-    d.minimumChargePhp !== undefined ? Math.round(d.minimumChargePhp * 100) : (existing.minimum_charge_centavos ?? 0),
+    d.connectionFeePhp !== undefined ? phpToCentavos(d.connectionFeePhp) : existing.connection_fee_centavos,
+    d.minimumChargePhp !== undefined ? phpToCentavos(d.minimumChargePhp) : (existing.minimum_charge_centavos ?? 0),
     d.minDurationSec ?? existing.min_duration_sec,
     d.subscriberMarkupPct ?? existing.subscriber_markup_pct,
-    d.fixedFeePhp !== undefined ? Math.round(d.fixedFeePhp * 100) : (existing.fixed_fee_centavos ?? 0),
+    d.fixedFeePhp !== undefined ? phpToCentavos(d.fixedFeePhp) : (existing.fixed_fee_centavos ?? 0),
     d.roundingMode ?? existing.rounding_mode,
     d.taxPercent ?? existing.tax_percent,
     d.enabled !== undefined ? (d.enabled ? 1 : 0) : existing.enabled,
@@ -4332,7 +4333,7 @@ apiRouter.post('/accounting/adjustments', requireAuth, requireRole('Billing Admi
     .run(
       parsed.data.billingPeriodId,
       parsed.data.departmentId ?? null,
-      Math.round(parsed.data.amountPhp * 100),
+      phpToCentavos(parsed.data.amountPhp),
       parsed.data.reason,
       req.user!.username
     );
@@ -4612,8 +4613,8 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
   for (const c of calls) {
     currentSubtotalCentavos += c.subscriber_charge_centavos;
     currentTaxCentavos += c.tax_centavos;
-    const nextSub = Math.round((c.base_cost_centavos * (100 + newMarkupPct)) / 100) + c.fixed_fee_centavos;
-    const nextTax = Math.round((nextSub * c.tax_percent) / 100);
+    const nextSub = c.base_cost_centavos + percentageCentavos(c.base_cost_centavos, newMarkupPct) + c.fixed_fee_centavos;
+    const nextTax = percentageCentavos(nextSub, c.tax_percent);
     projectedSubtotalCentavos += nextSub;
     projectedTaxCentavos += nextTax;
   }
@@ -7119,6 +7120,10 @@ apiRouter.post('/reports/schedules', requireAuth, manageReportSchedules, (req, r
     return;
   }
   const { startDate, endDate, ...filters } = scopeReportSettings(d.filters ?? {}, req);
+  if (d.activateExecution && !scheduleFilters.safeParse(filters).success) {
+    res.status(400).json({ error: 'Invalid scheduled report filters.' });
+    return;
+  }
   if (filters.columns) buildReportDataset(d.reportType, filters);
   const scheduleId = db.transaction(() => {
     const inserted = db.prepare(
@@ -7189,7 +7194,9 @@ apiRouter.get('/reports/schedules/:id/runs', requireAuth, manageReportSchedules,
     res.status(400).json({ error: 'Invalid report schedule ID.' });
     return;
   }
-  const rows = db.prepare(`SELECT * FROM report_schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT 100`)
+  const rows = db.prepare(`SELECT runs.*, jobs.file_name FROM report_schedule_runs runs
+    LEFT JOIN report_jobs jobs ON jobs.id = runs.job_id
+    WHERE runs.schedule_id = ? ORDER BY runs.id DESC LIMIT 100`)
     .all(id) as Array<{ delivery_json: string; [key: string]: unknown }>;
   res.json({ runs: rows.map(({ delivery_json, ...row }) => {
     let deliveries: unknown[] = [];

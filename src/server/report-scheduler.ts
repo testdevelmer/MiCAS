@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { db, isDatabaseRestoreInProgress, REPORTS_DIR, runDatabaseTask } from './db.ts';
-import { writeReportExportFile, type ReportFilterInput } from './reports.ts';
+import { z } from 'zod';
+import { writeReportExportFile, REPORT_CATALOG, REPORT_GROUP_SET, type ReportGroupBy } from './reports.ts';
 
 export const REPORT_CADENCES = ['daily', 'weekly', 'monthly'] as const;
 type Cadence = typeof REPORT_CADENCES[number];
@@ -24,6 +25,22 @@ interface Schedule {
   filters_json: string;
   activated_at: string;
 }
+
+// Never send an unrestricted report when saved filters cannot be read.
+export const scheduleFilters = z.strictObject({
+  siteId: z.number().int().positive().optional(),
+  departmentId: z.number().int().positive().optional(),
+  departmentUnassigned: z.boolean().optional(),
+  direction: z.string().toUpperCase().pipe(z.enum(['OUTBOUND', 'INBOUND', 'INTERNAL', 'TRANSIT', 'UNKNOWN'])).optional(),
+  destinationType: z.string().toUpperCase().pipe(z.enum([
+    'LOCAL', 'NDD', 'MOBILE', 'IDD', 'TOLL_FREE', 'PRIVATE_NETWORK', 'INTERNAL', 'SPECIAL_SERVICE', 'INVALID', 'UNKNOWN',
+  ])).optional(),
+  trunkKey: z.string().regex(/^(NONE|TG:[1-9]\d*|ID:\S.*)$/).optional(),
+  search: z.string().max(80).optional(),
+  groupBy: z.custom<ReportGroupBy>((v) => typeof v === 'string' && REPORT_GROUP_SET.has(v)).optional(),
+  viewMode: z.enum(['standard', 'usage', 'cost']).optional(),
+  columns: z.array(z.string().min(1).max(100)).min(1).max(30).optional(),
+}).refine((filters) => !(filters.departmentId && filters.departmentUnassigned));
 
 function daysFrom(day: string, days: number) {
   return new Date(Date.parse(day) + days * 86400000).toISOString().slice(0, 10);
@@ -123,23 +140,26 @@ async function executeReportSchedule(scheduleId: number, manual: boolean, now: D
 
   const deliveries: Array<{ recipient: string; status: string; at: string; error?: string }> = [];
   try {
-    let filters: ReportFilterInput = {};
-    try {
-      const parsedFilters = JSON.parse(schedule.filters_json || '{}');
-      if (parsedFilters && typeof parsedFilters === 'object' && !Array.isArray(parsedFilters)) {
-        filters = parsedFilters as ReportFilterInput;
-      }
-    } catch {
-      filters = {};
+    const recipients = reportRecipients(schedule.recipients);
+    if (!recipients) throw new Error('The schedule has invalid recipient addresses.');
+    if (!REPORT_CATALOG.some((report) => report.id === schedule.report_type)) {
+      throw new Error('The scheduled report type is unavailable.');
     }
+    let stored: unknown;
+    try {
+      stored = JSON.parse(schedule.filters_json);
+    } catch {
+      throw new Error('Cannot read scheduled report filters.');
+    }
+    const parsed = scheduleFilters.safeParse(stored);
+    if (!parsed.success) throw new Error('Invalid scheduled report filters.');
+    const filters = parsed.data;
     const job = await writeReportExportFile({
       reportType: schedule.report_type, format: schedule.format,
       filters: { ...filters, startDate: period.startDate, endDate: period.endDate },
       generatedBy: 'Report Scheduler',
     });
     db.prepare("UPDATE report_schedule_runs SET status = 'exported', job_id = ? WHERE id = ?").run(job.jobId, id);
-    const recipients = reportRecipients(schedule.recipients);
-    if (!recipients) throw new Error('The schedule has invalid recipient addresses.');
     const reportsRoot = path.resolve(REPORTS_DIR);
     const safePath = path.resolve(reportsRoot, path.basename(job.fileName));
     if (!safePath.startsWith(reportsRoot + path.sep)) {
@@ -156,6 +176,8 @@ async function executeReportSchedule(scheduleId: number, manual: boolean, now: D
       }
       db.prepare('UPDATE report_schedule_runs SET delivery_json = ? WHERE id = ?').run(JSON.stringify(deliveries), id);
     }
+    const failures = deliveries.filter((delivery) => delivery.status === 'failed').length;
+    if (failures) throw new Error(`Mail submission failed for ${failures} of ${deliveries.length} recipients.`);
     db.prepare("UPDATE report_schedule_runs SET status = 'completed', finished_at = datetime('now') WHERE id = ?").run(id);
   } catch (error) {
     db.prepare("UPDATE report_schedule_runs SET status = 'failed', error = ?, finished_at = datetime('now') WHERE id = ?")

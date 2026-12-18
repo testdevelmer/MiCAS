@@ -2429,7 +2429,7 @@ export function ReportsAlertsView({
                       <span>{formatTimestamp(run.started_at)} UTC · {run.start_date} to {run.end_date} · {run.status}</span>
                       {run.job_id && <button type="button" className="glass-btn-secondary px-2 py-1"
                         onClick={() => {
-                          apiDownload(`/api/v1/reports/${run.job_id}/download`, 'scheduled-report')
+                          apiDownload(`/api/v1/reports/${run.job_id}/download`, run.file_name || 'scheduled-report')
                             .catch((error) => setErrorMsg(error.message));
                         }}>Download export</button>}
                     </div>

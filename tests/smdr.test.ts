@@ -804,3 +804,16 @@ describe('MiVoice Business SMDR Options Configuration Guidelines', () => {
   });
 });
 
+
+it('rounds exact half-centavo markup and VAT ties up for fractional percentages', () => {
+  const rule = {
+    durationSec: 30, initialIntervalSec: 60, subsequentIntervalSec: 60,
+    subsequentChargeCentavos: 0, connectionFeeCentavos: 0, roundingMode: 'ceil' as const,
+    initialChargeCentavos: 125, subscriberMarkupPct: 29.2, taxPercent: 0,
+  };
+  expect(calculateChargeFromRule(rule).subscriberChargeCentavos).toBe(162);
+  expect(calculateChargeFromRule({ ...rule, subscriberMarkupPct: 29.1999 }).subscriberChargeCentavos).toBe(161);
+  expect(calculateChargeFromRule({
+    ...rule, initialChargeCentavos: 375, subscriberMarkupPct: 0, taxPercent: 9.2,
+  }).taxCentavos).toBe(35);
+});

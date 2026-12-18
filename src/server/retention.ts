@@ -189,13 +189,21 @@ interface EligibleRetentionIds {
 }
 
 function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): EligibleRetentionIds {
+  const eventCutoff = policy.eventsAndAlertsDays > 0 ? cutoffSqlTimestamp(policy.eventsAndAlertsDays, now) : null;
+  const expiredError = "resolved = 1 AND substr(replace(COALESCE(resolved_at, created_at), 'T', ' '), 1, 19) < ?";
   let rawRecordIds: number[] = [];
   if (policy.rawRecordsDays > 0) {
     const cutoff = cutoffSqlTimestamp(policy.rawRecordsDays, now);
     rawRecordIds = (
       db
-        .prepare("SELECT id FROM raw_smdr_records WHERE substr(replace(received_at, 'T', ' '), 1, 19) < ?")
-        .all(cutoff) as Array<{ id: number }>
+        // Raw deletion cascades to parse errors. Keep the source while any error is retained.
+        .prepare(`SELECT raw.id FROM raw_smdr_records raw
+                  WHERE substr(replace(raw.received_at, 'T', ' '), 1, 19) < ?
+                    AND NOT EXISTS (
+                      SELECT 1 FROM smdr_parse_errors
+                      WHERE raw_record_id = raw.id AND COALESCE((${expiredError}), 0) = 0
+                    )`)
+        .all(cutoff, eventCutoff) as Array<{ id: number }>
     ).map((r) => r.id);
 
   }
@@ -249,12 +257,12 @@ function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): Elig
   let parseErrorIds: number[] = [];
   let pbxEventIds: number[] = [];
   let acknowledgedAlertIds: number[] = [];
-  if (policy.eventsAndAlertsDays > 0) {
-    const cutoff = cutoffSqlTimestamp(policy.eventsAndAlertsDays, now);
+  if (eventCutoff) {
+    const cutoff = eventCutoff;
     parseErrorIds = (
       db
         .prepare(
-          "SELECT id FROM smdr_parse_errors WHERE resolved = 1 AND substr(replace(COALESCE(resolved_at, created_at), 'T', ' '), 1, 19) < ?"
+          `SELECT id FROM smdr_parse_errors WHERE ${expiredError}`
         )
         .all(cutoff) as Array<{ id: number }>
     ).map((r) => r.id);
