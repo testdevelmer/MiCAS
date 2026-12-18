@@ -1,23 +1,24 @@
+import * as React from 'react';
+import { motion } from 'motion/react';
 import {
-  ArrowLeftRight,
   Headphones,
+  History,
   MicOff,
   Pause,
   PhoneOff,
-  RotateCw,
+  RotateCcw,
   Settings,
   User,
   Voicemail,
   Volume1,
   Volume2,
 } from 'lucide-react';
-import { motion } from 'motion/react';
-import { useState, type MouseEvent, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
+import type { usePhoneKeys } from './usePhoneKeys';
 import { HandsetCradle } from './HandsetCradle.tsx';
 import { PhoneHandset } from './PhoneHandset.tsx';
 import { StatusLED } from './StatusLED.tsx';
 import type { AuthTransitionMode, PhoneAuthState } from './types.ts';
-
 interface PhoneChassisProps {
   phoneState: PhoneAuthState;
   mode: 'bootstrap' | 'login';
@@ -30,23 +31,107 @@ interface PhoneChassisProps {
   onHoverChange: (hovered: boolean) => void;
   onToggleOffHook: () => void;
   children: ReactNode;
+  keys: ReturnType<typeof usePhoneKeys>;
 }
-
-const DIALPAD_KEYS = [
-  { digit: '1', letters: '' },
-  { digit: '2', letters: 'ABC' },
-  { digit: '3', letters: 'DEF' },
-  { digit: '4', letters: 'GHI' },
-  { digit: '5', letters: 'JKL', bump: true },
-  { digit: '6', letters: 'MNO' },
-  { digit: '7', letters: 'PQRS' },
-  { digit: '8', letters: 'TUV' },
-  { digit: '9', letters: 'WXYZ' },
-  { digit: '*', letters: '' },
-  { digit: '0', letters: '' },
-  { digit: '#', letters: '' },
+const keyStyle =
+  'flex items-center justify-center gap-1 rounded-[5px] border-t border-white/15 bg-gradient-to-b from-[#3A4048] to-[#22262C] shadow-[0_3px_0_#0A0C0F] text-slate-200 cursor-pointer select-none touch-manipulation hover:from-[#474E58] active:translate-y-[3px] active:shadow-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-gradient-end,#be123c)]';
+const digits = [
+  ['1', ''],
+  ['2', 'ABC'],
+  ['3', 'DEF'],
+  ['4', 'GHI'],
+  ['5', 'JKL'],
+  ['6', 'MNO'],
+  ['7', 'PQRS'],
+  ['8', 'TUV'],
+  ['9', 'WXYZ'],
+  ['*', ''],
+  ['0', ''],
+  ['#', ''],
 ];
-
+function PhoneKeypad({
+  muted,
+  held,
+  speaker,
+  onDigit,
+  onKey,
+}: {
+  muted: boolean;
+  held: boolean;
+  speaker: boolean;
+  onDigit: (digit: string) => void;
+  onKey: (key: string) => void;
+}) {
+  const renderKey = (
+    action: string,
+    label: string,
+    icon: ReactNode,
+    pressed?: boolean,
+    extraClasses = '',
+  ) => (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      aria-pressed={pressed}
+      onClick={() => onKey(action)}
+      className={`${keyStyle} h-8 ${pressed ? '!text-rose-400 ring-1 ring-rose-400/70' : ''} ${extraClasses}`}
+    >
+      {icon}
+    </button>
+  );
+  const iconSize = 'w-4 h-4';
+  return (
+    <div role="group" aria-label="Phone keys" className="flex justify-between gap-4 px-2 pb-1">
+      <div className="w-16 flex flex-col justify-between gap-2">
+        {renderKey('contacts', 'Contacts', <User className={iconSize} />)}
+        {renderKey('history', 'Call history', <History className={iconSize} />)}
+        {renderKey('voicemail', 'Voicemail', <Voicemail className={iconSize} />)}
+        {renderKey('settings', 'Settings', <Settings className={iconSize} />)}
+        <div className="flex gap-px">
+          {renderKey(
+            'volume-down',
+            'Volume down',
+            <Volume1 className="w-3.5 h-3.5" />,
+            void 0,
+            'flex-1',
+          )}
+          {renderKey('volume-up', 'Volume up', <Volume2 className="w-3.5 h-3.5" />, void 0, 'flex-1')}
+        </div>
+      </div>
+      <div className="grid grid-cols-3 gap-x-3 gap-y-2 flex-1 max-w-[300px] self-center">
+        {digits.map(([e, t]) => (
+          <button
+            key={e}
+            type="button"
+            aria-label={`Dial ${e}`}
+            onClick={() => onDigit(e)}
+            className={`${keyStyle} h-10`}
+          >
+            <span className="text-base font-semibold leading-none">{e}</span>
+            {t && <span className="text-[8px] font-semibold tracking-wider text-slate-400">{t}</span>}
+          </button>
+        ))}
+      </div>
+      <div className="w-16 flex flex-col justify-between gap-2">
+        {renderKey('goodbye', 'Goodbye', <PhoneOff className={`${iconSize} text-rose-400`} />)}
+        {renderKey('redial', 'Redial', <RotateCcw className={iconSize} />)}
+        {renderKey('hold', 'Hold', <Pause className={iconSize} />, held)}
+        {renderKey('mute', 'Mute', <MicOff className={iconSize} />, muted)}
+        {renderKey(
+          'speaker',
+          'Speaker',
+          <React.Fragment>
+            <Volume2 className="w-3.5 h-3.5" />
+            {'/'}
+            <Headphones className="w-3.5 h-3.5" />
+          </React.Fragment>,
+          speaker,
+        )}
+      </div>
+    </div>
+  );
+}
 export function PhoneChassis({
   phoneState,
   mode,
@@ -58,122 +143,163 @@ export function PhoneChassis({
   transitionMode = 'none',
   onHoverChange,
   onToggleOffHook,
+  keys,
   children,
 }: PhoneChassisProps) {
-  const [sheenPos, setSheenPos] = useState({ x: 50, y: 20 });
-
+  const [glare, setGlare] = React.useState({
+    x: 50,
+    y: 20,
+  });
+  const chassisRef = React.useRef<HTMLDivElement>(null);
+  const [scale, setScale] = React.useState(1);
+  React.useLayoutEffect(() => {
+    function e() {
+      const e = chassisRef.current;
+      if (!e || mode !== 'login' || window.innerWidth < 768) return setScale(1);
+      setScale(Math.max(0.72, Math.min(1, (window.innerHeight - 100) / (e.offsetHeight + 40))));
+    }
+    e();
+    window.addEventListener('resize', e);
+    return () => window.removeEventListener('resize', e);
+  }, [mode]);
   const isEntering = transitionMode === 'entering';
-  const isEnteringReduced = transitionMode === 'entering-reduced';
+  const enteringReduced = transitionMode === 'entering-reduced';
   const isExiting = transitionMode === 'exiting';
-  const isExitingReduced = transitionMode === 'exiting-reduced';
-
-  const hardwareAnimateOpacity = isEntering || isEnteringReduced ? 0 : 1;
-  const hardwareTransition = isEntering
-    ? { duration: 0.35, delay: 0.15, ease: [0.22, 1, 0.36, 1] as const }
-    : isEnteringReduced || isExitingReduced
-      ? { duration: 0.16, ease: 'easeOut' as const }
+  const exitingReduced = transitionMode === 'exiting-reduced';
+  const opacity = isEntering || enteringReduced ? 0 : 1;
+  const transition: import('motion/react').Transition = isEntering
+    ? {
+        duration: 0.35,
+        delay: 0.15,
+        ease: [0.22, 1, 0.36, 1],
+      }
+    : enteringReduced || exitingReduced
+      ? {
+          duration: 0.16,
+          ease: 'easeOut',
+        }
       : isExiting
-        ? { duration: 0.36, delay: 0.46, ease: [0.16, 1, 0.3, 1] as const }
-        : { duration: 0.25, ease: 'easeOut' as const };
-
-  function handlePointerMove(e: MouseEvent<HTMLDivElement>) {
+        ? {
+            duration: 0.36,
+            delay: 0.46,
+            ease: [0.16, 1, 0.3, 1],
+          }
+        : {
+            duration: 0.25,
+            ease: 'easeOut',
+          };
+  function handlePointerMove(event: React.MouseEvent<HTMLDivElement>) {
     if (reducedMotion || transitionMode !== 'none') return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = Math.round(((e.clientX - rect.left) / Math.max(rect.width, 1)) * 100);
-    const y = Math.round(((e.clientY - rect.top) / Math.max(rect.height, 1)) * 100);
-    setSheenPos({ x, y });
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const xPercent = Math.round(((event.clientX - bounds.left) / Math.max(bounds.width, 1)) * 100);
+    const yPercent = Math.round(((event.clientY - bounds.top) / Math.max(bounds.height, 1)) * 100);
+    setGlare({
+      x: xPercent,
+      y: yPercent,
+    });
   }
-
   return (
     <motion.div
       onMouseMove={handlePointerMove}
-      className={`relative w-full mx-auto transition-[max-width] duration-300 ${
-        mode === 'bootstrap' ? 'max-w-[900px]' : 'max-w-[830px]'
-      }`}
+      ref={chassisRef}
+      style={{
+        zoom: scale,
+      }}
+      className="relative w-full mx-auto max-w-[900px] md:mt-10"
       initial={
-        reducedMotion || isExiting || isExitingReduced
+        reducedMotion || isExiting || exitingReduced
           ? false
-          : { opacity: 0, y: 16, scale: 0.988 }
+          : {
+              opacity: 0,
+              y: 18,
+              scale: 0.985,
+            }
       }
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      transition={{ duration: reducedMotion ? 0.01 : 0.68, ease: [0.16, 1, 0.3, 1] }}
+      animate={{
+        opacity: 1,
+        y: 0,
+        scale: 1,
+      }}
+      transition={{
+        duration: reducedMotion ? 0.01 : 0.72,
+        ease: [0.16, 1, 0.3, 1],
+      }}
     >
-      {/* Subtle angled rear desk-stand leg silhouette visible on desktop right edge */}
-      <motion.div
-        aria-hidden="true"
-        className="hidden md:block pointer-events-none absolute -right-2.5 bottom-7 w-4 h-28 rounded-r-lg bg-gradient-to-b from-[#2A2F37] to-[#12151A] border border-white/10 shadow-[4px_8px_16px_rgba(0,0,0,0.45)]"
-        initial={isExiting ? { opacity: 0 } : false}
-        animate={{ opacity: hardwareAnimateOpacity }}
-        transition={hardwareTransition}
-      />
-
-      {/* Main matte-charcoal Mitel 6900-series (6940w-style) touchscreen desk phone chassis */}
-      <div className="relative rounded-[14px] sm:rounded-[18px] p-2 sm:p-2.5 overflow-visible">
-        {/* Independent chassis body so hardware dissolves cleanly while touchscreen stays anchored */}
+      <div className="relative rounded-[22px] p-3 sm:p-4 md:p-5 overflow-visible">
         <motion.div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 rounded-[14px] sm:rounded-[18px] overflow-hidden"
-          initial={isExiting ? { opacity: 0 } : false}
-          animate={{ opacity: hardwareAnimateOpacity }}
-          transition={hardwareTransition}
+          className="pointer-events-none absolute inset-0 rounded-[22px] overflow-hidden"
+          initial={
+            isExiting
+              ? {
+                  opacity: 0,
+                }
+              : false
+          }
+          animate={{
+            opacity,
+          }}
+          transition={transition}
           style={{
-            background:
-              'linear-gradient(164deg, #272B32 0%, #1C2026 42%, #14181D 84%, #0E1115 100%)',
+            background: 'linear-gradient(172deg, #30353D 0%, #1D2127 16%, #16191E 70%, #0E1014 100%)',
             boxShadow:
-              '0 28px 56px -18px rgba(10, 15, 28, 0.56), 0 10px 24px -10px rgba(10, 15, 28, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -2px 5px rgba(0, 0, 0, 0.72)',
+              '0 32px 64px -18px rgba(15, 23, 42, 0.45), 0 12px 26px -10px rgba(15, 23, 42, 0.30), inset 0 1px 1px rgba(255, 255, 255, 0.14), inset 0 -2px 4px rgba(0, 0, 0, 0.65)',
           }}
         >
-          {/* Directional matte plastic micro-sheen */}
           <div
             className="pointer-events-none absolute inset-0 transition-opacity duration-300"
             style={{
-              background: `radial-gradient(560px circle at ${sheenPos.x}% ${sheenPos.y}%, rgba(255,255,255,0.055), transparent 62%)`,
+              background: `radial-gradient(520px circle at ${glare.x}% ${glare.y}%, rgba(255,255,255,0.06), transparent 60%)`,
             }}
           />
-          <div className="pointer-events-none absolute inset-[2px] rounded-[12px] sm:rounded-[16px] border border-white/[0.06]" />
+          <div className="pointer-events-none absolute inset-[2px] rounded-[20px] border border-white/[0.06]" />
         </motion.div>
-
-        {/* Mobile compact corded handset bar + top-right MWI Light Bar */}
         <motion.div
-          className="relative z-20 flex items-center justify-between gap-3 mb-2 md:hidden"
-          initial={isExiting ? { opacity: 0 } : false}
-          animate={{ opacity: hardwareAnimateOpacity }}
-          transition={hardwareTransition}
+          className="relative z-20 flex items-center justify-between mb-3 md:mb-0 md:block md:h-4"
+          initial={
+            isExiting
+              ? {
+                  opacity: 0,
+                }
+              : false
+          }
+          animate={{
+            opacity,
+          }}
+          transition={transition}
         >
-          <div className="w-full">
+          <div className="w-full mr-3 md:hidden">
             <PhoneHandset
               phoneState={phoneState}
               hovered={hovered}
               offHook={offHook}
               shakeTick={shakeTick}
               reducedMotion={reducedMotion}
-              compact
+              compact={true}
               onHoverChange={onHoverChange}
               onToggleOffHook={onToggleOffHook}
             />
           </div>
-          <StatusLED
-            phoneState={phoneState}
-            reducedMotion={reducedMotion}
-            pageVisible={pageVisible}
-          />
+          <div className="md:absolute md:top-1.5 md:right-7">
+            <StatusLED phoneState={phoneState} reducedMotion={reducedMotion} pageVisible={pageVisible} />
+          </div>
         </motion.div>
-
-        {/* Two-column desktop deck matching the reference photo:
-            [Left Vertical Handset + Speaker Grille] | [Right Edge-to-Edge Touchscreen + Brushed Silver Trim + Lower Keypad Deck] */}
-        <div className="relative z-10 flex flex-col md:flex-row items-stretch gap-3">
-          {/* Left sculpted corded handset & perforated speaker bay */}
+        <div className="relative z-10 flex flex-col md:flex-row items-stretch gap-3 md:pt-1">
           <motion.div
-            className="hidden md:flex flex-col items-center justify-center w-[134px] lg:w-[146px] shrink-0"
-            initial={isExiting ? { opacity: 0 } : false}
-            animate={{ opacity: hardwareAnimateOpacity }}
-            transition={hardwareTransition}
+            className="hidden md:block relative w-[164px] lg:w-[176px] shrink-0 -mt-[76px] z-20"
+            initial={
+              isExiting
+                ? {
+                    opacity: 0,
+                  }
+                : false
+            }
+            animate={{
+              opacity,
+            }}
+            transition={transition}
           >
-            <HandsetCradle
-              hovered={hovered}
-              offHook={offHook}
-              reducedMotion={reducedMotion}
-            >
+            <HandsetCradle hovered={hovered} offHook={offHook} reducedMotion={reducedMotion}>
               <PhoneHandset
                 phoneState={phoneState}
                 hovered={hovered}
@@ -185,121 +311,32 @@ export function PhoneChassis({
               />
             </HandsetCradle>
           </motion.div>
-
-          {/* Right stack: Upper Glossy Touchscreen Bezel + Brushed Silver Accent + Lower Keypad Deck */}
-          <div className="flex-1 min-w-0 flex flex-col">
-            {/* Upper Glossy Black Edge-to-Edge Display Housing */}
-            <div className="relative rounded-t-[10px] rounded-b-[4px] bg-[#07090C] p-1.5 border border-white/[0.08] shadow-[inset_0_2px_8px_rgba(0,0,0,0.9)] flex-1 flex flex-col min-w-0">
-              {/* Top glossy bezel header with desktop top-right MWI Light Bar */}
+          <div className="flex-1 min-w-0 flex flex-col gap-3">
+            <div className="flex">{children}</div>
+            {mode === 'login' && (
               <motion.div
-                className="hidden md:flex items-center justify-between px-2 pb-1"
-                initial={isExiting ? { opacity: 0 } : false}
-                animate={{ opacity: hardwareAnimateOpacity }}
-                transition={hardwareTransition}
+                className="hidden md:block"
+                initial={
+                  isExiting
+                    ? {
+                        opacity: 0,
+                      }
+                    : false
+                }
+                animate={{
+                  opacity,
+                }}
+                transition={transition}
               >
-                <div className="flex items-center gap-1.5 select-none" aria-hidden="true">
-                  <span className="w-1.5 h-1.5 rounded-full bg-slate-600/70" />
-                  <span className="text-[9px] font-mono uppercase tracking-[0.2em] text-slate-400/75">
-                    MiCAS Touch Console
-                  </span>
-                </div>
-
-                <StatusLED
-                  phoneState={phoneState}
-                  reducedMotion={reducedMotion}
-                  pageVisible={pageVisible}
+                <PhoneKeypad
+                  muted={keys.muted}
+                  held={keys.held}
+                  speaker={offHook}
+                  onDigit={keys.pressDigit}
+                  onKey={keys.pressKey}
                 />
               </motion.div>
-
-              {/* Center LCD display slot (stays anchored at opacity 1 for FLIP transition) */}
-              <div className="flex-1 min-w-0 flex items-stretch">{children}</div>
-            </div>
-
-            {/* Brushed metallic silver trim strip separating upper display from lower keypad deck */}
-            <motion.div
-              aria-hidden="true"
-              className="hidden md:block h-[2px] w-full my-1 rounded-full"
-              style={{
-                background:
-                  'linear-gradient(90deg, rgba(100,116,139,0.5) 0%, rgba(226,232,240,0.88) 45%, rgba(148,163,184,0.65) 100%)',
-              }}
-              initial={isExiting ? { opacity: 0 } : false}
-              animate={{ opacity: hardwareAnimateOpacity }}
-              transition={hardwareTransition}
-            />
-
-            {/* Lower Hardware Keypad Deck directly below display (decorative only, non-focusable) */}
-            <motion.div
-              aria-hidden="true"
-              className="hidden md:grid grid-cols-[1fr_2.45fr_1fr] gap-2.5 lg:gap-3.5 px-2.5 py-1 rounded-[10px] bg-[#191D23]/95 border border-white/[0.06] shadow-[inset_0_2px_8px_rgba(0,0,0,0.6)] select-none pointer-events-none"
-              initial={isExiting ? { opacity: 0 } : false}
-              animate={{ opacity: hardwareAnimateOpacity }}
-              transition={hardwareTransition}
-            >
-              {/* Left 4 function keys + bottom wide Volume (- / +) rocker */}
-              <div className="grid grid-rows-5 gap-1">
-                <div className="h-[18px] rounded-[4px] bg-gradient-to-b from-[#2E343D] to-[#1D2127] border border-white/10 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_1px_2px_rgba(0,0,0,0.6)] grid place-items-center text-slate-300">
-                  <User className="w-3 h-3" />
-                </div>
-                <div className="h-[18px] rounded-[4px] bg-gradient-to-b from-[#2E343D] to-[#1D2127] border border-white/10 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_1px_2px_rgba(0,0,0,0.6)] grid place-items-center text-slate-300">
-                  <ArrowLeftRight className="w-3 h-3" />
-                </div>
-                <div className="h-[18px] rounded-[4px] bg-gradient-to-b from-[#2E343D] to-[#1D2127] border border-white/10 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_1px_2px_rgba(0,0,0,0.6)] grid place-items-center text-slate-300">
-                  <Voicemail className="w-3 h-3" />
-                </div>
-                <div className="h-[18px] rounded-[4px] bg-gradient-to-b from-[#2E343D] to-[#1D2127] border border-white/10 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_1px_2px_rgba(0,0,0,0.6)] grid place-items-center text-slate-300">
-                  <Settings className="w-3 h-3" />
-                </div>
-                <div className="h-[18px] rounded-[4px] bg-gradient-to-b from-[#2E343D] to-[#1D2127] border border-white/10 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_1px_2px_rgba(0,0,0,0.6)] flex items-center justify-around px-2 text-slate-300">
-                  <Volume1 className="w-3 h-3" />
-                  <span className="h-2.5 w-px bg-white/10" />
-                  <Volume2 className="w-3 h-3" />
-                </div>
-              </div>
-
-              {/* Center 3x4 DTMF Dialpad */}
-              <div className="grid grid-cols-3 grid-rows-4 gap-1">
-                {DIALPAD_KEYS.map((key) => (
-                  <div
-                    key={key.digit}
-                    className="relative h-full min-h-[22px] rounded-[4px] bg-gradient-to-b from-[#303640] to-[#1E2229] border border-white/10 shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_2px_3px_rgba(0,0,0,0.55)] flex items-center justify-center gap-1 px-1.5 leading-none"
-                  >
-                    <span className="text-[11px] font-semibold text-slate-100 font-mono">
-                      {key.digit}
-                    </span>
-                    {key.letters && (
-                      <span className="text-[7px] tracking-[0.06em] text-slate-400 font-medium">
-                        {key.letters}
-                      </span>
-                    )}
-                    {key.bump && (
-                      <span className="absolute bottom-[2.5px] left-1/2 -translate-x-1/2 w-2 h-[1.5px] rounded-full bg-slate-400/60" />
-                    )}
-                  </div>
-                ))}
-              </div>
-
-              {/* Right 5 call-control keys (Goodbye/Red, Redial, Hold, Mute, Speaker/Headset) */}
-              <div className="grid grid-rows-5 gap-1">
-                <div className="h-[18px] rounded-[4px] bg-gradient-to-b from-[#2E343D] to-[#1D2127] border border-white/10 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_1px_2px_rgba(0,0,0,0.6)] grid place-items-center text-rose-500">
-                  <PhoneOff className="w-3 h-3" />
-                </div>
-                <div className="h-[18px] rounded-[4px] bg-gradient-to-b from-[#2E343D] to-[#1D2127] border border-white/10 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_1px_2px_rgba(0,0,0,0.6)] grid place-items-center text-slate-300">
-                  <RotateCw className="w-3 h-3" />
-                </div>
-                <div className="h-[18px] rounded-[4px] bg-gradient-to-b from-[#2E343D] to-[#1D2127] border border-white/10 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_1px_2px_rgba(0,0,0,0.6)] grid place-items-center text-slate-300">
-                  <Pause className="w-3 h-3" />
-                </div>
-                <div className="h-[18px] rounded-[4px] bg-gradient-to-b from-[#2E343D] to-[#1D2127] border border-white/10 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_1px_2px_rgba(0,0,0,0.6)] grid place-items-center text-slate-300">
-                  <MicOff className="w-3 h-3" />
-                </div>
-                <div className="h-[18px] rounded-[4px] bg-gradient-to-b from-[#2E343D] to-[#1D2127] border border-white/10 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_1px_2px_rgba(0,0,0,0.6)] flex items-center justify-center gap-1 text-slate-300">
-                  <Volume2 className="w-3 h-3" />
-                  <span className="text-[8px] text-slate-500">/</span>
-                  <Headphones className="w-2.5 h-2.5" />
-                </div>
-              </div>
-            </motion.div>
+            )}
           </div>
         </div>
       </div>

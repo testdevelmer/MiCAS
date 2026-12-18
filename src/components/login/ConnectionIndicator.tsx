@@ -1,69 +1,62 @@
+import * as React from 'react';
 import { PhoneCall, PhoneOff, SignalHigh, Volume2, VolumeX, WifiOff } from 'lucide-react';
-import { PhoneDigitalClock } from './PhoneDigitalClock.tsx';
-import type { PhoneAuthState } from './types.ts';
-
-interface ConnectionIndicatorProps {
-  phoneState: PhoneAuthState;
-  soundEnabled: boolean;
-  reducedMotion: boolean;
-  onToggleSound: () => void;
-}
-
 export function ConnectionIndicator({
   phoneState,
   soundEnabled,
-  reducedMotion,
   onToggleSound,
-}: ConnectionIndicatorProps) {
-  const isOffHook = phoneState === 'OFF_HOOK';
-  const isConnecting = phoneState === 'AUTHENTICATING';
-  const isConnected = phoneState === 'AUTHENTICATED';
-  const isOffline = phoneState === 'CONNECTION_FAILED';
-
+  children,
+  message,
+}: {
+  phoneState: import('./types').PhoneAuthState;
+  soundEnabled: boolean;
+  onToggleSound: () => void;
+  children?: React.ReactNode;
+  message?: string;
+}) {
   return (
-    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 pb-1.5 mb-2 border-b border-[var(--glass-line)] select-none">
-      <div className="flex items-center gap-1.5 shrink-0">
-        {isOffline ? (
-          <span className="inline-flex items-center gap-1 font-medium text-amber-600 dark:text-amber-400">
+    <div className="flex items-center justify-between text-[11px] text-white bg-[#1E3F7A] px-3 py-1.5 select-none">
+      <div className="flex items-center gap-2 min-w-0" role="status">
+        {message ? (
+          <span className="font-medium truncate tabular-nums">{message}</span>
+        ) : phoneState === 'CONNECTION_FAILED' ? (
+          <span className="inline-flex items-center gap-1 font-medium text-amber-300">
             <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Offline</span>
+            <span>{'Offline'}</span>
           </span>
-        ) : isConnecting ? (
-          <span className="inline-flex items-center gap-1 font-medium text-amber-600 dark:text-amber-400">
+        ) : phoneState === 'AUTHENTICATING' ? (
+          <span className="inline-flex items-center gap-1 font-medium text-amber-300">
             <PhoneCall className="w-3.5 h-3.5 animate-pulse" aria-hidden="true" />
-            <span>Connecting...</span>
+            <span>{'Connecting...'}</span>
           </span>
-        ) : isConnected ? (
-          <span className="inline-flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
+        ) : phoneState === 'AUTHENTICATED' ? (
+          <span className="inline-flex items-center gap-1 font-medium text-emerald-300">
             <SignalHigh className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Connected</span>
+            <span>{'Connected'}</span>
           </span>
-        ) : isOffHook ? (
-          <span className="inline-flex items-center gap-1 font-medium text-[var(--dashboard-accent)]">
+        ) : phoneState === 'OFF_HOOK' ? (
+          <span className="inline-flex items-center gap-1 font-medium text-sky-200">
             <PhoneCall className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Off Hook</span>
+            <span>{'Off Hook'}</span>
           </span>
         ) : (
-          <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300">
-            <SignalHigh className="w-3.5 h-3.5 text-[var(--dashboard-accent)]" aria-hidden="true" />
-            <span className="font-medium">VoIP Ready</span>
+          <span className="inline-flex items-center gap-1 text-white">
+            <SignalHigh className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="font-medium">{'VoIP Ready'}</span>
           </span>
         )}
       </div>
-
-      <div className="flex items-center gap-2 min-w-0">
-        <PhoneDigitalClock reducedMotion={reducedMotion} compact />
-
+      <div className="flex items-center gap-2">
+        {children}
         <button
           type="button"
           onClick={onToggleSound}
           aria-pressed={soundEnabled}
           aria-label={soundEnabled ? 'Mute phone audio cues' : 'Enable phone audio cues'}
           title={soundEnabled ? 'Mute phone audio cues' : 'Enable phone audio cues'}
-          className="p-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:text-[var(--dashboard-accent)] hover:bg-[var(--accent-soft)] transition-colors cursor-pointer shrink-0"
+          className="p-1 rounded-md text-white/80 hover:text-white hover:bg-white/15 transition-colors cursor-pointer"
         >
           {soundEnabled ? (
-            <Volume2 className="w-3.5 h-3.5 text-[var(--dashboard-accent)]" aria-hidden="true" />
+            <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
           ) : (
             <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
           )}
@@ -72,12 +65,11 @@ export function ConnectionIndicator({
     </div>
   );
 }
-
 export function OfflinePhoneBadge() {
   return (
     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-300">
       <PhoneOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-      <span>Server unreachable</span>
+      <span>{'Server unreachable'}</span>
     </span>
   );
 }

@@ -1,10 +1,11 @@
+import { usePhoneKeys } from './login/usePhoneKeys';
 import { motion } from 'motion/react';
 import { useRef, useState } from 'react';
 import type { SessionUser } from '../types/smdr.ts';
 import { AnimatedBackground } from './login/AnimatedBackground.tsx';
 import { LoginTransition, measureTouchscreenRect } from './login/LoginTransition.tsx';
 import { PhoneChassis } from './login/PhoneChassis.tsx';
-import { PhoneTouchscreen, type TouchscreenFormActions } from './login/PhoneTouchscreen.tsx';
+import { PhoneTouchscreen } from './login/PhoneTouchscreen.tsx';
 import {
   useAuthenticationState,
   useHandsetInteraction,
@@ -30,7 +31,7 @@ interface AuthGateProps {
   onAuthenticated: (
     user: SessionUser,
     enterpriseName?: string,
-    originRect?: TouchscreenRect | null
+    originRect?: TouchscreenRect | null,
   ) => void;
 }
 
@@ -51,10 +52,7 @@ export function AuthGate({
 }: AuthGateProps) {
   const [mode, setMode] = useState<'bootstrap' | 'login'>(needsBootstrap ? 'bootstrap' : 'login');
   const [inputFocused, setInputFocused] = useState(false);
-  const [showPassword, setShowPassword] = useState(false);
-  const [showForgotHelp, setShowForgotHelp] = useState(false);
   const touchscreenRef = useRef<HTMLDivElement>(null);
-  const formActionsRef = useRef<TouchscreenFormActions | null>(null);
 
   const reducedMotion = useReducedMotion();
   const pageVisible = usePageVisibility();
@@ -79,6 +77,7 @@ export function AuthGate({
     playTone(nextOffHook ? 'pickup' : 'hangup');
   }
 
+  const keys = usePhoneKeys({ offHook: handset.offHook, onToggleOffHook: handleToggleOffHook });
   const isTransitioning = transitionMode !== 'none';
   const isEntering = transitionMode === 'entering';
   const isEnteringReduced = transitionMode === 'entering-reduced';
@@ -97,7 +96,7 @@ export function AuthGate({
       aria-hidden={isEntering || isEnteringReduced ? true : undefined}
       className={`${
         isTransitioning ? 'fixed inset-0 z-40 pointer-events-none' : 'relative min-h-screen w-full'
-      } overflow-x-hidden flex items-center justify-center px-3 py-2.5 sm:px-6 sm:py-2.5`}
+      } overflow-x-hidden flex items-center justify-center px-3 py-4 sm:px-6 sm:py-3`}
       animate={
         isEnteringReduced
           ? { opacity: 0 }
@@ -111,7 +110,7 @@ export function AuthGate({
         isEnteringReduced || isExitingReduced
           ? { duration: 0.16, ease: 'easeOut' }
           : isEntering
-            ? { duration: 0.92, times: [0, 0.70, 1], ease: 'easeOut' }
+            ? { duration: 0.92, times: [0, 0.7, 1], ease: 'easeOut' }
             : { duration: 0.2 }
       }
     >
@@ -127,6 +126,7 @@ export function AuthGate({
         className="relative z-10 w-full flex flex-col items-center justify-center"
       >
         <PhoneChassis
+          keys={keys}
           phoneState={auth.phoneState}
           mode={mode}
           hovered={handset.hovered}
@@ -139,6 +139,7 @@ export function AuthGate({
           onToggleOffHook={handleToggleOffHook}
         >
           <PhoneTouchscreen
+            keyStatus={keys.status}
             needsBootstrap={needsBootstrap}
             envPasscodeActive={envPasscodeActive}
             enterpriseName={enterpriseName}
@@ -161,13 +162,8 @@ export function AuthGate({
             reducedMotion={reducedMotion}
             pageVisible={pageVisible}
             soundEnabled={soundEnabled}
-            showPassword={showPassword}
-            onShowPasswordChange={setShowPassword}
-            showForgotHelp={showForgotHelp}
-            onShowForgotHelpChange={setShowForgotHelp}
             transitionMode={transitionMode}
             touchscreenRef={touchscreenRef}
-            formActionsRef={formActionsRef}
             onToggleSound={toggleSound}
             onInputFocusChange={setInputFocused}
             onClearError={auth.clearErrorState}
@@ -181,14 +177,14 @@ export function AuthGate({
           initial={isExiting ? { opacity: 0 } : false}
           animate={{ opacity: footerOpacity }}
           transition={footerTransition}
-          className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 text-center select-none"
+          className="mt-3 text-[11px] text-slate-500 dark:text-slate-400 text-center select-none"
         >
           Developed by{' '}
           <a
             href="https://elmertech.work"
             target="_blank"
             rel="noopener noreferrer"
-            className="font-medium text-slate-700 dark:text-slate-300 hover:text-[var(--dashboard-accent)] underline underline-offset-2 transition-colors"
+            className="underline underline-offset-2 hover:text-[var(--dashboard-accent)]"
           >
             elmertech.work
           </a>

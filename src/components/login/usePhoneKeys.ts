@@ -1,0 +1,118 @@
+import * as React from 'react';
+const frequencies: Record<string, number[]> = {
+  1: [697, 1209],
+  2: [697, 1336],
+  3: [697, 1477],
+  4: [770, 1209],
+  5: [770, 1336],
+  6: [770, 1477],
+  7: [852, 1209],
+  8: [852, 1336],
+  9: [852, 1477],
+  '*': [941, 1209],
+  0: [941, 1336],
+  '#': [941, 1477],
+};
+export function usePhoneKeys({
+  offHook,
+  onToggleOffHook,
+}: {
+  offHook: boolean;
+  onToggleOffHook: () => void;
+}) {
+  const [number, setNumber] = React.useState('');
+  const [muted, setMuted] = React.useState(false);
+  const [held, setHeld] = React.useState(false);
+  const [volume, setVolume] = React.useState(3);
+  const [message, setMessage] = React.useState('');
+  const lastNumber = React.useRef('');
+  const audioContext = React.useRef<AudioContext | null>(null);
+  React.useEffect(() => {
+    if (!message) return;
+    const e = window.setTimeout(() => setMessage(''), 2500);
+    return () => window.clearTimeout(e);
+  }, [message]);
+  React.useEffect(() => () => void audioContext.current?.close().catch(() => void 0), []);
+  function play(tones: number[], level = volume) {
+    if (!muted && level !== 0 && window.AudioContext)
+      try {
+        const n = (audioContext.current ??= new AudioContext());
+        n.resume();
+        for (const r of tones) {
+          const e = n.createOscillator();
+          const i = n.createGain();
+          e.frequency.value = r;
+          i.gain.setValueAtTime(level * 0.012, n.currentTime);
+          i.gain.exponentialRampToValueAtTime(1e-4, n.currentTime + 0.16);
+          e.connect(i).connect(n.destination);
+          e.start();
+          e.stop(n.currentTime + 0.17);
+        }
+      } catch {}
+  }
+  function pressDigit(digit: string) {
+    play(frequencies[digit]);
+    setMessage('');
+    setNumber((t) => {
+      const n = (t + digit).slice(-16);
+      lastNumber.current = n;
+      return n;
+    });
+  }
+  function pressKey(key: string) {
+    if (key !== 'mute') play([620]);
+    switch (key) {
+      case 'contacts':
+        document.getElementById('micas-login-username')?.focus();
+        setMessage('Enter your username');
+        break;
+      case 'history':
+        setMessage('Sign in to view call history');
+        break;
+      case 'voicemail':
+        setMessage('No new voicemail');
+        break;
+      case 'settings':
+        setMessage('Sign in to open settings');
+        break;
+      case 'volume-down':
+      case 'volume-up': {
+        const e = Math.max(0, Math.min(5, volume + (key === 'volume-up' ? 1 : -1)));
+        setVolume(e);
+        setMessage(`Volume ${'▮'.repeat(e)}${'▯'.repeat(5 - e)}`);
+        break;
+      }
+      case 'goodbye':
+        setNumber('');
+        setHeld(false);
+        setMessage('Call ended');
+        offHook && onToggleOffHook();
+        break;
+      case 'redial':
+        setNumber(lastNumber.current);
+        setMessage(lastNumber.current ? '' : 'No number to redial');
+        break;
+      case 'hold':
+        setHeld((e) => !e);
+        setMessage('');
+        break;
+      case 'mute':
+        setMuted((e) => !e);
+        setMessage('');
+        break;
+      case 'speaker':
+        onToggleOffHook();
+    }
+  }
+  return {
+    status:
+      message ||
+      [held ? 'On hold' : '', number ? `Dialing ${number}` : '', muted ? 'Muted' : '']
+        .filter(Boolean)
+        .join(' · '),
+    muted,
+    held,
+    pressDigit,
+    pressKey,
+  };
+}
