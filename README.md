@@ -105,6 +105,12 @@ After installation, open the MiCAS HTTPS address and complete the setup wizard.
 
 Supervisors, Department Managers and Employees need an assigned department. A Super Administrator can set it in **Administration → Operator Accounts & Roles**. Unassigned operators see no department calls, reports or alerts. Changing an assignment ends the operator’s current sessions. Auditors and Report Viewers retain enterprise-wide read access.
 
+### Checking billing after an upgrade
+
+**Call Accounting** counts each call once per billing period, including departments with several cost centers. Enterprise totals include an **Unassigned** row when calls lack a department. General credits and debits stay separate. Opening a statement’s calls resets the site filter to all sites so the list matches the statement. Department permissions still apply.
+
+Review previously issued statements for periods with multiple cost centers or unassigned calls. The upgrade does not regenerate past exports. Check your published tariff versions if a draft was saved against a live start date before the upgrade. A new draft now leaves the published rules and charge references intact. The latest published version covering the call date takes precedence, with the newest version ID breaking same-date ties.
+
 ### Recovering interrupted SMDR captures
 
 At startup MiCAS checks pending disk captures before reconnecting to PBX controllers. It recovers entries associated with the current database and checks for existing records before posting. Incomplete imports, interrupted TCP fragments and potential duplicate charges go to **SMDR Inspector → Quarantine** for review.

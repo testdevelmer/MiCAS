@@ -23,7 +23,10 @@ function operator(role: 'Super Administrator' | 'Supervisor', departmentId: numb
   return signToken({ id, username: role, fullName: role, email: '', role, departmentId });
 }
 
+const testToday = new Date('2026-04-01T12:00:00Z');
+
 beforeAll(async () => {
+  vi.setSystemTime(testToday);
   initSchema();
   seedInitialData({ cleanProduction: true });
   site = Number(db.prepare('SELECT id FROM sites').pluck().get());
@@ -41,9 +44,13 @@ beforeAll(async () => {
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`;
 });
 
-beforeEach(() => { db.exec('SAVEPOINT fixture'); });
+beforeEach(() => {
+  vi.setSystemTime(testToday);
+  db.exec('SAVEPOINT fixture');
+});
 afterEach(() => { db.exec('ROLLBACK TO fixture; RELEASE fixture'); });
 afterAll(async () => {
+  vi.useRealTimers();
   if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
   db.close();
   fs.rmSync(dir, { recursive: true, force: true });
@@ -105,7 +112,7 @@ it('accounts for unassigned calls once, keeps general credits separate and allow
 const proposal = () => ({ periodId: period, callType: 'MOBILE', newMarkupPct: 30 });
 it.each(['historical', 'new price', 'private trunk', 'missing tariff'])('previews the exact markup result for %s without writing charges', async (scenario) => {
   call('projected');
-  if (scenario === 'historical') db.exec("UPDATE rate_versions SET is_active = 0");
+  if (scenario === 'historical') db.exec("UPDATE rate_versions SET effective_to='2026-02-28'");
   if (scenario === 'new price') db.exec("UPDATE digit_patterns SET initial_charge_centavos = 1200, fixed_fee_centavos = 75, tax_percent = 8");
   if (scenario === 'missing tariff') db.exec("UPDATE rate_versions SET effective_from = '2026-03-01'");
   if (scenario === 'private trunk') {
@@ -114,6 +121,7 @@ it.each(['historical', 'new price', 'private trunk', 'missing tariff'])('preview
   }
   const preview = await request('/accounting/markup-preview', proposal());
   expect(preview.currentTotalCentavos).toBe(874);
+  if (scenario === 'historical') expect(preview.projectedTotalCentavos).toBe(874);
   expect(db.prepare('SELECT COUNT(*) FROM call_charges').pluck().get()).toBe(0);
   expect(db.prepare('SELECT subscriber_charge_centavos FROM logical_calls').pluck().get()).toBe(780);
   await request('/accounting/apply-markup', proposal());
@@ -174,4 +182,97 @@ it('scopes the tariff impact preview to the department before estimating changes
   };
   expect((await request('/tariffs/impact-preview', draft)).changedCalls).toBe(2);
   expect((await request('/tariffs/impact-preview', draft, supervisor)).changedCalls).toBe(1);
+});
+
+function proposedVersion(effectiveFrom: string) {
+  return {
+    tariffPlanId: db.prepare('SELECT default_tariff_plan_id FROM pbx_systems').pluck().get(),
+    effectiveFrom,
+    patterns: [{ rateName: 'New mobile', callType: 'MOBILE', pattern: '^09', initialChargeCentavos: 500,
+      initialIntervalSec: 60, subsequentChargeCentavos: 500, subsequentIntervalSec: 60, subscriberMarkupPct: 0, taxPercent: 0 }],
+  };
+}
+
+async function saveVersion(payload: object) {
+  const response = await fetch(base + '/tariffs/versions', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + admin, 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  });
+  expect(response.status).toBe(201);
+  return response.json();
+}
+
+it('keeps a same-date draft separate from published rules and existing charge links until publication', async () => {
+  const callId = call('draft');
+  const proposal = proposedVersion('2026-01-01');
+  const rule = db.prepare(`SELECT dp.id, rv.id AS version FROM digit_patterns dp JOIN rate_versions rv ON rv.id = dp.rate_version_id
+    WHERE rv.tariff_plan_id = ? AND dp.call_type = 'MOBILE'`).get(proposal.tariffPlanId) as { id: number; version: number };
+  db.prepare("INSERT INTO call_charges (logical_call_id, rate_version_id, digit_pattern_id, trace_json) VALUES (?, ?, ?, '{}')")
+    .run(callId, rule.version, rule.id);
+  const draft = await saveVersion({ ...proposal, status: 'draft' });
+  expect(draft.versionId).not.toBe(rule.version);
+  expect(db.prepare('SELECT status FROM rate_versions WHERE id=?').pluck().get(rule.version)).toBe('published');
+  expect((await saveVersion({ ...proposal, status: 'draft' })).versionId).toBe(draft.versionId);
+  expect(db.prepare('SELECT subscriber_charge_centavos FROM logical_calls').pluck().get()).toBe(780);
+  await request('/tariffs/versions/' + draft.versionId + '/publish', {});
+  expect(db.prepare('SELECT subscriber_charge_centavos FROM logical_calls').pluck().get()).toBe(500);
+  expect(db.prepare('SELECT digit_pattern_id FROM call_charges ORDER BY id LIMIT 1').pluck().get()).toBe(rule.id);
+});
+
+it('includes unrated calls in the tariff estimate and leaves charges outside the effective dates alone', async () => {
+  call('in-range');
+  const later = call('outside');
+  db.exec("UPDATE logical_calls SET billing_status='UNRATED', subscriber_charge_centavos=0, tax_centavos=0, base_cost_centavos=0");
+  db.prepare("UPDATE logical_calls SET started_at='2026-02-27T11:00:00Z' WHERE id=?").run(later);
+  const version = { ...proposedVersion('2026-02-01'), effectiveTo: '2026-02-15' };
+  expect(await request('/tariffs/impact-preview', version)).toMatchObject({ changedCalls: 1, deltaTotalCentavos: 500 });
+  expect((await saveVersion(version)).rerated).toBe(1);
+  expect(db.prepare('SELECT billing_status FROM logical_calls WHERE id=?').pluck().get(later)).toBe('UNRATED');
+  expect((await request('/accounting/chargeback')).totals.totalDueCentavos).toBe(500);
+});
+
+it('switches the catalog and markup target when a scheduled version starts, without a restart', async () => {
+  vi.setSystemTime(new Date('2026-02-09T12:00:00Z'));
+  try {
+    const plan = proposedVersion('2026-02-10');
+    const next = await saveVersion(plan);
+    const activeId = async () => (await request('/tariffs')).versions.find(
+      (v: { tariff_plan_id: number; is_active: number }) => v.tariff_plan_id === plan.tariffPlanId && v.is_active
+    )?.id;
+    const previous = await activeId();
+    expect(previous).not.toBe(next.versionId);
+    vi.setSystemTime(new Date('2026-02-10T00:01:00Z'));
+    expect(await activeId()).toBe(next.versionId);
+    call('scheduled');
+    const preview = await request('/accounting/markup-preview', proposal());
+    expect(preview.projectedTotalCentavos).toBe(650);
+    await request('/accounting/apply-markup', proposal());
+    expect(db.prepare('SELECT subscriber_charge_centavos FROM logical_calls').pluck().get()).toBe(650);
+    expect(db.prepare("SELECT subscriber_markup_pct FROM digit_patterns WHERE rate_version_id=? AND call_type='MOBILE'").pluck().get(previous)).toBe(20);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('rejects a stale draft or repeated publication without generating more charges', async () => {
+  call('newer');
+  const plan = proposedVersion('2026-02-01');
+  const stale = await saveVersion({ ...plan, status: 'draft' });
+  const published = await saveVersion(plan);
+  for (const id of [stale.versionId, published.versionId]) {
+    const res = await fetch(base + '/tariffs/versions/' + id + '/publish', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + admin },
+    });
+    expect(res.status).toBe(409);
+  }
+  expect(db.prepare('SELECT rate_version_id FROM call_charges').all()).toEqual([{ rate_version_id: published.versionId }]);
+});
+
+it('excludes locked calls from projected changes and leaves them unchanged during a later markup update', async () => {
+  call('locked-legacy');
+  db.exec("UPDATE logical_calls SET started_at='2026-01-31T23:59:59Z'");
+  db.exec("INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES ('2026-01','2026-01-01','2026-01-31','locked')");
+  const preview = await request('/accounting/markup-preview', proposal());
+  expect(preview).toMatchObject({ currentTotalCentavos: 874, projectedTotalCentavos: 874 });
+  expect((await request('/accounting/apply-markup', proposal())).rerated).toBe(0);
+  expect(db.prepare('SELECT COUNT(*) FROM call_charges').pluck().get()).toBe(0);
 });

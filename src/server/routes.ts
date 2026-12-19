@@ -65,7 +65,7 @@ import {
   SMDR_PROFILES,
 } from './smdr/profiles.ts';
 import { calculateChargeFromRule, rateClassifiedCall, type RatingPatternRule } from './smdr/rating.ts';
-import { refreshActiveRateVersionForPlan, resolveEffectiveTariffForCall } from './smdr/tariffs.ts';
+import { currentPublishedVersionIds, refreshActiveRateVersionForPlan, resolveEffectiveTariffForCall } from './smdr/tariffs.ts';
 import { emitSimulatedBurst, getSimulatorStatus } from './smdr/simulator.ts';
 import type { SmdrLiveCapture, SmdrLiveController } from '../types/smdr.ts';
 import { getUiThemeSettings, saveUiThemeSettings } from './theme.ts';
@@ -3336,7 +3336,9 @@ apiRouter.get('/tariffs', requireAuth, (req, res) => {
   const scope = getDepartmentScope(req.user);
   const deptParams = scope.scoped ? [scope.departmentId] : [];
   const plans = db.prepare('SELECT * FROM tariff_plans ORDER BY is_default DESC, id ASC').all();
-  const versions = db.prepare('SELECT * FROM rate_versions ORDER BY effective_from DESC, id DESC').all();
+  const activeIds = new Set(currentPublishedVersionIds());
+  const versions = (db.prepare('SELECT * FROM rate_versions ORDER BY effective_from DESC, id DESC').all() as Array<{ id: number }>)
+    .map((v) => ({ ...v, is_active: Number(activeIds.has(v.id)) }));
   const patterns = db.prepare('SELECT * FROM digit_patterns ORDER BY call_type, priority DESC, id ASC').all();
   const periods = db.prepare('SELECT * FROM billing_periods ORDER BY period_code DESC').all();
   const adjustments = db
@@ -3885,11 +3887,18 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, (req, res) => {
     return;
   }
 
+  for (const rule of patterns) {
+    const check = isSafeRegexPattern(rule.pattern);
+    if (!check.ok) {
+      res.status(400).json({ error: check.error });
+      return;
+    }
+  }
   const draftRules: RatingPatternRule[] = patterns.map((p, idx) => ({
     id: idx + 1,
     rateName: p.rateName,
     callType: p.callType,
-    pattern: p.pattern,
+    pattern: p.pattern.trim(),
     priority: p.priority,
     initialChargeCentavos: p.initialChargeCentavos,
     initialIntervalSec: p.initialIntervalSec,
@@ -3924,8 +3933,6 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, (req, res) => {
        FROM logical_calls lc
        LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
        WHERE COALESCE(bp.status, 'open') = 'open'
-         AND lc.direction = 'OUTBOUND'
-         AND lc.billing_status = 'RATED'
          AND substr(lc.started_at, 1, 10) >= ?
          ${scope.scoped ? 'AND lc.department_id = ?' : ''}`
     )
@@ -3985,7 +3992,9 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, (req, res) => {
   });
 });
 
-function reRateOpenCallsForPlanFromDate(planId: number, effectiveFrom: string, todayIso: string): number {
+function reRateOpenCallsForVersion(
+  planId: number, versionId: number, effectiveFrom: string, effectiveTo: string | null
+): number {
   let rerated = 0;
   const calls = db
     .prepare(
@@ -4000,9 +4009,10 @@ function reRateOpenCallsForPlanFromDate(planId: number, effectiveFrom: string, t
              AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
              AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
          )
-         AND substr(lc.started_at, 1, 10) >= ?`
+         AND substr(lc.started_at, 1, 10) >= ?
+         AND (? IS NULL OR substr(lc.started_at, 1, 10) <= ?)`
     )
-    .all(effectiveFrom) as Array<{
+    .all(effectiveFrom, effectiveTo, effectiveTo) as Array<{
     id: number;
     pbx_id: number;
     started_at: string;
@@ -4023,14 +4033,17 @@ function reRateOpenCallsForPlanFromDate(planId: number, effectiveFrom: string, t
         trunkIdentifier: c.trunk_identifier,
         trunkGroupId: c.trunk_group_id,
         callStartedAt: c.started_at,
-      },
-      { syncTrunkGroup: true, todayIso }
+      }
     );
+    // A later published tariff can supersede part of this date range.
+    if (!tariffCtx.isPrivateTieTrunk && tariffCtx.rateVersionId !== versionId) continue;
+    if (tariffCtx.trunkGroupId !== c.trunk_group_id) {
+      db.prepare('UPDATE logical_calls SET trunk_group_id = ? WHERE id = ?').run(tariffCtx.trunkGroupId, c.id);
+    }
     if (tariffCtx.isPrivateTieTrunk) {
       if (enforcePrivateTieTrunkFree(c.id, c.billable_duration_sec)) rerated++;
       continue;
     }
-    if (tariffCtx.tariffPlanId !== planId) continue;
 
     const trace = rateClassifiedCall({
       direction: c.direction,
@@ -4125,14 +4138,18 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
   let rerated = 0;
 
   db.transaction(() => {
-    const existingSameDate = db
-      .prepare('SELECT id, version_name FROM rate_versions WHERE tariff_plan_id = ? AND effective_from = ? LIMIT 1')
-      .get(tariffPlanId, effectiveFrom) as { id: number; version_name: string } | undefined;
+    // Only a draft can be edited in place. Published versions and their
+    // pattern IDs are part of historical charge traces, even for the same day.
+    const draft = status === 'draft' ? db.prepare(`
+      SELECT id, version_name FROM rate_versions
+      WHERE tariff_plan_id = ? AND effective_from = ? AND status = 'draft'
+      ORDER BY id DESC LIMIT 1
+    `).get(tariffPlanId, effectiveFrom) as { id: number; version_name: string } | undefined : undefined;
 
-    if (existingSameDate) {
+    if (draft) {
       replaced = true;
-      versionId = existingSameDate.id;
-      versionName = existingSameDate.version_name;
+      versionId = draft.id;
+      versionName = draft.version_name;
       db.prepare(
         "UPDATE rate_versions SET effective_to = ?, status = ?, note = ?, created_by = ?, created_at = datetime('now') WHERE id = ?"
       ).run(effectiveTo, status, note || 'Tariff update', req.user!.username, versionId);
@@ -4181,11 +4198,9 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
       );
     }
 
-    // Activate strictly the published version covering today (never drafts or future-dated versions)
-    refreshActiveRateVersionForPlan(tariffPlanId, todayIso);
-
     if (status === 'published') {
-      rerated = reRateOpenCallsForPlanFromDate(tariffPlanId, effectiveFrom, todayIso);
+      refreshActiveRateVersionForPlan(tariffPlanId, todayIso);
+      rerated = reRateOpenCallsForVersion(tariffPlanId, versionId, effectiveFrom, effectiveTo);
     }
   })();
 
@@ -4231,6 +4246,16 @@ apiRouter.post('/tariffs/versions/:id/publish', requireAuth, requireRole('Billin
     return;
   }
 
+  if (versionRow.status !== 'draft') {
+    res.status(409).json({ error: 'This version is already published.' });
+    return;
+  }
+  if (db.prepare(`SELECT 1 FROM rate_versions WHERE tariff_plan_id = ? AND effective_from = ?
+      AND status = 'published' AND id > ?`).get(versionRow.tariff_plan_id, versionRow.effective_from, versionId)) {
+    res.status(409).json({ error: 'A newer version was published for this date. Review the draft and save it as a new version.' });
+    return;
+  }
+
   const lockedPeriod = db
     .prepare("SELECT period_code, end_date FROM billing_periods WHERE status = 'locked' AND end_date >= ? ORDER BY end_date DESC LIMIT 1")
     .get(versionRow.effective_from) as { period_code: string; end_date: string } | undefined;
@@ -4246,7 +4271,7 @@ apiRouter.post('/tariffs/versions/:id/publish', requireAuth, requireRole('Billin
   db.transaction(() => {
     db.prepare("UPDATE rate_versions SET status = 'published' WHERE id = ?").run(versionId);
     refreshActiveRateVersionForPlan(versionRow.tariff_plan_id, todayIso);
-    rerated = reRateOpenCallsForPlanFromDate(versionRow.tariff_plan_id, versionRow.effective_from, todayIso);
+    rerated = reRateOpenCallsForVersion(versionRow.tariff_plan_id, versionId, versionRow.effective_from, versionRow.effective_to);
   })();
 
   logAudit(
@@ -4657,11 +4682,11 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
   const activePatterns = db.prepare(`
     SELECT dp.id, dp.subscriber_markup_pct
     FROM digit_patterns dp
-    JOIN rate_versions rv ON rv.id = dp.rate_version_id AND rv.is_active = 1 AND COALESCE(rv.status, 'published') = 'published'
+    JOIN rate_versions rv ON rv.id = dp.rate_version_id AND rv.id IN (SELECT value FROM json_each(?))
     JOIN tariff_plans tp ON tp.id = rv.tariff_plan_id
     WHERE dp.call_type = ? AND dp.enabled = 1
     ORDER BY tp.is_default DESC, dp.priority DESC, dp.id ASC
-  `).all(callType) as Array<{ id: number; subscriber_markup_pct: number }>;
+  `).all(JSON.stringify(currentPublishedVersionIds()), callType) as Array<{ id: number; subscriber_markup_pct: number }>;
   const proposedIds = new Set(activePatterns.map((p) => p.id));
   const calls = markupCalls(callType, periodRow, getDepartmentScope(req.user));
   // Plan resolution depends on the controller, trunk and call date. Reuse it
@@ -4756,12 +4781,9 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
         `UPDATE digit_patterns
          SET subscriber_markup_pct = ?
          WHERE call_type = ? AND enabled = 1 AND subscriber_markup_pct != ?
-           AND rate_version_id IN (
-             SELECT id FROM rate_versions
-             WHERE is_active = 1 AND COALESCE(status, 'published') = 'published'
-           )`
+           AND rate_version_id IN (SELECT value FROM json_each(?))`
       )
-      .run(newMarkupPct, callType, newMarkupPct);
+      .run(newMarkupPct, callType, newMarkupPct, JSON.stringify(currentPublishedVersionIds()));
     patternsUpdated = upd.changes;
 
     for (const c of calls) {
@@ -8096,7 +8118,7 @@ apiRouter.get('/admin/doctor', requireAuth, requireRole('System Administrator', 
   });
 
   const openPeriods = (db.prepare("SELECT COUNT(*) as c FROM billing_periods WHERE status = 'open'").get() as { c: number }).c;
-  const activePlans = (db.prepare('SELECT COUNT(*) as c FROM rate_versions WHERE is_active = 1').get() as { c: number }).c;
+  const activePlans = currentPublishedVersionIds().length;
   checks.push({
     name: 'Tariff & Billing State',
     status: activePlans > 0 && openPeriods > 0 ? 'pass' : 'warn',

@@ -778,16 +778,16 @@ export function AccountingTariffsView({
 
   // Live tariff version impact preview
   useEffect(() => {
+    setTarImpact(null);
     if (mode !== 'tariffs' || tariffTab !== 'rates' || !selectedPlanId || draftPatterns.length === 0) return;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(versionEffectiveFrom.trim())) {
-      setTarImpact(null);
       return;
     }
     const cleanTo = versionEffectiveTo.trim();
     if (cleanTo && !/^\d{4}-\d{2}-\d{2}$/.test(cleanTo)) {
-      setTarImpact(null);
       return;
     }
+    let cancelled = false;
     const timer = setTimeout(() => {
       apiFetch<{
         closedPeriod: boolean;
@@ -821,10 +821,13 @@ export function AccountingTariffsView({
           })),
         }),
       })
-        .then(setTarImpact)
-        .catch(() => setTarImpact(null));
+        .then((impact) => { if (!cancelled) setTarImpact(impact); })
+        .catch(() => { if (!cancelled) setTarImpact(null); });
     }, 150);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [mode, tariffTab, selectedPlanId, versionEffectiveFrom, versionEffectiveTo, draftPatterns]);
 
   // Live dialing classifier evaluation & batch test suite on Dialing Classifier tab
@@ -1245,9 +1248,9 @@ export function AccountingTariffsView({
   const selectedPlan = data.plans.find((p) => p.id === selectedPlanId) ?? data.plans[0] ?? null;
   const planVersions = selectedPlan ? data.versions.filter((v) => v.tariff_plan_id === selectedPlan.id) : [];
   const activeVersion = selectedPlan
-    ? planVersions.find((v) => v.is_active) ?? planVersions[0] ?? null
+    ? planVersions.find((v) => v.is_active && v.status !== 'draft') ?? null
     : null;
-  const baseVersion = (baseVersionId ? planVersions.find((v) => v.id === baseVersionId) : null) ?? activeVersion;
+  const baseVersion = (baseVersionId ? planVersions.find((v) => v.id === baseVersionId) : null) ?? activeVersion ?? planVersions[0] ?? null;
   const baseDraftRules = baseVersion
     ? data.patterns.filter((p) => p.rate_version_id === baseVersion.id).map(patternToDraft)
     : [];
@@ -2766,7 +2769,9 @@ export function AccountingTariffsView({
                     <div className="text-xs text-slate-600 dark:text-slate-400">
                       {!/^\d{4}-\d{2}-\d{2}$/.test(versionEffectiveFrom.trim()) ? (
                         <span>Enter a date as YYYY-MM-DD to see its effect.</span>
-                      ) : tarImpact?.closedPeriod ? (
+                      ) : !tarImpact ? (
+                        <span>Price impact unavailable. Check the effective dates and rate details.</span>
+                      ) : tarImpact.closedPeriod ? (
                         <span className="text-red-700 dark:text-red-400 font-medium">
                           Closed period · Billing periods through {tarImpact.lockedUntil} are final.
                         </span>

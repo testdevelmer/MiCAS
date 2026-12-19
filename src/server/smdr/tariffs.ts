@@ -143,21 +143,18 @@ export function resolveCurrentActivePublishedRateVersion(
   tariffPlanId: number,
   todayIso: string = new Date().toISOString().slice(0, 10)
 ): PublishedRateVersionSummary | null {
-  const inForceToday = resolvePublishedRateVersionForDate(tariffPlanId, todayIso);
-  if (inForceToday) return inForceToday;
+  // The cached flag can outlive a version's end date or lag a scheduled start.
+  return resolvePublishedRateVersionForDate(tariffPlanId, todayIso);
+}
 
-  const flaggedActive = db
-    .prepare(
-      `SELECT id, version_name, effective_from, effective_to, is_active, COALESCE(status, 'published') as status
-       FROM rate_versions
-       WHERE tariff_plan_id = ?
-         AND COALESCE(status, 'published') = 'published'
-         AND is_active = 1
-       ORDER BY effective_from DESC, id DESC
-       LIMIT 1`
-    )
-    .get(tariffPlanId) as PublishedRateVersionSummary | undefined;
-  return flaggedActive ?? null;
+export function currentPublishedVersionIds(todayIso = new Date().toISOString().slice(0, 10)): number[] {
+  const plans = db.prepare('SELECT id FROM tariff_plans').all() as Array<{ id: number }>;
+  const ids: number[] = [];
+  for (const plan of plans) {
+    const active = resolveCurrentActivePublishedRateVersion(plan.id, todayIso);
+    if (active) ids.push(active.id);
+  }
+  return ids;
 }
 
 export function loadPatternsForRateVersion(rateVersionId: number): RatingPatternRule[] {
