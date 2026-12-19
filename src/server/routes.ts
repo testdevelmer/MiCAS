@@ -65,7 +65,7 @@ import {
   SMDR_PROFILES,
 } from './smdr/profiles.ts';
 import { calculateChargeFromRule, rateClassifiedCall, type RatingPatternRule } from './smdr/rating.ts';
-import { currentPublishedVersionIds, refreshActiveRateVersionForPlan, resolveEffectiveTariffForCall } from './smdr/tariffs.ts';
+import { currentPublishedVersionIds, rateStoredCall, refreshActiveRateVersionForPlan, resolveEffectiveTariffForCall, saveRepricedCharge } from './smdr/tariffs.ts';
 import { emitSimulatedBurst, getSimulatorStatus } from './smdr/simulator.ts';
 import type { SmdrLiveCapture, SmdrLiveController } from '../types/smdr.ts';
 import { getUiThemeSettings, saveUiThemeSettings } from './theme.ts';
@@ -2329,15 +2329,34 @@ apiRouter.post('/rating/preview', requireAuth, (req, res) => {
 });
 
 apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator', 'System Administrator'), (req, res) => {
-  const schema = z.object({
-    callIds: z.array(z.number().int().positive()).max(500).optional(),
+  // Trunk sync explicitly submits {} for all open calls. Never widen an invalid scope to that default.
+  const schema = z.strictObject({
+    callIds: z.array(z.number().int().positive()).min(1).max(500).optional(),
+    periodId: z.number().int().positive().optional(),
+    startDate: z.iso.date().optional(),
+    endDate: z.iso.date().optional(),
     onlyUnrated: z.boolean().optional(),
     useCurrentActiveTariff: z.boolean().optional(),
     overrideReason: z.string().trim().max(240).optional(),
   });
-  const parsed = schema.safeParse(req.body ?? {});
+  const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid rerate payload' });
+    return;
+  }
+  const { periodId, startDate, endDate, callIds, onlyUnrated } = parsed.data;
+  if (Boolean(startDate) !== Boolean(endDate) || (startDate && endDate && startDate > endDate)) {
+    res.status(400).json({ error: 'Provide both start and end dates in chronological order.' });
+    return;
+  }
+  const period = periodId ? db.prepare('SELECT period_code, start_date, end_date, status FROM billing_periods WHERE id = ?')
+    .get(periodId) as { period_code: string; start_date: string; end_date: string; status: string } | undefined : undefined;
+  if (periodId && !period) {
+    res.status(404).json({ error: 'Billing period not found.' });
+    return;
+  }
+  if (period?.status === 'locked') {
+    res.status(409).json({ error: 'Cannot re-rate a locked billing period.' });
     return;
   }
 
@@ -2362,17 +2381,30 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
            AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
            AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
        )`;
-  if (parsed.data.onlyUnrated) {
-    callsSql += " AND lc.billing_status = 'UNRATED'";
-  } else if (parsed.data.callIds && parsed.data.callIds.length > 0) {
-    callsSql += ` AND lc.id IN (${parsed.data.callIds.map(() => '?').join(',')})`;
+  const params: (string | number)[] = [];
+  const scope: string[] = [];
+  if (period && periodId) {
+    callsSql += ` AND (lc.billing_period_id = ? OR
+      (lc.billing_period_id IS NULL AND substr(lc.started_at, 1, 10) BETWEEN ? AND ?))`;
+    params.push(periodId, period.start_date, period.end_date);
+    scope.push(`period ${period.period_code}`);
   }
-
-  const calls = (
-    parsed.data.callIds && !parsed.data.onlyUnrated && parsed.data.callIds.length > 0
-      ? db.prepare(callsSql).all(...parsed.data.callIds)
-      : db.prepare(callsSql).all()
-  ) as Array<{
+  if (startDate && endDate) {
+    callsSql += ' AND substr(lc.started_at, 1, 10) BETWEEN ? AND ?';
+    params.push(startDate, endDate);
+    scope.push(`${startDate} to ${endDate}`);
+  }
+  if (onlyUnrated) {
+    callsSql += " AND lc.billing_status = 'UNRATED'";
+    scope.push('unrated only');
+  }
+  if (callIds) {
+    callsSql += ` AND lc.id IN (${callIds.map(() => '?').join(',')})`;
+    params.push(...callIds);
+    scope.push(`${callIds.length} selected call(s)`);
+  }
+  const scopeLabel = scope.join(', ') || 'all open calls';
+  const calls = db.prepare(callsSql).all(...params) as Array<{
     id: number;
     pbx_id: number;
     started_at: string;
@@ -2406,48 +2438,16 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
       );
 
       if (tariffCtx.isPrivateTieTrunk) {
-        enforcePrivateTieTrunkFree(c.id, c.billable_duration_sec);
-        rerated++;
+        if (enforcePrivateTieTrunkFree(c.id, c.billable_duration_sec)) rerated++;
         continue;
       }
 
       if (!tariffCtx.tariffPlanId) continue;
 
       const tariffOverrideNote = useCurrentActiveTariff && tariffCtx.rateVersionId ? overrideReason : null;
-      const trace = rateClassifiedCall({
-        direction: c.direction,
-        destinationType: c.destination_type,
-        outcome: c.outcome,
-        durationSec: c.billable_duration_sec,
-        normalizedDigits: c.normalized_number ?? '',
-        patterns: tariffCtx.patterns,
-        localCallsFree: tariffCtx.localCallsFree,
-        noEffectiveTariffReason: tariffCtx.noEffectiveTariffReason,
-        tariffOverrideNote,
-      });
-
-      if (trace.overrideUsed) {
-        overrideAppliedCount++;
-      }
-
-      db.prepare(
-        'UPDATE logical_calls SET billing_status = ?, base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ? WHERE id = ?'
-      ).run(trace.status, trace.baseSubtotalCentavos, trace.subscriberChargeCentavos, trace.taxCentavos, c.id);
-
-      db.prepare(
-        `INSERT INTO call_charges (logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id,
-           base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        c.id,
-        tariffCtx.tariffPlanId,
-        tariffCtx.rateVersionId,
-        trace.matchedPatternId,
-        trace.baseSubtotalCentavos,
-        trace.subscriberChargeCentavos,
-        trace.taxCentavos,
-        JSON.stringify(trace)
-      );
+      const trace = rateStoredCall(c, tariffCtx, tariffOverrideNote);
+      if (trace.overrideUsed) overrideAppliedCount++;
+      saveRepricedCharge(c.id, tariffCtx, trace);
       rerated++;
     }
   })();
@@ -2458,10 +2458,10 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
       'RERATE_CALLS_OVERRIDE',
       'logical_calls',
       null,
-      `Re-rated ${rerated} open-period call(s) using current active tariff override (${overrideAppliedCount} rated under override). Reason: ${overrideReason}`
+      `Re-rated ${rerated} open-period call(s) (${scopeLabel}) using current active tariff override (${overrideAppliedCount} rated under override). Reason: ${overrideReason}`
     );
   } else {
-    logAudit(req.user!.username, 'RERATE_CALLS', 'logical_calls', null, `Re-rated ${rerated} open-period call records.`);
+    logAudit(req.user!.username, 'RERATE_CALLS', 'logical_calls', null, `Re-rated ${rerated} open-period call records (${scopeLabel}).`);
   }
   res.json({ rerated, overrideAppliedCount });
 });
@@ -3856,35 +3856,25 @@ function enforcePrivateTieTrunkFree(callId: number, durationSec = 0): boolean {
 
   if (!callNeedsUpdate && !chargeNeedsUpdate) return false;
 
-  db.prepare(
-    "UPDATE logical_calls SET billing_status = 'FREE', base_cost_centavos = 0, subscriber_charge_centavos = 0, tax_centavos = 0 WHERE id = ?"
-  ).run(callId);
-  db.prepare(
-    `INSERT INTO call_charges (logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id,
-       base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json)
-     VALUES (?, NULL, NULL, NULL, 0, 0, 0, ?)`
-  ).run(
-    callId,
-    JSON.stringify({
-      status: 'FREE',
-      reason: 'Private tie-trunk calls are zero-rated',
-      matchedPatternId: null,
-      matchedRateName: null,
-      matchedPattern: null,
-      durationSec,
-      initialChargeCentavos: 0,
-      subsequentUnits: '0',
-      subsequentChargeCentavos: 0,
-      connectionFeeCentavos: 0,
-      baseSubtotalCentavos: 0,
-      subscriberChargeCentavos: 0,
-      taxPercent: 0,
-      taxCentavos: 0,
-      totalBaseWithTaxCentavos: 0,
-      totalSubscriberWithTaxCentavos: 0,
-      traceSteps: [['Billing', 'Private tie-trunk calls are zero-rated']],
-    })
-  );
+  saveRepricedCharge(callId, { tariffPlanId: null, rateVersionId: null }, {
+    status: 'FREE',
+    reason: 'Private tie-trunk calls are zero-rated',
+    matchedPatternId: null,
+    matchedRateName: null,
+    matchedPattern: null,
+    durationSec,
+    initialChargeCentavos: 0,
+    subsequentUnits: '0',
+    subsequentChargeCentavos: 0,
+    connectionFeeCentavos: 0,
+    baseSubtotalCentavos: 0,
+    subscriberChargeCentavos: 0,
+    taxPercent: 0,
+    taxCentavos: 0,
+    totalBaseWithTaxCentavos: 0,
+    totalSubscriberWithTaxCentavos: 0,
+    traceSteps: [['Billing', 'Private tie-trunk calls are zero-rated']],
+  });
   return true;
 }
 
@@ -4090,33 +4080,8 @@ function reRateOpenCallsForVersion(
       continue;
     }
 
-    const trace = rateClassifiedCall({
-      direction: c.direction,
-      destinationType: c.destination_type,
-      outcome: c.outcome,
-      durationSec: c.billable_duration_sec,
-      normalizedDigits: c.normalized_number ?? '',
-      patterns: tariffCtx.patterns,
-      localCallsFree: tariffCtx.localCallsFree,
-      noEffectiveTariffReason: tariffCtx.noEffectiveTariffReason,
-    });
-    db.prepare(
-      'UPDATE logical_calls SET billing_status = ?, base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ? WHERE id = ?'
-    ).run(trace.status, trace.baseSubtotalCentavos, trace.subscriberChargeCentavos, trace.taxCentavos, c.id);
-    db.prepare(
-      `INSERT INTO call_charges (logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id,
-         base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      c.id,
-      planId,
-      tariffCtx.rateVersionId,
-      trace.matchedPatternId,
-      trace.baseSubtotalCentavos,
-      trace.subscriberChargeCentavos,
-      trace.taxCentavos,
-      JSON.stringify(trace)
-    );
+    const trace = rateStoredCall(c, tariffCtx);
+    saveRepricedCharge(c.id, tariffCtx, trace);
     rerated++;
   }
   return rerated;
@@ -4329,6 +4294,12 @@ apiRouter.post('/tariffs/versions/:id/publish', requireAuth, requireRole('Billin
   res.json({ ok: true, versionId, rerated });
 });
 
+function overlappingPeriod(startDate: string, endDate: string, excludeId = 0) {
+  return db.prepare(`SELECT period_code FROM billing_periods
+    WHERE id <> ? AND start_date <= ? AND end_date >= ?
+    ORDER BY (status = 'locked') DESC, id DESC LIMIT 1`).pluck().get(excludeId, endDate, startDate);
+}
+
 apiRouter.post('/accounting/periods', requireAuth, requireRole('Billing Administrator'), (req, res) => {
   const schema = z.object({
     periodCode: z.string().trim().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Period code must match YYYY-MM (e.g. 2027-01)'),
@@ -4349,6 +4320,11 @@ apiRouter.post('/accounting/periods', requireAuth, requireRole('Billing Administ
   const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const startDate = `${periodCode}-01`;
   const endDate = `${periodCode}-${String(lastDay).padStart(2, '0')}`;
+  const conflict = overlappingPeriod(startDate, endDate);
+  if (conflict) {
+    res.status(409).json({ error: `Dates overlap billing period ${conflict}. Resolve the overlap before proceeding.` });
+    return;
+  }
   let id = 0;
   db.transaction(() => {
     const info = db
@@ -4382,6 +4358,11 @@ apiRouter.post('/accounting/periods/:id/lock', requireAuth, requireRole('Billing
   }
   if (period.status === 'locked') {
     res.status(409).json({ error: `Billing period ${period.period_code} is already locked.` });
+    return;
+  }
+  const conflict = overlappingPeriod(period.start_date, period.end_date, id);
+  if (conflict) {
+    res.status(409).json({ error: `Dates overlap billing period ${conflict}. Resolve the overlap before proceeding.` });
     return;
   }
   const reconciliationSummary = getPeriodReconciliationSummary(id);
@@ -5448,19 +5429,6 @@ function markupTariff(c: MarkupCall, syncTrunkGroup: boolean) {
   }, { syncTrunkGroup });
 }
 
-function rateMarkupCall(c: MarkupCall, ctx: MarkupTariff) {
-  return rateClassifiedCall({
-    direction: c.direction,
-    destinationType: c.destination_type,
-    outcome: c.outcome,
-    durationSec: c.billable_duration_sec,
-    normalizedDigits: c.normalized_number ?? '',
-    patterns: ctx.patterns,
-    localCallsFree: ctx.localCallsFree,
-    noEffectiveTariffReason: ctx.noEffectiveTariffReason,
-  });
-}
-
 apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
   const schema = z.object({
     periodId: z.number().int().positive().optional(),
@@ -5522,7 +5490,7 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
       projectedSubtotalCentavos += c.subscriber_charge_centavos;
       projectedTaxCentavos += c.tax_centavos;
     } else if (!ctx.isPrivateTieTrunk) {
-      const trace = rateMarkupCall(c, ctx);
+      const trace = rateStoredCall(c, ctx);
       projectedSubtotalCentavos += trace.subscriberChargeCentavos;
       projectedTaxCentavos += trace.taxCentavos;
     }
@@ -5605,26 +5573,8 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
       }
       if (!tariffCtx.tariffPlanId) continue;
 
-      const trace = rateMarkupCall(c, tariffCtx);
-
-      db.prepare(
-        'UPDATE logical_calls SET billing_status = ?, base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ? WHERE id = ?'
-      ).run(trace.status, trace.baseSubtotalCentavos, trace.subscriberChargeCentavos, trace.taxCentavos, c.id);
-
-      db.prepare(
-        `INSERT INTO call_charges (logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id,
-           base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        c.id,
-        tariffCtx.tariffPlanId,
-        tariffCtx.rateVersionId,
-        trace.matchedPatternId,
-        trace.baseSubtotalCentavos,
-        trace.subscriberChargeCentavos,
-        trace.taxCentavos,
-        JSON.stringify(trace)
-      );
+      const trace = rateStoredCall(c, tariffCtx);
+      saveRepricedCharge(c.id, tariffCtx, trace);
       rerated++;
     }
   })();

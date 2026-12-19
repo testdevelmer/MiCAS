@@ -560,6 +560,7 @@ export function AccountingTariffsView({
   const [departments, setDepartments] = useState<DepartmentOption[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState<number | null>(null);
   const [notice, setNotice] = useState('');
+  const [rerating, setRerating] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   // Tariffs page sub-tabs ("Rates and markup" | "Dialing classifier" | "Costing simulator")
@@ -936,18 +937,22 @@ export function AccountingTariffsView({
     activePlanTaxPercent,
   ]);
 
-  async function handleRerate(onlyUnrated: boolean) {
+  async function handleRerate(period: BillingPeriod) {
+    if (rerating || period.status !== 'open') return;
+    setRerating(true);
     setNotice('');
     setErrorMsg('');
     try {
       const res = await apiFetch<{ rerated: number }>('/api/v1/rating/rerate', {
         method: 'POST',
-        body: JSON.stringify({ onlyUnrated }),
+        body: JSON.stringify({ periodId: period.id }),
       });
-      setNotice(`Controlled re-rating completed: ${res.rerated} open-period call(s) evaluated under active Tariff Plans.`);
+      setNotice(`Re-rated ${res.rerated} call(s) for ${formatPeriodLabel(period.period_code)}.`);
       await loadData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Re-rating failed');
+    } finally {
+      setRerating(false);
     }
   }
 
@@ -1357,14 +1362,15 @@ export function AccountingTariffsView({
                   <span>Open Month</span>
                 </button>
               )}
-              {canRerate && !periodLocked && (
+              {canRerate && currentPeriod && !periodLocked && (
                 <button
                   type="button"
-                  onClick={() => handleRerate(false)}
+                  disabled={rerating}
+                  onClick={() => handleRerate(currentPeriod)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Re-rate Open Period</span>
+                  <span>{rerating ? 'Re-rating…' : 'Re-rate Open Period'}</span>
                 </button>
               )}
             </>
@@ -1398,14 +1404,15 @@ export function AccountingTariffsView({
                   <span>New Plan</span>
                 </button>
               )}
-              {canRerate && (
+              {canRerate && openPeriod?.status === 'open' && (
                 <button
                   type="button"
-                  onClick={() => handleRerate(false)}
+                  disabled={rerating}
+                  onClick={() => handleRerate(openPeriod)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Re-rate Open Period</span>
+                  <span>{rerating ? 'Re-rating…' : `Re-rate ${formatPeriodLabel(openPeriod.period_code)} · All plans`}</span>
                 </button>
               )}
             </>

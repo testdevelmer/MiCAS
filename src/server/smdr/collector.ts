@@ -3,7 +3,7 @@ import net from 'net';
 import { z } from 'zod';
 import { db, spoolScope } from '../db.ts';
 import { SMDR_PROFILES } from './profiles.ts';
-import { processAndCorrelateParsedLeg } from './correlator.ts';
+import { findBillingPeriodById, findBillingPeriodInfo, processAndCorrelateParsedLeg } from './correlator.ts';
 import { resolveEffectiveTariffForCall } from './tariffs.ts';
 import { notifyCollectorEvent } from '../notifications.ts';
 import {
@@ -592,13 +592,10 @@ function findLockedPeriodBlockForParsed(
   if (!parsed.ok || (parsed.recordType !== 'call') || !parsed.startedAtIso) return null;
   const startedAtIso = parsed.startedAtIso;
   const day = startedAtIso.slice(0, 10);
-  const directPeriod = db
-    .prepare('SELECT id, period_code, start_date, status FROM billing_periods WHERE start_date <= ? AND end_date >= ? LIMIT 1')
-    .get(day, day) as { id: number; period_code: string; start_date: string; status: string } | undefined;
-
+  const directPeriod = findBillingPeriodInfo(startedAtIso);
   if (directPeriod?.status === 'locked') {
     return {
-      message: `Billing period ${directPeriod.period_code ?? directPeriod.id} (${day}) is locked; SMDR record held in quarantine for review.`,
+      message: `Billing period ${directPeriod.periodCode ?? directPeriod.id} (${day}) is locked; SMDR record held in quarantine for review.`,
     };
   }
 
@@ -635,40 +632,12 @@ function findLockedPeriodBlockForParsed(
       }) as { id: number; started_at: string; billing_period_id: number | null } | undefined;
 
     if (matchedCall) {
-      const matchedById =
-        matchedCall.billing_period_id !== null
-          ? (db
-              .prepare('SELECT id, period_code, start_date, status FROM billing_periods WHERE id = ? LIMIT 1')
-              .get(matchedCall.billing_period_id) as
-              | { id: number; period_code: string; start_date: string; status: string }
-              | undefined)
-          : undefined;
-      const matchedStartDay = matchedCall.started_at.slice(0, 10);
-      const matchedByStart = db
-        .prepare('SELECT id, period_code, start_date, status FROM billing_periods WHERE start_date <= ? AND end_date >= ? LIMIT 1')
-        .get(matchedStartDay, matchedStartDay) as
-        | { id: number; period_code: string; start_date: string; status: string }
-        | undefined;
-      const minStart = matchedCall.started_at < startedAtIso ? matchedCall.started_at : startedAtIso;
-      const minStartDay = minStart.slice(0, 10);
-      const matchedByMin = db
-        .prepare('SELECT id, period_code, start_date, status FROM billing_periods WHERE start_date <= ? AND end_date >= ? LIMIT 1')
-        .get(minStartDay, minStartDay) as
-        | { id: number; period_code: string; start_date: string; status: string }
-        | undefined;
-
-      const lockedMatched =
-        matchedById?.status === 'locked'
-          ? matchedById
-          : matchedByStart?.status === 'locked'
-            ? matchedByStart
-            : matchedByMin?.status === 'locked'
-              ? matchedByMin
-              : null;
-
-      if (lockedMatched) {
+      const matchedById = matchedCall.billing_period_id !== null ? findBillingPeriodById(matchedCall.billing_period_id) : null;
+      // The earlier start is either the already-checked incoming date or the matched call's date.
+      const lockedMatched = matchedById?.status === 'locked' ? matchedById : findBillingPeriodInfo(matchedCall.started_at);
+      if (lockedMatched.status === 'locked') {
         return {
-          message: `Matched call #${matchedCall.id} belongs to locked billing period ${lockedMatched.period_code ?? lockedMatched.id} (${(lockedMatched.start_date ?? minStart).slice(0, 10)}); leg held in quarantine for review.`,
+          message: `Matched call #${matchedCall.id} belongs to locked billing period ${lockedMatched.periodCode ?? lockedMatched.id} (${(lockedMatched.startDate ?? matchedCall.started_at).slice(0, 10)}); leg held in quarantine for review.`,
         };
       }
     }
@@ -893,7 +862,7 @@ function checkImportOverlaps(
            (SELECT bp2.id FROM billing_periods bp2
             WHERE bp2.start_date <= substr(cl.started_at, 1, 10)
               AND bp2.end_date >= substr(cl.started_at, 1, 10)
-            ORDER BY bp2.start_date DESC, bp2.id DESC LIMIT 1)
+            ORDER BY (bp2.status = 'locked') DESC, bp2.start_date DESC, bp2.id DESC LIMIT 1)
          )
          WHERE cl.pbx_id = ?
            AND (r.id IS NULL OR (r.source_type IN ('import', 'tcp') AND r.parse_status = 'parsed'))
@@ -2251,7 +2220,7 @@ export function inspectBillingAndRecoveryDiscrepancies(): BillingAndRecoveryDisc
          SELECT bp.id FROM billing_periods bp
          WHERE bp.start_date <= substr(lc.started_at, 1, 10)
            AND bp.end_date >= substr(lc.started_at, 1, 10)
-         ORDER BY bp.start_date DESC, bp.id DESC
+         ORDER BY (bp.status = 'locked') DESC, bp.start_date DESC, bp.id DESC
          LIMIT 1
        )
        WHERE COALESCE(lc.billing_period_id, -1) != COALESCE(ep.id, -1)
@@ -2318,7 +2287,7 @@ export function inspectBillingAndRecoveryDiscrepancies(): BillingAndRecoveryDisc
           WHERE cl.started_at IS NOT NULL
             AND bp2.start_date <= substr(cl.started_at, 1, 10)
             AND bp2.end_date >= substr(cl.started_at, 1, 10)
-          ORDER BY bp2.start_date DESC, bp2.id DESC LIMIT 1)
+          ORDER BY (bp2.status = 'locked') DESC, bp2.start_date DESC, bp2.id DESC LIMIT 1)
        )
        WHERE r.source_type = 'import' AND r.parse_status = 'parsed'
        ORDER BY r.pbx_id ASC, COALESCE(r.source_checksum, '') ASC, r.received_at ASC, COALESCE(r.source_line, r.id) ASC, r.id ASC`
@@ -2493,7 +2462,7 @@ export function inspectBillingAndRecoveryDiscrepancies(): BillingAndRecoveryDisc
          (SELECT bp2.id FROM billing_periods bp2
           WHERE bp2.start_date <= substr(lc.started_at, 1, 10)
             AND bp2.end_date >= substr(lc.started_at, 1, 10)
-          ORDER BY bp2.start_date DESC, bp2.id DESC LIMIT 1)
+          ORDER BY (bp2.status = 'locked') DESC, bp2.start_date DESC, bp2.id DESC LIMIT 1)
        )
        LEFT JOIN call_charges cc ON cc.id = (
          SELECT MAX(cc2.id) FROM call_charges cc2 WHERE cc2.logical_call_id = lc.id
@@ -2649,7 +2618,7 @@ export function inspectBillingAndRecoveryDiscrepancies(): BillingAndRecoveryDisc
           WHERE lc.started_at IS NOT NULL
             AND bp2.start_date <= substr(lc.started_at, 1, 10)
             AND bp2.end_date >= substr(lc.started_at, 1, 10)
-          ORDER BY bp2.start_date DESC, bp2.id DESC LIMIT 1)
+          ORDER BY (bp2.status = 'locked') DESC, bp2.start_date DESC, bp2.id DESC LIMIT 1)
        )
        WHERE r.source_type = 'import'
          AND (e.resolved = 1 OR r.parse_status = 'superseded' OR e.resolution_status IS NOT NULL)
@@ -2796,7 +2765,7 @@ export function inspectBillingAndRecoveryDiscrepancies(): BillingAndRecoveryDisc
     `SELECT id, period_code as periodCode, status
      FROM billing_periods
      WHERE start_date <= ? AND end_date >= ?
-     ORDER BY start_date DESC, id DESC LIMIT 1`
+     ORDER BY (status = 'locked') DESC, start_date DESC, id DESC LIMIT 1`
   );
 
   for (const ov of overlapReviewRows) {

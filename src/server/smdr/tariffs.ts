@@ -1,5 +1,5 @@
 import { db } from '../db.ts';
-import type { RatingPatternRule } from './rating.ts';
+import { rateClassifiedCall, type RatingPatternRule, type RatingTrace } from './rating.ts';
 
 export interface EffectiveTariffResolution {
   tariffPlanId: number | null;
@@ -330,6 +330,51 @@ export function resolveEffectiveTariffForCall(
     noEffectiveTariffReason: null,
     usedOverride,
   };
+}
+
+export function rateStoredCall(c: {
+  direction: string;
+  destination_type: string;
+  outcome: string;
+  billable_duration_sec: number;
+  normalized_number: string | null;
+}, ctx: EffectiveTariffResolution, tariffOverrideNote?: string | null) {
+  return rateClassifiedCall({
+    direction: c.direction,
+    destinationType: c.destination_type,
+    outcome: c.outcome,
+    durationSec: c.billable_duration_sec,
+    normalizedDigits: c.normalized_number ?? '',
+    patterns: ctx.patterns,
+    localCallsFree: ctx.localCallsFree,
+    noEffectiveTariffReason: ctx.noEffectiveTariffReason,
+    tariffOverrideNote,
+  });
+}
+
+// Re-pricing changes the amount, but not which captured leg supplied the billable duration.
+export function saveRepricedCharge(
+  callId: number, ctx: Pick<EffectiveTariffResolution, 'tariffPlanId' | 'rateVersionId'>, trace: RatingTrace
+) {
+  const sourceRawRecordId = db.prepare(`
+    SELECT leg.raw_record_id
+    FROM call_charges cc
+    JOIN call_legs leg ON leg.logical_call_id = cc.logical_call_id
+      AND leg.raw_record_id = CASE WHEN json_valid(cc.trace_json) THEN json_extract(cc.trace_json, '$.sourceRawRecordId') END
+    WHERE cc.logical_call_id = ?
+    ORDER BY cc.id DESC LIMIT 1
+  `).pluck().get(callId);
+  db.prepare(
+    'UPDATE logical_calls SET billing_status = ?, base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ? WHERE id = ?'
+  ).run(trace.status, trace.baseSubtotalCentavos, trace.subscriberChargeCentavos, trace.taxCentavos, callId);
+  db.prepare(
+    `INSERT INTO call_charges (logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id,
+       base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    callId, ctx.tariffPlanId, ctx.rateVersionId, trace.matchedPatternId, trace.baseSubtotalCentavos,
+    trace.subscriberChargeCentavos, trace.taxCentavos, JSON.stringify({ ...trace, sourceRawRecordId })
+  );
 }
 
 export function refreshActiveRateVersionForPlan(

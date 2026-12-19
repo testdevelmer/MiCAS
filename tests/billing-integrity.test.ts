@@ -11,6 +11,8 @@ import { signToken } from '../src/server/auth.ts';
 import { db, initSchema } from '../src/server/db.ts';
 import { apiRouter } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
+import { ingestRawSmdrLine } from '../src/server/smdr/collector.ts';
+import { encodeFixedWidthRecord } from '../src/server/smdr/profiles.ts';
 
 let server: http.Server;
 let base: string;
@@ -275,4 +277,138 @@ it('excludes locked calls from projected changes and leaves them unchanged durin
   expect(preview).toMatchObject({ currentTotalCentavos: 874, projectedTotalCentavos: 874 });
   expect((await request('/accounting/apply-markup', proposal())).rerated).toBe(0);
   expect(db.prepare('SELECT COUNT(*) FROM call_charges').pluck().get()).toBe(0);
+});
+
+function marchPeriod() {
+  return Number(db.prepare("INSERT INTO billing_periods (period_code,start_date,end_date) VALUES ('2026-03','2026-03-01','2026-03-31')").run().lastInsertRowid);
+}
+
+function chargedIds() {
+  return db.prepare('SELECT logical_call_id FROM call_charges ORDER BY logical_call_id').pluck().all();
+}
+
+async function rejected(path: string, body: object, status: number) {
+  const res = await fetch(base + path, {
+    headers: { Authorization: 'Bearer ' + admin, 'Content-Type': 'application/json' },
+    method: 'POST', body: JSON.stringify(body),
+  });
+  expect(res.status, JSON.stringify(body)).toBe(status);
+}
+
+it('re-rates only the selected period, including its unassigned month-end calls', async () => {
+  const feb = call('feb');
+  const unassigned = call('unassigned');
+  db.prepare("UPDATE logical_calls SET started_at='2026-02-28T23:59:59Z', billing_period_id=NULL WHERE id=?").run(unassigned);
+  db.prepare("UPDATE logical_calls SET started_at='2026-03-01T00:00:00Z', billing_period_id=? WHERE id=?").run(marchPeriod(), call('mar'));
+  expect(await request('/rating/rerate', { periodId: period })).toMatchObject({ rerated: 2 });
+  expect(chargedIds()).toEqual([feb, unassigned]);
+  expect(db.prepare("SELECT details FROM audit_logs WHERE action='RERATE_CALLS' ORDER BY id DESC LIMIT 1").pluck().get()).toContain('2026-02');
+});
+
+it('confines current-rate overrides to the requested inclusive dates', async () => {
+  call('before');
+  const target = call('end');
+  db.prepare("UPDATE logical_calls SET started_at='2026-02-28T23:59:59.999Z' WHERE id=?").run(target);
+  db.prepare("UPDATE logical_calls SET started_at='2026-03-01T00:00:00Z', billing_period_id=NULL WHERE id=?").run(call('after'));
+  await request('/rating/rerate', {
+    startDate: '2026-02-11', endDate: '2026-02-28', useCurrentActiveTariff: true, overrideReason: 'Approved correction',
+  });
+  expect(chargedIds()).toEqual([target]);
+  expect(db.prepare("SELECT details FROM audit_logs WHERE action='RERATE_CALLS_OVERRIDE' ORDER BY id DESC LIMIT 1").pluck().get()).toContain('2026-02-11');
+});
+
+it('intersects selected calls with the unrated filter', async () => {
+  const rated = call('rated');
+  const selected = call('selected');
+  call('other');
+  db.prepare("UPDATE logical_calls SET billing_status='UNRATED' WHERE id<>?").run(rated);
+  await request('/rating/rerate', { callIds: [rated, selected], onlyUnrated: true });
+  expect(chargedIds()).toEqual([selected]);
+});
+
+it('rejects invalid re-rating scopes without adding charges and preserves explicit global sync', async () => {
+  const id = call('guard');
+  for (const body of [
+    { callIds: [] }, { callId: id }, { startDate: '2026-02-01' }, { endDate: '2026-02-28' },
+    { startDate: '2026-02-29', endDate: '2026-03-01' }, { startDate: '2026-02-20', endDate: '2026-02-10' },
+  ]) await rejected('/rating/rerate', body, 400);
+  await rejected('/rating/rerate', { periodId: 999999 }, 404);
+  db.exec("UPDATE billing_periods SET status='locked'");
+  await rejected('/rating/rerate', { periodId: period }, 409);
+  expect(chargedIds()).toEqual([]);
+  db.exec("UPDATE billing_periods SET status='open'");
+  await request('/rating/rerate', {});
+  expect(chargedIds()).toEqual([id]);
+});
+
+function captureLeg(fields: Record<string, string> = {}) {
+  return ingestRawSmdrLine(pbx, encodeFixedWidthRecord('mivb_level2_207', {
+    date: '02/28', start_time: '11:59:00P', duration: '0000:01:30', calling_party: '1001',
+    dialed_digits: '09175550199', completion_status: 'A', called_party: 'T001', transfer_flag: 'T',
+    call_identifier: 'A0010042', ...fields,
+  }), 'import', { importYear: 2026, receivedAt: testToday, skipSpoolWrite: true });
+}
+
+function legacyOverlap() {
+  db.exec("INSERT INTO billing_periods (period_code,start_date,end_date,status) VALUES ('legacy','2026-02-28','2026-03-02','locked')");
+}
+
+it('holds imports covered by a legacy lock even when an open month also matches', () => {
+  legacyOverlap();
+  expect(captureLeg()).toMatchObject({ parseStatus: 'quarantined', errorMessage: expect.stringContaining('legacy') });
+  expect(chargedIds()).toEqual([]);
+});
+
+it('prevents opening or locking overlapping periods and leaves unassigned calls intact', async () => {
+  legacyOverlap();
+  call('unassigned');
+  db.exec("UPDATE logical_calls SET started_at='2026-03-01T00:00:00Z', billing_period_id=NULL");
+  await rejected('/accounting/periods', { periodCode: '2026-03' }, 409);
+  await rejected('/accounting/periods/' + period + '/lock', {}, 409);
+  expect(db.prepare('SELECT billing_period_id FROM logical_calls').pluck().get()).toBeNull();
+});
+
+it('retains the charged trunk leg when re-rating a transfer across two months', async () => {
+  const march = marchPeriod();
+  const first = captureLeg({ called_party: '1002', dialed_digits: '1002' });
+  const trunk = captureLeg({ date: '03/01', start_time: '12:01:00A', calling_party: '1002', duration: '0000:05:15' });
+  expect(first.parseStatus).toBe('parsed');
+  expect(trunk.logicalCallId).toBe(first.logicalCallId);
+  const path = '/calls/' + first.logicalCallId;
+  const before = await request(path);
+  expect(before.legs).toHaveLength(2);
+  expect(before.timeline.chargeLegId).toBe(before.legs[1].id);
+  expect((await request('/rating/rerate', { periodId: march })).rerated).toBe(0);
+  expect((await request('/rating/rerate', { periodId: period })).rerated).toBe(1);
+  const after = await request(path);
+  expect(after.timeline.chargeLegId).toBe(before.timeline.chargeLegId);
+  expect(after.charges[0].computed_trace.sourceRawRecordId).toBe(trunk.rawRecordId);
+  expect(after.call.subscriber_charge_centavos).toBe(before.call.subscriber_charge_centavos);
+  expect(after.call.dialed_digits).toBe('09175550199');
+});
+
+it.each(['chronological', 'reverse'])('uses the call start tariff across midnight in %s order', async (order) => {
+  marchPeriod();
+  db.exec(`
+    INSERT INTO rate_versions (tariff_plan_id, version_name, effective_from, is_active)
+      SELECT id, 'March rate', '2026-03-01', 1 FROM tariff_plans;
+    INSERT INTO digit_patterns (rate_version_id, rate_name, call_type, pattern, initial_charge_centavos, subsequent_charge_centavos)
+      SELECT id, 'March mobile', 'MOBILE', '^09', 2200, 2200 FROM rate_versions WHERE version_name='March rate';
+  `);
+  const internal = () => captureLeg({ called_party: '1002', dialed_digits: '1002' });
+  const external = () => captureLeg({ date: '03/01', start_time: '12:01:00A', calling_party: '1002', duration: '0000:05:15' });
+  if (order === 'chronological') internal();
+  const trunk = external();
+  if (order === 'reverse') internal();
+  const path = '/calls/' + trunk.logicalCallId;
+  const before = await request(path);
+  expect(before.legs).toHaveLength(2);
+  expect(before.call.billing_period_id).toBe(period);
+  expect(before.charges[0].computed_trace.sourceRawRecordId).toBe(trunk.rawRecordId);
+  expect(before.charges[0].rate_version_effective_from).toBe('2026-01-01');
+  expect(before.call.base_cost_centavos).toBe(6 * 650);
+  await request('/rating/rerate', { periodId: period });
+  const after = await request(path);
+  expect(after.call.base_cost_centavos).toBe(before.call.base_cost_centavos);
+  expect(after.timeline.chargeLegId).toBe(after.legs[1].id);
 });

@@ -2,8 +2,8 @@ import { db } from '../db.ts';
 import { classifyCallLeg, type AreaCodeRule } from './classifier.ts';
 import type { ParsedSmdrResult } from './parser.ts';
 import { rateClassifiedCall } from './rating.ts';
-import { resolveEffectiveTariffForCall } from './tariffs.ts';
 import { enqueueEventNotifications } from '../notifications.ts';
+import { rateStoredCall, resolveEffectiveTariffForCall, saveRepricedCharge } from './tariffs.ts';
 
 function getActiveAreaCodes(): AreaCodeRule[] {
   return db
@@ -69,10 +69,13 @@ interface BillingPeriodInfo {
   status: string;
 }
 
-function findBillingPeriodInfo(startedAtIso: string): BillingPeriodInfo {
+// A legacy date range can overlap a monthly period. A lock always wins.
+export function findBillingPeriodInfo(startedAtIso: string): BillingPeriodInfo {
   const datePart = startedAtIso.slice(0, 10);
   const period = db
-    .prepare('SELECT id, period_code, start_date, end_date, status FROM billing_periods WHERE start_date <= ? AND end_date >= ? LIMIT 1')
+    .prepare(`SELECT id, period_code, start_date, end_date, status FROM billing_periods
+      WHERE start_date <= ? AND end_date >= ?
+      ORDER BY (status = 'locked') DESC, start_date DESC, id DESC LIMIT 1`)
     .get(datePart, datePart) as
     | { id: number; period_code: string; start_date: string; end_date: string; status: string }
     | undefined;
@@ -85,7 +88,7 @@ function findBillingPeriodInfo(startedAtIso: string): BillingPeriodInfo {
   };
 }
 
-function findBillingPeriodById(periodId: number): BillingPeriodInfo | null {
+export function findBillingPeriodById(periodId: number): BillingPeriodInfo | null {
   const period = db
     .prepare('SELECT id, period_code, start_date, end_date, status FROM billing_periods WHERE id = ? LIMIT 1')
     .get(periodId) as
@@ -191,24 +194,6 @@ export function processAndCorrelateParsedLeg(params: {
       };
     }
 
-    const areaCodes = getActiveAreaCodes();
-    const ratingCtx = getRatingPatternsForController(params.pbxId, parsed.trunkNumber ?? null, startedAtIso);
-
-    const classification = classifyCallLeg({
-      callingParty: parsed.callingParty ?? 'UNKNOWN',
-      calledParty: parsed.calledParty ?? 'UNKNOWN',
-      dialedDigits: parsed.dialedDigits ?? null,
-      ani: parsed.ani ?? null,
-      dnis: parsed.dnis ?? null,
-      completionStatus: parsed.completionStatus ?? 'A',
-      durationSec,
-      homeAreaCode: params.homeAreaCode,
-      trunkAccessCode: params.trunkAccessCode,
-      digitInputMode: params.digitInputMode,
-      areaCodes,
-      isPrivateTieTrunk: ratingCtx.isPrivateTieTrunk,
-    });
-
     // Correlate identifiers within one controller and nearby reported intervals. MiVB
     // can reuse Call IDs, and minute-resolution records may share a transfer boundary.
     const callId = parsed.callIdentifier ?? null;
@@ -226,6 +211,10 @@ export function processAndCorrelateParsedLeg(params: {
           ended_at: string;
           direction: string;
           destination_type: string;
+          outcome: string;
+          normalized_number: string | null;
+          trunk_identifier: string | null;
+          trunk_group_id: number | null;
           base_cost_centavos: number;
           subscriber_charge_centavos: number;
           billing_period_id: number | null;
@@ -245,6 +234,7 @@ export function processAndCorrelateParsedLeg(params: {
          )
          SELECT lc.id, lc.total_duration_sec, lc.billable_duration_sec, lc.leg_count, lc.has_transfer,
                 lc.has_conference, lc.started_at, lc.ended_at, lc.direction, lc.destination_type,
+                lc.outcome, lc.normalized_number, lc.trunk_identifier, lc.trunk_group_id,
                 lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.billing_period_id
          FROM matching_calls m JOIN logical_calls lc ON lc.id = m.id
          WHERE julianday(lc.started_at) <= julianday(@latestStart)
@@ -286,6 +276,25 @@ export function processAndCorrelateParsedLeg(params: {
         };
       }
     }
+
+    // The logical start date determines both the billing period and the effective tariff.
+    const areaCodes = getActiveAreaCodes();
+    const ratingCtx = getRatingPatternsForController(params.pbxId, parsed.trunkNumber ?? null, minStart);
+
+    const classification = classifyCallLeg({
+      callingParty: parsed.callingParty ?? 'UNKNOWN',
+      calledParty: parsed.calledParty ?? 'UNKNOWN',
+      dialedDigits: parsed.dialedDigits ?? null,
+      ani: parsed.ani ?? null,
+      dnis: parsed.dnis ?? null,
+      completionStatus: parsed.completionStatus ?? 'A',
+      durationSec,
+      homeAreaCode: params.homeAreaCode,
+      trunkAccessCode: params.trunkAccessCode,
+      digitInputMode: params.digitInputMode,
+      areaCodes,
+      isPrivateTieTrunk: ratingCtx.isPrivateTieTrunk,
+    });
 
     const dialedTokens = (parsed.dialedDigits ?? '').trim().split(/\s+/).filter(Boolean);
     const inboundDnisExt =
@@ -342,9 +351,9 @@ export function processAndCorrelateParsedLeg(params: {
                leg_count = ?, has_transfer = ?, has_conference = ?,
                direction = ?, destination_type = ?, outcome = ?, billing_status = ?,
                base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ?,
-               dialed_digits = COALESCE(dialed_digits, ?),
-               normalized_number = ?, classification_reason = ?, trunk_identifier = COALESCE(trunk_identifier, ?),
-               trunk_group_id = COALESCE(trunk_group_id, ?),
+               dialed_digits = ?,
+               normalized_number = ?, classification_reason = ?, trunk_identifier = ?,
+               trunk_group_id = ?,
                account_code = COALESCE(account_code, ?),
                extension_number = COALESCE(extension_number, ?),
                employee_id = COALESCE(employee_id, ?),
@@ -444,11 +453,29 @@ export function processAndCorrelateParsedLeg(params: {
           resolvedCostCenterId,
           logicalCallId
         );
+        // Late internal legs can move the logical start into a different tariff day.
+        // Keep the original trunk leg and never replace an explicit price override.
+        let subscriberCharge = logicalCall.subscriber_charge_centavos;
+        if (minStart.slice(0, 10) !== logicalCall.started_at.slice(0, 10)) {
+          const overridden = db.prepare(`SELECT CASE WHEN json_valid(trace_json) THEN json_extract(trace_json, '$.overrideUsed') END
+            FROM call_charges WHERE logical_call_id = ? ORDER BY id DESC LIMIT 1`).pluck().get(logicalCallId);
+          if (!overridden) {
+            const ctx = resolveEffectiveTariffForCall({
+              pbxId: params.pbxId, trunkIdentifier: logicalCall.trunk_identifier,
+              trunkGroupId: logicalCall.trunk_group_id, callStartedAt: minStart,
+            });
+            if (ctx.tariffPlanId && !ctx.isPrivateTieTrunk) {
+              const trace = rateStoredCall(logicalCall, ctx);
+              saveRepricedCharge(logicalCallId, ctx, trace);
+              subscriberCharge = trace.subscriberChargeCentavos;
+            }
+          }
+        }
         // Even an uncharged transfer can cross the duration threshold or
         // move the start outside business hours. Keep the rated direction.
         evaluateAlertsForCall(
           logicalCallId, params.pbxId, logicalCall.destination_type, newTotalDuration,
-          logicalCall.subscriber_charge_centavos,
+          subscriberCharge,
           { direction: logicalCall.direction, startedAtIso: minStart, timingOnly: true }
         );
       }
