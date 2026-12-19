@@ -2,6 +2,7 @@ import { PeriodComparison } from '../components/PeriodComparison.tsx';
 import { Check, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Plus, RefreshCw, X } from 'lucide-react';
 import { type FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
+import { Modal } from '../components/ui/Modal.tsx';
 import {
   HorizontalAttributionChart,
   SegmentedDonutBreakdown,
@@ -2516,28 +2517,28 @@ export function ReportsAlertsView({
       </div>
 
       {/* Reconciliation Calls Drill-Down Modal */}
-      {drillFilter && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-sm flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Reconciliation Call Drill-Down"
-        >
-          <div className="glass-panel rounded-[20px] w-full max-w-6xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
-            <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0">
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                  {drillTitle}
-                </h3>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  Underlying call records shared by Usage View and Cost View for telecom and finance reconciliation.
-                </p>
-              </div>
+      <Modal
+        open={Boolean(drillFilter)}
+        onClose={() => setDrillFilter(null)}
+        ariaLabelledBy="reconciliation-drilldown-title"
+        size="6xl"
+        panelClassName="max-h-[88vh] flex flex-col overflow-hidden"
+      >
+        <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h3 id="reconciliation-drilldown-title" className="text-sm font-semibold text-strong truncate">
+              {drillTitle}
+            </h3>
+            <p className="text-xs text-muted mt-0.5">
+              Underlying call records shared by Usage View and Cost View for telecom and finance reconciliation.
+            </p>
+          </div>
               <div className="flex items-center gap-2 shrink-0">
                 {onNavigateCalls && (
                   <button
                     type="button"
                     onClick={() => {
+                      if (!drillFilter) return;
                       const preset = buildCallPresetFromDrillFilter(drillFilter, drillTitle);
                       setDrillFilter(null);
                       onNavigateCalls(preset);
@@ -2700,7 +2701,9 @@ export function ReportsAlertsView({
                   <button
                     type="button"
                     disabled={drillLoading || drillData.page <= 1}
-                    onClick={() => openReconciliationDrilldown(drillFilter, drillTitle, drillTrunkLabel, drillData.page - 1)}
+                    onClick={() => {
+                      if (drillFilter) openReconciliationDrilldown(drillFilter, drillTitle, drillTrunkLabel, drillData.page - 1);
+                    }}
                     className="glass-btn-secondary px-2.5 py-1 rounded-[9px] font-medium disabled:opacity-50"
                   >
                     Previous
@@ -2708,17 +2711,17 @@ export function ReportsAlertsView({
                   <button
                     type="button"
                     disabled={drillLoading || drillData.page * drillData.limit >= drillData.total}
-                    onClick={() => openReconciliationDrilldown(drillFilter, drillTitle, drillTrunkLabel, drillData.page + 1)}
+                    onClick={() => {
+                      if (drillFilter) openReconciliationDrilldown(drillFilter, drillTitle, drillTrunkLabel, drillData.page + 1);
+                    }}
                     className="glass-btn-secondary px-2.5 py-1 rounded-[9px] font-medium disabled:opacity-50"
                   >
                     Next
                   </button>
                 </div>
               </div>
-            )}
-          </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       <CallDetailDrawer
         callId={selectedDrillCallId}

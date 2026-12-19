@@ -30,8 +30,7 @@ export default defineConfig(() => {
             if (
               id.includes('node_modules/react/') ||
               id.includes('node_modules/react-dom/') ||
-              id.includes('node_modules/lucide-react') ||
-              id.includes('node_modules/@tanstack/')
+              id.includes('node_modules/lucide-react')
             ) {
               return 'vendor-ui';
             }

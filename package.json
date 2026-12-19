@@ -17,7 +17,6 @@
     "@fontsource/dm-sans": "^5.3.1",
     "@fontsource/jetbrains-mono": "^5.3.1",
     "@fontsource/plus-jakarta-sans": "^5.3.1",
-    "@tanstack/react-table": "^9.3.1",
     "@types/nodemailer": "^8.0.2",
     "better-sqlite3": "^13.2.0",
     "dotenv": "^17.2.3",

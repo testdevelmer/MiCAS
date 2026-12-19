@@ -2,6 +2,8 @@ import { CheckCircle2, Eye, EyeOff, KeyRound, X } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { apiFetch, setAuthToken } from '../lib/api.ts';
 import type { SessionUser } from '../types/smdr.ts';
+import { Modal } from './ui/Modal.tsx';
+import { useToast } from './ui/ToastRegion.tsx';
 
 interface ChangePasswordModalProps {
   open: boolean;
@@ -27,6 +29,8 @@ export function ChangePasswordModal({
   const [successMsg, setSuccessMsg] = useState('');
   const [envNotice, setEnvNotice] = useState('');
 
+  const toast = useToast();
+
   useEffect(() => {
     if (!open) return;
     setCurrentPassword('');
@@ -39,15 +43,7 @@ export function ChangePasswordModal({
     setErrorMsg('');
     setSuccessMsg('');
     setEnvNotice('');
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -93,6 +89,7 @@ export function ChangePasswordModal({
       if (res.envPasscodeNotice) {
         setEnvNotice(res.envPasscodeNotice);
       }
+      toast.success('Password updated successfully.');
       onPasswordChanged?.(res.user, res.envPasscodeNotice);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update password');
@@ -102,16 +99,13 @@ export function ChangePasswordModal({
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs ui-backdrop-enter flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="change-password-title"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Modal
+      open={open}
+      onClose={onClose}
+      ariaLabelledBy="change-password-title"
+      size="md"
+      panelClassName="p-5 space-y-4"
     >
-      <div className="glass-panel rounded-[20px] w-full max-w-md p-5 space-y-4 ui-card-enter">
         <div className="flex items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-8 h-8 rounded-[10px] bg-[var(--accent-soft)] border border-[var(--accent-soft-border)] flex items-center justify-center shrink-0">
@@ -276,7 +270,6 @@ export function ChangePasswordModal({
             </div>
           </form>
         )}
-      </div>
-    </div>
+    </Modal>
   );
 }

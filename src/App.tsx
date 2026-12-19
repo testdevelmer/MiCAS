@@ -22,37 +22,102 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { AuthGate } from './components/AuthGate.tsx';
 import type { AuthTransitionMode, TouchscreenRect } from './components/login/types.ts';
 import { ChangePasswordModal } from './components/ChangePasswordModal.tsx';
+import { Drawer } from './components/ui/Drawer.tsx';
+import { ToastProvider } from './components/ui/ToastRegion.tsx';
+import { ViewErrorBoundary } from './components/ui/ViewErrorBoundary.tsx';
 import { apiFetch, setAuthToken, setUnauthorizedHandler } from './lib/api.ts';
 import { isDepartmentScopedRole } from './lib/permissions.ts';
-import { applyUiThemeToDocument, DEFAULT_CLIENT_UI_THEME, normalizeUiTheme } from './lib/theme.ts';
+import {
+  type CallRouteQuery,
+  formatRouteHash,
+  guardRouteModule,
+  type NavModuleId,
+  parseRouteHash,
+} from './lib/router.ts';
+import {
+  applyUiThemeToDocument,
+  DEFAULT_CLIENT_UI_THEME,
+  normalizeUiTheme,
+  readStoredColorMode,
+  readSystemColorMode,
+  writeStoredColorMode,
+} from './lib/theme.ts';
 import type { CallFilterPreset, SessionUser, UiThemeSettings } from './types/smdr.ts';
-import { AccountingTariffsView } from './views/AccountingTariffsView.tsx';
-import { AdminLinuxView } from './views/AdminLinuxView.tsx';
-import { AuditLogsView } from './views/AuditLogsView.tsx';
-import { CallRecordsView } from './views/CallRecordsView.tsx';
-import { DashboardView } from './views/DashboardView.tsx';
-import { HelpView } from './views/HelpView.tsx';
-import { PbxOrganizationView } from './views/PbxOrganizationView.tsx';
-import { ReportsAlertsView } from './views/ReportsAlertsView.tsx';
-import { SmdrInspectorView } from './views/SmdrInspectorView.tsx';
 
-export type NavModuleId =
-  | 'dashboard'
-  | 'calls'
-  | 'accounting'
-  | 'tariffs'
-  | 'pbx'
-  | 'organization'
-  | 'reports'
-  | 'alerts'
-  | 'inspector'
-  | 'audit'
-  | 'admin'
-  | 'help';
+export type { NavModuleId };
+
+const loadAccountingTariffsView = () => import('./views/AccountingTariffsView.tsx');
+const loadAdminLinuxView = () => import('./views/AdminLinuxView.tsx');
+const loadAuditLogsView = () => import('./views/AuditLogsView.tsx');
+const loadCallRecordsView = () => import('./views/CallRecordsView.tsx');
+const loadDashboardView = () => import('./views/DashboardView.tsx');
+const loadHelpView = () => import('./views/HelpView.tsx');
+const loadPbxOrganizationView = () => import('./views/PbxOrganizationView.tsx');
+const loadReportsAlertsView = () => import('./views/ReportsAlertsView.tsx');
+const loadSmdrInspectorView = () => import('./views/SmdrInspectorView.tsx');
+
+const AccountingTariffsView = lazy(() =>
+  loadAccountingTariffsView().then((m) => ({ default: m.AccountingTariffsView })),
+);
+const AdminLinuxView = lazy(() => loadAdminLinuxView().then((m) => ({ default: m.AdminLinuxView })));
+const AuditLogsView = lazy(() => loadAuditLogsView().then((m) => ({ default: m.AuditLogsView })));
+const CallRecordsView = lazy(() =>
+  loadCallRecordsView().then((m) => ({ default: m.CallRecordsView })),
+);
+const DashboardView = lazy(() => loadDashboardView().then((m) => ({ default: m.DashboardView })));
+const HelpView = lazy(() => loadHelpView().then((m) => ({ default: m.HelpView })));
+const PbxOrganizationView = lazy(() =>
+  loadPbxOrganizationView().then((m) => ({ default: m.PbxOrganizationView })),
+);
+const ReportsAlertsView = lazy(() =>
+  loadReportsAlertsView().then((m) => ({ default: m.ReportsAlertsView })),
+);
+const SmdrInspectorView = lazy(() =>
+  loadSmdrInspectorView().then((m) => ({ default: m.SmdrInspectorView })),
+);
+
+const VIEW_PRELOADERS: Record<NavModuleId, () => Promise<unknown>> = {
+  dashboard: loadDashboardView,
+  calls: loadCallRecordsView,
+  accounting: loadAccountingTariffsView,
+  tariffs: loadAccountingTariffsView,
+  pbx: loadPbxOrganizationView,
+  organization: loadPbxOrganizationView,
+  reports: loadReportsAlertsView,
+  alerts: loadReportsAlertsView,
+  inspector: loadSmdrInspectorView,
+  audit: loadAuditLogsView,
+  admin: loadAdminLinuxView,
+  help: loadHelpView,
+};
+
+function preloadNavModule(id: NavModuleId) {
+  void VIEW_PRELOADERS[id]?.().catch(() => {});
+}
+
+function ViewSkeleton() {
+  return (
+    <div className="space-y-4" aria-busy="true" aria-label="Loading view">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-2">
+          <div className="dash-skeleton-block h-7 w-48" />
+          <div className="dash-skeleton-block h-4 w-72 max-w-[70vw]" />
+        </div>
+        <div className="dash-skeleton-block h-9 w-36" />
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+        <div className="dash-skeleton-block h-28" />
+        <div className="dash-skeleton-block h-28" />
+        <div className="dash-skeleton-block h-28" />
+      </div>
+      <div className="dash-skeleton-block h-72" />
+    </div>
+  );
+}
 
 const NAV_ITEMS: Array<{ id: NavModuleId; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -78,8 +143,19 @@ const NAV_GROUPS: Array<{ label: string; items: NavModuleId[] }> = [
 const FALLBACK_UI_THEME: UiThemeSettings = DEFAULT_CLIENT_UI_THEME;
 const ACTIVE_TAB_STORAGE_KEY = 'smdr_active_tab';
 const SITE_FILTER_STORAGE_KEY = 'smdr_site_filter';
+const SIDEBAR_COLLAPSED_STORAGE_KEY = 'micas_sidebar_collapsed';
+
+function readStoredSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 function readStoredTab(): NavModuleId {
+  const hashed = parseRouteHash(window.location.hash);
+  if (hashed) return hashed.module;
   try {
     const saved = window.sessionStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
     if (saved && NAV_ITEMS.some((item) => item.id === saved)) {
@@ -92,6 +168,8 @@ function readStoredTab(): NavModuleId {
 }
 
 function readStoredSiteFilter(): string {
+  const hashed = parseRouteHash(window.location.hash);
+  if (hashed) return hashed.siteFilter;
   try {
     const saved = window.sessionStorage.getItem(SITE_FILTER_STORAGE_KEY);
     if (saved && (saved === 'all' || /^\d+$/.test(saved))) {
@@ -101,6 +179,28 @@ function readStoredSiteFilter(): string {
     // Ignore storage access errors
   }
   return 'all';
+}
+
+function readInitialCallsRoute(): CallRouteQuery | null {
+  const hashed = parseRouteHash(window.location.hash);
+  return hashed?.module === 'calls' && hashed.calls ? hashed.calls : null;
+}
+
+function callRouteToPreset(query: CallRouteQuery): CallFilterPreset {
+  return {
+    view: query.view,
+    direction: query.direction,
+    destinationType: query.destinationType,
+    billingStatus: query.billingStatus,
+    outcome: query.outcome,
+    search: query.search,
+    searchField: query.searchField,
+    searchOp: query.searchOp,
+    startDate: query.startDate,
+    endDate: query.endDate,
+    minDur: query.minDur,
+    afterHours: query.afterHours,
+  };
 }
 
 function readPrefersReducedMotion(): boolean {
@@ -128,7 +228,11 @@ export default function App() {
   const [sessionRestoring, setSessionRestoring] = useState(true);
   const [sessionNotice, setSessionNotice] = useState('');
   const [activeTab, setActiveTab] = useState<NavModuleId>(() => readStoredTab());
-  const [callFilterPreset, setCallFilterPreset] = useState<CallFilterPreset | null>(null);
+  const [callsRouteQuery, setCallsRouteQuery] = useState<CallRouteQuery | null>(() => readInitialCallsRoute());
+  const [callFilterPreset, setCallFilterPreset] = useState<CallFilterPreset | null>(() => {
+    const initial = readInitialCallsRoute();
+    return initial ? callRouteToPreset(initial) : null;
+  });
   const [quarantineSite, setQuarantineSite] = useState<{ id?: number; name?: string } | null>(null);
   const [simulatorPreset, setSimulatorPreset] = useState<{
     dialedNumber?: string;
@@ -141,16 +245,19 @@ export default function App() {
   const [alertBadge, setAlertBadge] = useState<{ user: SessionUser; site: string; count: number } | null>(null);
   const alertsRequest = useRef<AbortController | null>(null);
   const openAlertsCount = alertBadge?.user === user && alertBadge.site === siteFilter ? alertBadge.count : 0;
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => readStoredSidebarCollapsed());
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [savingColorMode, setSavingColorMode] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
-  const [uiTheme, setUiTheme] = useState<UiThemeSettings>(FALLBACK_UI_THEME);
+  const [uiTheme, setUiTheme] = useState<UiThemeSettings>(() => ({
+    ...FALLBACK_UI_THEME,
+    colorMode: readStoredColorMode() ?? readSystemColorMode() ?? FALLBACK_UI_THEME.colorMode,
+  }));
   const [transitionMode, setTransitionMode] = useState<AuthTransitionMode>('none');
   const [originRect, setOriginRect] = useState<TouchscreenRect | null>(null);
   const [skipLoginBoot, setSkipLoginBoot] = useState(false);
   const transitionTimerRef = useRef<number | null>(null);
   const mainContentRef = useRef<HTMLElement | null>(null);
+  const isHandlingHashChangeRef = useRef(false);
 
   const scheduleTransitionEnd = useCallback((durationMs: number, onComplete?: () => void) => {
     if (transitionTimerRef.current !== null) {
@@ -185,6 +292,7 @@ export default function App() {
     setActiveTab('dashboard');
     setSiteFilter('all');
     setSites([]);
+    setCallsRouteQuery(null);
     setCallFilterPreset(null);
     setQuarantineSite(null);
     setSimulatorPreset(null);
@@ -210,17 +318,56 @@ export default function App() {
   }, [clearWorkspace]);
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, sidebarCollapsed ? '1' : '0');
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [sidebarCollapsed]);
+
+  useEffect(() => {
     if (!user) return;
-    const isAdminTabAllowed =
-      user.role === 'Super Administrator' || user.role === 'System Administrator' || user.role === 'Auditor';
-    if (((activeTab === 'admin' || activeTab === 'audit') && !isAdminTabAllowed) ||
-        (activeTab === 'inspector' && isDepartmentScopedRole(user.role))) {
-      setActiveTab('dashboard');
+    const guarded = guardRouteModule(activeTab, user.role);
+    if (guarded !== activeTab) {
+      setActiveTab(guarded);
     }
   }, [user, activeTab]);
 
-  function updateThemeState(next: unknown) {
-    setUiTheme((prev) => normalizeUiTheme(next, prev ?? FALLBACK_UI_THEME));
+  useEffect(() => {
+    if (!user) return;
+    const handleHashChange = () => {
+      const parsed = parseRouteHash(window.location.hash);
+      if (!parsed) return;
+      isHandlingHashChangeRef.current = true;
+      const guarded = guardRouteModule(parsed.module, user.role);
+      setActiveTab(guarded);
+      setSiteFilter(parsed.siteFilter);
+      if (guarded === 'calls') {
+        const q = parsed.calls ?? null;
+        setCallsRouteQuery(q);
+        setCallFilterPreset(q ? callRouteToPreset(q) : null);
+      } else {
+        setCallsRouteQuery(null);
+      }
+      window.setTimeout(() => {
+        isHandlingHashChangeRef.current = false;
+      }, 0);
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, [user]);
+
+  function updateThemeState(next: unknown, options?: { respectLocalColorMode?: boolean }) {
+    setUiTheme((prev) => {
+      const normalized = normalizeUiTheme(next, prev ?? FALLBACK_UI_THEME);
+      if (options?.respectLocalColorMode) {
+        const preferred = readStoredColorMode() ?? readSystemColorMode();
+        if (preferred) {
+          return { ...normalized, colorMode: preferred };
+        }
+      }
+      return normalized;
+    });
   }
 
   useEffect(() => {
@@ -247,7 +394,7 @@ export default function App() {
       .then((res) => {
         setAuthStatus(res);
         if (res.uiTheme) {
-          updateThemeState(res.uiTheme);
+          updateThemeState(res.uiTheme, { respectLocalColorMode: true });
         }
       })
       .catch(() => setAuthStatus({ needsBootstrap: false, envPasscodeActive: false, enterpriseName: 'MiCAS' }));
@@ -281,10 +428,20 @@ export default function App() {
     try {
       window.sessionStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
       window.sessionStorage.setItem(SITE_FILTER_STORAGE_KEY, siteFilter);
+      if (!isHandlingHashChangeRef.current) {
+        const nextHash = formatRouteHash({
+          module: activeTab,
+          siteFilter,
+          calls: activeTab === 'calls' ? callsRouteQuery ?? undefined : undefined,
+        });
+        if (window.location.hash !== nextHash) {
+          window.history.replaceState(null, '', nextHash);
+        }
+      }
     } catch {
-      // Ignore storage access errors
+      // Ignore storage/history access errors
     }
-  }, [user, activeTab, siteFilter]);
+  }, [user, activeTab, siteFilter, callsRouteQuery]);
 
   const loadSites = useCallback(() => {
     if (!user) return Promise.resolve();
@@ -331,39 +488,76 @@ export default function App() {
   }, [refreshOpenAlerts, activeTab]);
 
   function navigateToModule(target: NavModuleId, preset?: CallFilterPreset) {
-    if (target === 'inspector') {
-      if (isDepartmentScopedRole(user?.role)) return;
+    const guarded = guardRouteModule(target, user?.role);
+    if (guarded !== target && target === 'inspector') return;
+    if (guarded === 'inspector') {
       setQuarantineSite(null);
     }
-    if (target === 'calls') {
+    if (guarded === 'calls') {
       setCallFilterPreset(preset ?? null);
+      setCallsRouteQuery(
+        preset
+          ? {
+              view: preset.view,
+              direction: preset.direction,
+              destinationType: preset.destinationType,
+              billingStatus: preset.billingStatus,
+              outcome: preset.outcome,
+              search: preset.search,
+              searchField: preset.searchField,
+              searchOp: preset.searchOp,
+              startDate: preset.startDate,
+              endDate: preset.endDate,
+              minDur: preset.minDur,
+              afterHours: preset.afterHours,
+            }
+          : null,
+      );
+    } else {
+      setCallsRouteQuery(null);
     }
-    setActiveTab(target);
-  }
-
-  async function toggleColorMode() {
-    if (savingColorMode) return;
-    const current = uiTheme ?? FALLBACK_UI_THEME;
-    const nextColorMode: UiThemeSettings['colorMode'] = current.colorMode === 'dark' ? 'light' : 'dark';
-    const optimistic: UiThemeSettings = { ...current, colorMode: nextColorMode };
-    updateThemeState(optimistic);
-
-    const canPersistTheme =
-      user?.role === 'Super Administrator' || user?.role === 'System Administrator';
-    if (canPersistTheme) {
-      setSavingColorMode(true);
+    if (guarded !== activeTab) {
       try {
-        const res = await apiFetch<{ uiTheme: UiThemeSettings }>('/api/v1/system/theme', {
-          method: 'PUT',
-          body: JSON.stringify({ colorMode: nextColorMode }),
+        const nextHash = formatRouteHash({
+          module: guarded,
+          siteFilter,
+          calls:
+            guarded === 'calls' && preset
+              ? {
+                  view: preset.view,
+                  direction: preset.direction,
+                  destinationType: preset.destinationType,
+                  billingStatus: preset.billingStatus,
+                  outcome: preset.outcome,
+                  search: preset.search,
+                  searchField: preset.searchField,
+                  searchOp: preset.searchOp,
+                  startDate: preset.startDate,
+                  endDate: preset.endDate,
+                  minDur: preset.minDur,
+                  afterHours: preset.afterHours,
+                }
+              : undefined,
         });
-        updateThemeState(res);
+        if (window.location.hash !== nextHash) {
+          window.history.pushState(null, '', nextHash);
+        }
       } catch {
-        updateThemeState(current);
-      } finally {
-        setSavingColorMode(false);
+        // Ignore history errors
       }
     }
+    setActiveTab(guarded);
+  }
+
+  const handleCallsRouteQueryChange = useCallback((nextQuery: CallRouteQuery | null) => {
+    setCallsRouteQuery(nextQuery);
+  }, []);
+
+  function toggleColorMode() {
+    const current = uiTheme ?? FALLBACK_UI_THEME;
+    const nextColorMode: UiThemeSettings['colorMode'] = current.colorMode === 'dark' ? 'light' : 'dark';
+    writeStoredColorMode(nextColorMode);
+    setUiTheme({ ...current, colorMode: nextColorMode });
   }
 
   function handleSignOut() {
@@ -483,6 +677,8 @@ export default function App() {
                 return (
                   <button type="button" key={id} title={item.label} aria-label={item.label}
                     aria-current={activeTab === id ? 'page' : undefined}
+                    onMouseEnter={() => preloadNavModule(id)}
+                    onFocus={() => preloadNavModule(id)}
                     onClick={() => {
                       navigateToModule(id);
                       if (isMobileDrawer) setMobileNavOpen(false);
@@ -524,7 +720,7 @@ export default function App() {
           </div>
         </div>
         {!collapsed && (
-          <p className="px-3.5 pb-2.5 text-center text-[10px] app-muted">
+          <p className="px-3.5 pb-2.5 text-center text-[11px] app-muted">
             Developed by{' '}
             <a
               href="https://elmertech.work"
@@ -546,63 +742,68 @@ export default function App() {
       : undefined;
 
   return (
-    <>
+    <ToastProvider>
       <div
         className="app-shell min-h-screen flex"
         data-login-reveal={loginRevealAttr}
       >
-      <aside data-app-sidebar="desktop"
-        className={`app-rail hidden shrink-0 md:flex ${sidebarCollapsed ? 'app-rail-collapsed' : ''}`}>
-        {renderSidebarContent(false, user)}
-      </aside>
+        <a href="#main" className="sr-only focus:not-sr-only skip-to-content">
+          Skip to content
+        </a>
+        <aside data-app-sidebar="desktop"
+          className={`app-rail hidden shrink-0 md:flex ${sidebarCollapsed ? 'app-rail-collapsed' : ''}`}>
+          {renderSidebarContent(false, user)}
+        </aside>
 
-      {mobileNavOpen && (
-        <div className="fixed inset-0 z-50 flex md:hidden" onKeyDown={(event) => {
-          if (event.key === 'Escape') setMobileNavOpen(false);
-        }}>
-          <div className="fixed inset-0 bg-slate-950/65 ui-backdrop-enter" onClick={() => setMobileNavOpen(false)} />
-          <aside className="app-mobile-rail relative z-10 flex w-64 max-w-[85vw] flex-col ui-drawer-left-enter"
-            role="dialog" aria-modal="true" aria-label="Workspace navigation">
-            {renderSidebarContent(true, user)}
-          </aside>
-        </div>
-      )}
+        <Drawer
+          open={mobileNavOpen}
+          onClose={() => setMobileNavOpen(false)}
+          side="left"
+          size="sm"
+          ariaLabel="Workspace navigation"
+          className="md:hidden"
+          panelClassName="app-mobile-rail"
+        >
+          {renderSidebarContent(true, user)}
+        </Drawer>
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="app-topbar sticky top-0 z-20">
-          <div className="flex min-w-0 items-center gap-3">
-            <button type="button" onClick={() => setMobileNavOpen(true)} className="app-icon-button md:hidden"
-              aria-label="Open navigation menu" aria-expanded={mobileNavOpen}>
-              <Menu size={19} aria-hidden="true" />
-            </button>
-            <div className="min-w-0">
-              <p className="truncate text-[11px] font-medium app-muted">{authStatus.enterpriseName || 'MiCAS'}</p>
-              <p className="truncate text-sm font-semibold tracking-tight">{activeNav.label}</p>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="app-topbar sticky top-0 z-20">
+            <div className="flex min-w-0 items-center gap-3">
+              <button type="button" onClick={() => setMobileNavOpen(true)} className="app-icon-button md:hidden"
+                aria-label="Open navigation menu" aria-expanded={mobileNavOpen}>
+                <Menu size={19} aria-hidden="true" />
+              </button>
+              <div className="min-w-0">
+                <p className="truncate text-[11px] font-medium app-muted">{authStatus.enterpriseName || 'MiCAS'}</p>
+                <p className="truncate text-sm font-semibold tracking-tight">{activeNav.label}</p>
+              </div>
             </div>
-          </div>
 
-          <div className="flex min-w-0 shrink-0 items-center gap-2">
-            <div className="app-site-filter">
-              <Building2 size={15} aria-hidden="true" />
-              <select value={siteFilter} onChange={(event) => setSiteFilter(event.target.value)} aria-label="Global site filter">
-                <option value="all">All sites</option>
-                {sites.map((site) => <option key={site.id} value={String(site.id)}>{site.name}</option>)}
-              </select>
+            <div className="flex min-w-0 shrink-0 items-center gap-2">
+              <div className="app-site-filter">
+                <Building2 size={15} aria-hidden="true" />
+                <select value={siteFilter} onChange={(event) => setSiteFilter(event.target.value)} aria-label="Global site filter">
+                  <option value="all">All sites</option>
+                  {sites.map((site) => <option key={site.id} value={String(site.id)}>{site.name}</option>)}
+                </select>
+              </div>
+              <button type="button" className="app-icon-button relative hidden sm:inline-grid"
+                title="Open alerts" aria-label={`Open alerts (${openAlertsCount})`} onClick={() => navigateToModule('alerts')}>
+                <Bell size={17} aria-hidden="true" />
+                {openAlertsCount > 0 && <span aria-hidden="true" className="app-alert-dot" />}
+              </button>
+              <button type="button" onClick={toggleColorMode} className="app-icon-button"
+                aria-label="Toggle color theme" title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}>
+                {darkMode ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
+              </button>
             </div>
-            <button type="button" className="app-icon-button relative hidden sm:inline-grid"
-              title="Open alerts" aria-label={`Open alerts (${openAlertsCount})`} onClick={() => navigateToModule('alerts')}>
-              <Bell size={17} aria-hidden="true" />
-              {openAlertsCount > 0 && <span aria-hidden="true" className="app-alert-dot" />}
-            </button>
-            <button type="button" onClick={toggleColorMode} disabled={savingColorMode} className="app-icon-button"
-              aria-label="Toggle color theme" title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}>
-              {darkMode ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
-            </button>
-          </div>
-        </header>
+          </header>
 
-        <main ref={mainContentRef} tabIndex={-1} className="app-content flex-1 focus:outline-none">
-          <div key={activeTab} className="ui-view-enter">
+          <main id="main" ref={mainContentRef} tabIndex={-1} className="app-content flex-1 focus:outline-none">
+            <div key={activeTab} className="ui-view-enter">
+              <ViewErrorBoundary viewKey={activeTab}>
+                <Suspense fallback={<ViewSkeleton />}>
             {activeTab === 'dashboard' && (
               <DashboardView
                 siteFilter={siteFilter}
@@ -625,6 +826,8 @@ export default function App() {
               <CallRecordsView
                 siteFilter={siteFilter}
                 initialFilters={callFilterPreset}
+                initialRouteQuery={callsRouteQuery}
+                onRouteQueryChange={handleCallsRouteQueryChange}
                 onClearInitialFilters={() => setCallFilterPreset(null)}
               />
             )}
@@ -696,7 +899,7 @@ export default function App() {
                 userRole={user.role}
                 onThemeChange={updateThemeState}
                 onDatabaseRestored={handleDatabaseRestored}
-                onOpenAuditLogs={() => setActiveTab('audit')}
+                onOpenAuditLogs={() => navigateToModule('audit')}
               />
             )}
             {activeTab === 'help' && (
@@ -705,20 +908,22 @@ export default function App() {
                 onNavigate={(target) => navigateToModule(target)}
               />
             )}
-          </div>
-        </main>
-      </div>
+                </Suspense>
+              </ViewErrorBoundary>
+            </div>
+          </main>
+        </div>
 
-      <ChangePasswordModal
-        open={changePasswordOpen}
-        username={user.username}
-        onClose={() => setChangePasswordOpen(false)}
-        onPasswordChanged={(updatedUser) => {
-          setUser(updatedUser);
-        }}
-      />
+        <ChangePasswordModal
+          open={changePasswordOpen}
+          username={user.username}
+          onClose={() => setChangePasswordOpen(false)}
+          onPasswordChanged={(updatedUser) => {
+            setUser(updatedUser);
+          }}
+        />
       </div>
       {authGateElement}
-    </>
+    </ToastProvider>
   );
 }

@@ -94,6 +94,37 @@ export function getAccentHex(accentHue?: UiThemeSettings['accentHue'], dark = fa
   return dark ? palette.bright : palette.primary;
 }
 
+export const COLOR_MODE_STORAGE_KEY = 'micas_color_mode';
+
+export function readStoredColorMode(): UiThemeSettings['colorMode'] | null {
+  try {
+    const raw = window.localStorage.getItem(COLOR_MODE_STORAGE_KEY);
+    if (raw === 'light' || raw === 'dark') return raw;
+  } catch {
+    // Ignore storage access errors
+  }
+  return null;
+}
+
+export function writeStoredColorMode(mode: UiThemeSettings['colorMode']): void {
+  try {
+    window.localStorage.setItem(COLOR_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+export function readSystemColorMode(): UiThemeSettings['colorMode'] | null {
+  try {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+  } catch {
+    // Ignore matchMedia errors
+  }
+  return null;
+}
+
 export const DEFAULT_CLIENT_UI_THEME: UiThemeSettings = {
   designStyle: 'glass',
   colorMode: 'light',

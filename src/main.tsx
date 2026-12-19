@@ -1,12 +1,8 @@
 import {createRoot} from 'react-dom/client';
 import '@fontsource/dm-sans/400.css';
-import '@fontsource/dm-sans/400-italic.css';
 import '@fontsource/dm-sans/500.css';
-import '@fontsource/dm-sans/500-italic.css';
 import '@fontsource/dm-sans/600.css';
-import '@fontsource/dm-sans/600-italic.css';
 import '@fontsource/dm-sans/700.css';
-import '@fontsource/dm-sans/700-italic.css';
 import '@fontsource/plus-jakarta-sans/500.css';
 import '@fontsource/plus-jakarta-sans/600.css';
 import '@fontsource/plus-jakarta-sans/700.css';

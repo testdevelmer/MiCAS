@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import { formatPartyWithEmployee } from '../lib/formatEmployeeExtension.ts';
 import type { CallRecordRow } from '../types/smdr.ts';
+import { Drawer } from './ui/Drawer.tsx';
+import { getTabId, getTabPanelId, Tabs } from './ui/Tabs.tsx';
 
 interface CallDetailDrawerProps {
   callId: number | null;
@@ -156,15 +158,6 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
     };
   }, [callId, initialTab]);
 
-  useEffect(() => {
-    if (!callId) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [callId, onClose]);
-
   if (!callId) return null;
 
   function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
@@ -216,68 +209,68 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-[4px] flex justify-end ui-backdrop-enter"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Drawer
+      open={Boolean(callId)}
+      onClose={onClose}
+      side="right"
+      size="3xl"
+      ariaLabelledBy="call-detail-drawer-title"
+      panelClassName="glass-drawer"
     >
-      <div className="w-full max-w-3xl glass-drawer h-full flex flex-col ui-drawer-enter">
-        <div className="px-6 py-4 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Call Record #{callId}
-            </h2>
-            {data && (
-              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums">
-                {data.call.direction} · {data.call.destination_type} · {formatTimestamp(data.call.started_at)} · {data.call.pbx_name}
-              </p>
-            )}
+      <div className="px-6 py-4 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between">
+        <div>
+          <h2 id="call-detail-drawer-title" className="text-base font-semibold text-strong">
+            Call Record #{callId}
+          </h2>
+          {data && (
+            <p className="text-xs text-muted mt-0.5 tabular-nums">
+              {data.call.direction} · {data.call.destination_type} · {formatTimestamp(data.call.started_at)} · {data.call.pbx_name}
+            </p>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="glass-btn-secondary p-2"
+          aria-label="Close detail"
+        >
+          <X className="w-4 h-4" aria-hidden="true" />
+        </button>
+      </div>
+
+      <div className="px-6 py-2.5 border-b border-slate-200/60 dark:border-white/10 overflow-x-auto shrink-0">
+        <Tabs
+          idPrefix="call-detail"
+          ariaLabel="Call record details"
+          value={tab}
+          onChange={setTab}
+          items={[
+            { id: 'overview', label: 'Overview' },
+            { id: 'timeline', label: `Timeline (${data?.legs.length ?? 0})` },
+            { id: 'accounting', label: 'Accounting' },
+            { id: 'raw', label: 'Raw SMDR' },
+            { id: 'fields', label: 'Parsed Fields' },
+            { id: 'diagnostics', label: 'Diagnostics' },
+            { id: 'lifecycle', label: 'Lifecycle' },
+          ]}
+        />
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-6">
+        {errorMsg ? (
+          <div className="glass-subsurface border border-rose-300/60 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 rounded-[14px] px-4 py-3 text-sm">
+            {errorMsg}
           </div>
-          <button
-            onClick={onClose}
-            className="glass-btn-secondary p-2"
-            aria-label="Close detail"
+        ) : loading || !data ? (
+          <div className="text-sm text-muted">Loading correlated call record...</div>
+        ) : (
+          <div
+            key={tab}
+            id={getTabPanelId('call-detail', tab)}
+            role="tabpanel"
+            aria-labelledby={getTabId('call-detail', tab)}
+            className="ui-view-enter"
           >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="px-6 py-2.5 border-b border-slate-200/60 dark:border-white/10 overflow-x-auto shrink-0">
-          <div className="glass-seg">
-            {(
-              [
-                ['overview', 'Overview'],
-                ['timeline', `Timeline (${data?.legs.length ?? 0})`],
-                ['accounting', 'Accounting'],
-                ['raw', 'Raw SMDR'],
-                ['fields', 'Parsed Fields'],
-                ['diagnostics', 'Diagnostics'],
-                ['lifecycle', 'Lifecycle'],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                aria-selected={tab === id}
-                onClick={() => setTab(id)}
-                className="glass-seg-btn text-slate-700 dark:text-slate-300"
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-6">
-          {errorMsg ? (
-            <div className="glass-subsurface border border-rose-300/60 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 rounded-[14px] px-4 py-3 text-sm">
-              {errorMsg}
-            </div>
-          ) : loading || !data ? (
-            <div className="text-sm text-slate-600 dark:text-slate-400">Loading correlated call record...</div>
-          ) : (
-            <div key={tab} className="ui-view-enter">
               {tab === 'overview' && (
                 <div className="space-y-5">
                   <div className="grid grid-cols-2 md:grid-cols-3 gap-4 glass-subsurface border rounded-[14px] p-4">
@@ -657,9 +650,8 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                 </div>
               )}
             </div>
-          )}
-        </div>
+        )}
       </div>
-    </div>
+    </Drawer>
   );
 }
