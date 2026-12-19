@@ -173,26 +173,41 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => {
-    setUnauthorizedHandler(() => {
-      if (transitionTimerRef.current !== null) {
-        window.clearTimeout(transitionTimerRef.current);
-        transitionTimerRef.current = null;
-      }
-      setTransitionMode('none');
-      setOriginRect(null);
-      setSkipLoginBoot(true);
-      setUser(null);
-      setActiveTab('dashboard');
-      try {
-        window.sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
-      } catch {
-        // Ignore storage access errors
-      }
-      setSessionNotice('Your session expired or was revoked. Please sign in again.');
-    });
-    return () => setUnauthorizedHandler(null);
+  const clearWorkspace = useCallback((notice: string) => {
+    if (transitionTimerRef.current !== null) {
+      window.clearTimeout(transitionTimerRef.current);
+      transitionTimerRef.current = null;
+    }
+    setTransitionMode('none');
+    setAuthToken(null);
+    alertsRequest.current?.abort();
+    setSessionNotice(notice);
+    setActiveTab('dashboard');
+    setSiteFilter('all');
+    setSites([]);
+    setCallFilterPreset(null);
+    setQuarantineSite(null);
+    setSimulatorPreset(null);
+    setAlertBadge(null);
+    setChangePasswordOpen(false);
+    setMobileNavOpen(false);
+    try {
+      window.sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
+      window.sessionStorage.removeItem(SITE_FILTER_STORAGE_KEY);
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    } catch {
+      // Ignore storage/history access errors
+    }
+
+    setUser(null);
+    setOriginRect(null);
+    setSkipLoginBoot(true);
   }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => clearWorkspace('Your session expired or was revoked. Please sign in again.'));
+    return () => setUnauthorizedHandler(null);
+  }, [clearWorkspace]);
 
   useEffect(() => {
     if (!user) return;
@@ -302,8 +317,9 @@ export default function App() {
   }, [user, siteFilter, updateAlertBadge]);
 
   const handleDatabaseRestored = useCallback(async () => {
-    await Promise.all([refreshAuthStatus(), loadSites(), refreshOpenAlerts()]);
-  }, [refreshAuthStatus, loadSites, refreshOpenAlerts]);
+    clearWorkspace('Database restored. Sign in again with an account from the backup.');
+    await refreshAuthStatus();
+  }, [clearWorkspace, refreshAuthStatus]);
 
   useEffect(() => {
     loadSites();
@@ -351,36 +367,12 @@ export default function App() {
   }
 
   function handleSignOut() {
-    // 1. Immediately invalidate server session (reads in-memory bearer token synchronously)
+    // Send logout before clearing the in-memory bearer token.
     void apiFetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => {
       // Clear local state regardless of server logout failure
     });
 
-    // 2. Immediately clear client credentials, cached state, URL history state, and unmount workspace
-    setAuthToken(null);
-    alertsRequest.current?.abort();
-    setSessionNotice('');
-    setActiveTab('dashboard');
-    setSiteFilter('all');
-    setSites([]);
-    setCallFilterPreset(null);
-    setQuarantineSite(null);
-    setSimulatorPreset(null);
-    setAlertBadge(null);
-    setChangePasswordOpen(false);
-    setMobileNavOpen(false);
-    try {
-      window.sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
-      window.sessionStorage.removeItem(SITE_FILTER_STORAGE_KEY);
-      window.history.replaceState(null, '', window.location.pathname + window.location.search);
-    } catch {
-      // Ignore storage/history access errors
-    }
-
-    // 3. Unmount sensitive dashboard immediately before playing scrubbed reverse transition
-    setUser(null);
-    setOriginRect(null);
-    setSkipLoginBoot(true);
+    clearWorkspace('');
 
     const reduced = readPrefersReducedMotion();
     const exitMode: AuthTransitionMode = reduced ? 'exiting-reduced' : 'exiting';

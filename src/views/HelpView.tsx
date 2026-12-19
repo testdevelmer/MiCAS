@@ -1348,7 +1348,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                       SQLite Snapshots &amp; Verified Database Restore
                     </div>
                     <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                      In Administration &rarr; System &amp; Backups, you can create consistent SQLite snapshots, download <span className="font-mono">.db</span> archives, or upload a backup to restore. Before replacing the live database, the server validates SQLite header + <span className="font-mono">quick_check</span> + required schema tables, writes an automatic pre-restore checkpoint, and rolls back automatically if replacement fails.
+                      In Administration &rarr; System &amp; Backups, you can create consistent SQLite snapshots, download <span className="font-mono">.db</span> archives, or upload a backup to restore. MiCAS checks SQLite integrity and foreign keys, upgrades a temporary copy, and verifies the required tables and columns. It saves a checkpoint before replacing the live database. After a successful restore, everyone must sign in again with an account from the backup.
                     </p>
                   </div>
                 </div>

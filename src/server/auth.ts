@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
-import { db } from './db.ts';
+import { db, spoolScope as databaseScope } from './db.ts';
 
 export type UserRole =
   | 'Super Administrator'
@@ -163,6 +163,8 @@ export function signToken(user: SessionUser): string {
       sub: user.id,
       username: user.username,
       role: user.role,
+      // This per-database identifier rotates on restore and first-run reset.
+      scope: databaseScope,
       tv: tokenVersion,
       exp: Date.now() + 1000 * 60 * 60 * 12,
     })
@@ -188,7 +190,7 @@ export function verifyToken(token: string): SessionUser | null {
 
   try {
     const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-    if (!parsed || typeof parsed.sub !== 'number' || parsed.exp < Date.now()) {
+    if (!parsed || !databaseScope || parsed.scope !== databaseScope || typeof parsed.sub !== 'number' || parsed.exp < Date.now()) {
       return null;
     }
     const row = db
@@ -206,7 +208,7 @@ export function verifyToken(token: string): SessionUser | null {
         }
       | undefined;
     if (!row || !row.active) return null;
-    if (typeof parsed.tv === 'number' && parsed.tv !== row.token_version) {
+    if (parsed.tv !== row.token_version) {
       return null;
     }
     return {

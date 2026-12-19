@@ -136,6 +136,54 @@ describe('Report workflows', () => {
     }
   });
 
+  it('keeps draft schedule restrictions through activation and rejects unknown filters', async () => {
+    const config = {
+      name: 'Draft', reportType: 'monthly_accounting', frequency: 'monthly', format: 'csv',
+      recipients: 'draft@example.invalid', filters: { siteId: pbx.site_id, departmentId: 'unassigned', columns: ['Calls'] },
+    };
+    const { id } = await (await post('/reports/schedules', config)).json();
+    const catalog = await fetch(base + '/reports/catalog', { headers }).then((res) => res.json());
+    expect(catalog.schedules).toContainEqual(expect.objectContaining({ id, configured: 0, missing_settings: 0 }));
+    expect(await runReportSchedule(id, true)).toBeNull();
+    const activation = await fetch(base + '/reports/schedules/' + id, {
+      method: 'PUT', headers, body: JSON.stringify({ activateExecution: true }),
+    });
+    expect(activation.status).toBe(200);
+    vi.stubEnv('SMDR_REPORT_SENDMAIL', '');
+    try {
+      const runId = await runReportSchedule(id, true);
+      const stored = db.prepare(`SELECT j.filters_json FROM report_schedule_runs r
+        JOIN report_jobs j ON j.id = r.job_id WHERE r.id = ?`).pluck().get(runId);
+      expect(JSON.parse(String(stored))).toMatchObject({ siteId: pbx.site_id, departmentUnassigned: true, columns: ['Calls'] });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect((await post('/reports/schedules', { ...config, filters: { departmentID: 1 } })).status).toBe(400);
+  });
+
+  it('allows a new cadence with the same start date and honors legacy automatic runs', async () => {
+    const { id } = await (await post('/reports/schedules', {
+      name: 'New cadence', reportType: 'monthly_accounting', frequency: 'daily', format: 'csv',
+      recipients: 'finance@example.invalid', activateExecution: true,
+    })).json();
+    db.prepare("UPDATE report_schedule_settings SET activated_at = '2026-10-01' WHERE schedule_id = ?").run(id);
+    db.prepare(`INSERT INTO report_schedule_runs (schedule_id, run_key, start_date, end_date, status, finished_at)
+      VALUES (?, '2026-11-01', '2026-11-01', '2026-11-01', 'completed', datetime('now'))`).run(id);
+    vi.stubEnv('SMDR_REPORT_SENDMAIL', '');
+    try {
+      expect(await runReportSchedule(id, false, new Date('2026-11-02T00:00:00Z'))).toBeNull();
+      db.prepare("UPDATE report_schedules SET frequency = 'monthly' WHERE id = ?").run(id);
+      const due = new Date('2026-12-01T00:00:00Z');
+      expect(await runReportSchedule(id, false, due)).toBeTypeOf('number');
+      expect(await runReportSchedule(id, false, due)).toBeNull();
+      const running = runReportSchedule(id, true);
+      expect(await runReportSchedule(id, true)).toBeNull();
+      await running;
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('exports all detail rows while keeping the interactive preview capped', async () => {
     db.prepare(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < 501)
       INSERT INTO logical_calls (pbx_id, site_id, correlation_key, started_at, ended_at,

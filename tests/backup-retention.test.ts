@@ -1,0 +1,128 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
+import Database from 'better-sqlite3';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+
+const dir = vi.hoisted(() => {
+  process.env.SMDR_DATA_DIR = `/tmp/micas-backup-retention-${process.pid}-${Date.now()}`;
+  return process.env.SMDR_DATA_DIR;
+});
+
+import { ARCHIVES_DIR, BACKUPS_DIR, createDatabaseBackup, db, initSchema, restoreDatabaseFromBackupFile, spoolScope } from '../src/server/db.ts';
+import { previewDataRetention, runDataRetention } from '../src/server/retention.ts';
+import { seedInitialData } from '../src/server/seed.ts';
+
+beforeAll(() => {
+  initSchema();
+  seedInitialData({ cleanProduction: true });
+});
+
+afterAll(() => {
+  db.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+it('rejects orphaned data before a restore can replace the current database', async () => {
+  const file = path.join(dir, 'broken.db');
+  await db.backup(file);
+  const candidate = new Database(file);
+  candidate.pragma('foreign_keys = OFF');
+  candidate.exec('UPDATE pbx_systems SET site_id = 999999');
+  expect(candidate.pragma('quick_check', { simple: true })).toBe('ok');
+  candidate.close();
+  const scope = spoolScope;
+  await expect(restoreDatabaseFromBackupFile(file)).rejects.toThrow(/foreign key/i);
+  expect(spoolScope).toBe(scope);
+  expect(db.pragma('foreign_key_check')).toEqual([]);
+  expect(fs.readdirSync(BACKUPS_DIR)).toEqual([]);
+});
+
+it('previews every charge deleted with a call, archives the rows and keeps pending captures', () => {
+  db.exec(`
+    INSERT INTO raw_smdr_records (pbx_id, raw_text, record_length, received_at)
+      VALUES (1, 'pending', 7, '2010-01-01');
+    INSERT INTO logical_calls (correlation_key, pbx_id, site_id, started_at, ended_at, direction,
+      destination_type, outcome, billing_status, calling_party, called_party)
+      VALUES ('expired', 1, 1, '2010-01-01', '2010-01-01', 'OUTBOUND', 'LOCAL', 'ANSWERED', 'RATED', '201', '202');
+    INSERT INTO call_charges (logical_call_id, trace_json) VALUES (1, '{}'), (1, '{}');
+  `);
+  const policy = { rawRecordsDays: 7, callRecordsDays: 30, archiveBeforePurge: true, backupRetentionCount: 0 };
+  const preview = previewDataRetention(policy);
+  expect(preview).toMatchObject({ totalDatabaseRows: 3, counts: { rawRecords: 0, callRecords: 1, callCharges: 2 } });
+  const result = runDataRetention({ policyOverride: policy });
+  expect(result.purged).toMatchObject({ rawRecords: 0, callRecords: 1, callCharges: 2 });
+  expect(db.prepare('SELECT parse_status FROM raw_smdr_records').pluck().get()).toBe('pending');
+  expect(db.prepare('SELECT COUNT(*) FROM call_charges').pluck().get()).toBe(0);
+  const archive = JSON.parse(gunzipSync(fs.readFileSync(path.join(ARCHIVES_DIR, result.archiveFileName!))).toString());
+  expect(archive.tables.call_charges).toHaveLength(2);
+  expect(archive.tables.logical_calls).toHaveLength(1);
+});
+
+it('excludes empty files and directories from backup rotation', () => {
+  const files = ['a.db', 'b.db', 'c.db'].map((name) => path.join(BACKUPS_DIR, name));
+  for (const file of files) fs.writeFileSync(file, 'test snapshot');
+  fs.writeFileSync(path.join(BACKUPS_DIR, 'empty.db'), '');
+  fs.mkdirSync(path.join(BACKUPS_DIR, 'folder.db'));
+  expect(previewDataRetention({ backupRetentionCount: 3 }).counts.backupsToPrune).toBe(0);
+});
+
+it('leaves the live database open when a backup cannot be migrated', async () => {
+  const file = path.join(dir, 'incompatible.db');
+  await db.backup(file);
+  const candidate = new Database(file);
+  candidate.exec('ALTER TABLE report_schedule_settings RENAME COLUMN filters_json TO invalid_filters');
+  candidate.close();
+  const current = db;
+  const scope = spoolScope;
+  await expect(restoreDatabaseFromBackupFile(file)).rejects.toThrow(/report_schedule_settings.filters_json/);
+  expect(db).toBe(current);
+  expect(db.open).toBe(true);
+  expect(spoolScope).toBe(scope);
+  expect(db.pragma('quick_check', { simple: true })).toBe('ok');
+});
+
+it('restores a legacy snapshot over orphaned data and preserves schedule settings', async () => {
+  const file = path.join(dir, 'legacy.db');
+  await db.backup(file);
+  const candidate = new Database(file);
+  candidate.exec(`
+    ALTER TABLE report_schedule_settings DROP COLUMN configured;
+    INSERT INTO report_schedules (name, report_type, frequency, recipients)
+      VALUES ('Original', 'monthly_accounting', 'monthly', 'test@example.invalid');
+    INSERT INTO report_schedule_settings (schedule_id, filters_json)
+      VALUES (last_insert_rowid(), '{"siteId":1}');
+  `);
+  candidate.close();
+  const scope = spoolScope;
+  db.pragma('foreign_keys = OFF');
+  db.exec('UPDATE pbx_systems SET site_id = 999999');
+  db.pragma('foreign_keys = ON');
+  const before = fs.readdirSync(BACKUPS_DIR);
+  await expect(createDatabaseBackup()).rejects.toThrow(/foreign key/i);
+  expect(fs.readdirSync(BACKUPS_DIR)).toEqual(before);
+  const { preRestoreFileName } = await restoreDatabaseFromBackupFile(file);
+  expect(fs.existsSync(path.join(BACKUPS_DIR, preRestoreFileName))).toBe(true);
+  expect(db.pragma('foreign_key_check')).toEqual([]);
+  expect(spoolScope).not.toBe(scope);
+  expect(db.prepare('SELECT configured, filters_json FROM report_schedule_settings').get())
+    .toEqual({ configured: 1, filters_json: '{"siteId":1}' });
+});
+
+it('publishes separate complete snapshots for simultaneous requests', async () => {
+  const pending = [createDatabaseBackup(), createDatabaseBackup()];
+  const visible = fs.readdirSync(BACKUPS_DIR).filter((name) => name.startsWith('smdr-insight-backup-'));
+  const results = await Promise.all(pending);
+  expect(visible).toEqual([]);
+  expect(results[0].dest).not.toEqual(results[1].dest);
+  for (const { dest } of results) {
+    const snapshot = new Database(dest, { readonly: true });
+    try {
+      expect(snapshot.pragma('integrity_check', { simple: true })).toBe('ok');
+      expect(snapshot.pragma('foreign_key_check')).toEqual([]);
+    } finally {
+      snapshot.close();
+    }
+  }
+  expect(fs.readdirSync(BACKUPS_DIR).filter((name) => name.startsWith('.snapshot-'))).toEqual([]);
+});

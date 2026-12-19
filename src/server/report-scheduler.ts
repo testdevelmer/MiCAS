@@ -113,7 +113,7 @@ export function runReportSchedule(scheduleId: number, manual = false, now = new 
 async function executeReportSchedule(scheduleId: number, manual: boolean, now: Date) {
   const schedule = db.prepare(
     `SELECT s.*, c.filters_json, c.activated_at FROM report_schedules s
-     JOIN report_schedule_settings c ON c.schedule_id = s.id WHERE s.id = ? AND (s.enabled = 1 OR ?)`
+     JOIN report_schedule_settings c ON c.schedule_id = s.id WHERE s.id = ? AND c.configured = 1 AND (s.enabled = 1 OR ?)`
   ).get(scheduleId, Number(manual)) as Schedule | undefined;
   if (!schedule) return null;
   const cadence = normalizeReportCadence(schedule.frequency);
@@ -132,9 +132,15 @@ async function executeReportSchedule(scheduleId: number, manual: boolean, now: D
       }).format(activatedDate)
     : '';
   if (!manual && activated && activated > period.dueAt) return null;
+  // Older automatic runs used just the start date. Two cadences can share
+  // that date, so honor legacy claims only for exactly the same period.
+  const runKey = manual ? randomUUID() : `${period.startDate}/${period.endDate}`;
+  if (!manual && db.prepare(`SELECT 1 FROM report_schedule_runs
+    WHERE schedule_id = ? AND run_key IN (?, ?) AND end_date = ?`)
+    .get(schedule.id, runKey, period.startDate, period.endDate)) return null;
   const claim = db.prepare(
     `INSERT OR IGNORE INTO report_schedule_runs (schedule_id, run_key, start_date, end_date) VALUES (?, ?, ?, ?)`
-  ).run(schedule.id, manual ? randomUUID() : period.startDate, period.startDate, period.endDate);
+  ).run(schedule.id, runKey, period.startDate, period.endDate);
   if (!claim.changes) return null;
   const id = Number(claim.lastInsertRowid);
 
@@ -198,7 +204,7 @@ export function startReportScheduler() {
       db.prepare(`UPDATE report_schedule_runs SET status = 'interrupted', finished_at = datetime('now')
         WHERE status IN ('running','exported') AND started_at < datetime('now','-30 minutes')`).run();
       const schedules = db.prepare(`SELECT s.id FROM report_schedules s
-        JOIN report_schedule_settings c ON c.schedule_id = s.id WHERE s.enabled = 1`).all() as Array<{ id: number }>;
+        JOIN report_schedule_settings c ON c.schedule_id = s.id WHERE s.enabled = 1 AND c.configured = 1`).all() as Array<{ id: number }>;
       for (const { id } of schedules) await runReportSchedule(id);
     } catch (error) {
       console.error('Scheduled report check failed:', error);

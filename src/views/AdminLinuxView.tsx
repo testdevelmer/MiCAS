@@ -42,6 +42,7 @@ interface DataRetentionPreview {
   counts: {
     rawRecords: number;
     callLegs: number;
+    callCharges: number;
     callRecords: number;
     skippedOpenPeriodCalls: number;
     parseErrors: number;
@@ -224,6 +225,7 @@ export function AdminLinuxView({
   const [retentionSaving, setRetentionSaving] = useState(false);
   const [retentionRunning, setRetentionRunning] = useState(false);
   const [confirmRetentionRun, setConfirmRetentionRun] = useState(false);
+  const retentionBusy = retentionLoading || retentionSaving || retentionRunning;
 
   // Commissioning SMDR Options reference filter
   const [guidelineFilter, setGuidelineFilter] = useState<'all' | 'required' | 'disable' | 'optional'>('all');
@@ -244,6 +246,7 @@ export function AdminLinuxView({
       ]);
       setData(res);
       setCommissioning(comm);
+      setConfirmRetentionRun(false);
       if (ret) {
         setRetentionPolicy(ret.policy);
         setArchives(ret.archives ?? []);
@@ -372,7 +375,6 @@ export function AdminLinuxView({
       setNotice(
         `Database restored from "${res.restoredFrom}" (${res.counts.calls.toLocaleString()} call records, ${res.counts.pbxSystems} PBX systems, ${res.counts.users} users). Pre-restore checkpoint saved as ${res.preRestoreFileName}.`
       );
-      await loadOverview();
       await onDatabaseRestored?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Database backup restore failed');
@@ -489,15 +491,18 @@ export function AdminLinuxView({
     };
   }
 
-  async function handlePreviewRetention(overridePolicy: DataRetentionPolicy = retentionPolicy) {
+  async function handlePreviewRetention(confirmRun = false) {
+    setConfirmRetentionRun(false);
+    setRetentionPreview(null);
     setRetentionLoading(true);
     setErrorMsg('');
     try {
       const preview = await apiFetch<DataRetentionPreview>('/api/v1/admin/retention/preview', {
         method: 'POST',
-        body: JSON.stringify(retentionPayload(overridePolicy)),
+        body: JSON.stringify(retentionPayload(retentionPolicy)),
       });
       setRetentionPreview(preview);
+      setConfirmRetentionRun(confirmRun);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to preview data retention impact');
     } finally {
@@ -535,6 +540,8 @@ export function AdminLinuxView({
   }
 
   async function handleRunRetentionNow() {
+    if (!confirmRetentionRun || !retentionPreview || retentionBusy) return;
+    setConfirmRetentionRun(false);
     setNotice('');
     setErrorMsg('');
     setRetentionRunning(true);
@@ -546,12 +553,11 @@ export function AdminLinuxView({
         preview: DataRetentionPreview;
       }>('/api/v1/admin/retention/run', {
         method: 'POST',
-        body: JSON.stringify(retentionPayload(retentionPolicy)),
+        body: JSON.stringify(retentionPayload(retentionPreview.policy)),
       });
       setRetentionPolicy(res.policy);
       setArchives(res.archives ?? []);
       setRetentionPreview(res.preview);
-      setConfirmRetentionRun(false);
       setNotice(res.result.summary);
       await loadOverview();
     } catch (err) {
@@ -1383,7 +1389,7 @@ export function AdminLinuxView({
                       <div className="glass-subsurface border rounded-[12px] p-3 space-y-2.5">
                         <div className="text-amber-800 dark:text-amber-200 font-medium">
                           Replace the active database with <span className="font-mono">{selectedBackupFile.name}</span>?
-                          Collectors pause briefly during validation and swap.
+                          Collectors pause briefly. All users will need to sign in again with accounts from the backup.
                         </div>
                         <div className="flex items-center gap-2">
                           <button
@@ -1467,6 +1473,10 @@ export function AdminLinuxView({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <form
               onSubmit={handleSaveRetentionPolicy}
+              onChange={() => {
+                setConfirmRetentionRun(false);
+                setRetentionPreview(null);
+              }}
               className="lg:col-span-7 glass-panel rounded-[18px] p-5 space-y-4 text-xs"
             >
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
@@ -1492,7 +1502,7 @@ export function AdminLinuxView({
                 <label className="glass-subsurface border rounded-[12px] p-3 flex items-start gap-2.5 cursor-pointer">
                   <input
                     type="checkbox"
-                    disabled={isAuditor}
+                    disabled={isAuditor || retentionBusy}
                     checked={retentionPolicy.enabled}
                     onChange={(e) =>
                       setRetentionPolicy((prev) => ({ ...prev, enabled: e.target.checked }))
@@ -1512,7 +1522,7 @@ export function AdminLinuxView({
                 <label className="glass-subsurface border rounded-[12px] p-3 flex items-start gap-2.5 cursor-pointer">
                   <input
                     type="checkbox"
-                    disabled={isAuditor}
+                    disabled={isAuditor || retentionBusy}
                     checked={retentionPolicy.archiveBeforePurge}
                     onChange={(e) =>
                       setRetentionPolicy((prev) => ({ ...prev, archiveBeforePurge: e.target.checked }))
@@ -1539,12 +1549,11 @@ export function AdminLinuxView({
                     type="number"
                     min={0}
                     max={3650}
-                    disabled={isAuditor}
+                    disabled={isAuditor || retentionBusy}
                     value={retentionPolicy.rawRecordsDays}
                     onChange={(e) => {
                       const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
                       setRetentionPolicy((prev) => ({ ...prev, rawRecordsDays: next }));
-                      setConfirmRetentionRun(false);
                     }}
                     className="glass-input w-full px-2.5 py-1.5 font-mono tabular-nums"
                   />
@@ -1559,12 +1568,11 @@ export function AdminLinuxView({
                     type="number"
                     min={0}
                     max={3650}
-                    disabled={isAuditor}
+                    disabled={isAuditor || retentionBusy}
                     value={retentionPolicy.callRecordsDays}
                     onChange={(e) => {
                       const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
                       setRetentionPolicy((prev) => ({ ...prev, callRecordsDays: next }));
-                      setConfirmRetentionRun(false);
                     }}
                     className="glass-input w-full px-2.5 py-1.5 font-mono tabular-nums"
                   />
@@ -1579,12 +1587,11 @@ export function AdminLinuxView({
                     type="number"
                     min={0}
                     max={3650}
-                    disabled={isAuditor}
+                    disabled={isAuditor || retentionBusy}
                     value={retentionPolicy.eventsAndAlertsDays}
                     onChange={(e) => {
                       const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
                       setRetentionPolicy((prev) => ({ ...prev, eventsAndAlertsDays: next }));
-                      setConfirmRetentionRun(false);
                     }}
                     className="glass-input w-full px-2.5 py-1.5 font-mono tabular-nums"
                   />
@@ -1599,12 +1606,11 @@ export function AdminLinuxView({
                     type="number"
                     min={0}
                     max={3650}
-                    disabled={isAuditor}
+                    disabled={isAuditor || retentionBusy}
                     value={retentionPolicy.auditLogsDays}
                     onChange={(e) => {
                       const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
                       setRetentionPolicy((prev) => ({ ...prev, auditLogsDays: next }));
-                      setConfirmRetentionRun(false);
                     }}
                     className="glass-input w-full px-2.5 py-1.5 font-mono tabular-nums"
                   />
@@ -1619,12 +1625,11 @@ export function AdminLinuxView({
                     type="number"
                     min={0}
                     max={3650}
-                    disabled={isAuditor}
+                    disabled={isAuditor || retentionBusy}
                     value={retentionPolicy.spoolRetentionDays}
                     onChange={(e) => {
                       const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
                       setRetentionPolicy((prev) => ({ ...prev, spoolRetentionDays: next }));
-                      setConfirmRetentionRun(false);
                     }}
                     className="glass-input w-full px-2.5 py-1.5 font-mono tabular-nums"
                   />
@@ -1639,12 +1644,11 @@ export function AdminLinuxView({
                     type="number"
                     min={0}
                     max={365}
-                    disabled={isAuditor}
+                    disabled={isAuditor || retentionBusy}
                     value={retentionPolicy.backupRetentionCount}
                     onChange={(e) => {
                       const next = Math.max(0, Math.min(365, Number(e.target.value) || 0));
                       setRetentionPolicy((prev) => ({ ...prev, backupRetentionCount: next }));
-                      setConfirmRetentionRun(false);
                     }}
                     className="glass-input w-full px-2.5 py-1.5 font-mono tabular-nums"
                   />
@@ -1678,6 +1682,7 @@ export function AdminLinuxView({
                         retentionPreview.counts.acknowledgedAlerts
                       ).toLocaleString()}
                     </div>
+                    <div>Call Charges: {retentionPreview.counts.callCharges.toLocaleString()}</div>
                     <div>Audit Rows: {retentionPreview.counts.auditLogs.toLocaleString()}</div>
                     <div>Prune Backups: {retentionPreview.counts.backupsToPrune.toLocaleString()}</div>
                     <div>
@@ -1701,7 +1706,7 @@ export function AdminLinuxView({
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
-                  disabled={retentionLoading}
+                  disabled={retentionBusy}
                   onClick={() => handlePreviewRetention()}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium disabled:opacity-60"
                 >
@@ -1713,21 +1718,18 @@ export function AdminLinuxView({
                   <>
                     <button
                       type="submit"
-                      disabled={retentionSaving}
+                      disabled={retentionBusy}
                       className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                     >
                       <Check className="w-3.5 h-3.5" />
                       <span>{retentionSaving ? 'Saving...' : 'Save Retention Policy'}</span>
                     </button>
 
-                    {!confirmRetentionRun ? (
+                    {!confirmRetentionRun || !retentionPreview ? (
                       <button
                         type="button"
-                        disabled={retentionRunning}
-                        onClick={async () => {
-                          await handlePreviewRetention();
-                          setConfirmRetentionRun(true);
-                        }}
+                        disabled={retentionBusy}
+                        onClick={() => handlePreviewRetention(true)}
                         className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium"
                       >
                         <Play className="w-3.5 h-3.5" />
@@ -1736,12 +1738,16 @@ export function AdminLinuxView({
                     ) : (
                       <div className="flex flex-wrap items-center gap-2 glass-notice px-3 py-1.5 rounded-[11px]">
                         <span className="font-medium text-slate-900 dark:text-slate-100">
-                          Confirm archival &amp; purge of{' '}
-                          {(retentionPreview?.totalDatabaseRows ?? 0).toLocaleString()} row(s)?
+                          Delete {retentionPreview.totalDatabaseRows.toLocaleString()} database row(s),{' '}
+                          {retentionPreview.counts.backupsToPrune} backup(s) and{' '}
+                          {retentionPreview.counts.spoolSegmentsToPrune ?? 0} spool segment(s)?{' '}
+                          {retentionPreview.policy.archiveBeforePurge
+                            ? 'Database rows will be archived first.'
+                            : 'No archive will be created.'}
                         </span>
                         <button
                           type="button"
-                          disabled={retentionRunning}
+                          disabled={retentionBusy}
                           onClick={handleRunRetentionNow}
                           className="glass-btn-primary px-2.5 py-1 rounded-[9px] font-semibold disabled:opacity-60"
                         >
@@ -1749,7 +1755,7 @@ export function AdminLinuxView({
                         </button>
                         <button
                           type="button"
-                          disabled={retentionRunning}
+                          disabled={retentionBusy}
                           onClick={() => setConfirmRetentionRun(false)}
                           className="glass-btn-secondary px-2.5 py-1 rounded-[9px] font-medium"
                         >

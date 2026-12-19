@@ -134,6 +134,11 @@ const CALL_LEGS_INDEXES = `CREATE INDEX IF NOT EXISTS idx_call_legs_logical ON c
     CREATE INDEX IF NOT EXISTS idx_call_legs_associated_callid ON call_legs(associated_call_id);`;
 
 export function initSchema(): void {
+  initializeSchema(db);
+  refreshSpoolScope();
+}
+
+function initializeSchema(db: Database.Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS enterprises (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -495,6 +500,7 @@ export function initSchema(): void {
     CREATE TABLE IF NOT EXISTS report_schedule_settings (
       schedule_id INTEGER PRIMARY KEY REFERENCES report_schedules(id) ON DELETE CASCADE,
       filters_json TEXT NOT NULL,
+      configured INTEGER NOT NULL DEFAULT 1,
       activated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -577,41 +583,45 @@ export function initSchema(): void {
     );
   `);
 
-  migrateToCarrierNeutralTariffs();
-  migrateToSingleHqTopology();
-  migrateUiThemeDefaults();
-  migrateTariffVersioningFields();
-  migrateSipTrunkFields();
-  migrateAlertRuleDefaults();
-  migrateUserSecurityFields();
-  migrateCallLegRetention();
-  migrateRawImportFields();
+  // Prior versions only stored settings once execution had been activated.
+  if (!hasColumn(db, 'report_schedule_settings', 'configured')) {
+    db.exec('ALTER TABLE report_schedule_settings ADD COLUMN configured INTEGER NOT NULL DEFAULT 1');
+  }
+  migrateToCarrierNeutralTariffs(db);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_call_charges_logical ON call_charges(logical_call_id)');
+  migrateToSingleHqTopology(db);
+  migrateUiThemeDefaults(db);
+  migrateTariffVersioningFields(db);
+  migrateSipTrunkFields(db);
+  migrateAlertRuleDefaults(db);
+  migrateUserSecurityFields(db);
+  migrateCallLegRetention(db);
+  migrateRawImportFields(db);
   db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('spool_scope', ?)").run(crypto.randomUUID());
-  refreshSpoolScope();
 }
 
-function migrateRawImportFields(): void {
-  if (!tableExists('raw_smdr_records')) return;
+function migrateRawImportFields(db: Database.Database): void {
+  if (!tableExists(db, 'raw_smdr_records')) return;
 
-  if (!hasColumn('raw_smdr_records', 'content_fingerprint')) {
+  if (!hasColumn(db, 'raw_smdr_records', 'content_fingerprint')) {
     db.exec('ALTER TABLE raw_smdr_records ADD COLUMN content_fingerprint TEXT');
   }
-  if (!hasColumn('raw_smdr_records', 'resolved_dates_signature')) {
+  if (!hasColumn(db, 'raw_smdr_records', 'resolved_dates_signature')) {
     db.exec('ALTER TABLE raw_smdr_records ADD COLUMN resolved_dates_signature TEXT');
   }
-  if (!hasColumn('raw_smdr_records', 'spool_entry_id')) {
+  if (!hasColumn(db, 'raw_smdr_records', 'spool_entry_id')) {
     db.exec('ALTER TABLE raw_smdr_records ADD COLUMN spool_entry_id TEXT');
   }
-  if (!hasColumn('raw_smdr_records', 'import_year')) {
+  if (!hasColumn(db, 'raw_smdr_records', 'import_year')) {
     db.exec('ALTER TABLE raw_smdr_records ADD COLUMN import_year INTEGER');
   }
-  if (!hasColumn('raw_smdr_records', 'import_start_date')) {
+  if (!hasColumn(db, 'raw_smdr_records', 'import_start_date')) {
     db.exec('ALTER TABLE raw_smdr_records ADD COLUMN import_start_date TEXT');
   }
-  if (!hasColumn('raw_smdr_records', 'import_end_date')) {
+  if (!hasColumn(db, 'raw_smdr_records', 'import_end_date')) {
     db.exec('ALTER TABLE raw_smdr_records ADD COLUMN import_end_date TEXT');
   }
-  if (!hasColumn('raw_smdr_records', 'import_batch_id')) {
+  if (!hasColumn(db, 'raw_smdr_records', 'import_batch_id')) {
     db.exec('ALTER TABLE raw_smdr_records ADD COLUMN import_batch_id TEXT');
   }
 
@@ -622,17 +632,17 @@ function migrateRawImportFields(): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_raw_smdr_pbx_spool_entry ON raw_smdr_records(pbx_id, spool_entry_id) WHERE spool_entry_id IS NOT NULL;
   `);
 
-  if (tableExists('smdr_parse_errors')) {
-    if (!hasColumn('smdr_parse_errors', 'resolution_status')) {
+  if (tableExists(db, 'smdr_parse_errors')) {
+    if (!hasColumn(db, 'smdr_parse_errors', 'resolution_status')) {
       db.exec('ALTER TABLE smdr_parse_errors ADD COLUMN resolution_status TEXT');
     }
-    if (!hasColumn('smdr_parse_errors', 'superseded_by_raw_record_id')) {
+    if (!hasColumn(db, 'smdr_parse_errors', 'superseded_by_raw_record_id')) {
       db.exec('ALTER TABLE smdr_parse_errors ADD COLUMN superseded_by_raw_record_id INTEGER REFERENCES raw_smdr_records(id) ON DELETE SET NULL');
     }
-    if (!hasColumn('smdr_parse_errors', 'superseded_by_logical_call_id')) {
+    if (!hasColumn(db, 'smdr_parse_errors', 'superseded_by_logical_call_id')) {
       db.exec('ALTER TABLE smdr_parse_errors ADD COLUMN superseded_by_logical_call_id INTEGER REFERENCES logical_calls(id) ON DELETE SET NULL');
     }
-    if (!hasColumn('smdr_parse_errors', 'resolution_note')) {
+    if (!hasColumn(db, 'smdr_parse_errors', 'resolution_note')) {
       db.exec('ALTER TABLE smdr_parse_errors ADD COLUMN resolution_note TEXT');
     }
   }
@@ -701,7 +711,7 @@ function migrateRawImportFields(): void {
   })();
 }
 
-function migrateCallLegRetention(): void {
+function migrateCallLegRetention(db: Database.Database): void {
   const foreignKeys = db.pragma('foreign_key_list(call_legs)') as Array<{ from: string; table: string }>;
   if (!foreignKeys.some((key) => key.from === 'raw_record_id' && key.table === 'raw_smdr_records')) return;
 
@@ -716,32 +726,32 @@ function migrateCallLegRetention(): void {
   })();
 }
 
-function migrateUserSecurityFields(): void {
-  if (!hasColumn('users', 'token_version')) {
+function migrateUserSecurityFields(db: Database.Database): void {
+  if (!hasColumn(db, 'users', 'token_version')) {
     db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1');
   }
-  if (!hasColumn('users', 'password_changed_at')) {
+  if (!hasColumn(db, 'users', 'password_changed_at')) {
     db.exec('ALTER TABLE users ADD COLUMN password_changed_at TEXT');
   }
 }
 
-function hasColumn(table: string, col: string): boolean {
+function hasColumn(db: Database.Database, table: string, col: string): boolean {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
   return cols.some((c) => c.name === col);
 }
 
-function tableExists(table: string): boolean {
+function tableExists(db: Database.Database, table: string): boolean {
   return Boolean(
     db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)
   );
 }
 
-function migrateToCarrierNeutralTariffs(): void {
+function migrateToCarrierNeutralTariffs(db: Database.Database): void {
   const needsLegacyMigration =
-    tableExists('carriers') ||
-    tableExists('carrier_plans') ||
-    hasColumn('pbx_systems', 'default_carrier_plan_id') ||
-    hasColumn('logical_calls', 'carrier_cost_centavos');
+    tableExists(db, 'carriers') ||
+    tableExists(db, 'carrier_plans') ||
+    hasColumn(db, 'pbx_systems', 'default_carrier_plan_id') ||
+    hasColumn(db, 'logical_calls', 'carrier_cost_centavos');
 
   if (!needsLegacyMigration) return;
 
@@ -750,7 +760,7 @@ function migrateToCarrierNeutralTariffs(): void {
     db.transaction(() => {
       // 1. Copy carrier_plans into tariff_plans if tariff_plans is empty
       const existingPlanCount = (db.prepare('SELECT COUNT(*) as c FROM tariff_plans').get() as { c: number }).c;
-      if (existingPlanCount === 0 && tableExists('carrier_plans')) {
+      if (existingPlanCount === 0 && tableExists(db, 'carrier_plans')) {
         const legacyPlans = db
           .prepare('SELECT id, name, description, is_default, tax_percent FROM carrier_plans ORDER BY id ASC')
           .all() as Array<{ id: number; name: string; description: string | null; is_default: number; tax_percent: number }>;
@@ -773,15 +783,15 @@ function migrateToCarrierNeutralTariffs(): void {
       }
 
       // 2. Rename columns on pbx_systems & logical_calls
-      if (hasColumn('pbx_systems', 'default_carrier_plan_id')) {
+      if (hasColumn(db, 'pbx_systems', 'default_carrier_plan_id')) {
         db.exec('ALTER TABLE pbx_systems RENAME COLUMN default_carrier_plan_id TO default_tariff_plan_id');
       }
-      if (hasColumn('logical_calls', 'carrier_cost_centavos')) {
+      if (hasColumn(db, 'logical_calls', 'carrier_cost_centavos')) {
         db.exec('ALTER TABLE logical_calls RENAME COLUMN carrier_cost_centavos TO base_cost_centavos');
       }
 
       // 3. Rebuild trunk_groups so FK points cleanly to tariff_plans
-      if (hasColumn('trunk_groups', 'carrier_plan_id')) {
+      if (hasColumn(db, 'trunk_groups', 'carrier_plan_id')) {
         db.exec(`
           CREATE TABLE trunk_groups_new (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -808,7 +818,7 @@ function migrateToCarrierNeutralTariffs(): void {
       }
 
       // 4. Rebuild rate_versions so FK points cleanly to tariff_plans
-      if (hasColumn('rate_versions', 'carrier_plan_id')) {
+      if (hasColumn(db, 'rate_versions', 'carrier_plan_id')) {
         db.exec(`
           CREATE TABLE rate_versions_new (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -830,7 +840,7 @@ function migrateToCarrierNeutralTariffs(): void {
       }
 
       // 5. Rebuild call_charges so FK and cost column are carrier-neutral
-      if (hasColumn('call_charges', 'carrier_plan_id') || hasColumn('call_charges', 'carrier_cost_centavos')) {
+      if (hasColumn(db, 'call_charges', 'carrier_plan_id') || hasColumn(db, 'call_charges', 'carrier_cost_centavos')) {
         db.exec(`
           CREATE TABLE call_charges_new (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -889,7 +899,7 @@ function migrateToCarrierNeutralTariffs(): void {
   }
 }
 
-function migrateToSingleHqTopology(): void {
+function migrateToSingleHqTopology(db: Database.Database): void {
   const alreadyDone = db
     .prepare("SELECT value FROM system_settings WHERE key = 'single_hq_topology_migrated'")
     .get() as { value: string } | undefined;
@@ -941,7 +951,7 @@ function migrateToSingleHqTopology(): void {
   })();
 }
 
-function migrateUiThemeDefaults(): void {
+function migrateUiThemeDefaults(db: Database.Database): void {
   const stamp = 'burgundy_glass_v2_migrated';
   const defaults = [
     ['ui_design_style', 'glass'], ['ui_color_mode', 'light'], ['ui_glass_blur', '20'],
@@ -965,49 +975,49 @@ function migrateUiThemeDefaults(): void {
   })();
 }
 
-function migrateTariffVersioningFields(): void {
-  if (tableExists('digit_patterns')) {
-    if (!hasColumn('digit_patterns', 'minimum_charge_centavos')) {
+function migrateTariffVersioningFields(db: Database.Database): void {
+  if (tableExists(db, 'digit_patterns')) {
+    if (!hasColumn(db, 'digit_patterns', 'minimum_charge_centavos')) {
       db.exec('ALTER TABLE digit_patterns ADD COLUMN minimum_charge_centavos INTEGER NOT NULL DEFAULT 0');
     }
-    if (!hasColumn('digit_patterns', 'fixed_fee_centavos')) {
+    if (!hasColumn(db, 'digit_patterns', 'fixed_fee_centavos')) {
       db.exec('ALTER TABLE digit_patterns ADD COLUMN fixed_fee_centavos INTEGER NOT NULL DEFAULT 0');
     }
   }
-  if (tableExists('rate_versions')) {
-    if (!hasColumn('rate_versions', 'note')) {
+  if (tableExists(db, 'rate_versions')) {
+    if (!hasColumn(db, 'rate_versions', 'note')) {
       db.exec("ALTER TABLE rate_versions ADD COLUMN note TEXT NOT NULL DEFAULT ''");
     }
-    if (!hasColumn('rate_versions', 'created_by')) {
+    if (!hasColumn(db, 'rate_versions', 'created_by')) {
       db.exec("ALTER TABLE rate_versions ADD COLUMN created_by TEXT NOT NULL DEFAULT 'system'");
     }
-    if (!hasColumn('rate_versions', 'status')) {
+    if (!hasColumn(db, 'rate_versions', 'status')) {
       db.exec("ALTER TABLE rate_versions ADD COLUMN status TEXT NOT NULL DEFAULT 'published'");
     }
   }
 }
 
-function migrateSipTrunkFields(): void {
-  if (!tableExists('trunk_groups')) return;
-  if (!hasColumn('trunk_groups', 'sip_host')) {
+function migrateSipTrunkFields(db: Database.Database): void {
+  if (!tableExists(db, 'trunk_groups')) return;
+  if (!hasColumn(db, 'trunk_groups', 'sip_host')) {
     db.exec("ALTER TABLE trunk_groups ADD COLUMN sip_host TEXT NOT NULL DEFAULT ''");
   }
-  if (!hasColumn('trunk_groups', 'pilot_did')) {
+  if (!hasColumn(db, 'trunk_groups', 'pilot_did')) {
     db.exec("ALTER TABLE trunk_groups ADD COLUMN pilot_did TEXT NOT NULL DEFAULT ''");
   }
-  if (!hasColumn('trunk_groups', 'channel_count')) {
+  if (!hasColumn(db, 'trunk_groups', 'channel_count')) {
     db.exec('ALTER TABLE trunk_groups ADD COLUMN channel_count INTEGER NOT NULL DEFAULT 30');
   }
-  if (!hasColumn('trunk_groups', 'transport')) {
+  if (!hasColumn(db, 'trunk_groups', 'transport')) {
     db.exec("ALTER TABLE trunk_groups ADD COLUMN transport TEXT NOT NULL DEFAULT 'UDP'");
   }
-  if (!hasColumn('trunk_groups', 'notes')) {
+  if (!hasColumn(db, 'trunk_groups', 'notes')) {
     db.exec("ALTER TABLE trunk_groups ADD COLUMN notes TEXT NOT NULL DEFAULT ''");
   }
 }
 
-function migrateAlertRuleDefaults(): void {
-  if (!tableExists('alert_rules')) return;
+function migrateAlertRuleDefaults(db: Database.Database): void {
+  if (!tableExists(db, 'alert_rules')) return;
   const defaults: Array<[string, string, number, string, number, string]> = [
     [
       'High-cost call',
@@ -1080,6 +1090,10 @@ function migrateAlertRuleDefaults(): void {
 const REQUIRED_BACKUP_TABLES = ['enterprises', 'sites', 'pbx_systems', 'users', 'logical_calls', 'alert_rules'];
 
 export function validateBackupDatabaseFile(candidatePath: string): void {
+  checkSnapshot(candidatePath, true);
+}
+
+function checkSnapshot(candidatePath: string, checkReferences: boolean): void {
   const headerBuf = Buffer.alloc(16);
   const fd = fs.openSync(candidatePath, 'r');
   try {
@@ -1096,6 +1110,9 @@ export function validateBackupDatabaseFile(candidatePath: string): void {
     const integrity = candidate.pragma('quick_check', { simple: true });
     if (integrity !== 'ok') {
       throw new Error(`Backup integrity verification failed (${String(integrity)}).`);
+    }
+    if (checkReferences && candidate.prepare('PRAGMA foreign_key_check').get()) {
+      throw new Error('Backup integrity verification failed (foreign key violation).');
     }
     const tables = candidate
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -1131,6 +1148,29 @@ export async function runDatabaseTask<T>(task: () => Promise<T>): Promise<T> {
   }
 }
 
+// Publish only complete snapshots. A partial file must never be available for
+// download or count towards the retention limit, even if the process stops.
+async function writeSnapshot(kind: 'backup' | 'pre-restore') {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const fileName = `smdr-insight-${kind}-${stamp}-${crypto.randomUUID()}.db`;
+  const dest = path.join(BACKUPS_DIR, fileName);
+  const staging = fs.mkdtempSync(path.join(BACKUPS_DIR, '.snapshot-'));
+  try {
+    const temp = path.join(staging, 'snapshot.db');
+    await db.backup(temp);
+    // A recovery checkpoint must also preserve a live DB with broken references.
+    checkSnapshot(temp, kind === 'backup');
+    fs.renameSync(temp, dest);
+    return { fileName, dest };
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+export function createDatabaseBackup() {
+  return runDatabaseTask(() => writeSnapshot('backup'));
+}
+
 export async function restoreDatabaseFromBackupFile(candidatePath: string) {
   if (restoreInProgress || activeDatabaseTasks > 0) {
     throw Object.assign(new Error('Wait for active database backups, report exports, or scheduled deliveries to finish.'), { status: 409 });
@@ -1143,56 +1183,78 @@ export async function restoreDatabaseFromBackupFile(candidatePath: string) {
   }
 }
 
-async function replaceDatabaseFromBackup(candidatePath: string): Promise<{
-  preRestoreFileName: string;
-  counts: { calls: number; pbxSystems: number; users: number };
-}> {
-  validateBackupDatabaseFile(candidatePath);
-
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const preRestoreFileName = `smdr-insight-pre-restore-${stamp}.db`;
-  const preRestorePath = path.resolve(BACKUPS_DIR, preRestoreFileName);
-  if (!preRestorePath.startsWith(BACKUPS_DIR + path.sep)) {
-    throw new Error('Invalid pre-restore backup path.');
-  }
-
-  await db.backup(preRestorePath);
-
+// Check the migrated copy against a clean schema. CREATE TABLE IF NOT EXISTS
+// alone doesn't detect missing columns in an existing table.
+function verifyMigratedSchema(candidate: Database.Database) {
+  const reference = new Database(':memory:');
   try {
-    db.pragma('wal_checkpoint(TRUNCATE)');
-  } catch {
-    // Best-effort WAL flush prior to closing handle
-  }
-  db.close();
-
-  try {
-    for (const suffix of ['-wal', '-shm', '-journal']) {
-      fs.rmSync(`${DB_PATH}${suffix}`, { force: true });
+    initializeSchema(reference);
+    const columns = reference.prepare(`SELECT s.name AS tbl, col.name AS field
+      FROM sqlite_schema s JOIN pragma_table_info(s.name) col
+      WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite_%'`).all() as Array<{ tbl: string; field: string }>;
+    const present = candidate.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?');
+    for (const { tbl, field } of columns) {
+      if (!present.get(tbl, field)) throw new Error(`Missing required column ${tbl}.${field}`);
     }
-    fs.copyFileSync(candidatePath, DB_PATH);
-    db = configureVerifiedDatabase(DB_PATH);
-    initSchema();
-    db.prepare("UPDATE system_settings SET value = ? WHERE key = 'spool_scope'").run(crypto.randomUUID());
-    refreshSpoolScope();
-  } catch (err) {
-    // Close a replacement handle if schema migration failed before restoring the snapshot.
-    if (db.open) db.close();
-    for (const suffix of ['-wal', '-shm', '-journal']) {
-      fs.rmSync(`${DB_PATH}${suffix}`, { force: true });
-    }
-    fs.copyFileSync(preRestorePath, DB_PATH);
-    db = configureVerifiedDatabase(DB_PATH);
-    initSchema();
-    throw err;
+  } finally {
+    reference.close();
   }
-
-  const calls = (db.prepare('SELECT COUNT(*) as c FROM logical_calls').get() as { c: number }).c;
-  const pbxSystems = (db.prepare('SELECT COUNT(*) as c FROM pbx_systems').get() as { c: number }).c;
-  const users = (db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c;
-  return { preRestoreFileName, counts: { calls, pbxSystems, users } };
+  if (candidate.prepare('PRAGMA foreign_key_check').get()) throw new Error('Foreign key violation after migration');
 }
 
+function prepareRestoredDatabase(candidatePath: string, stagedPath: string) {
+  fs.copyFileSync(candidatePath, stagedPath);
+  const staged = configureVerifiedDatabase(stagedPath);
+  try {
+    initializeSchema(staged);
+    verifyMigratedSchema(staged);
+    staged.prepare("UPDATE system_settings SET value = ? WHERE key = 'spool_scope'").run(crypto.randomUUID());
+    staged.pragma('wal_checkpoint(TRUNCATE)');
+  } catch (err) {
+    throw Object.assign(new Error(`Backup integrity verification failed (${err instanceof Error ? err.message : 'schema migration'}).`), { status: 400 });
+  } finally {
+    staged.close();
+  }
+}
 
+async function replaceDatabaseFromBackup(candidatePath: string) {
+  validateBackupDatabaseFile(candidatePath);
+  // Stage on the same filesystem so the final rename is atomic. No failed
+  // migration or interrupted upload can truncate the running database.
+  const staging = fs.mkdtempSync(path.join(DATA_DIR, '.restore-'));
+  const stagedPath = path.join(staging, 'replacement.db');
+  try {
+    prepareRestoredDatabase(candidatePath, stagedPath);
+    const { fileName: preRestoreFileName, dest: preRestorePath } = await writeSnapshot('pre-restore');
+    if (db.pragma('wal_checkpoint(TRUNCATE)', { simple: true }) !== 0) {
+      throw Object.assign(new Error('Database is busy. Retry the restore shortly.'), { status: 409 });
+    }
+    db.close();
+    let installed = false;
+    try {
+      if (['-wal', '-shm', '-journal'].some((suffix) => fs.existsSync(DB_PATH + suffix))) {
+        throw Object.assign(new Error('Database files are still in use. Retry the restore shortly.'), { status: 409 });
+      }
+      fs.renameSync(stagedPath, DB_PATH);
+      installed = true;
+      db = configureVerifiedDatabase(DB_PATH);
+      refreshSpoolScope();
+    } catch (err) {
+      if (db.open) db.close();
+      if (installed) {
+        fs.copyFileSync(preRestorePath, stagedPath);
+        fs.renameSync(stagedPath, DB_PATH);
+      }
+      db = configureVerifiedDatabase(DB_PATH);
+      refreshSpoolScope();
+      throw err;
+    }
 
-
-
+    const calls = db.prepare('SELECT COUNT(*) FROM logical_calls').pluck().get() as number;
+    const pbxSystems = db.prepare('SELECT COUNT(*) FROM pbx_systems').pluck().get() as number;
+    const users = db.prepare('SELECT COUNT(*) FROM users').pluck().get() as number;
+    return { preRestoreFileName, counts: { calls, pbxSystems, users } };
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}

@@ -282,7 +282,7 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
           .run(hashPassword('MgrPass123!')).lastInsertRowid
       );
 
-      const adminToken = signToken({
+      let adminToken = signToken({
         id: adminId,
         username: 'sec_admin',
         fullName: 'Security Admin',
@@ -824,6 +824,17 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
       expect(validRestoreJson.preRestoreFileName.endsWith('.db')).toBe(true);
       expect(validRestoreJson.counts.pbxSystems).toBeGreaterThanOrEqual(1);
       expect(validRestoreJson.counts.users).toBeGreaterThanOrEqual(1);
+
+      expect((await fetch(baseUrl + '/auth/me', {
+        headers: { Authorization: 'Bearer ' + adminToken },
+      })).status).toBe(401);
+      expect(validRestoreRes.headers.get('set-cookie')).toContain('Max-Age=0');
+      const login = await fetch(baseUrl + '/auth/login', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'sec_admin', password: 'AdminPass123!' }),
+      });
+      expect(login.status).toBe(200);
+      adminToken = (await login.json()).token;
 
       // Call outcome filter supports TOLL_DENIED and DND without 400 rejection
       for (const outcome of ['TOLL_DENIED', 'DND']) {

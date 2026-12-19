@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
@@ -24,6 +25,7 @@ export interface DataRetentionPreview {
   counts: {
     rawRecords: number;
     callLegs: number;
+    callCharges: number;
     callRecords: number;
     skippedOpenPeriodCalls: number;
     parseErrors: number;
@@ -44,6 +46,7 @@ export interface DataRetentionRunResult {
   purged: {
     rawRecords: number;
     callLegs: number;
+    callCharges: number;
     callRecords: number;
     parseErrors: number;
     pbxEvents: number;
@@ -161,7 +164,8 @@ function listBackupsToPrune(retainCount: number): string[] {
     .map((fileName) => {
       const fullPath = path.resolve(BACKUPS_DIR, fileName);
       if (!fullPath.startsWith(BACKUPS_DIR + path.sep)) return null;
-      const st = fs.statSync(fullPath);
+      const st = fs.lstatSync(fullPath, { throwIfNoEntry: false });
+      if (!st?.isFile() || !st.size) return null;
       return { fileName, fullPath, mtimeMs: st.mtimeMs };
     })
     .filter((x): x is { fileName: string; fullPath: string; mtimeMs: number } => x !== null)
@@ -179,6 +183,7 @@ function cutoffSqlTimestamp(days: number, now = Date.now()): string {
 interface EligibleRetentionIds {
   rawRecordIds: number[];
   callLegIds: number[];
+  callChargeIds: number[];
   logicalCallIds: number[];
   skippedOpenPeriodCalls: number;
   parseErrorIds: number[];
@@ -198,7 +203,8 @@ function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): Elig
       db
         // Raw deletion cascades to parse errors. Keep the source while any error is retained.
         .prepare(`SELECT raw.id FROM raw_smdr_records raw
-                  WHERE substr(replace(raw.received_at, 'T', ' '), 1, 19) < ?
+                  WHERE raw.parse_status IN ('parsed', 'quarantined')
+                    AND substr(replace(raw.received_at, 'T', ' '), 1, 19) < ?
                     AND NOT EXISTS (
                       SELECT 1 FROM smdr_parse_errors
                       WHERE raw_record_id = raw.id AND COALESCE((${expiredError}), 0) = 0
@@ -265,6 +271,11 @@ function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): Elig
     ...selectByForeignColumn<{ id: number }>('call_legs', 'raw_record_id', rawRecordIds, 'id', 'logical_call_id IS NULL'),
   ].map((leg) => leg.id);
 
+  // Deleting a call cascades to every charge, including earlier ratings.
+  const callChargeIds = selectByForeignColumn<{ id: number }>(
+    'call_charges', 'logical_call_id', logicalCallIds, 'id'
+  ).map((row) => row.id);
+
   let parseErrorIds: number[] = [];
   let pbxEventIds: number[] = [];
   let acknowledgedAlertIds: number[] = [];
@@ -308,6 +319,7 @@ function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): Elig
   return {
     rawRecordIds,
     callLegIds,
+    callChargeIds,
     logicalCallIds,
     skippedOpenPeriodCalls,
     parseErrorIds,
@@ -318,6 +330,12 @@ function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): Elig
   };
 }
 
+function databaseRowCount(eligible: EligibleRetentionIds) {
+  return eligible.rawRecordIds.length + eligible.logicalCallIds.length + eligible.callLegIds.length +
+    eligible.callChargeIds.length + eligible.parseErrorIds.length + eligible.pbxEventIds.length +
+    eligible.acknowledgedAlertIds.length + eligible.auditLogIds.length;
+}
+
 export function previewDataRetention(
   policyOverride?: Partial<DataRetentionPolicy>,
   now = Date.now()
@@ -326,21 +344,13 @@ export function previewDataRetention(
   const policy = policyOverride ? normalizeRetentionPolicy(policyOverride, base) : base;
   const eligible = collectEligibleIds(policy, now);
   const expiredSpool = listExpiredCommittedSpoolSegments(policy.spoolRetentionDays, now);
-  const totalDatabaseRows =
-    eligible.rawRecordIds.length +
-    eligible.logicalCallIds.length +
-    eligible.callLegIds.length +
-    eligible.parseErrorIds.length +
-    eligible.pbxEventIds.length +
-    eligible.acknowledgedAlertIds.length +
-    eligible.auditLogIds.length;
-
   return {
     checkedAt: new Date(now).toISOString(),
     policy,
     counts: {
       rawRecords: eligible.rawRecordIds.length,
       callLegs: eligible.callLegIds.length,
+      callCharges: eligible.callChargeIds.length,
       callRecords: eligible.logicalCallIds.length,
       skippedOpenPeriodCalls: eligible.skippedOpenPeriodCalls,
       parseErrors: eligible.parseErrorIds.length,
@@ -351,7 +361,7 @@ export function previewDataRetention(
       spoolSegmentsToPrune: expiredSpool.segments.length,
       spoolBytesToPrune: expiredSpool.totalBytes,
     },
-    totalDatabaseRows,
+    totalDatabaseRows: databaseRowCount(eligible),
   };
 }
 
@@ -414,14 +424,7 @@ export function runDataRetention(options?: {
       : currentPolicy;
 
     const eligible = collectEligibleIds(policy, now);
-    const totalRows =
-      eligible.rawRecordIds.length +
-      eligible.logicalCallIds.length +
-      eligible.callLegIds.length +
-      eligible.parseErrorIds.length +
-      eligible.pbxEventIds.length +
-      eligible.acknowledgedAlertIds.length +
-      eligible.auditLogIds.length;
+    const totalRows = databaseRowCount(eligible);
 
     let archiveFileName: string | null = null;
     let archiveSizeBytes = 0;
@@ -429,14 +432,14 @@ export function runDataRetention(options?: {
     if (policy.archiveBeforePurge && totalRows > 0) {
       fs.mkdirSync(ARCHIVES_DIR, { recursive: true });
       const stamp = executedAt.replace(/[:.]/g, '-');
-      archiveFileName = `smdr-archive-${stamp}.json.gz`;
+      archiveFileName = `smdr-archive-${stamp}-${randomUUID()}.json.gz`;
       const destPath = path.resolve(ARCHIVES_DIR, archiveFileName);
       if (!destPath.startsWith(ARCHIVES_DIR + path.sep)) {
         throw new Error('Invalid archive destination path');
       }
 
       const callLegs = selectRowsByIds('call_legs', eligible.callLegIds);
-      const callCharges = selectByForeignColumn('call_charges', 'logical_call_id', eligible.logicalCallIds);
+      const callCharges = selectRowsByIds('call_charges', eligible.callChargeIds);
       const linkedParseErrors = selectByForeignColumn('smdr_parse_errors', 'raw_record_id', eligible.rawRecordIds);
 
       const archiveDoc = {
@@ -470,7 +473,7 @@ export function runDataRetention(options?: {
       const gzBuffer = zlib.gzipSync(Buffer.from(JSON.stringify(archiveDoc), 'utf8'));
       const tmpPath = `${destPath}.tmp`;
       try {
-        fs.writeFileSync(tmpPath, gzBuffer);
+        fs.writeFileSync(tmpPath, gzBuffer, { flag: 'wx', mode: 0o600, flush: true });
         fs.renameSync(tmpPath, destPath);
         archiveSizeBytes = fs.statSync(destPath).size;
         if (archiveSizeBytes === 0) {
@@ -520,7 +523,7 @@ export function runDataRetention(options?: {
     const summary =
       totalRows === 0 && backupsPruned === 0 && spoolPruned.prunedSegments === 0
         ? 'No eligible records, spool segments, or excess backups met the retention cutoff.'
-        : `Purged ${purgedRaw} raw SMDR, ${eligible.callLegIds.length} legs, ${purgedCalls} calls, ${purgedErrors} errors, ${purgedPbxEvents} events, ${purgedAlerts} alerts, ${purgedAudits} audit rows; pruned ${backupsPruned} backup(s), ${spoolPruned.prunedSegments} spool segment(s)${
+        : `Purged ${purgedRaw} raw SMDR, ${eligible.callLegIds.length} legs, ${purgedCalls} calls, ${eligible.callChargeIds.length} charges, ${purgedErrors} errors, ${purgedPbxEvents} events, ${purgedAlerts} alerts, ${purgedAudits} audit rows; pruned ${backupsPruned} backup(s), ${spoolPruned.prunedSegments} spool segment(s)${
             archiveFileName ? ` (archived to ${archiveFileName})` : ''
           }.`;
 
@@ -538,6 +541,7 @@ export function runDataRetention(options?: {
       purged: {
         rawRecords: purgedRaw,
         callLegs: eligible.callLegIds.length,
+        callCharges: eligible.callChargeIds.length,
         callRecords: purgedCalls,
         parseErrors: purgedErrors,
         pbxEvents: purgedPbxEvents,

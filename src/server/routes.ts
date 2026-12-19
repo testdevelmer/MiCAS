@@ -27,7 +27,7 @@ import {
   verifyToken,
   type UserRole,
 } from './auth.ts';
-import { ARCHIVES_DIR, BACKUPS_DIR, refreshSpoolScope, db, DB_PATH, hasActiveDatabaseTasks, IMPORTS_DIR, REPORTS_DIR, restoreDatabaseFromBackupFile, isDatabaseRestoreInProgress, runDatabaseTask, SPOOL_DIR, validateBackupDatabaseFile } from './db.ts';
+import { ARCHIVES_DIR, BACKUPS_DIR, createDatabaseBackup, refreshSpoolScope, db, DB_PATH, hasActiveDatabaseTasks, IMPORTS_DIR, REPORTS_DIR, restoreDatabaseFromBackupFile, isDatabaseRestoreInProgress, SPOOL_DIR, validateBackupDatabaseFile } from './db.ts';
 import {
   getDataRetentionPolicy,
   listArchiveFiles,
@@ -6929,7 +6929,7 @@ apiRouter.get('/reports/catalog', requireAuth, (req, res) => {
     ? allJobs.filter((job) => isDepartmentReport(job.filters_json, deptScope.departmentId))
     : allJobs.slice(0, 30);
   const schedules = ['Super Administrator', 'System Administrator', 'Billing Administrator'].includes(req.user!.role)
-    ? db.prepare(`SELECT s.*, c.schedule_id IS NOT NULL AS configured
+    ? db.prepare(`SELECT s.*, COALESCE(c.configured, 0) AS configured, c.schedule_id IS NULL AS missing_settings
        FROM report_schedules s LEFT JOIN report_schedule_settings c ON c.schedule_id = s.id ORDER BY s.id DESC`).all()
     : [];
   const sites = db.prepare('SELECT id, name, site_code FROM sites ORDER BY id ASC').all();
@@ -7193,7 +7193,7 @@ apiRouter.post('/reports/schedules', requireAuth, manageReportSchedules, (req, r
     format: z.enum(['csv', 'xlsx', 'pdf']).default('pdf'),
     recipients: z.string().trim().max(1000),
     enabled: z.boolean().default(true),
-    filters: reportSettingsSchema.optional(),
+    filters: reportSettingsSchema.strict().optional(),
     activateExecution: z.boolean().default(false),
   }).safeParse(req.body);
   if (!parsed.success || !REPORT_ID_SET.has(parsed.data.reportType) || !reportRecipients(parsed.data.recipients)) {
@@ -7207,7 +7207,7 @@ apiRouter.post('/reports/schedules', requireAuth, manageReportSchedules, (req, r
     return;
   }
   const { startDate, endDate, ...filters } = scopeReportSettings(d.filters ?? {}, req);
-  if (d.activateExecution && !scheduleFilters.safeParse(filters).success) {
+  if (!scheduleFilters.safeParse(filters).success) {
     res.status(400).json({ error: 'Invalid scheduled report filters.' });
     return;
   }
@@ -7217,8 +7217,8 @@ apiRouter.post('/reports/schedules', requireAuth, manageReportSchedules, (req, r
       'INSERT INTO report_schedules (name, report_type, frequency, format, recipients, enabled) VALUES (?, ?, ?, ?, ?, ?)'
     ).run(d.name, d.reportType, d.activateExecution ? cadence : d.frequency, d.format, d.recipients, Number(d.enabled));
     const id = Number(inserted.lastInsertRowid);
-    if (d.activateExecution) db.prepare('INSERT INTO report_schedule_settings (schedule_id, filters_json) VALUES (?, ?)')
-      .run(id, JSON.stringify(filters));
+    db.prepare('INSERT INTO report_schedule_settings (schedule_id, filters_json, configured) VALUES (?, ?, ?)')
+      .run(id, JSON.stringify(filters), Number(d.activateExecution));
     return id;
   })();
   logAudit(req.user!.username, 'CREATE_REPORT_SCHEDULE', 'report_schedules', scheduleId, `Created ${d.frequency} schedule "${d.name}"`);
@@ -7256,7 +7256,7 @@ apiRouter.put('/reports/schedules/:id', requireAuth, manageReportSchedules, (req
   }
   const cadence = normalizeReportCadence(frequency);
   if ((d.activateExecution || d.frequency !== undefined) && !cadence &&
-      (d.activateExecution || db.prepare('SELECT 1 FROM report_schedule_settings WHERE schedule_id = ?').get(id))) {
+      (d.activateExecution || db.prepare('SELECT 1 FROM report_schedule_settings WHERE schedule_id = ? AND configured = 1').get(id))) {
     res.status(400).json({ error: 'Choose a supported cadence before activating this schedule.' });
     return;
   }
@@ -7265,7 +7265,9 @@ apiRouter.put('/reports/schedules/:id', requireAuth, manageReportSchedules, (req
     db.prepare('UPDATE report_schedules SET enabled = ?, frequency = ?, recipients = ? WHERE id = ?')
       .run(Number(enabled), d.activateExecution ? cadence : frequency, recipients, id);
     if (d.activateExecution) db.prepare(
-      "INSERT OR IGNORE INTO report_schedule_settings (schedule_id, filters_json) VALUES (?, '{}')"
+      `INSERT INTO report_schedule_settings (schedule_id, filters_json) VALUES (?, '{}')
+       ON CONFLICT(schedule_id) DO UPDATE SET configured = 1, activated_at = datetime('now')
+       WHERE configured = 0`
     ).run(id);
     if (enabled && (!existing.enabled || frequency !== existing.frequency)) {
       db.prepare("UPDATE report_schedule_settings SET activated_at = datetime('now') WHERE schedule_id = ?").run(id);
@@ -7305,6 +7307,10 @@ apiRouter.post('/reports/schedules/:id/run', requireAuth, manageReportSchedules,
   }
   const runId = await runReportSchedule(id, true);
   if (!runId) {
+    if (db.prepare('SELECT 1 FROM report_schedule_runs WHERE schedule_id = ? AND finished_at IS NULL').get(id)) {
+      res.status(409).json({ error: 'A run for this schedule is already in progress.' });
+      return;
+    }
     res.status(400).json({ error: 'Activate the schedule before executing it.' });
     return;
   }
@@ -7687,7 +7693,7 @@ apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator'
     )
     .get() as { rawCount: number; unresolvedErrors: number };
   const schedStats = db
-    .prepare(`SELECT COUNT(*) as total, SUM(CASE WHEN s.enabled = 1 AND c.schedule_id IS NOT NULL THEN 1 ELSE 0 END) AS active
+    .prepare(`SELECT COUNT(*) as total, SUM(CASE WHEN s.enabled = 1 AND c.configured = 1 THEN 1 ELSE 0 END) AS active
               FROM report_schedules s LEFT JOIN report_schedule_settings c ON c.schedule_id = s.id`)
     .get() as { total: number; active: number };
   const simStatus = getSimulatorStatus();
@@ -7931,27 +7937,13 @@ apiRouter.post('/admin/users/:id/reset-password', requireAuth, requireRole('Supe
 });
 
 apiRouter.post('/admin/backup', requireAuth, requireRole('System Administrator'), asyncHandler(async (req, res) => {
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const fileName = `smdr-insight-backup-${stamp}.db`;
-  const dest = path.resolve(BACKUPS_DIR, fileName);
-  if (!dest.startsWith(BACKUPS_DIR + path.sep)) {
-    res.status(400).json({ error: 'Invalid backup target' });
-    return;
-  }
-  await runDatabaseTask(() => db.backup(dest));
+  const { fileName } = await createDatabaseBackup();
   logAudit(req.user!.username, 'CREATE_BACKUP', 'backup', fileName, `Database snapshot created (${DB_PATH})`);
   res.json({ fileName });
 }));
 
 apiRouter.get('/admin/backup/download', requireAuth, requireRole('System Administrator'), asyncHandler(async (req, res) => {
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const fileName = `smdr-insight-backup-${stamp}.db`;
-  const dest = path.resolve(BACKUPS_DIR, fileName);
-  if (!dest.startsWith(BACKUPS_DIR + path.sep)) {
-    res.status(400).json({ error: 'Invalid backup target' });
-    return;
-  }
-  await runDatabaseTask(() => db.backup(dest));
+  const { fileName, dest } = await createDatabaseBackup();
   logAudit(req.user!.username, 'DOWNLOAD_BACKUP', 'backup', fileName, `Created and downloaded database backup snapshot`);
   res.download(dest, fileName);
 }));
@@ -8004,11 +7996,7 @@ apiRouter.post(
         validateBackupDatabaseFile(resolvedUpload);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to validate uploaded database backup.';
-        const isValidationErr =
-          msg.includes('not a valid SQLite') ||
-          msg.includes('integrity verification failed') ||
-          msg.includes('missing required MiCAS tables');
-        res.status(isValidationErr ? 400 : 400).json({ error: msg });
+        res.status(400).json({ error: msg });
         return;
       }
 
@@ -8023,6 +8011,7 @@ apiRouter.post(
           originalName,
           `Restored database from uploaded backup "${originalName}" (${result.counts.calls} calls, ${result.counts.pbxSystems} PBX systems). Pre-restore checkpoint: ${result.preRestoreFileName}`
         );
+        clearSessionCookie(req, res);
         res.json({
           ok: true,
           restoredFrom: originalName,
@@ -8042,9 +8031,10 @@ apiRouter.post(
         smdrCollector.startAll();
       }
     } finally {
-      if (fs.existsSync(resolvedUpload)) {
+      // SQLite can create sidecars even for read-only validation of WAL databases.
+      for (const suffix of ['', '-wal', '-shm']) {
         try {
-          fs.unlinkSync(resolvedUpload);
+          fs.rmSync(resolvedUpload + suffix, { force: true });
         } catch {
           // Ignore temporary upload cleanup errors
         }

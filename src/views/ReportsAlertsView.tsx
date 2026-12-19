@@ -127,6 +127,7 @@ interface ReportSchedule {
   recipients: string;
   enabled: number;
   configured?: number;
+  missing_settings?: number;
 }
 
 interface AlertRule {
@@ -2364,7 +2365,15 @@ export function ReportsAlertsView({
                   ) : (
                     schedules.map((s) => (
                       <tr key={s.id} className="hover:bg-[var(--glass-hover)]">
-                        <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">{s.name}</td>
+                        <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">
+                          {s.name}
+                          {Boolean(s.missing_settings) && (
+                            <p className="mt-1 max-w-xs whitespace-normal text-xs text-amber-800 dark:text-amber-200">
+                              This older schedule has no saved filters. Enabling it includes all sites and departments.
+                              Create a new schedule to limit the results.
+                            </p>
+                          )}
+                        </td>
                         <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">{s.frequency}</td>
                         <td className="px-4 py-2.5 font-mono uppercase text-slate-600 dark:text-slate-300">
                           {s.format}
