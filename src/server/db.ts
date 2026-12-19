@@ -581,6 +581,110 @@ function initializeSchema(db: Database.Database): void {
       value TEXT NOT NULL,
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS carrier_invoices (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      billing_period_id INTEGER NOT NULL REFERENCES billing_periods(id) ON DELETE CASCADE,
+      provider_name TEXT NOT NULL,
+      invoice_number TEXT NOT NULL,
+      invoice_date TEXT,
+      source_filename TEXT NOT NULL,
+      source_checksum TEXT NOT NULL,
+      column_mapping_json TEXT NOT NULL,
+      time_tolerance_sec INTEGER NOT NULL DEFAULT 120,
+      duration_tolerance_sec INTEGER NOT NULL DEFAULT 10,
+      amount_tolerance_centavos INTEGER NOT NULL DEFAULT 50,
+      total_lines INTEGER NOT NULL DEFAULT 0,
+      matched_count INTEGER NOT NULL DEFAULT 0,
+      variance_count INTEGER NOT NULL DEFAULT 0,
+      carrier_only_count INTEGER NOT NULL DEFAULT 0,
+      smdr_only_count INTEGER NOT NULL DEFAULT 0,
+      carrier_total_centavos INTEGER NOT NULL DEFAULT 0,
+      smdr_total_centavos INTEGER NOT NULL DEFAULT 0,
+      variance_total_centavos INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'reconciled',
+      uploaded_by TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      reconciled_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(billing_period_id, source_checksum)
+    );
+    CREATE INDEX IF NOT EXISTS idx_carrier_invoices_period ON carrier_invoices(billing_period_id);
+
+    CREATE TABLE IF NOT EXISTS carrier_invoice_lines (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      invoice_id INTEGER NOT NULL REFERENCES carrier_invoices(id) ON DELETE CASCADE,
+      line_number INTEGER NOT NULL,
+      started_at TEXT NOT NULL,
+      started_at_ms INTEGER NOT NULL,
+      called_number_raw TEXT NOT NULL,
+      called_number_norm TEXT NOT NULL,
+      calling_number TEXT,
+      trunk_identifier TEXT,
+      call_type TEXT,
+      external_ref TEXT,
+      duration_sec INTEGER NOT NULL DEFAULT 0,
+      charge_centavos INTEGER NOT NULL DEFAULT 0,
+      raw_row_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_carrier_invoice_lines_invoice ON carrier_invoice_lines(invoice_id);
+
+    CREATE TABLE IF NOT EXISTS carrier_reconciliation_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      invoice_id INTEGER NOT NULL REFERENCES carrier_invoices(id) ON DELETE CASCADE,
+      invoice_line_id INTEGER REFERENCES carrier_invoice_lines(id) ON DELETE CASCADE,
+      logical_call_id INTEGER REFERENCES logical_calls(id) ON DELETE SET NULL,
+      match_status TEXT NOT NULL,
+      time_delta_sec INTEGER,
+      duration_delta_sec INTEGER,
+      carrier_charge_centavos INTEGER NOT NULL DEFAULT 0,
+      smdr_base_cost_centavos INTEGER NOT NULL DEFAULT 0,
+      amount_delta_centavos INTEGER NOT NULL DEFAULT 0,
+      match_score REAL,
+      match_reason TEXT NOT NULL,
+      resolution_status TEXT NOT NULL DEFAULT 'open',
+      resolution_note TEXT NOT NULL DEFAULT '',
+      resolved_by TEXT,
+      resolved_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_carrier_recon_items_invoice_status ON carrier_reconciliation_items(invoice_id, match_status, resolution_status);
+    CREATE INDEX IF NOT EXISTS idx_carrier_recon_items_call ON carrier_reconciliation_items(logical_call_id);
+
+    CREATE TABLE IF NOT EXISTS notification_webhooks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      url TEXT NOT NULL,
+      format TEXT NOT NULL DEFAULT 'json',
+      events_json TEXT NOT NULL DEFAULT '["alert","collector","report"]',
+      signing_secret_enc TEXT,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS notification_deliveries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      channel TEXT NOT NULL,
+      webhook_id INTEGER REFERENCES notification_webhooks(id) ON DELETE SET NULL,
+      event_type TEXT NOT NULL,
+      source_id TEXT,
+      target TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      attachment_filename TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 3,
+      next_attempt_at TEXT NOT NULL DEFAULT (datetime('now')),
+      last_error TEXT,
+      response_code INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      sent_at TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_notification_deliveries_queue ON notification_deliveries(status, next_attempt_at);
+    CREATE INDEX IF NOT EXISTS idx_notification_deliveries_created ON notification_deliveries(created_at DESC);
   `);
 
   // Prior versions only stored settings once execution had been activated.

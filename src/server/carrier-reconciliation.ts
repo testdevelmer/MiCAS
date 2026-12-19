@@ -1,0 +1,984 @@
+import crypto from 'crypto';
+import { phpToCentavos } from '../lib/money.ts';
+import { db } from './db.ts';
+
+export type MatchStatus = 'matched' | 'variance' | 'carrier_only' | 'smdr_only';
+export type ResolutionStatus = 'open' | 'accepted' | 'disputed' | 'resolved';
+
+export interface CarrierCsvMapping {
+  startedAtColumn?: string;
+  dateColumn?: string;
+  timeColumn?: string;
+  calledNumberColumn: string;
+  durationColumn: string;
+  chargeColumn: string;
+  callingNumberColumn?: string;
+  trunkColumn?: string;
+  callTypeColumn?: string;
+  externalRefColumn?: string;
+  durationUnit?: 'auto' | 'seconds' | 'minutes';
+  dateOrder?: 'auto' | 'mdy' | 'dmy';
+}
+
+export interface ReconciliationTolerances {
+  timeToleranceSec: number;
+  durationToleranceSec: number;
+  amountToleranceCentavos: number;
+}
+
+export interface ParsedCarrierCsv {
+  headers: string[];
+  rows: string[][];
+  totalRows: number;
+}
+
+export interface ParsedCarrierLineInput {
+  lineNumber: number;
+  startedAt: string;
+  startedAtMs: number;
+  calledNumberRaw: string;
+  calledNumberNorm: string;
+  callingNumber: string | null;
+  trunkIdentifier: string | null;
+  callType: string | null;
+  externalRef: string | null;
+  durationSec: number;
+  chargeCentavos: number;
+  rawRowJson: string;
+}
+
+export interface CarrierInvoiceRow {
+  id: number;
+  billing_period_id: number;
+  provider_name: string;
+  invoice_number: string;
+  invoice_date: string | null;
+  source_filename: string;
+  source_checksum: string;
+  column_mapping_json: string;
+  time_tolerance_sec: number;
+  duration_tolerance_sec: number;
+  amount_tolerance_centavos: number;
+  total_lines: number;
+  matched_count: number;
+  variance_count: number;
+  carrier_only_count: number;
+  smdr_only_count: number;
+  carrier_total_centavos: number;
+  smdr_total_centavos: number;
+  variance_total_centavos: number;
+  status: string;
+  uploaded_by: string;
+  created_at: string;
+  reconciled_at: string;
+  open_discrepancy_count?: number;
+  disputed_count?: number;
+  resolved_count?: number;
+}
+
+export interface PeriodReconciliationSummary {
+  billingPeriodId: number;
+  invoiceCount: number;
+  matchedCount: number;
+  varianceCount: number;
+  carrierOnlyCount: number;
+  smdrOnlyCount: number;
+  openDiscrepancyCount: number;
+  disputedCount: number;
+  resolvedCount: number;
+  carrierTotalCentavos: number;
+  smdrTotalCentavos: number;
+  varianceTotalCentavos: number;
+  unreconciledPeriod: boolean;
+}
+
+const MAX_CSV_ROWS = 25000;
+
+export function parseCsvRecords(input: string): ParsedCarrierCsv {
+  const text = input.replace(/^\uFEFF/, '');
+  if (!text.trim()) {
+    throw new Error('The uploaded CSV file is empty.');
+  }
+
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"' && field.length === 0) {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field.trim());
+      field = '';
+    } else if (ch === '\r') {
+      if (text[i + 1] === '\n') i++;
+      row.push(field.trim());
+      field = '';
+      if (row.some((cell) => cell.length > 0)) {
+        rows.push(row);
+        if (rows.length > MAX_CSV_ROWS + 1) {
+          throw new Error(`CSV exceeds the maximum supported limit of ${MAX_CSV_ROWS.toLocaleString()} data rows.`);
+        }
+      }
+      row = [];
+    } else if (ch === '\n') {
+      row.push(field.trim());
+      field = '';
+      if (row.some((cell) => cell.length > 0)) {
+        rows.push(row);
+        if (rows.length > MAX_CSV_ROWS + 1) {
+          throw new Error(`CSV exceeds the maximum supported limit of ${MAX_CSV_ROWS.toLocaleString()} data rows.`);
+        }
+      }
+      row = [];
+    } else {
+      field += ch;
+    }
+  }
+
+  if (inQuotes) {
+    throw new Error('Malformed CSV: unclosed quoted field detected.');
+  }
+
+  row.push(field.trim());
+  if (row.some((cell) => cell.length > 0)) {
+    rows.push(row);
+  }
+
+  if (rows.length < 2) {
+    throw new Error('CSV must include a header row and at least one call record.');
+  }
+
+  const rawHeaders = rows[0];
+  const seen = new Map<string, number>();
+  const headers = rawHeaders.map((h, idx) => {
+    const base = h.trim() || `Column ${idx + 1}`;
+    const count = (seen.get(base.toLowerCase()) ?? 0) + 1;
+    seen.set(base.toLowerCase(), count);
+    return count === 1 ? base : `${base} (${count})`;
+  });
+
+  const dataRows = rows.slice(1);
+  return {
+    headers,
+    rows: dataRows,
+    totalRows: dataRows.length,
+  };
+}
+
+function findHeader(headers: string[], patterns: RegExp[]): string | undefined {
+  for (const pattern of patterns) {
+    const match = headers.find((h) => pattern.test(h.trim()));
+    if (match) return match;
+  }
+  return undefined;
+}
+
+export function suggestColumnMapping(headers: string[]): Partial<CarrierCsvMapping> {
+  const startedAtColumn = findHeader(headers, [
+    /^(call[_\s-]*)?(start(ed)?|date[_\s-]*time|timestamp|origination[_\s-]*time)$/i,
+    /date.*time|timestamp|started[_\s-]*at/i,
+  ]);
+  const dateColumn = startedAtColumn
+    ? undefined
+    : findHeader(headers, [/^(call[_\s-]*)?date$/i, /bill[_\s-]*date|call[_\s-]*date/i]);
+  const timeColumn = startedAtColumn
+    ? undefined
+    : findHeader(headers, [/^(call[_\s-]*)?time$/i, /start[_\s-]*time|connect[_\s-]*time/i]);
+
+  return {
+    startedAtColumn,
+    dateColumn,
+    timeColumn,
+    calledNumberColumn: findHeader(headers, [
+      /^(called|dialed|destination|dest|b[_\s-]*party|b[_\s-]*number|terminating)([_\s-]*(number|no|num|digits))?$/i,
+      /called|dialed|destination|terminat|b[_\s-]*num/i,
+    ]),
+    durationColumn: findHeader(headers, [
+      /^(billable[_\s-]*)?(duration|dur|seconds|sec|talk[_\s-]*time)$/i,
+      /duration|seconds|minutes|mins|talk[_\s-]*time/i,
+    ]),
+    chargeColumn: findHeader(headers, [
+      /^(total[_\s-]*)?(charge|amount|cost|price|fee|billed)([_\s-]*(php|vat|ex[_\s-]*vat|excl|net|gross))?$/i,
+      /charge|amount|cost|price|billed|php/i,
+    ]),
+    callingNumberColumn: findHeader(headers, [
+      /^(calling|originating|caller|source|a[_\s-]*party|a[_\s-]*number|extension|ext)([_\s-]*(number|no|num))?$/i,
+      /calling|originat|caller|a[_\s-]*num|ext/i,
+    ]),
+    trunkColumn: findHeader(headers, [/^(trunk|circuit|line|route|channel)/i]),
+    callTypeColumn: findHeader(headers, [/^(call[_\s-]*type|type|service|category|class|zone|destination[_\s-]*type)/i]),
+    externalRefColumn: findHeader(headers, [/^(ref|reference|call[_\s-]*id|cdr[_\s-]*id|record[_\s-]*id|invoice[_\s-]*line|seq)/i]),
+    durationUnit: 'auto',
+    dateOrder: 'auto',
+  };
+}
+
+export function normalizePhoneForMatch(raw: string | null | undefined): string {
+  if (!raw) return '';
+  let digits = String(raw).trim().replace(/[^\d+]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('+')) digits = digits.slice(1);
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  // Strip leading PH international prefix 63 when followed by a national number
+  if (digits.startsWith('63') && digits.length >= 11) {
+    digits = digits.slice(2);
+  }
+  // Strip leading domestic trunk prefix 0 for consistent PH comparison (e.g. 0917... -> 917..., 028... -> 28...)
+  if (digits.startsWith('0') && digits.length >= 9) {
+    digits = digits.slice(1);
+  }
+  return digits.replace(/^\+/, '');
+}
+
+function buildUtcTimestamp(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number
+): { iso: string; ms: number } | null {
+  if (year < 1990 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return null;
+  const ms = Date.UTC(year, month - 1, day, hour, minute, second);
+  const dt = new Date(ms);
+  if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
+    return null;
+  }
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const iso = `${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}:${pad(second)}Z`;
+  return { iso, ms };
+}
+
+function parseTimeParts(timeText: string): { hour: number; minute: number; second: number } | null {
+  const cleaned = timeText.trim();
+  if (!cleaned) return { hour: 0, minute: 0, second: 0 };
+  const match = cleaned.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(AM|PM)?$/i);
+  if (!match) return null;
+  let hour = Number(match[1]);
+  const minute = Number(match[2]);
+  const second = match[3] ? Number(match[3]) : 0;
+  const ampm = match[4]?.toUpperCase();
+  if (ampm === 'AM' && hour === 12) hour = 0;
+  else if (ampm === 'PM' && hour < 12) hour += 12;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return null;
+  return { hour, minute, second };
+}
+
+export function parseInvoiceTimestamp(
+  raw: string,
+  dateOrder: 'auto' | 'mdy' | 'dmy' = 'auto'
+): { iso: string; ms: number } | null {
+  const text = raw.trim();
+  if (!text) return null;
+
+  // ISO with explicit timezone (e.g. 2026-12-01T14:30:05Z or +08:00)
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i.test(text)) {
+    const normalized = text.replace(' ', 'T');
+    const ms = Date.parse(normalized);
+    if (!Number.isFinite(ms)) return null;
+    const iso = new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    return { iso, ms };
+  }
+
+  // YYYY-MM-DD or YYYY/MM/DD with optional time
+  const ymdMatch = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s]+(.+))?$/);
+  if (ymdMatch) {
+    const timeParts = ymdMatch[4] ? parseTimeParts(ymdMatch[4]) : { hour: 0, minute: 0, second: 0 };
+    if (!timeParts) return null;
+    return buildUtcTimestamp(
+      Number(ymdMatch[1]),
+      Number(ymdMatch[2]),
+      Number(ymdMatch[3]),
+      timeParts.hour,
+      timeParts.minute,
+      timeParts.second
+    );
+  }
+
+  // MM/DD/YYYY or DD/MM/YYYY with optional time
+  const dmyMatch = text.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:[T\s]+(.+))?$/);
+  if (dmyMatch) {
+    const a = Number(dmyMatch[1]);
+    const b = Number(dmyMatch[2]);
+    const year = Number(dmyMatch[3]);
+    let month = a;
+    let day = b;
+    if (a > 12 && b <= 12) {
+      day = a;
+      month = b;
+    } else if (b > 12 && a <= 12) {
+      month = a;
+      day = b;
+    } else if (dateOrder === 'dmy') {
+      day = a;
+      month = b;
+    } else {
+      month = a;
+      day = b;
+    }
+    const timeParts = dmyMatch[4] ? parseTimeParts(dmyMatch[4]) : { hour: 0, minute: 0, second: 0 };
+    if (!timeParts) return null;
+    return buildUtcTimestamp(year, month, day, timeParts.hour, timeParts.minute, timeParts.second);
+  }
+
+  return null;
+}
+
+export function parseDurationSeconds(
+  raw: string,
+  unit: 'auto' | 'seconds' | 'minutes' = 'auto',
+  headerHint = ''
+): number | null {
+  const text = raw.trim();
+  if (!text) return 0;
+
+  // HH:MM:SS or MM:SS
+  const colonMatch = text.match(/^(\d+):(\d{2})(?::(\d{2}))?$/);
+  if (colonMatch) {
+    if (colonMatch[3] !== undefined) {
+      return Number(colonMatch[1]) * 3600 + Number(colonMatch[2]) * 60 + Number(colonMatch[3]);
+    }
+    return Number(colonMatch[1]) * 60 + Number(colonMatch[2]);
+  }
+
+  // Suffix hints like "135s", "2.5m"
+  const suffixMatch = text.match(/^(\d+(?:\.\d+)?)\s*(s|sec|secs|seconds|m|min|mins|minutes)$/i);
+  if (suffixMatch) {
+    const num = Number(suffixMatch[1]);
+    if (!Number.isFinite(num) || num < 0) return null;
+    return /^m/i.test(suffixMatch[2]) ? Math.round(num * 60) : Math.round(num);
+  }
+
+  const numeric = Number(text.replace(/,/g, ''));
+  if (!Number.isFinite(numeric) || numeric < 0) return null;
+
+  const isMinutes = unit === 'minutes' || (unit === 'auto' && /\b(min|mins|minutes)\b/i.test(headerHint));
+  return isMinutes ? Math.round(numeric * 60) : Math.round(numeric);
+}
+
+export function parseMoneyToCentavos(raw: string): number | null {
+  let text = raw.trim();
+  if (!text) return 0;
+
+  let negative = false;
+  if (/^\(.*\)$/.test(text)) {
+    negative = true;
+    text = text.slice(1, -1).trim();
+  }
+  text = text.replace(/^(PHP|Php|php|₱|\$|USD)\s*/i, '').replace(/,/g, '').replace(/\s+/g, '');
+  if (text.startsWith('-')) {
+    negative = true;
+    text = text.slice(1);
+  } else if (text.startsWith('+')) {
+    text = text.slice(1);
+  }
+  if (!/^\d+(?:\.\d+)?$/.test(text)) return null;
+  const amount = Number(text);
+  if (!Number.isFinite(amount) || amount > 100_000_000) return null;
+  const centavos = phpToCentavos(amount);
+  return negative ? -centavos : centavos;
+}
+
+export function computeCsvChecksum(csvText: string): string {
+  return crypto.createHash('sha256').update(csvText.replace(/\r\n/g, '\n').trim(), 'utf8').digest('hex');
+}
+
+export function parseCarrierInvoiceLines(
+  parsed: ParsedCarrierCsv,
+  mapping: CarrierCsvMapping
+): { lines: ParsedCarrierLineInput[]; skippedErrors: string[] } {
+  const headerIndex = new Map(parsed.headers.map((h, i) => [h, i]));
+  const getIdx = (name?: string) => (name ? headerIndex.get(name) ?? -1 : -1);
+
+  const startedIdx = getIdx(mapping.startedAtColumn);
+  const dateIdx = getIdx(mapping.dateColumn);
+  const timeIdx = getIdx(mapping.timeColumn);
+  const calledIdx = getIdx(mapping.calledNumberColumn);
+  const durationIdx = getIdx(mapping.durationColumn);
+  const chargeIdx = getIdx(mapping.chargeColumn);
+  const callingIdx = getIdx(mapping.callingNumberColumn);
+  const trunkIdx = getIdx(mapping.trunkColumn);
+  const typeIdx = getIdx(mapping.callTypeColumn);
+  const refIdx = getIdx(mapping.externalRefColumn);
+
+  if (startedIdx < 0 && dateIdx < 0) {
+    throw new Error('Map either a combined Date/Time column or a Date column.');
+  }
+  if (calledIdx < 0) throw new Error('Map the Called / Destination Number column.');
+  if (durationIdx < 0) throw new Error('Map the Duration column.');
+  if (chargeIdx < 0) throw new Error('Map the Charge / Amount column.');
+
+  const lines: ParsedCarrierLineInput[] = [];
+  const skippedErrors: string[] = [];
+
+  for (let i = 0; i < parsed.rows.length; i++) {
+    const r = parsed.rows[i];
+    const lineNumber = i + 2; // 1-indexed including header row
+    const tsRaw =
+      startedIdx >= 0
+        ? r[startedIdx] ?? ''
+        : [r[dateIdx] ?? '', timeIdx >= 0 ? r[timeIdx] ?? '' : ''].filter(Boolean).join(' ');
+    const parsedTs = parseInvoiceTimestamp(tsRaw, mapping.dateOrder ?? 'auto');
+    if (!parsedTs) {
+      skippedErrors.push(`Line ${lineNumber}: invalid timestamp "${tsRaw || '(empty)'}"`);
+      continue;
+    }
+
+    const calledRaw = (r[calledIdx] ?? '').trim();
+    if (!calledRaw) {
+      skippedErrors.push(`Line ${lineNumber}: missing called number`);
+      continue;
+    }
+    const calledNorm = normalizePhoneForMatch(calledRaw);
+    if (!calledNorm) {
+      skippedErrors.push(`Line ${lineNumber}: called number "${calledRaw}" has no digits`);
+      continue;
+    }
+
+    const durationRaw = r[durationIdx] ?? '';
+    const durationSec = parseDurationSeconds(durationRaw, mapping.durationUnit ?? 'auto', mapping.durationColumn);
+    if (durationSec === null) {
+      skippedErrors.push(`Line ${lineNumber}: invalid duration "${durationRaw}"`);
+      continue;
+    }
+
+    const chargeRaw = r[chargeIdx] ?? '';
+    const chargeCentavos = parseMoneyToCentavos(chargeRaw);
+    if (chargeCentavos === null) {
+      skippedErrors.push(`Line ${lineNumber}: invalid amount "${chargeRaw}"`);
+      continue;
+    }
+
+    const rawRow: Record<string, string> = {};
+    parsed.headers.forEach((h, colIdx) => {
+      rawRow[h] = r[colIdx] ?? '';
+    });
+
+    lines.push({
+      lineNumber,
+      startedAt: parsedTs.iso,
+      startedAtMs: parsedTs.ms,
+      calledNumberRaw: calledRaw,
+      calledNumberNorm: calledNorm,
+      callingNumber: callingIdx >= 0 && r[callingIdx] ? r[callingIdx].trim() : null,
+      trunkIdentifier: trunkIdx >= 0 && r[trunkIdx] ? r[trunkIdx].trim() : null,
+      callType: typeIdx >= 0 && r[typeIdx] ? r[typeIdx].trim() : null,
+      externalRef: refIdx >= 0 && r[refIdx] ? r[refIdx].trim() : null,
+      durationSec,
+      chargeCentavos,
+      rawRowJson: JSON.stringify(rawRow),
+    });
+  }
+
+  if (lines.length === 0) {
+    const sample = skippedErrors.slice(0, 3).join('; ');
+    throw new Error(`No valid call records could be parsed from the CSV.${sample ? ` (${sample})` : ''}`);
+  }
+
+  return { lines, skippedErrors };
+}
+
+interface CandidateSmdrCall {
+  id: number;
+  started_at: string;
+  started_at_ms: number;
+  called_party: string;
+  dialed_digits: string | null;
+  normalized_number: string | null;
+  called_norm_set: string[];
+  billable_duration_sec: number;
+  total_duration_sec: number;
+  base_cost_centavos: number;
+  billing_status: string;
+  direction: string;
+  destination_type: string;
+  outcome: string;
+}
+
+function buildNumberNormSet(call: {
+  called_party: string;
+  dialed_digits: string | null;
+  normalized_number: string | null;
+}): string[] {
+  const norms = new Set<string>();
+  for (const val of [call.normalized_number, call.called_party, call.dialed_digits]) {
+    const n = normalizePhoneForMatch(val);
+    if (n) norms.add(n);
+  }
+  return Array.from(norms);
+}
+
+function phoneMatchPenalty(carrierNorm: string, callNorms: string[]): number | null {
+  if (!carrierNorm || callNorms.length === 0) return null;
+  for (const cn of callNorms) {
+    if (cn === carrierNorm) return 0;
+  }
+  if (carrierNorm.length >= 7) {
+    const suffixLen = Math.min(10, carrierNorm.length);
+    const carrierSuffix = carrierNorm.slice(-suffixLen);
+    for (const cn of callNorms) {
+      if (cn.length >= 7) {
+        const len = Math.min(suffixLen, cn.length);
+        if (len >= 7 && cn.slice(-len) === carrierSuffix.slice(-len)) {
+          return 25;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function formatCentavosDelta(delta: number): string {
+  const sign = delta > 0 ? '+' : delta < 0 ? '-' : '';
+  const abs = Math.abs(delta) / 100;
+  return `${sign}₱${abs.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function buildVarianceReason(
+  durationDeltaSec: number,
+  amountDeltaCentavos: number,
+  timeDeltaSec: number,
+  tolerances: ReconciliationTolerances,
+  phonePenalty: number,
+  billingStatus: string
+): { status: MatchStatus; reason: string } {
+  const issues: string[] = [];
+  if (billingStatus === 'UNRATED') {
+    issues.push('SMDR call is unrated');
+  }
+  if (Math.abs(amountDeltaCentavos) > tolerances.amountToleranceCentavos) {
+    issues.push(`Charge diff ${formatCentavosDelta(amountDeltaCentavos)}`);
+  }
+  if (Math.abs(durationDeltaSec) > tolerances.durationToleranceSec) {
+    const sign = durationDeltaSec > 0 ? '+' : '';
+    issues.push(`Duration diff ${sign}${durationDeltaSec}s`);
+  }
+
+  const suffix = phonePenalty > 0 ? ' (matched by suffix)' : '';
+  if (issues.length === 0) {
+    return {
+      status: 'matched',
+      reason: `Matched within tolerance (time Δ${timeDeltaSec >= 0 ? '+' : ''}${timeDeltaSec}s, dur Δ${durationDeltaSec >= 0 ? '+' : ''}${durationDeltaSec}s)${suffix}`,
+    };
+  }
+  return {
+    status: 'variance',
+    reason: `${issues.join(', ')}${suffix}`,
+  };
+}
+
+export function runReconciliationForInvoice(invoiceId: number, tolerances: ReconciliationTolerances): CarrierInvoiceRow {
+  const invoice = db
+    .prepare('SELECT * FROM carrier_invoices WHERE id = ?')
+    .get(invoiceId) as CarrierInvoiceRow | undefined;
+  if (!invoice) {
+    throw new Error('Carrier invoice not found.');
+  }
+
+  const period = db
+    .prepare('SELECT id, period_code, start_date, end_date, status FROM billing_periods WHERE id = ?')
+    .get(invoice.billing_period_id) as
+    | { id: number; period_code: string; start_date: string; end_date: string; status: string }
+    | undefined;
+  if (!period) {
+    throw new Error('Billing period not found.');
+  }
+
+  const invoiceLines = db
+    .prepare('SELECT * FROM carrier_invoice_lines WHERE invoice_id = ? ORDER BY line_number ASC, id ASC')
+    .all(invoiceId) as Array<{
+    id: number;
+    line_number: number;
+    started_at: string;
+    started_at_ms: number;
+    called_number_raw: string;
+    called_number_norm: string;
+    duration_sec: number;
+    charge_centavos: number;
+  }>;
+
+  // Preserve prior admin resolution notes when re-running reconciliation on the same line+call pair.
+  const existingResolutions = db
+    .prepare(
+      `SELECT invoice_line_id, logical_call_id, resolution_status, resolution_note, resolved_by, resolved_at
+       FROM carrier_reconciliation_items
+       WHERE invoice_id = ? AND (resolution_status != 'open' OR resolution_note != '')`
+    )
+    .all(invoiceId) as Array<{
+    invoice_line_id: number | null;
+    logical_call_id: number | null;
+    resolution_status: ResolutionStatus;
+    resolution_note: string;
+    resolved_by: string | null;
+    resolved_at: string | null;
+  }>;
+
+  const resolutionMap = new Map<string, (typeof existingResolutions)[number]>();
+  for (const r of existingResolutions) {
+    resolutionMap.set(`${r.invoice_line_id ?? 'null'}:${r.logical_call_id ?? 'null'}`, r);
+  }
+
+  // Pull candidate SMDR calls in the billing period (include 1-day padding around boundary for clock skew matching).
+  const rawCalls = db
+    .prepare(
+      `SELECT id, started_at, called_party, dialed_digits, normalized_number,
+              billable_duration_sec, total_duration_sec, base_cost_centavos,
+              billing_status, direction, destination_type, outcome
+       FROM logical_calls
+       WHERE direction != 'INTERNAL'
+         AND outcome = 'ANSWERED'
+         AND (
+           billing_period_id = ?
+           OR (billing_period_id IS NULL AND substr(started_at, 1, 10) >= ? AND substr(started_at, 1, 10) <= ?)
+         )`
+    )
+    .all(period.id, period.start_date, period.end_date) as Array<
+    Omit<CandidateSmdrCall, 'started_at_ms' | 'called_norm_set'>
+  >;
+
+  const calls: CandidateSmdrCall[] = rawCalls
+    .map((c) => {
+      const parsedTs = parseInvoiceTimestamp(c.started_at, 'mdy');
+      return {
+        ...c,
+        started_at_ms: parsedTs?.ms ?? Date.parse(c.started_at),
+        called_norm_set: buildNumberNormSet(c),
+      };
+    })
+    .filter((c) => Number.isFinite(c.started_at_ms));
+
+  // Bucket SMDR calls by last 7 digits (and full normalized digits) for fast matching on large invoices.
+  const callIndex = new Map<string, number[]>();
+  const addBucket = (key: string, idx: number) => {
+    if (!key) return;
+    const list = callIndex.get(key);
+    if (list) list.push(idx);
+    else callIndex.set(key, [idx]);
+  };
+  calls.forEach((c, idx) => {
+    const addedKeys = new Set<string>();
+    for (const norm of c.called_norm_set) {
+      const key = norm.length >= 7 ? norm.slice(-7) : norm;
+      if (!addedKeys.has(key)) {
+        addedKeys.add(key);
+        addBucket(key, idx);
+      }
+    }
+  });
+
+  const timeWindowMs = tolerances.timeToleranceSec * 1000;
+  interface MatchCandidate {
+    lineIdx: number;
+    callIdx: number;
+    score: number;
+    timeDeltaSec: number;
+    durationDeltaSec: number;
+    amountDeltaCentavos: number;
+    phonePenalty: number;
+  }
+
+  const candidates: MatchCandidate[] = [];
+  for (let lineIdx = 0; lineIdx < invoiceLines.length; lineIdx++) {
+    const line = invoiceLines[lineIdx];
+    const bucketKey = line.called_number_norm.length >= 7 ? line.called_number_norm.slice(-7) : line.called_number_norm;
+    const bucket = callIndex.get(bucketKey);
+    if (!bucket) continue;
+
+    for (const callIdx of bucket) {
+      const call = calls[callIdx];
+      const deltaMs = line.started_at_ms - call.started_at_ms;
+      if (Math.abs(deltaMs) > timeWindowMs) continue;
+
+      const phonePenalty = phoneMatchPenalty(line.called_number_norm, call.called_norm_set);
+      if (phonePenalty === null) continue;
+
+      const timeDeltaSec = Math.round(deltaMs / 1000);
+      const callDuration = call.billable_duration_sec || call.total_duration_sec;
+      const durationDeltaSec = line.duration_sec - callDuration;
+      const amountDeltaCentavos = line.charge_centavos - call.base_cost_centavos;
+
+      // Score favors exact phone match, closest start time, closest duration, and closest base cost.
+      const score =
+        phonePenalty +
+        Math.abs(timeDeltaSec) * 1.0 +
+        Math.abs(durationDeltaSec) * 0.5 +
+        Math.min(50, Math.abs(amountDeltaCentavos) / 100);
+
+      candidates.push({
+        lineIdx,
+        callIdx,
+        score,
+        timeDeltaSec,
+        durationDeltaSec,
+        amountDeltaCentavos,
+        phonePenalty,
+      });
+    }
+  }
+
+  candidates.sort((a, b) => a.score - b.score);
+
+  const matchedLines = new Set<number>();
+  const matchedCalls = new Set<number>();
+  const matchedPairs: MatchCandidate[] = [];
+
+  for (const cand of candidates) {
+    if (matchedLines.has(cand.lineIdx) || matchedCalls.has(cand.callIdx)) continue;
+    matchedLines.add(cand.lineIdx);
+    matchedCalls.add(cand.callIdx);
+    matchedPairs.push(cand);
+  }
+
+  let matchedCount = 0;
+  let varianceCount = 0;
+  let carrierOnlyCount = 0;
+  let smdrOnlyCount = 0;
+  let carrierTotalCentavos = 0;
+  let smdrTotalCentavos = 0;
+
+  db.transaction(() => {
+    db.prepare('DELETE FROM carrier_reconciliation_items WHERE invoice_id = ?').run(invoiceId);
+
+    const insertItem = db.prepare(
+      `INSERT INTO carrier_reconciliation_items (
+         invoice_id, invoice_line_id, logical_call_id, match_status,
+         time_delta_sec, duration_delta_sec, carrier_charge_centavos,
+         smdr_base_cost_centavos, amount_delta_centavos, match_score,
+         match_reason, resolution_status, resolution_note, resolved_by, resolved_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+
+    // 1. Matched & Variance pairs
+    for (const pair of matchedPairs) {
+      const line = invoiceLines[pair.lineIdx];
+      const call = calls[pair.callIdx];
+      const { status, reason } = buildVarianceReason(
+        pair.durationDeltaSec,
+        pair.amountDeltaCentavos,
+        pair.timeDeltaSec,
+        tolerances,
+        pair.phonePenalty,
+        call.billing_status
+      );
+      if (status === 'matched') matchedCount++;
+      else varianceCount++;
+
+      carrierTotalCentavos += line.charge_centavos;
+      smdrTotalCentavos += call.base_cost_centavos;
+
+      const prev = resolutionMap.get(`${line.id}:${call.id}`);
+      insertItem.run(
+        invoiceId,
+        line.id,
+        call.id,
+        status,
+        pair.timeDeltaSec,
+        pair.durationDeltaSec,
+        line.charge_centavos,
+        call.base_cost_centavos,
+        pair.amountDeltaCentavos,
+        Math.round(pair.score * 100) / 100,
+        reason,
+        prev?.resolution_status ?? 'open',
+        prev?.resolution_note ?? '',
+        prev?.resolved_by ?? null,
+        prev?.resolved_at ?? null
+      );
+    }
+
+    // 2. Carrier-only lines (no matching SMDR call)
+    for (let lineIdx = 0; lineIdx < invoiceLines.length; lineIdx++) {
+      if (matchedLines.has(lineIdx)) continue;
+      const line = invoiceLines[lineIdx];
+      carrierOnlyCount++;
+      carrierTotalCentavos += line.charge_centavos;
+
+      const prev = resolutionMap.get(`${line.id}:null`);
+      insertItem.run(
+        invoiceId,
+        line.id,
+        null,
+        'carrier_only',
+        null,
+        null,
+        line.charge_centavos,
+        0,
+        line.charge_centavos,
+        null,
+        `No matching SMDR call within ±${tolerances.timeToleranceSec}s for ${line.called_number_raw}`,
+        prev?.resolution_status ?? 'open',
+        prev?.resolution_note ?? '',
+        prev?.resolved_by ?? null,
+        prev?.resolved_at ?? null
+      );
+    }
+
+    // 3. SMDR-only billable or unrated outbound calls (no matching carrier line)
+    for (let callIdx = 0; callIdx < calls.length; callIdx++) {
+      if (matchedCalls.has(callIdx)) continue;
+      const call = calls[callIdx];
+      const shouldFlag =
+        (call.billing_status === 'RATED' && call.base_cost_centavos > 0) ||
+        (call.direction === 'OUTBOUND' && call.billing_status === 'UNRATED');
+      if (!shouldFlag) continue;
+
+      smdrOnlyCount++;
+      smdrTotalCentavos += call.base_cost_centavos;
+
+      const prev = resolutionMap.get(`null:${call.id}`);
+      const reason =
+        call.billing_status === 'UNRATED'
+          ? 'Unrated outbound SMDR call missing from carrier invoice'
+          : 'Rated SMDR call has no matching carrier invoice line';
+      insertItem.run(
+        invoiceId,
+        null,
+        call.id,
+        'smdr_only',
+        null,
+        null,
+        0,
+        call.base_cost_centavos,
+        -call.base_cost_centavos,
+        null,
+        reason,
+        prev?.resolution_status ?? 'open',
+        prev?.resolution_note ?? '',
+        prev?.resolved_by ?? null,
+        prev?.resolved_at ?? null
+      );
+    }
+
+    const varianceTotalCentavos = carrierTotalCentavos - smdrTotalCentavos;
+    db.prepare(
+      `UPDATE carrier_invoices
+       SET time_tolerance_sec = ?,
+           duration_tolerance_sec = ?,
+           amount_tolerance_centavos = ?,
+           total_lines = ?,
+           matched_count = ?,
+           variance_count = ?,
+           carrier_only_count = ?,
+           smdr_only_count = ?,
+           carrier_total_centavos = ?,
+           smdr_total_centavos = ?,
+           variance_total_centavos = ?,
+           status = 'reconciled',
+           reconciled_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      tolerances.timeToleranceSec,
+      tolerances.durationToleranceSec,
+      tolerances.amountToleranceCentavos,
+      invoiceLines.length,
+      matchedCount,
+      varianceCount,
+      carrierOnlyCount,
+      smdrOnlyCount,
+      carrierTotalCentavos,
+      smdrTotalCentavos,
+      varianceTotalCentavos,
+      invoiceId
+    );
+  })();
+
+  return db.prepare('SELECT * FROM carrier_invoices WHERE id = ?').get(invoiceId) as CarrierInvoiceRow;
+}
+
+export function getPeriodReconciliationSummary(periodId: number): PeriodReconciliationSummary {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) as invoiceCount,
+              COALESCE(SUM(matched_count), 0) as matchedCount,
+              COALESCE(SUM(variance_count), 0) as varianceCount,
+              COALESCE(SUM(carrier_only_count), 0) as carrierOnlyCount,
+              COALESCE(SUM(smdr_only_count), 0) as smdrOnlyCount,
+              COALESCE(SUM(carrier_total_centavos), 0) as carrierTotalCentavos,
+              COALESCE(SUM(smdr_total_centavos), 0) as smdrTotalCentavos,
+              COALESCE(SUM(variance_total_centavos), 0) as varianceTotalCentavos
+       FROM carrier_invoices
+       WHERE billing_period_id = ?`
+    )
+    .get(periodId) as {
+    invoiceCount: number;
+    matchedCount: number;
+    varianceCount: number;
+    carrierOnlyCount: number;
+    smdrOnlyCount: number;
+    carrierTotalCentavos: number;
+    smdrTotalCentavos: number;
+    varianceTotalCentavos: number;
+  };
+
+  const itemCounts = db
+    .prepare(
+      `SELECT SUM(CASE WHEN ri.match_status != 'matched' AND ri.resolution_status = 'open' THEN 1 ELSE 0 END) as openDiscrepancyCount,
+              SUM(CASE WHEN ri.resolution_status = 'disputed' THEN 1 ELSE 0 END) as disputedCount,
+              SUM(CASE WHEN ri.match_status != 'matched' AND ri.resolution_status IN ('accepted', 'resolved') THEN 1 ELSE 0 END) as resolvedCount
+       FROM carrier_reconciliation_items ri
+       JOIN carrier_invoices ci ON ci.id = ri.invoice_id
+       WHERE ci.billing_period_id = ?`
+    )
+    .get(periodId) as {
+    openDiscrepancyCount: number | null;
+    disputedCount: number | null;
+    resolvedCount: number | null;
+  };
+
+  return {
+    billingPeriodId: periodId,
+    invoiceCount: row.invoiceCount ?? 0,
+    matchedCount: row.matchedCount ?? 0,
+    varianceCount: row.varianceCount ?? 0,
+    carrierOnlyCount: row.carrierOnlyCount ?? 0,
+    smdrOnlyCount: row.smdrOnlyCount ?? 0,
+    openDiscrepancyCount: itemCounts.openDiscrepancyCount ?? 0,
+    disputedCount: itemCounts.disputedCount ?? 0,
+    resolvedCount: itemCounts.resolvedCount ?? 0,
+    carrierTotalCentavos: row.carrierTotalCentavos ?? 0,
+    smdrTotalCentavos: row.smdrTotalCentavos ?? 0,
+    varianceTotalCentavos: row.varianceTotalCentavos ?? 0,
+    unreconciledPeriod: (row.invoiceCount ?? 0) === 0,
+  };
+}
+
+export function listPeriodCarrierInvoices(periodId: number): CarrierInvoiceRow[] {
+  return db
+    .prepare(
+      `SELECT ci.*,
+              COALESCE((
+                SELECT COUNT(*) FROM carrier_reconciliation_items ri
+                WHERE ri.invoice_id = ci.id AND ri.match_status != 'matched' AND ri.resolution_status = 'open'
+              ), 0) as open_discrepancy_count,
+              COALESCE((
+                SELECT COUNT(*) FROM carrier_reconciliation_items ri
+                WHERE ri.invoice_id = ci.id AND ri.resolution_status = 'disputed'
+              ), 0) as disputed_count,
+              COALESCE((
+                SELECT COUNT(*) FROM carrier_reconciliation_items ri
+                WHERE ri.invoice_id = ci.id AND ri.match_status != 'matched' AND ri.resolution_status IN ('accepted', 'resolved')
+              ), 0) as resolved_count
+       FROM carrier_invoices ci
+       WHERE ci.billing_period_id = ?
+       ORDER BY ci.id DESC`
+    )
+    .all(periodId) as CarrierInvoiceRow[];
+}

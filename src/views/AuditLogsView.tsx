@@ -155,7 +155,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Audit Logs</h1>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-            Track configuration, billing, user access, and system changes made by other operators and your current session ({currentUsername}).
+            Track security, configuration, billing, user access, and system changes made by other operators and your current session ({currentUsername}).
           </p>
         </div>
         <div className="flex items-center gap-2">

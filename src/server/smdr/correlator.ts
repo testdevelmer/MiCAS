@@ -3,6 +3,7 @@ import { classifyCallLeg, type AreaCodeRule } from './classifier.ts';
 import type { ParsedSmdrResult } from './parser.ts';
 import { rateClassifiedCall } from './rating.ts';
 import { resolveEffectiveTariffForCall } from './tariffs.ts';
+import { enqueueEventNotifications } from '../notifications.ts';
 
 function getActiveAreaCodes(): AreaCodeRule[] {
   return db
@@ -149,13 +150,28 @@ export function processAndCorrelateParsedLeg(params: {
           JSON.stringify(parsed.diagnostics)
         );
 
-      db.prepare('INSERT INTO alert_events (pbx_id, severity, title, details) VALUES (?, ?, ?, ?)').run(
-        params.pbxId,
-        parsed.recordType === 'clock_malfunction' ? 'critical' : 'info',
+      const alertTitle =
         parsed.recordType === 'clock_malfunction'
           ? 'MiVB Clock Malfunction SMDR Record'
-          : 'MiVB Time Change SMDR Record',
-        parsed.diagnostics.join(' ')
+          : 'MiVB Time Change SMDR Record';
+      const alertSeverity = parsed.recordType === 'clock_malfunction' ? 'critical' : 'info';
+      const alertDetails = parsed.diagnostics.join(' ');
+      const alertInfo = db.prepare('INSERT INTO alert_events (pbx_id, severity, title, details) VALUES (?, ?, ?, ?)').run(
+        params.pbxId,
+        alertSeverity,
+        alertTitle,
+        alertDetails
+      );
+      enqueueEventNotifications(
+        {
+          eventType: 'alert',
+          severity: alertSeverity,
+          title: alertTitle,
+          message: alertDetails || alertTitle,
+          occurredAt: new Date().toISOString(),
+          details: { PBX: params.pbxId, RecordType: parsed.recordType },
+        },
+        { sourceId: `alert:${Number(alertInfo.lastInsertRowid)}` }
       );
 
       return { logicalCallId: null, legId: Number(legRes.lastInsertRowid) };
@@ -613,46 +629,46 @@ function evaluateAlertsForCall(
       .get(r.id, logicalCallId);
     if (existingAlert) continue;
 
+    const emitAlert = (severityRaw: string, title: string, details: string) => {
+      const info = db
+        .prepare(
+          'INSERT INTO alert_events (alert_rule_id, pbx_id, logical_call_id, severity, title, details) VALUES (?, ?, ?, ?, ?, ?)'
+        )
+        .run(r.id, pbxId, logicalCallId, severityRaw, title, details);
+      const severity = severityRaw === 'critical' || severityRaw === 'warning' ? severityRaw : 'info';
+      enqueueEventNotifications(
+        {
+          eventType: 'alert',
+          severity,
+          title,
+          message: details,
+          occurredAt: new Date().toISOString(),
+          details: { CallId: logicalCallId, PBX: pbxId, Destination: destinationType },
+        },
+        { sourceId: `alert:${Number(info.lastInsertRowid)}` }
+      );
+    };
+
     if (r.rule_type === 'high_cost_centavos' && chargeCentavos >= r.threshold_value) {
-      db.prepare(
-        'INSERT INTO alert_events (alert_rule_id, pbx_id, logical_call_id, severity, title, details) VALUES (?, ?, ?, ?, ?, ?)'
-      ).run(
-        r.id,
-        pbxId,
-        logicalCallId,
+      emitAlert(
         r.severity,
         r.name,
         `Call #${logicalCallId} subscriber charge ₱${(chargeCentavos / 100).toFixed(2)} exceeded threshold ₱${(r.threshold_value / 100).toFixed(2)}.`
       );
     } else if (r.rule_type === 'long_duration_sec' && durationSec >= r.threshold_value) {
-      db.prepare(
-        'INSERT INTO alert_events (alert_rule_id, pbx_id, logical_call_id, severity, title, details) VALUES (?, ?, ?, ?, ?, ?)'
-      ).run(
-        r.id,
-        pbxId,
-        logicalCallId,
+      emitAlert(
         r.severity,
         r.name,
         `Call #${logicalCallId} duration ${durationSec}s exceeded threshold ${r.threshold_value}s.`
       );
     } else if (r.rule_type === 'idd_call' && destinationType === 'IDD') {
-      db.prepare(
-        'INSERT INTO alert_events (alert_rule_id, pbx_id, logical_call_id, severity, title, details) VALUES (?, ?, ?, ?, ?, ?)'
-      ).run(
-        r.id,
-        pbxId,
-        logicalCallId,
+      emitAlert(
         r.severity,
         r.name,
         `International IDD call #${logicalCallId} detected (${durationSec}s).`
       );
     } else if (r.rule_type === 'after_hours' && isOutbound && context?.startedAtIso && isAfterHoursIso(context.startedAtIso)) {
-      db.prepare(
-        'INSERT INTO alert_events (alert_rule_id, pbx_id, logical_call_id, severity, title, details) VALUES (?, ?, ?, ?, ?, ?)'
-      ).run(
-        r.id,
-        pbxId,
-        logicalCallId,
+      emitAlert(
         r.severity,
         r.name,
         `Outside business hours outbound call #${logicalCallId} at ${context.startedAtIso.replace('T', ' ').slice(0, 16)}.`
@@ -666,12 +682,7 @@ function evaluateAlertsForCall(
         )
         .get(pbxId, targetNum) as { cnt: number };
       if ((cntRow?.cnt ?? 0) >= r.threshold_value) {
-        db.prepare(
-          'INSERT INTO alert_events (alert_rule_id, pbx_id, logical_call_id, severity, title, details) VALUES (?, ?, ?, ?, ?, ?)'
-        ).run(
-          r.id,
-          pbxId,
-          logicalCallId,
+        emitAlert(
           r.severity,
           r.name,
           `Destination ${targetNum} called ${cntRow.cnt} times (threshold ${r.threshold_value}).`

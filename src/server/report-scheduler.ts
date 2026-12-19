@@ -5,6 +5,12 @@ import { randomUUID } from 'node:crypto';
 import { db, isDatabaseRestoreInProgress, REPORTS_DIR, runDatabaseTask } from './db.ts';
 import { z } from 'zod';
 import { writeReportExportFile, REPORT_CATALOG, REPORT_GROUP_SET, type ReportGroupBy } from './reports.ts';
+import {
+  enqueueDelivery,
+  enqueueEventNotifications,
+  isSmtpEnabled,
+  processDeliveryById,
+} from './notifications.ts';
 
 export const REPORT_CADENCES = ['daily', 'weekly', 'monthly'] as const;
 type Cadence = typeof REPORT_CADENCES[number];
@@ -172,16 +178,57 @@ async function executeReportSchedule(scheduleId: number, manual: boolean, now: D
       throw new Error('Invalid report export file path.');
     }
     const file = await readFile(safePath);
+    const smtpActive = isSmtpEnabled();
+    const reportPayload = {
+      eventType: 'report' as const,
+      severity: 'info' as const,
+      title: `Scheduled Report: ${schedule.name}`,
+      message: `Generated ${schedule.format.toUpperCase()} report for ${period.startDate} to ${period.endDate}.`,
+      occurredAt: new Date().toISOString(),
+      details: {
+        Report: schedule.name,
+        Period: `${period.startDate} to ${period.endDate}`,
+        Format: schedule.format.toUpperCase(),
+        File: job.fileName,
+        Recipients: recipients.join(', '),
+      },
+    };
+
     for (const recipient of recipients) {
-      try {
-        const status = await submitReportMail(recipient, schedule.name, job.fileName, file);
-        deliveries.push({ recipient, status, at: new Date().toISOString() });
-      } catch (error) {
-        deliveries.push({ recipient, status: 'failed', at: new Date().toISOString(),
-          error: error instanceof Error && 'code' in error ? String(error.code) : 'Mail transport failed' });
+      if (smtpActive) {
+        const deliveryId = enqueueDelivery({
+          channel: 'smtp',
+          eventType: 'report',
+          sourceId: `schedule-run:${id}`,
+          target: recipient,
+          subject: `[MiCAS] ${schedule.name}`,
+          payload: reportPayload,
+          attachmentFilename: job.fileName,
+        });
+        const outcome = await processDeliveryById(deliveryId);
+        deliveries.push({
+          recipient,
+          status: outcome?.status === 'sent' ? 'submitted' : outcome?.status === 'retrying' ? 'retrying' : 'failed',
+          at: new Date().toISOString(),
+          ...(outcome?.last_error ? { error: outcome.last_error } : {}),
+        });
+      } else {
+        try {
+          const status = await submitReportMail(recipient, schedule.name, job.fileName, file);
+          deliveries.push({ recipient, status, at: new Date().toISOString() });
+        } catch (error) {
+          deliveries.push({ recipient, status: 'failed', at: new Date().toISOString(),
+            error: error instanceof Error && 'code' in error ? String(error.code) : 'Mail transport failed' });
+        }
       }
       db.prepare('UPDATE report_schedule_runs SET delivery_json = ? WHERE id = ?').run(JSON.stringify(deliveries), id);
     }
+
+    const webhookIds = enqueueEventNotifications(reportPayload, { sourceId: `schedule-run:${id}`, skipEmail: true });
+    for (const whDeliveryId of webhookIds) {
+      await processDeliveryById(whDeliveryId);
+    }
+
     const failures = deliveries.filter((delivery) => delivery.status === 'failed').length;
     if (failures) throw new Error(`Mail submission failed for ${failures} of ${deliveries.length} recipients.`);
     db.prepare("UPDATE report_schedule_runs SET status = 'completed', finished_at = datetime('now') WHERE id = ?").run(id);

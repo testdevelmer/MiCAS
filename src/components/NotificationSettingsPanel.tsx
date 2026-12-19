@@ -1,0 +1,645 @@
+import { Mail, Plus, Send, Trash2, Webhook, X } from 'lucide-react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { apiFetch } from '../lib/api.ts';
+
+interface SmtpConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  security: 'none' | 'starttls' | 'smtps';
+  username: string;
+  fromAddress: string;
+  alertRecipients: string;
+  hasPassword: boolean;
+  passwordSource: 'env' | 'stored' | 'none';
+  sendmailFallbackConfigured: boolean;
+  secretsKeyConfigured: boolean;
+}
+
+interface WebhookItem {
+  id: number;
+  name: string;
+  url: string;
+  format: 'json' | 'slack' | 'teams';
+  events: Array<'report' | 'alert' | 'collector'>;
+  enabled: boolean;
+  hasSecret: boolean;
+  secretSource: 'stored' | 'env' | 'none';
+}
+
+interface NotificationSettingsPanelProps {
+  canEdit: boolean;
+}
+
+const EVENT_OPTIONS: Array<{ key: 'alert' | 'collector' | 'report'; label: string }> = [
+  { key: 'alert', label: 'Alert rule events' },
+  { key: 'collector', label: 'PBX collector alerts' },
+  { key: 'report', label: 'Scheduled reports' },
+];
+
+export function NotificationSettingsPanel({ canEdit }: NotificationSettingsPanelProps) {
+  const [smtp, setSmtp] = useState<SmtpConfig | null>(null);
+  const [webhooks, setWebhooks] = useState<WebhookItem[]>([]);
+  const [notice, setNotice] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  // SMTP form state
+  const [smtpEnabled, setSmtpEnabled] = useState(false);
+  const [smtpHost, setSmtpHost] = useState('');
+  const [smtpPort, setSmtpPort] = useState('587');
+  const [smtpSecurity, setSmtpSecurity] = useState<'none' | 'starttls' | 'smtps'>('starttls');
+  const [smtpUsername, setSmtpUsername] = useState('');
+  const [smtpPassword, setSmtpPassword] = useState('');
+  const [smtpClearPassword, setSmtpClearPassword] = useState(false);
+  const [smtpFrom, setSmtpFrom] = useState('');
+  const [alertRecipients, setAlertRecipients] = useState('');
+  const [savingSmtp, setSavingSmtp] = useState(false);
+  const [testEmail, setTestEmail] = useState('');
+  const [testingSmtp, setTestingSmtp] = useState(false);
+
+  // Webhook form state
+  const [showWebhookForm, setShowWebhookForm] = useState(false);
+  const [editingWebhookId, setEditingWebhookId] = useState<number | null>(null);
+  const [whName, setWhName] = useState('');
+  const [whUrl, setWhUrl] = useState('');
+  const [whFormat, setWhFormat] = useState<'json' | 'slack' | 'teams'>('json');
+  const [whEvents, setWhEvents] = useState<Array<'report' | 'alert' | 'collector'>>(['alert', 'collector', 'report']);
+  const [whEnabled, setWhEnabled] = useState(true);
+  const [whSecret, setWhSecret] = useState('');
+  const [whClearSecret, setWhClearSecret] = useState(false);
+  const [savingWh, setSavingWh] = useState(false);
+  const [testingWhId, setTestingWhId] = useState<number | null>(null);
+  const [confirmDeleteWhId, setConfirmDeleteWhId] = useState<number | null>(null);
+
+  const loadSettings = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ smtp: SmtpConfig; webhooks: WebhookItem[] }>('/api/v1/notifications/settings');
+      setSmtp(res.smtp);
+      setWebhooks(res.webhooks);
+      setSmtpEnabled(res.smtp.enabled);
+      setSmtpHost(res.smtp.host);
+      setSmtpPort(String(res.smtp.port));
+      setSmtpSecurity(res.smtp.security);
+      setSmtpUsername(res.smtp.username);
+      setSmtpFrom(res.smtp.fromAddress);
+      setAlertRecipients(res.smtp.alertRecipients);
+      setSmtpPassword('');
+      setSmtpClearPassword(false);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load notification settings.');
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSettings();
+  }, [loadSettings]);
+
+  async function handleSaveSmtp(e: FormEvent) {
+    e.preventDefault();
+    setNotice('');
+    setErrorMsg('');
+    setSavingSmtp(true);
+    try {
+      const res = await apiFetch<{ smtp: SmtpConfig }>('/api/v1/notifications/smtp', {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled: smtpEnabled,
+          host: smtpHost.trim(),
+          port: Number(smtpPort),
+          security: smtpSecurity,
+          username: smtpUsername.trim(),
+          ...(smtpPassword ? { password: smtpPassword } : {}),
+          clearPassword: smtpClearPassword,
+          fromAddress: smtpFrom.trim(),
+          alertRecipients: alertRecipients.trim(),
+        }),
+      });
+      setSmtp(res.smtp);
+      setSmtpPassword('');
+      setSmtpClearPassword(false);
+      setNotice('SMTP notification settings saved.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save SMTP settings.');
+    } finally {
+      setSavingSmtp(false);
+    }
+  }
+
+  async function handleTestSmtp() {
+    if (!testEmail.trim()) {
+      setErrorMsg('Enter a test recipient email address.');
+      return;
+    }
+    setNotice('');
+    setErrorMsg('');
+    setTestingSmtp(true);
+    try {
+      await apiFetch('/api/v1/notifications/smtp/test', {
+        method: 'POST',
+        body: JSON.stringify({ recipient: testEmail.trim() }),
+      });
+      setNotice(`Test email accepted by SMTP server for ${testEmail.trim()}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'SMTP test delivery failed.');
+    } finally {
+      setTestingSmtp(false);
+    }
+  }
+
+  function resetWebhookForm() {
+    setEditingWebhookId(null);
+    setWhName('');
+    setWhUrl('');
+    setWhFormat('json');
+    setWhEvents(['alert', 'collector', 'report']);
+    setWhEnabled(true);
+    setWhSecret('');
+    setWhClearSecret(false);
+    setShowWebhookForm(false);
+  }
+
+  function startEditWebhook(wh: WebhookItem) {
+    setEditingWebhookId(wh.id);
+    setWhName(wh.name);
+    setWhUrl(wh.url);
+    setWhFormat(wh.format);
+    setWhEvents(wh.events.length ? wh.events : ['alert']);
+    setWhEnabled(wh.enabled);
+    setWhSecret('');
+    setWhClearSecret(false);
+    setShowWebhookForm(true);
+  }
+
+  function toggleEvent(key: 'report' | 'alert' | 'collector') {
+    setWhEvents((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  }
+
+  async function handleSaveWebhook(e: FormEvent) {
+    e.preventDefault();
+    if (whEvents.length === 0) {
+      setErrorMsg('Select at least one event type for the webhook.');
+      return;
+    }
+    setNotice('');
+    setErrorMsg('');
+    setSavingWh(true);
+    try {
+      const payload = {
+        name: whName.trim(),
+        url: whUrl.trim(),
+        format: whFormat,
+        events: whEvents,
+        enabled: whEnabled,
+        ...(whSecret ? { signingSecret: whSecret } : {}),
+        clearSecret: whClearSecret,
+      };
+      if (editingWebhookId) {
+        await apiFetch(`/api/v1/notifications/webhooks/${editingWebhookId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        setNotice(`Updated webhook "${whName.trim()}".`);
+      } else {
+        await apiFetch('/api/v1/notifications/webhooks', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        setNotice(`Added webhook "${whName.trim()}".`);
+      }
+      resetWebhookForm();
+      await loadSettings();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save webhook.');
+    } finally {
+      setSavingWh(false);
+    }
+  }
+
+  async function handleTestWebhook(id: number, name: string) {
+    setNotice('');
+    setErrorMsg('');
+    setTestingWhId(id);
+    try {
+      await apiFetch(`/api/v1/notifications/webhooks/${id}/test`, { method: 'POST' });
+      setNotice(`Test notification delivered to webhook "${name}".`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Webhook test failed.');
+    } finally {
+      setTestingWhId(null);
+    }
+  }
+
+  async function handleDeleteWebhook(id: number) {
+    setNotice('');
+    setErrorMsg('');
+    try {
+      await apiFetch(`/api/v1/notifications/webhooks/${id}`, { method: 'DELETE' });
+      setConfirmDeleteWhId(null);
+      setNotice('Webhook endpoint deleted.');
+      await loadSettings();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete webhook.');
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      {(notice || errorMsg) && (
+        <div className="space-y-2">
+          {notice && (
+            <div className="glass-notice px-4 py-2 text-xs rounded-[12px] text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2">
+              <span>{notice}</span>
+              <button type="button" onClick={() => setNotice('')} className="text-slate-500">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+          {errorMsg && (
+            <div className="px-4 py-2 text-xs rounded-[12px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200 flex items-center justify-between gap-2">
+              <span>{errorMsg}</span>
+              <button type="button" onClick={() => setErrorMsg('')} className="text-red-700 dark:text-red-300">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Direct SMTP Settings */}
+        <form onSubmit={handleSaveSmtp} className="lg:col-span-6 glass-panel rounded-[18px] p-5 space-y-4 text-xs">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
+            <div className="flex items-start gap-2">
+              <Mail className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Direct SMTP Delivery
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  Send scheduled reports, alert events, and PBX collector alerts directly over SMTP with automatic retries.
+                </p>
+              </div>
+            </div>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-slate-800 dark:text-slate-200">
+              <input
+                type="checkbox"
+                checked={smtpEnabled}
+                disabled={!canEdit}
+                onChange={(e) => setSmtpEnabled(e.target.checked)}
+              />
+              <span>Enabled</span>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <label className="flex flex-col gap-1 sm:col-span-2">
+              <span className="text-[11px] text-slate-600 dark:text-slate-400">SMTP Host</span>
+              <input
+                type="text"
+                disabled={!canEdit}
+                placeholder="smtp.office365.com"
+                value={smtpHost}
+                onChange={(e) => setSmtpHost(e.target.value)}
+                className="glass-input px-2.5 py-1.5 rounded-[10px]"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-slate-600 dark:text-slate-400">Port</span>
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                disabled={!canEdit}
+                value={smtpPort}
+                onChange={(e) => setSmtpPort(e.target.value)}
+                className="glass-input px-2.5 py-1.5 rounded-[10px] font-mono tabular-nums"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-slate-600 dark:text-slate-400">Security</span>
+              <select
+                disabled={!canEdit}
+                value={smtpSecurity}
+                onChange={(e) => setSmtpSecurity(e.target.value as 'none' | 'starttls' | 'smtps')}
+                className="glass-input px-2.5 py-1.5 rounded-[10px]"
+              >
+                <option value="starttls">STARTTLS (587)</option>
+                <option value="smtps">SSL/TLS (465)</option>
+                <option value="none">Plain / Relay (25)</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 sm:col-span-2">
+              <span className="text-[11px] text-slate-600 dark:text-slate-400">From address</span>
+              <input
+                type="email"
+                disabled={!canEdit}
+                placeholder="micas-alerts@company.local"
+                value={smtpFrom}
+                onChange={(e) => setSmtpFrom(e.target.value)}
+                className="glass-input px-2.5 py-1.5 rounded-[10px]"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-slate-600 dark:text-slate-400">Username (optional)</span>
+              <input
+                type="text"
+                disabled={!canEdit}
+                value={smtpUsername}
+                onChange={(e) => setSmtpUsername(e.target.value)}
+                className="glass-input px-2.5 py-1.5 rounded-[10px]"
+              />
+            </label>
+            <label className="flex flex-col gap-1 sm:col-span-2">
+              <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                Password{' '}
+                {smtp?.passwordSource === 'env'
+                  ? '(overridden by SMDR_SMTP_PASSWORD env)'
+                  : smtp?.passwordSource === 'stored'
+                    ? '(saved encrypted)'
+                    : '(optional; prefer SMDR_SMTP_PASSWORD env)'}
+              </span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                disabled={!canEdit || smtp?.passwordSource === 'env'}
+                placeholder={smtp?.passwordSource === 'stored' ? 'Leave blank to keep current password' : 'Enter SMTP password'}
+                value={smtpPassword}
+                onChange={(e) => setSmtpPassword(e.target.value)}
+                className="glass-input px-2.5 py-1.5 rounded-[10px]"
+              />
+            </label>
+            <label className="flex flex-col gap-1 sm:col-span-3">
+              <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                Alert &amp; PBX collector email recipients (comma-separated)
+              </span>
+              <input
+                type="text"
+                disabled={!canEdit}
+                placeholder="noc@company.com, telecom-admin@company.com"
+                value={alertRecipients}
+                onChange={(e) => setAlertRecipients(e.target.value)}
+                className="glass-input px-2.5 py-1.5 rounded-[10px]"
+              />
+            </label>
+          </div>
+
+          {canEdit && smtp?.passwordSource === 'stored' && (
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
+              <input
+                type="checkbox"
+                checked={smtpClearPassword}
+                onChange={(e) => setSmtpClearPassword(e.target.checked)}
+              />
+              <span>Clear stored SMTP password on save</span>
+            </label>
+          )}
+
+          {smtp && (
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              Sendmail fallback: {smtp.sendmailFallbackConfigured ? 'Configured via environment' : 'Not configured'}.
+              {!smtp.secretsKeyConfigured && ' Set SMDR_SECRETS_KEY or SMDR_SMTP_PASSWORD in server env so stored secrets persist across restarts.'}
+            </div>
+          )}
+
+          {canEdit && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--glass-line)]">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="email"
+                  placeholder="Test recipient email"
+                  value={testEmail}
+                  onChange={(e) => setTestEmail(e.target.value)}
+                  className="glass-input px-2.5 py-1.5 rounded-[10px] w-48"
+                />
+                <button
+                  type="button"
+                  disabled={testingSmtp}
+                  onClick={handleTestSmtp}
+                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] font-medium"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{testingSmtp ? 'Sending…' : 'Send Test'}</span>
+                </button>
+              </div>
+              <button
+                type="submit"
+                disabled={savingSmtp}
+                className="glass-btn-primary px-3.5 py-1.5 rounded-[10px] font-semibold disabled:opacity-60"
+              >
+                {savingSmtp ? 'Saving…' : 'Save SMTP'}
+              </button>
+            </div>
+          )}
+        </form>
+
+        {/* Webhook Endpoints */}
+        <div className="lg:col-span-6 glass-panel rounded-[18px] p-5 space-y-4 text-xs flex flex-col">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
+            <div className="flex items-start gap-2">
+              <Webhook className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Webhook Endpoints
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  Push HMAC-signed JSON, Slack, or Microsoft Teams alerts on critical events and report deliveries.
+                </p>
+              </div>
+            </div>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (showWebhookForm && !editingWebhookId) {
+                    resetWebhookForm();
+                  } else {
+                    resetWebhookForm();
+                    setShowWebhookForm(true);
+                  }
+                }}
+                className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Webhook</span>
+              </button>
+            )}
+          </div>
+
+          {showWebhookForm && canEdit && (
+            <form onSubmit={handleSaveWebhook} className="glass-subsurface border border-[var(--glass-line)] rounded-[12px] p-3.5 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Name</span>
+                  <input
+                    type="text"
+                    required
+                    placeholder="NOC Teams Channel"
+                    value={whName}
+                    onChange={(e) => setWhName(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[9px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Format</span>
+                  <select
+                    value={whFormat}
+                    onChange={(e) => setWhFormat(e.target.value as 'json' | 'slack' | 'teams')}
+                    className="glass-input px-2.5 py-1.5 rounded-[9px]"
+                  >
+                    <option value="json">Generic JSON (HMAC-SHA256)</option>
+                    <option value="slack">Slack Webhook</option>
+                    <option value="teams">Microsoft Teams</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1 sm:col-span-2">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Endpoint URL (https://)</span>
+                  <input
+                    type="url"
+                    required
+                    placeholder="https://hooks.slack.com/services/…"
+                    value={whUrl}
+                    onChange={(e) => setWhUrl(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[9px] font-mono"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 sm:col-span-2">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Signing secret (optional; falls back to SMDR_WEBHOOK_SECRET env)
+                  </span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder={editingWebhookId ? 'Leave blank to keep existing secret' : 'Optional HMAC signing secret'}
+                    value={whSecret}
+                    onChange={(e) => setWhSecret(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[9px]"
+                  />
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4">
+                {EVENT_OPTIONS.map((ev) => (
+                  <label key={ev.key} className="inline-flex items-center gap-1.5 cursor-pointer text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={whEvents.includes(ev.key)}
+                      onChange={() => toggleEvent(ev.key)}
+                    />
+                    <span>{ev.label}</span>
+                  </label>
+                ))}
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] ml-auto font-medium">
+                  <input
+                    type="checkbox"
+                    checked={whEnabled}
+                    onChange={(e) => setWhEnabled(e.target.checked)}
+                  />
+                  <span>Enabled</span>
+                </label>
+              </div>
+
+              {editingWebhookId && (
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
+                  <input
+                    type="checkbox"
+                    checked={whClearSecret}
+                    onChange={(e) => setWhClearSecret(e.target.checked)}
+                  />
+                  <span>Clear stored signing secret</span>
+                </label>
+              )}
+
+              <div className="flex items-center justify-end gap-2">
+                <button type="button" onClick={resetWebhookForm} className="glass-btn-secondary px-3 py-1 rounded-[9px]">
+                  Cancel
+                </button>
+                <button type="submit" disabled={savingWh} className="glass-btn-primary px-3 py-1 rounded-[9px] font-semibold">
+                  {savingWh ? 'Saving…' : editingWebhookId ? 'Save Changes' : 'Create Webhook'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="divide-y divide-[var(--glass-line)] flex-1">
+            {webhooks.length === 0 ? (
+              <div className="py-6 text-center text-slate-500 dark:text-slate-400">
+                No webhooks configured yet. Add a JSON, Slack, or Microsoft Teams endpoint to receive alerts.
+              </div>
+            ) : (
+              webhooks.map((wh) => (
+                <div key={wh.id} className="py-3 flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-2 font-medium text-slate-900 dark:text-slate-100">
+                      <span>{wh.name}</span>
+                      <span className="text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400">
+                        {wh.format}
+                      </span>
+                      <span className={`text-[11px] ${wh.enabled ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-400'}`}>
+                        {wh.enabled ? 'Active' : 'Paused'}
+                      </span>
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {wh.url}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Events: {wh.events.join(', ')} · Secret:{' '}
+                      {wh.secretSource === 'stored' ? 'Saved' : wh.secretSource === 'env' ? 'Env' : 'None'}
+                    </div>
+                  </div>
+                  {canEdit && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={testingWhId === wh.id}
+                        onClick={() => handleTestWebhook(wh.id, wh.name)}
+                        className="glass-btn-secondary px-2 py-1 rounded-[8px] text-[11px]"
+                      >
+                        {testingWhId === wh.id ? 'Testing…' : 'Test'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startEditWebhook(wh)}
+                        className="glass-btn-secondary px-2 py-1 rounded-[8px] text-[11px]"
+                      >
+                        Edit
+                      </button>
+                      {confirmDeleteWhId === wh.id ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteWebhook(wh.id)}
+                            className="px-2 py-1 rounded-[8px] bg-red-600 text-white text-[11px] font-semibold"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteWhId(null)}
+                            className="glass-btn-secondary px-2 py-1 rounded-[8px] text-[11px]"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteWhId(wh.id)}
+                          className="glass-btn-secondary p-1 rounded-[8px] text-red-700 dark:text-red-300"
+                          aria-label={`Delete webhook ${wh.name}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

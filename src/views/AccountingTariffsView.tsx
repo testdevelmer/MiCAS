@@ -12,6 +12,10 @@ import {
 import { useEffect, useState, type FormEvent } from 'react';
 import { apiFetch, formatPhp } from '../lib/api.ts';
 import type { CallFilterPreset, UserRole } from '../types/smdr.ts';
+import {
+  CarrierReconciliationPanel,
+  type CarrierInvoiceSummary,
+} from '../components/CarrierReconciliationPanel.tsx';
 
 interface TariffPlan {
   id: number;
@@ -546,6 +550,12 @@ export function AccountingTariffsView({
   const canManageTariffs = !userRole || userRole === 'Super Administrator' || userRole === 'Billing Administrator';
   const canManageAreas = canManageTariffs || userRole === 'System Administrator';
   const canRerate = canManageTariffs || userRole === 'System Administrator';
+  const canViewReconciliation =
+    !userRole ||
+    userRole === 'Super Administrator' ||
+    userRole === 'Billing Administrator' ||
+    userRole === 'System Administrator' ||
+    userRole === 'Auditor';
   const [data, setData] = useState<TariffData | null>(null);
   const [departments, setDepartments] = useState<DepartmentOption[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState<number | null>(null);
@@ -591,6 +601,7 @@ export function AccountingTariffsView({
   const [showOpenMonthForm, setShowOpenMonthForm] = useState(false);
   const [chargebackResult, setChargeback] = useState<ChargebackResponse | null>(null);
   const [statementDeptId, setStatementDeptId] = useState<ChargebackRow['departmentId'] | null>(null);
+  const [reconSummary, setReconSummary] = useState<CarrierInvoiceSummary | null>(null);
 
   // Markup change preview state (for Call Accounting page)
   const [markupCallType, setMarkupCallType] = useState<'LOCAL' | 'NDD' | 'MOBILE' | 'IDD'>('MOBILE');
@@ -961,9 +972,18 @@ export function AccountingTariffsView({
   async function handleLockPeriod(periodId: number) {
     setErrorMsg('');
     try {
-      await apiFetch(`/api/v1/accounting/periods/${periodId}/lock`, { method: 'POST' });
+      const res = await apiFetch<{ locked: boolean; reconciliationSummary?: CarrierInvoiceSummary }>(
+        `/api/v1/accounting/periods/${periodId}/lock`,
+        { method: 'POST' }
+      );
       setConfirmLockId(null);
-      setNotice('Billing period locked. Historical rates and finalized charges are now read-only.');
+      const rs = res.reconciliationSummary;
+      const warnText = rs?.unreconciledPeriod
+        ? ' Note: locked without a carrier invoice reconciliation batch.'
+        : rs && (rs.openDiscrepancyCount > 0 || rs.disputedCount > 0)
+          ? ` Note: locked with ${rs.openDiscrepancyCount} open and ${rs.disputedCount} disputed reconciliation item(s).`
+          : '';
+      setNotice(`Billing period locked. Historical rates and finalized charges are now read-only.${warnText}`);
       await loadData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to lock billing period');
@@ -1319,6 +1339,7 @@ export function AccountingTariffsView({
                       setSelectedPeriodId(p.id);
                       setConfirmLockId(null);
                       setStatementDeptId(null);
+                      setReconSummary(null);
                     }}
                     className="glass-seg-btn text-slate-700 dark:text-slate-300"
                   >
@@ -1482,7 +1503,11 @@ export function AccountingTariffsView({
                       (confirmLockId === currentPeriod.id ? (
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-amber-700 dark:text-amber-300 font-medium">
-                            Lock {formatPeriodLabel(currentPeriod.period_code)}? Rates and adjustments become read-only.
+                            {reconSummary && reconSummary.unreconciledPeriod
+                              ? `No carrier invoice reconciled for ${formatPeriodLabel(currentPeriod.period_code)}. Lock anyway? Rates and adjustments become read-only.`
+                              : reconSummary && (reconSummary.openDiscrepancyCount > 0 || reconSummary.disputedCount > 0)
+                                ? `${reconSummary.openDiscrepancyCount} open and ${reconSummary.disputedCount} disputed reconciliation item(s) remain. Lock ${formatPeriodLabel(currentPeriod.period_code)} anyway?`
+                                : `Lock ${formatPeriodLabel(currentPeriod.period_code)}? Rates and adjustments become read-only.`}
                           </span>
                           <button
                             type="button"
@@ -2131,6 +2156,17 @@ export function AccountingTariffsView({
                   </div>
                 </section>
               </div>
+
+              {canViewReconciliation && (
+                <CarrierReconciliationPanel
+                  periodId={currentPeriod.id}
+                  periodCode={currentPeriod.period_code}
+                  periodLabel={formatPeriodLabel(currentPeriod.period_code)}
+                  periodLocked={periodLocked}
+                  canEdit={canManageTariffs}
+                  onSummaryChange={setReconSummary}
+                />
+              )}
             </>
           )}
         </div>

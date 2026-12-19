@@ -1,0 +1,1042 @@
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import { readFile } from 'node:fs/promises';
+import net from 'node:net';
+import path from 'node:path';
+import nodemailer from 'nodemailer';
+import { z } from 'zod';
+import { db, isDatabaseRestoreInProgress, REPORTS_DIR, runDatabaseTask } from './db.ts';
+
+export type NotificationEventType = 'report' | 'alert' | 'collector' | 'test';
+export type WebhookFormat = 'json' | 'slack' | 'teams';
+export type SmtpSecurityMode = 'none' | 'starttls' | 'smtps';
+export type DeliveryStatus = 'pending' | 'retrying' | 'sent' | 'failed';
+export type DeliveryChannel = 'smtp' | 'sendmail' | 'webhook';
+
+export interface SmtpSettingsPublic {
+  enabled: boolean;
+  host: string;
+  port: number;
+  security: SmtpSecurityMode;
+  username: string;
+  fromAddress: string;
+  alertRecipients: string;
+  hasPassword: boolean;
+  passwordSource: 'env' | 'stored' | 'none';
+  sendmailFallbackConfigured: boolean;
+  secretsKeyConfigured: boolean;
+}
+
+interface SmtpSettingsInternal extends Omit<SmtpSettingsPublic, 'hasPassword' | 'passwordSource' | 'sendmailFallbackConfigured' | 'secretsKeyConfigured'> {
+  password: string | null;
+  passwordSource: 'env' | 'stored' | 'none';
+}
+
+export interface WebhookPublic {
+  id: number;
+  name: string;
+  url: string;
+  format: WebhookFormat;
+  events: NotificationEventType[];
+  enabled: boolean;
+  hasSecret: boolean;
+  secretSource: 'stored' | 'env' | 'none';
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface WebhookRow {
+  id: number;
+  name: string;
+  url: string;
+  format: WebhookFormat;
+  events_json: string;
+  signing_secret_enc: string | null;
+  enabled: number;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NotificationDeliveryRow {
+  id: number;
+  channel: DeliveryChannel;
+  webhook_id: number | null;
+  event_type: NotificationEventType;
+  source_id: string | null;
+  target: string;
+  subject: string;
+  payload_json: string;
+  attachment_filename: string | null;
+  status: DeliveryStatus;
+  attempts: number;
+  max_attempts: number;
+  next_attempt_at: string;
+  last_error: string | null;
+  response_code: number | null;
+  created_at: string;
+  sent_at: string | null;
+  updated_at: string;
+}
+
+export interface NotificationPayload {
+  eventType: NotificationEventType;
+  title: string;
+  severity: 'info' | 'warning' | 'critical';
+  message: string;
+  occurredAt: string;
+  details?: Record<string, string | number | boolean | null>;
+}
+
+const DEFAULT_MAX_ATTEMPTS = 3;
+const RETRY_BACKOFF_SECONDS = [30, 120, 600];
+
+const hasConfiguredSecretsKey = Boolean(
+  process.env.SMDR_SECRETS_KEY && process.env.SMDR_SECRETS_KEY.length >= 16
+);
+const ENCRYPTION_KEY = hasConfiguredSecretsKey
+  ? crypto.createHash('sha256').update(process.env.SMDR_SECRETS_KEY as string, 'utf8').digest()
+  : crypto.randomBytes(32);
+
+export function encryptSecret(plaintext: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', ENCRYPTION_KEY, iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('base64')}.${tag.toString('base64')}.${encrypted.toString('base64')}`;
+}
+
+export function decryptSecret(encoded: string | null | undefined): string | null {
+  if (!encoded) return null;
+  const parts = encoded.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const iv = Buffer.from(parts[0], 'base64');
+    const tag = Buffer.from(parts[1], 'base64');
+    const data = Buffer.from(parts[2], 'base64');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', ENCRYPTION_KEY, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+export function parseEmailList(value: string): string[] | null {
+  const trimmed = value.trim();
+  if (!trimmed) return [];
+  const addresses = trimmed.split(/[;,]/).map((a) => a.trim()).filter(Boolean);
+  if (addresses.length > 20) return null;
+  const emailRegex = /^[a-z\d.!#$%&'*+/=?^_`{|}~-]+@[a-z\d-]+(?:\.[a-z\d-]+)+$/i;
+  if (addresses.some((a) => !emailRegex.test(a))) return null;
+  return [...new Set(addresses.map((a) => a.toLowerCase()))];
+}
+
+function getSetting(key: string): string {
+  const row = db.prepare('SELECT value FROM system_settings WHERE key = ?').get(key) as { value: string } | undefined;
+  return row?.value ?? '';
+}
+
+function setSetting(key: string, value: string): void {
+  db.prepare(
+    "INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))"
+  ).run(key, value);
+}
+
+export const smtpSettingsSchema = z.object({
+  enabled: z.boolean(),
+  host: z.string().trim().max(255),
+  port: z.number().int().min(1).max(65535),
+  security: z.enum(['none', 'starttls', 'smtps']),
+  username: z.string().trim().max(255),
+  password: z.string().max(500).optional(),
+  clearPassword: z.boolean().optional(),
+  fromAddress: z.string().trim().max(255),
+  alertRecipients: z.string().trim().max(1000),
+});
+
+export const webhookInputSchema = z.object({
+  name: z.string().trim().min(1, 'Webhook name is required.').max(100),
+  url: z.string().trim().min(1, 'Webhook URL is required.').max(1000),
+  format: z.enum(['json', 'slack', 'teams']),
+  events: z.array(z.enum(['report', 'alert', 'collector'])).min(1, 'Select at least one event type.'),
+  enabled: z.boolean().default(true),
+  signingSecret: z.string().max(500).optional(),
+  clearSecret: z.boolean().optional(),
+});
+
+function getSmtpSettingsInternal(): SmtpSettingsInternal {
+  const enabled = getSetting('notif_smtp_enabled') === '1';
+  const host = getSetting('notif_smtp_host');
+  const portRaw = Number(getSetting('notif_smtp_port'));
+  const port = Number.isInteger(portRaw) && portRaw >= 1 && portRaw <= 65535 ? portRaw : 587;
+  const securityRaw = getSetting('notif_smtp_security');
+  const security: SmtpSecurityMode =
+    securityRaw === 'none' || securityRaw === 'smtps' || securityRaw === 'starttls' ? securityRaw : 'starttls';
+  const username = getSetting('notif_smtp_username');
+  const fromAddress = getSetting('notif_smtp_from') || (process.env.SMDR_REPORT_FROM?.trim() ?? '');
+  const alertRecipients = getSetting('notif_alert_recipients');
+
+  const envPass = process.env.SMDR_SMTP_PASSWORD?.trim() || '';
+  if (envPass) {
+    return { enabled, host, port, security, username, fromAddress, alertRecipients, password: envPass, passwordSource: 'env' };
+  }
+  const storedEnc = getSetting('notif_smtp_password_enc');
+  const decrypted = decryptSecret(storedEnc);
+  if (decrypted) {
+    return { enabled, host, port, security, username, fromAddress, alertRecipients, password: decrypted, passwordSource: 'stored' };
+  }
+  return { enabled, host, port, security, username, fromAddress, alertRecipients, password: null, passwordSource: 'none' };
+}
+
+export function getSmtpSettingsPublic(): SmtpSettingsPublic {
+  const internal = getSmtpSettingsInternal();
+  const sendmailConfigured = Boolean(
+    process.env.SMDR_REPORT_SENDMAIL?.trim() &&
+      process.env.SMDR_REPORT_FROM?.trim() &&
+      (parseEmailList(process.env.SMDR_REPORT_FROM) ?? []).length === 1
+  );
+  return {
+    enabled: internal.enabled,
+    host: internal.host,
+    port: internal.port,
+    security: internal.security,
+    username: internal.username,
+    fromAddress: internal.fromAddress,
+    alertRecipients: internal.alertRecipients,
+    hasPassword: internal.passwordSource !== 'none',
+    passwordSource: internal.passwordSource,
+    sendmailFallbackConfigured: sendmailConfigured,
+    secretsKeyConfigured: hasConfiguredSecretsKey,
+  };
+}
+
+export function saveSmtpSettings(input: z.infer<typeof smtpSettingsSchema>): SmtpSettingsPublic {
+  if (input.fromAddress && (parseEmailList(input.fromAddress)?.length ?? 0) !== 1) {
+    throw new Error('From address must be a single valid email address.');
+  }
+  if (input.alertRecipients && parseEmailList(input.alertRecipients) === null) {
+    throw new Error('Alert recipients must be comma-separated valid email addresses (max 20).');
+  }
+  if (input.enabled && (!input.host || !input.fromAddress)) {
+    throw new Error('SMTP host and From address are required when SMTP is enabled.');
+  }
+
+  db.transaction(() => {
+    setSetting('notif_smtp_enabled', input.enabled ? '1' : '0');
+    setSetting('notif_smtp_host', input.host);
+    setSetting('notif_smtp_port', String(input.port));
+    setSetting('notif_smtp_security', input.security);
+    setSetting('notif_smtp_username', input.username);
+    setSetting('notif_smtp_from', input.fromAddress);
+    setSetting('notif_alert_recipients', input.alertRecipients);
+
+    if (input.clearPassword) {
+      setSetting('notif_smtp_password_enc', '');
+    } else if (input.password && input.password.length > 0) {
+      if (process.env.NODE_ENV === 'production' && !hasConfiguredSecretsKey) {
+        console.warn('[MiCAS] Storing SMTP password without SMDR_SECRETS_KEY; set SMDR_SECRETS_KEY or SMDR_SMTP_PASSWORD for persistence across restarts.');
+      }
+      setSetting('notif_smtp_password_enc', encryptSecret(input.password));
+    }
+  })();
+
+  return getSmtpSettingsPublic();
+}
+
+function mapWebhookRow(row: WebhookRow): WebhookPublic {
+  let events: NotificationEventType[] = ['alert', 'collector', 'report'];
+  try {
+    const parsed = JSON.parse(row.events_json);
+    if (Array.isArray(parsed)) {
+      events = parsed.filter((e): e is NotificationEventType => e === 'report' || e === 'alert' || e === 'collector');
+    }
+  } catch {
+    events = [];
+  }
+  const hasStoredSecret = Boolean(decryptSecret(row.signing_secret_enc));
+  const hasEnvSecret = Boolean(process.env.SMDR_WEBHOOK_SECRET?.trim());
+  const secretSource: WebhookPublic['secretSource'] = hasStoredSecret ? 'stored' : hasEnvSecret ? 'env' : 'none';
+  return {
+    id: row.id,
+    name: row.name,
+    url: row.url,
+    format: row.format,
+    events,
+    enabled: Boolean(row.enabled),
+    hasSecret: secretSource !== 'none',
+    secretSource,
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function listWebhooks(): WebhookPublic[] {
+  const rows = db.prepare('SELECT * FROM notification_webhooks ORDER BY id DESC').all() as WebhookRow[];
+  return rows.map(mapWebhookRow);
+}
+
+function isPrivateOrBlockedIpv4(ip: string): boolean {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true; // Link-local & cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a >= 224) return true; // Multicast & reserved
+  return false;
+}
+
+function isPrivateOrBlockedIp(ip: string): boolean {
+  const normalized = ip.trim().toLowerCase();
+  const version = net.isIP(normalized);
+  if (version === 4) return isPrivateOrBlockedIpv4(normalized);
+  if (version === 6) {
+    if (normalized === '::' || normalized === '::1') return true;
+    // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1)
+    if (normalized.startsWith('::ffff:')) {
+      const tail = normalized.slice(7);
+      if (net.isIP(tail) === 4) return isPrivateOrBlockedIpv4(tail);
+    }
+    if (/^(fc|fd)/.test(normalized)) return true; // Unique local fc00::/7
+    if (/^fe[89ab]/.test(normalized)) return true; // Link-local fe80::/10
+    if (normalized.startsWith('ff')) return true; // Multicast
+    return false;
+  }
+  return true;
+}
+
+export async function validateWebhookUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error('Webhook URL must be a valid http:// or https:// URL.');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Webhook URL must use https:// or http://.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Webhook URL must not embed credentials.');
+  }
+
+  const allowPrivate = process.env.SMDR_ALLOW_PRIVATE_WEBHOOKS === 'true';
+  if (allowPrivate) return parsed;
+
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal'
+  ) {
+    throw new Error('Webhook URL cannot target loopback or internal hostnames.');
+  }
+
+  if (net.isIP(host)) {
+    if (isPrivateOrBlockedIp(host)) {
+      throw new Error('Webhook URL cannot target private, loopback, or link-local IP addresses.');
+    }
+    return parsed;
+  }
+
+  let resolved: Array<{ address: string }>;
+  try {
+    resolved = await dns.lookup(host, { all: true });
+  } catch {
+    throw new Error(`Could not resolve webhook hostname "${host}".`);
+  }
+  if (resolved.length === 0 || resolved.some((entry) => isPrivateOrBlockedIp(entry.address))) {
+    throw new Error('Webhook URL resolves to a blocked private, loopback, or link-local address.');
+  }
+  return parsed;
+}
+
+export function buildWebhookBody(format: WebhookFormat, payload: NotificationPayload): Record<string, unknown> {
+  const detailLines = Object.entries(payload.details ?? {})
+    .filter(([, v]) => v !== null && v !== undefined && v !== '')
+    .map(([k, v]) => `${k}: ${String(v)}`);
+
+  if (format === 'slack') {
+    const emoji = payload.severity === 'critical' ? '[CRITICAL]' : payload.severity === 'warning' ? '[WARNING]' : '[INFO]';
+    return {
+      text: `${emoji} ${payload.title} — ${payload.message}`,
+      blocks: [
+        {
+          type: 'header',
+          text: { type: 'plain_text', text: `${emoji} ${payload.title}`.slice(0, 150) },
+        },
+        {
+          type: 'section',
+          text: { type: 'mrkdwn', text: `${payload.message}${detailLines.length ? `\n\n${detailLines.map((l) => `• ${l}`).join('\n')}` : ''}` },
+        },
+        {
+          type: 'context',
+          elements: [{ type: 'mrkdwn', text: `MiCAS · ${payload.eventType.toUpperCase()} · ${payload.occurredAt}` }],
+        },
+      ],
+    };
+  }
+
+  if (format === 'teams') {
+    const themeColor = payload.severity === 'critical' ? 'DC2626' : payload.severity === 'warning' ? 'D97706' : '2563EB';
+    return {
+      '@type': 'MessageCard',
+      '@context': 'https://schema.org/extensions',
+      themeColor,
+      summary: payload.title,
+      title: payload.title,
+      text: payload.message,
+      sections: [
+        {
+          facts: [
+            { name: 'Event', value: payload.eventType.toUpperCase() },
+            { name: 'Severity', value: payload.severity.toUpperCase() },
+            { name: 'Time', value: payload.occurredAt },
+            ...Object.entries(payload.details ?? {})
+              .filter(([, v]) => v !== null && v !== undefined && v !== '')
+              .map(([k, v]) => ({ name: k, value: String(v) })),
+          ],
+        },
+      ],
+    };
+  }
+
+  return {
+    source: 'MiCAS',
+    event: payload.eventType,
+    severity: payload.severity,
+    title: payload.title,
+    message: payload.message,
+    occurredAt: payload.occurredAt,
+    details: payload.details ?? {},
+  };
+}
+
+export function signWebhookBody(bodyText: string, secret: string): string {
+  return `sha256=${crypto.createHmac('sha256', secret).update(bodyText, 'utf8').digest('hex')}`;
+}
+
+function getWebhookSigningSecret(row: WebhookRow): string | null {
+  const stored = decryptSecret(row.signing_secret_enc);
+  if (stored) return stored;
+  const envSecret = process.env.SMDR_WEBHOOK_SECRET?.trim();
+  return envSecret || null;
+}
+
+export async function createWebhook(
+  input: z.infer<typeof webhookInputSchema>,
+  createdBy: string
+): Promise<WebhookPublic> {
+  await validateWebhookUrl(input.url);
+  const enc = input.signingSecret && input.signingSecret.length > 0 ? encryptSecret(input.signingSecret) : null;
+  if (enc && process.env.NODE_ENV === 'production' && !hasConfiguredSecretsKey) {
+    console.warn('[MiCAS] Storing webhook secret without SMDR_SECRETS_KEY; set SMDR_SECRETS_KEY or SMDR_WEBHOOK_SECRET for persistence across restarts.');
+  }
+  const info = db
+    .prepare(
+      `INSERT INTO notification_webhooks (name, url, format, events_json, signing_secret_enc, enabled, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      input.name,
+      input.url,
+      input.format,
+      JSON.stringify(input.events),
+      enc,
+      input.enabled ? 1 : 0,
+      createdBy
+    );
+  const row = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(Number(info.lastInsertRowid)) as WebhookRow;
+  return mapWebhookRow(row);
+}
+
+export async function updateWebhook(
+  id: number,
+  input: z.infer<typeof webhookInputSchema>
+): Promise<WebhookPublic | null> {
+  const existing = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(id) as WebhookRow | undefined;
+  if (!existing) return null;
+  await validateWebhookUrl(input.url);
+
+  let nextSecretEnc = existing.signing_secret_enc;
+  if (input.clearSecret) {
+    nextSecretEnc = null;
+  } else if (input.signingSecret && input.signingSecret.length > 0) {
+    nextSecretEnc = encryptSecret(input.signingSecret);
+  }
+
+  db.prepare(
+    `UPDATE notification_webhooks
+     SET name = ?, url = ?, format = ?, events_json = ?, signing_secret_enc = ?, enabled = ?, updated_at = datetime('now')
+     WHERE id = ?`
+  ).run(input.name, input.url, input.format, JSON.stringify(input.events), nextSecretEnc, input.enabled ? 1 : 0, id);
+
+  const row = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(id) as WebhookRow;
+  return mapWebhookRow(row);
+}
+
+export function deleteWebhook(id: number): boolean {
+  const result = db.prepare('DELETE FROM notification_webhooks WHERE id = ?').run(id);
+  return result.changes > 0;
+}
+
+// Test hooks to verify real delivery, signatures, retries, and backoff without external servers.
+type SmtpTransportFn = (opts: {
+  settings: SmtpSettingsInternal;
+  to: string;
+  subject: string;
+  text: string;
+  attachment?: { filename: string; content: Buffer };
+}) => Promise<void>;
+
+type WebhookTransportFn = (opts: {
+  url: string;
+  headers: Record<string, string>;
+  body: string;
+}) => Promise<{ status: number; ok: boolean }>;
+
+let smtpTransportOverride: SmtpTransportFn | null = null;
+let webhookTransportOverride: WebhookTransportFn | null = null;
+
+export function setNotificationTransportsForTest(overrides: {
+  smtp?: SmtpTransportFn | null;
+  webhook?: WebhookTransportFn | null;
+}): void {
+  if ('smtp' in overrides) smtpTransportOverride = overrides.smtp ?? null;
+  if ('webhook' in overrides) webhookTransportOverride = overrides.webhook ?? null;
+}
+
+async function sendViaSmtp(opts: {
+  settings: SmtpSettingsInternal;
+  to: string;
+  subject: string;
+  text: string;
+  attachment?: { filename: string; content: Buffer };
+}): Promise<void> {
+  if (smtpTransportOverride) {
+    await smtpTransportOverride(opts);
+    return;
+  }
+  const { settings } = opts;
+  if (!settings.host || !settings.fromAddress) {
+    throw new Error('SMTP host and From address must be configured.');
+  }
+  const transporter = nodemailer.createTransport({
+    host: settings.host,
+    port: settings.port,
+    secure: settings.security === 'smtps',
+    requireTLS: settings.security === 'starttls',
+    auth: settings.username
+      ? { user: settings.username, pass: settings.password ?? '' }
+      : undefined,
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 20_000,
+  });
+  await transporter.sendMail({
+    from: settings.fromAddress,
+    to: opts.to,
+    subject: opts.subject,
+    text: opts.text,
+    attachments: opts.attachment ? [opts.attachment] : undefined,
+  });
+}
+
+async function sendViaSendmail(opts: {
+  to: string;
+  subject: string;
+  text: string;
+  attachment?: { filename: string; content: Buffer };
+}): Promise<boolean> {
+  const command = process.env.SMDR_REPORT_SENDMAIL;
+  const from = process.env.SMDR_REPORT_FROM;
+  if (!command || !from || parseEmailList(from)?.[0] !== from.toLowerCase().trim()) {
+    return false;
+  }
+  const boundary = crypto.randomUUID();
+  const encodedSubject = Buffer.from(opts.subject).toString('base64');
+  const lines = [
+    `From: ${from.trim()}`,
+    `To: ${opts.to}`,
+    `Subject: =?UTF-8?B?${encodedSubject}?=`,
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/mixed; boundary="${boundary}"`,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/plain; charset=UTF-8',
+    '',
+    opts.text,
+  ];
+  if (opts.attachment) {
+    const safeAttachName = path.basename(opts.attachment.filename).replace(/["\r\n]/g, '_');
+    const b64 = opts.attachment.content.toString('base64').match(/.{1,76}/g)?.join('\r\n') ?? '';
+    lines.push(
+      `--${boundary}`,
+      'Content-Type: application/octet-stream',
+      `Content-Disposition: attachment; filename="${safeAttachName}"`,
+      'Content-Transfer-Encoding: base64',
+      '',
+      b64
+    );
+  }
+  lines.push(`--${boundary}--`, '');
+
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(command, ['-i', '-t'], { stdio: ['pipe', 'ignore', 'ignore'], timeout: 30_000 });
+    child.on('error', reject);
+    child.stdin.on('error', reject);
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error('Sendmail transport rejected the message.'))));
+    child.stdin.end(lines.join('\r\n'));
+  });
+  return true;
+}
+
+async function sendViaWebhook(row: WebhookRow, deliveryId: number, payload: NotificationPayload): Promise<number> {
+  if (!webhookTransportOverride) {
+    await validateWebhookUrl(row.url);
+  }
+  const bodyObj = buildWebhookBody(row.format, payload);
+  const bodyText = JSON.stringify(bodyObj);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'User-Agent': 'MiCAS-Notifier/1.0',
+    'X-MiCAS-Event': payload.eventType,
+    'X-MiCAS-Delivery-Id': String(deliveryId),
+  };
+  const secret = getWebhookSigningSecret(row);
+  if (secret) {
+    headers['X-MiCAS-Signature'] = signWebhookBody(bodyText, secret);
+  }
+
+  if (webhookTransportOverride) {
+    const res = await webhookTransportOverride({ url: row.url, headers, body: bodyText });
+    if (!res.ok) {
+      throw Object.assign(new Error(`Webhook returned HTTP ${res.status}.`), { statusCode: res.status });
+    }
+    return res.status;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const res = await fetch(row.url, {
+      method: 'POST',
+      headers,
+      body: bodyText,
+      redirect: 'manual',
+      signal: controller.signal,
+    });
+    if (res.status >= 300 && res.status < 400) {
+      throw Object.assign(new Error(`Webhook redirect blocked (HTTP ${res.status}).`), { statusCode: res.status });
+    }
+    if (!res.ok) {
+      throw Object.assign(new Error(`Webhook returned HTTP ${res.status}.`), { statusCode: res.status });
+    }
+    return res.status;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export function enqueueDelivery(opts: {
+  channel: DeliveryChannel;
+  webhookId?: number | null;
+  eventType: NotificationEventType;
+  sourceId?: string | null;
+  target: string;
+  subject: string;
+  payload: NotificationPayload;
+  attachmentFilename?: string | null;
+  maxAttempts?: number;
+}): number {
+  const info = db
+    .prepare(
+      `INSERT INTO notification_deliveries (
+         channel, webhook_id, event_type, source_id, target, subject,
+         payload_json, attachment_filename, status, attempts, max_attempts, next_attempt_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, datetime('now'))`
+    )
+    .run(
+      opts.channel,
+      opts.webhookId ?? null,
+      opts.eventType,
+      opts.sourceId ?? null,
+      opts.target,
+      opts.subject.slice(0, 200),
+      JSON.stringify(opts.payload),
+      opts.attachmentFilename ?? null,
+      opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
+    );
+  return Number(info.lastInsertRowid);
+}
+
+function getEnabledWebhooksForEvent(eventType: NotificationEventType): WebhookRow[] {
+  const rows = db.prepare('SELECT * FROM notification_webhooks WHERE enabled = 1 ORDER BY id ASC').all() as WebhookRow[];
+  return rows.filter((row) => {
+    try {
+      const events = JSON.parse(row.events_json);
+      return Array.isArray(events) && events.includes(eventType);
+    } catch {
+      return false;
+    }
+  });
+}
+
+function maskUrlTarget(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const tail = parsed.pathname.length > 24 ? `${parsed.pathname.slice(0, 24)}…` : parsed.pathname;
+    return `${parsed.origin}${tail}`;
+  } catch {
+    return rawUrl.slice(0, 64);
+  }
+}
+
+export function enqueueEventNotifications(
+  payload: NotificationPayload,
+  opts?: { sourceId?: string | null; skipEmail?: boolean }
+): number[] {
+  if (!db.open) return [];
+  const ids: number[] = [];
+  const sourceId = opts?.sourceId ?? null;
+
+  if (!opts?.skipEmail) {
+    const smtp = getSmtpSettingsInternal();
+    const recipients = parseEmailList(smtp.alertRecipients) ?? [];
+    if (smtp.enabled && smtp.host && smtp.fromAddress && recipients.length > 0) {
+      for (const recipient of recipients) {
+        ids.push(
+          enqueueDelivery({
+            channel: 'smtp',
+            eventType: payload.eventType,
+            sourceId,
+            target: recipient,
+            subject: `[MiCAS] ${payload.title}`,
+            payload,
+          })
+        );
+      }
+    }
+  }
+
+  const webhooks = getEnabledWebhooksForEvent(payload.eventType);
+  for (const wh of webhooks) {
+    ids.push(
+      enqueueDelivery({
+        channel: 'webhook',
+        webhookId: wh.id,
+        eventType: payload.eventType,
+        sourceId,
+        target: `${wh.name} (${maskUrlTarget(wh.url)})`,
+        subject: payload.title,
+        payload,
+      })
+    );
+  }
+  return ids;
+}
+
+// Prevent flapping PBX sockets from flooding email/webhooks.
+const collectorCooldown = new Map<string, number>();
+const COLLECTOR_COOLDOWN_MS = 10 * 60 * 1000;
+
+export function notifyCollectorEvent(
+  pbxId: number,
+  eventType: 'connected' | 'disconnected',
+  message: string
+): number[] {
+  try {
+    if (!db.open) return [];
+    const pbx = db
+      .prepare('SELECT name, ip_address, smdr_port FROM pbx_systems WHERE id = ?')
+      .get(pbxId) as { name: string; ip_address: string; smdr_port: number } | undefined;
+    if (!pbx) return [];
+
+    const key = `${pbxId}:${eventType}`;
+    const lastSent = collectorCooldown.get(key) ?? 0;
+    const now = Date.now();
+    if (now - lastSent < COLLECTOR_COOLDOWN_MS) return [];
+    collectorCooldown.set(key, now);
+
+    return enqueueEventNotifications(
+      {
+        eventType: 'collector',
+        severity: eventType === 'disconnected' ? 'critical' : 'info',
+        title:
+          eventType === 'disconnected'
+            ? `PBX Collector Disconnected: ${pbx.name}`
+            : `PBX Collector Connected: ${pbx.name}`,
+        message,
+        occurredAt: new Date(now).toISOString(),
+        details: {
+          PBX: pbx.name,
+          Endpoint: `${pbx.ip_address}:${pbx.smdr_port}`,
+          State: eventType,
+        },
+      },
+      { sourceId: `pbx:${pbxId}:${eventType}` }
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function resetCollectorCooldownForTest(): void {
+  collectorCooldown.clear();
+}
+
+export async function processDeliveryById(deliveryId: number): Promise<NotificationDeliveryRow | null> {
+  const row = db
+    .prepare('SELECT * FROM notification_deliveries WHERE id = ?')
+    .get(deliveryId) as NotificationDeliveryRow | undefined;
+  if (!row || row.status === 'sent') return row ?? null;
+
+  let payload: NotificationPayload;
+  try {
+    payload = JSON.parse(row.payload_json) as NotificationPayload;
+  } catch {
+    db.prepare(
+      "UPDATE notification_deliveries SET status = 'failed', attempts = attempts + 1, last_error = 'Corrupted delivery payload.', updated_at = datetime('now') WHERE id = ?"
+    ).run(deliveryId);
+    return db.prepare('SELECT * FROM notification_deliveries WHERE id = ?').get(deliveryId) as NotificationDeliveryRow;
+  }
+
+  let attachment: { filename: string; content: Buffer } | undefined;
+  try {
+    if (row.attachment_filename) {
+      const reportsRoot = path.resolve(REPORTS_DIR);
+      const safePath = path.resolve(reportsRoot, path.basename(row.attachment_filename));
+      if (!safePath.startsWith(reportsRoot + path.sep)) {
+        throw new Error('Invalid report attachment path.');
+      }
+      attachment = { filename: path.basename(safePath), content: await readFile(safePath) };
+    }
+
+    const detailLines = Object.entries(payload.details ?? {})
+      .filter(([, v]) => v !== null && v !== undefined && v !== '')
+      .map(([k, v]) => `${k}: ${String(v)}`);
+    const bodyText = [
+      payload.title,
+      '',
+      payload.message,
+      ...(detailLines.length ? ['', ...detailLines] : []),
+      '',
+      `Event: ${payload.eventType.toUpperCase()} | Severity: ${payload.severity.toUpperCase()} | Time: ${payload.occurredAt}`,
+    ].join('\n');
+
+    let responseCode: number | null = null;
+    if (row.channel === 'smtp') {
+      const smtp = getSmtpSettingsInternal();
+      if (!smtp.enabled) throw new Error('SMTP delivery is disabled.');
+      await sendViaSmtp({ settings: smtp, to: row.target, subject: row.subject, text: bodyText, attachment });
+    } else if (row.channel === 'sendmail') {
+      const sent = await sendViaSendmail({ to: row.target, subject: row.subject, text: bodyText, attachment });
+      if (!sent) throw new Error('Local sendmail transport is not configured.');
+    } else if (row.channel === 'webhook') {
+      if (!row.webhook_id) throw new Error('Webhook endpoint was removed.');
+      const wh = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(row.webhook_id) as WebhookRow | undefined;
+      if (!wh) throw new Error('Webhook endpoint no longer exists.');
+      responseCode = await sendViaWebhook(wh, deliveryId, payload);
+    }
+
+    db.prepare(
+      `UPDATE notification_deliveries
+       SET status = 'sent', attempts = attempts + 1, last_error = NULL,
+           response_code = ?, sent_at = datetime('now'), updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(responseCode, deliveryId);
+  } catch (err) {
+    const nextAttempts = row.attempts + 1;
+    const statusCode = typeof (err as { statusCode?: number })?.statusCode === 'number'
+      ? (err as { statusCode: number }).statusCode
+      : null;
+    const errMessage = err instanceof Error ? err.message.slice(0, 400) : 'Delivery failed.';
+    if (nextAttempts >= row.max_attempts) {
+      db.prepare(
+        `UPDATE notification_deliveries
+         SET status = 'failed', attempts = ?, last_error = ?, response_code = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(nextAttempts, errMessage, statusCode, deliveryId);
+    } else {
+      const delaySec = RETRY_BACKOFF_SECONDS[Math.min(nextAttempts - 1, RETRY_BACKOFF_SECONDS.length - 1)];
+      db.prepare(
+        `UPDATE notification_deliveries
+         SET status = 'retrying', attempts = ?, last_error = ?, response_code = ?,
+             next_attempt_at = datetime('now', ?), updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(nextAttempts, errMessage, statusCode, `+${delaySec} seconds`, deliveryId);
+    }
+  }
+
+  return db.prepare('SELECT * FROM notification_deliveries WHERE id = ?').get(deliveryId) as NotificationDeliveryRow;
+}
+
+export async function processDueNotificationDeliveries(limit = 25): Promise<number> {
+  if (!db.open || isDatabaseRestoreInProgress()) return 0;
+  const due = db
+    .prepare(
+      `SELECT id FROM notification_deliveries
+       WHERE status IN ('pending', 'retrying') AND next_attempt_at <= datetime('now')
+       ORDER BY next_attempt_at ASC, id ASC
+       LIMIT ?`
+    )
+    .all(limit) as Array<{ id: number }>;
+
+  let processed = 0;
+  for (const item of due) {
+    await runDatabaseTask(async () => {
+      await processDeliveryById(item.id);
+    });
+    processed++;
+  }
+  return processed;
+}
+
+export async function retryDeliveryManually(deliveryId: number): Promise<NotificationDeliveryRow | null> {
+  const existing = db
+    .prepare('SELECT * FROM notification_deliveries WHERE id = ?')
+    .get(deliveryId) as NotificationDeliveryRow | undefined;
+  if (!existing) return null;
+  if (existing.status === 'sent') return existing;
+
+  // Reset attempt allowance for a deliberate operator retry so backoff restarts cleanly.
+  db.prepare(
+    `UPDATE notification_deliveries
+     SET status = 'pending', attempts = 0, next_attempt_at = datetime('now'), updated_at = datetime('now')
+     WHERE id = ?`
+  ).run(deliveryId);
+
+  return processDeliveryById(deliveryId);
+}
+
+export async function sendTestSmtp(recipient: string): Promise<NotificationDeliveryRow> {
+  const normalized = parseEmailList(recipient);
+  if (!normalized || normalized.length !== 1) {
+    throw new Error('Provide a single valid recipient email address for the test.');
+  }
+  const smtp = getSmtpSettingsInternal();
+  if (!smtp.enabled || !smtp.host || !smtp.fromAddress) {
+    throw new Error('Enable and save SMTP host and From address before sending a test email.');
+  }
+  const id = enqueueDelivery({
+    channel: 'smtp',
+    eventType: 'test',
+    target: normalized[0],
+    subject: '[MiCAS] SMTP Delivery Test',
+    payload: {
+      eventType: 'test',
+      severity: 'info',
+      title: 'SMTP Delivery Test',
+      message: 'This is a test message confirming your MiCAS SMTP notification configuration.',
+      occurredAt: new Date().toISOString(),
+    },
+    maxAttempts: 1,
+  });
+  return (await processDeliveryById(id)) as NotificationDeliveryRow;
+}
+
+export async function sendTestWebhook(webhookId: number): Promise<NotificationDeliveryRow> {
+  const wh = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(webhookId) as WebhookRow | undefined;
+  if (!wh) throw new Error('Webhook endpoint not found.');
+  const id = enqueueDelivery({
+    channel: 'webhook',
+    webhookId: wh.id,
+    eventType: 'test',
+    target: `${wh.name} (${maskUrlTarget(wh.url)})`,
+    subject: 'MiCAS Webhook Delivery Test',
+    payload: {
+      eventType: 'test',
+      severity: 'info',
+      title: 'Webhook Delivery Test',
+      message: `Test notification dispatched from MiCAS to "${wh.name}".`,
+      occurredAt: new Date().toISOString(),
+      details: { Format: wh.format.toUpperCase() },
+    },
+    maxAttempts: 1,
+  });
+  return (await processDeliveryById(id)) as NotificationDeliveryRow;
+}
+
+export function listNotificationDeliveries(opts: {
+  status?: string;
+  channel?: string;
+  eventType?: string;
+  limit?: number;
+  offset?: number;
+}): { items: NotificationDeliveryRow[]; total: number; counts: Record<DeliveryStatus, number> } {
+  const conditions: string[] = [];
+  const params: Array<string | number> = [];
+
+  if (opts.status && ['pending', 'retrying', 'sent', 'failed'].includes(opts.status)) {
+    conditions.push('status = ?');
+    params.push(opts.status);
+  }
+  if (opts.channel && ['smtp', 'sendmail', 'webhook'].includes(opts.channel)) {
+    conditions.push('channel = ?');
+    params.push(opts.channel);
+  }
+  if (opts.eventType && ['report', 'alert', 'collector', 'test'].includes(opts.eventType)) {
+    conditions.push('event_type = ?');
+    params.push(opts.eventType);
+  }
+
+  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const limit = Math.min(200, Math.max(1, opts.limit ?? 50));
+  const offset = Math.max(0, opts.offset ?? 0);
+
+  const total = (db.prepare(`SELECT COUNT(*) as c FROM notification_deliveries ${whereSql}`).get(...params) as { c: number }).c;
+  const items = db
+    .prepare(
+      `SELECT * FROM notification_deliveries ${whereSql}
+       ORDER BY id DESC
+       LIMIT ? OFFSET ?`
+    )
+    .all(...params, limit, offset) as NotificationDeliveryRow[];
+
+  const countRows = db
+    .prepare('SELECT status, COUNT(*) as c FROM notification_deliveries GROUP BY status')
+    .all() as Array<{ status: DeliveryStatus; c: number }>;
+  const counts: Record<DeliveryStatus, number> = { pending: 0, retrying: 0, sent: 0, failed: 0 };
+  for (const r of countRows) {
+    if (r.status in counts) counts[r.status] = r.c;
+  }
+
+  return { items, total, counts };
+}
+
+export function isSmtpEnabled(): boolean {
+  const s = getSmtpSettingsInternal();
+  return Boolean(s.enabled && s.host && s.fromAddress);
+}
+
+let workerTimer: ReturnType<typeof setInterval> | undefined;
+let workerBusy = false;
+
+export function startNotificationWorker(): void {
+  if (workerTimer) return;
+  const tick = async () => {
+    if (workerBusy || isDatabaseRestoreInProgress()) return;
+    workerBusy = true;
+    try {
+      await processDueNotificationDeliveries();
+    } catch (err) {
+      console.error('[Notifications] Worker error:', err);
+    } finally {
+      workerBusy = false;
+    }
+  };
+  workerTimer = setInterval(() => void tick(), 15_000);
+  workerTimer.unref();
+}
+
+export function stopNotificationWorker(): void {
+  clearInterval(workerTimer);
+  workerTimer = undefined;
+}

@@ -365,7 +365,7 @@ const MODULE_GUIDE: Array<{
     title: 'Administration',
     icon: Settings,
     roles: 'Super Administrator, System Administrator, Auditor (User mutations restricted to Super Administrator)',
-    subTabs: ['Users & Access', 'Appearance', 'System & Backups', 'Commissioning'],
+    subTabs: ['Users & Access', 'System & Appearance', 'Backups', 'Commissioning'],
     description:
       'Operator RBAC management, admin password resets, UI glass/solid appearance controls, SQLite health diagnostics, database backups, automated data retention & archival, and MiVB go-live checklists.',
     keyActions: [
@@ -474,7 +474,7 @@ const FAQ_ITEMS: Array<{ q: string; symptom: string; fix: string }> = [
   {
     q: 'Why does a PBX controller show Disconnected or 0 records received?',
     symptom: 'PBX Systems shows status disconnected/error or empty 24-hour coverage cells.',
-    fix: 'Use Test TCP in PBX Systems to verify the Linux host can reach the MiVB IP on TCP port 1752 (check firewall/VLAN ACLs). On the MiVoice Business controller, verify SMDR Port Enabled = Yes, SMDR Real Time Reporting = Yes, and SMDR File Transfer = No.',
+    fix: 'Use Test TCP in PBX Systems to verify the server host can reach the MiVB IP on TCP port 1752 (check firewall/VLAN ACLs). On the MiVoice Business controller, verify SMDR Port Enabled = Yes, SMDR Real Time Reporting = Yes, and SMDR File Transfer = No.',
   },
   {
     q: 'Why cannot past-month call charges or tariff versions be modified?',
@@ -1348,7 +1348,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                       SQLite Snapshots &amp; Verified Database Restore
                     </div>
                     <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                      In Administration &rarr; System &amp; Backups, you can create consistent SQLite snapshots, download <span className="font-mono">.db</span> archives, or upload a backup to restore. MiCAS checks SQLite integrity and foreign keys, upgrades a temporary copy, and verifies the required tables and columns. It saves a checkpoint before replacing the live database. After a successful restore, everyone must sign in again with an account from the backup.
+                      In Administration &rarr; Backups, you can create consistent SQLite snapshots, download <span className="font-mono">.db</span> archives, or upload a backup to restore. MiCAS checks SQLite integrity and foreign keys, upgrades a temporary copy, and verifies the required tables and columns. It saves a checkpoint before replacing the live database. After a successful restore, everyone must sign in again with an account from the backup.
                     </p>
                   </div>
                 </div>
@@ -1358,7 +1358,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     Automated Data Retention &amp; Compressed Archival (.json.gz)
                   </div>
                   <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                    In Administration &rarr; System &amp; Backups, configure day-based retention thresholds for Raw SMDR lines, Logical Call Records, Alerts &amp; PBX Events, Audit Logs, and maximum retained <span className="font-mono">.db</span> snapshots. Run <span className="font-medium text-slate-800 dark:text-slate-200">Preview Impact</span> anytime to check counts before purging. Calls belonging to <span className="font-medium text-slate-800 dark:text-slate-200">Open</span> billing periods are always skipped and preserved, and when <span className="font-medium text-slate-800 dark:text-slate-200">Archive to .json.gz Before Purge</span> is enabled, rows are written to downloadable gzipped JSON bundles before deletion.
+                    In Administration &rarr; Backups, configure day-based retention thresholds for Raw SMDR lines, Logical Call Records, Alerts &amp; PBX Events, Audit Logs, and maximum retained <span className="font-mono">.db</span> snapshots. Run <span className="font-medium text-slate-800 dark:text-slate-200">Preview Impact</span> anytime to check counts before purging. Calls belonging to <span className="font-medium text-slate-800 dark:text-slate-200">Open</span> billing periods are always skipped and preserved, and when <span className="font-medium text-slate-800 dark:text-slate-200">Archive to .json.gz Before Purge</span> is enabled, rows are written to downloadable gzipped JSON bundles before deletion.
                   </p>
                 </div>
 
@@ -1367,7 +1367,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     System Diagnostics &amp; Commissioning Reference
                   </div>
                   <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                    Run <span className="font-medium text-slate-800 dark:text-slate-200">Run System Check</span> inside Administration &rarr; System &amp; Backups to verify SQLite integrity (<span className="font-mono">quick_check=ok</span>, WAL journal mode), writable spool/backup/archive/export directories, active TCP collectors, unresolved SMDR quarantine count, and open billing periods. The <span className="font-medium text-slate-800 dark:text-slate-200">Commissioning</span> tab tracks your 5-step go-live wizard, acceptance sign-offs, and searchable Mitel MiVB SMDR Golden Rules.
+                    Run <span className="font-medium text-slate-800 dark:text-slate-200">Run System Check</span> inside Administration &rarr; System &amp; Appearance to verify SQLite integrity (<span className="font-mono">quick_check=ok</span>, WAL journal mode), writable spool/backup/archive/export directories, active TCP collectors, unresolved SMDR quarantine count, and open billing periods. The <span className="font-medium text-slate-800 dark:text-slate-200">Commissioning</span> tab tracks your 5-step go-live wizard, acceptance sign-offs, and searchable Mitel MiVB SMDR Golden Rules.
                   </p>
                 </div>
               </section>

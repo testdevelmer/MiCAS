@@ -1,0 +1,374 @@
+import express from 'express';
+import fs from 'node:fs';
+import http from 'node:http';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const dir = vi.hoisted(() => {
+  process.env.SMDR_DATA_DIR = `/tmp/micas-recon-${process.pid}-${Date.now()}`;
+  return process.env.SMDR_DATA_DIR;
+});
+
+import { signToken } from '../src/server/auth.ts';
+import {
+  normalizePhoneForMatch,
+  parseCsvRecords,
+  parseDurationSeconds,
+  parseInvoiceTimestamp,
+  parseMoneyToCentavos,
+  suggestColumnMapping,
+} from '../src/server/carrier-reconciliation.ts';
+import { db, initSchema } from '../src/server/db.ts';
+import { apiRouter } from '../src/server/routes.ts';
+import { seedInitialData } from '../src/server/seed.ts';
+import type { UserRole } from '../src/types/smdr.ts';
+
+let server: http.Server;
+let base: string;
+let billingToken: string;
+let auditorToken: string;
+let deptManagerToken: string;
+let periodId: number;
+let siteId: number;
+let pbxId: number;
+let deptId: number;
+let empId: number;
+
+function makeOperator(role: UserRole, username: string, departmentId: number | null = null) {
+  const id = Number(
+    db
+      .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash) VALUES (?, ?, '', ?, ?, '')")
+      .run(username, username, role, departmentId).lastInsertRowid
+  );
+  return signToken({ id, username, fullName: username, email: '', role, departmentId });
+}
+
+function insertCall(opts: {
+  key: string;
+  startedAt: string;
+  calledParty: string;
+  durationSec: number;
+  baseCostCentavos: number;
+  subscriberChargeCentavos: number;
+  taxCentavos?: number;
+  destinationType?: string;
+  billingStatus?: string;
+  direction?: string;
+  outcome?: string;
+  extensionNumber?: string;
+  employeeId?: number | null;
+}) {
+  return Number(
+    db
+      .prepare(
+        `INSERT INTO logical_calls (
+           correlation_key, pbx_id, site_id, department_id, employee_id, extension_number,
+           started_at, ended_at, total_duration_sec, billable_duration_sec,
+           direction, destination_type, outcome, billing_status,
+           calling_party, called_party, normalized_number, billing_period_id,
+           base_cost_centavos, subscriber_charge_centavos, tax_centavos
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '2004', ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        opts.key,
+        pbxId,
+        siteId,
+        deptId,
+        opts.employeeId ?? empId,
+        opts.extensionNumber ?? '2004',
+        opts.startedAt,
+        opts.startedAt,
+        opts.durationSec,
+        opts.durationSec,
+        opts.direction ?? 'OUTBOUND',
+        opts.destinationType ?? 'MOBILE',
+        opts.outcome ?? 'ANSWERED',
+        opts.billingStatus ?? 'RATED',
+        opts.calledParty,
+        opts.calledParty,
+        periodId,
+        opts.baseCostCentavos,
+        opts.subscriberChargeCentavos,
+        opts.taxCentavos ?? 0
+      ).lastInsertRowid
+  );
+}
+
+function makeCsvForm(
+  csvText: string,
+  filename: string,
+  extraFields: Record<string, string> = {}
+): FormData {
+  const form = new FormData();
+  form.append('file', new Blob([csvText], { type: 'text/csv' }), filename);
+  for (const [k, v] of Object.entries(extraFields)) {
+    form.append(k, v);
+  }
+  return form;
+}
+
+beforeAll(async () => {
+  initSchema();
+  seedInitialData({ cleanProduction: true });
+  siteId = Number(db.prepare('SELECT id FROM sites').pluck().get());
+  pbxId = Number(db.prepare('SELECT id FROM pbx_systems').pluck().get());
+  deptId = Number(db.prepare("INSERT INTO departments (site_id, name) VALUES (?, 'Finance')").run(siteId).lastInsertRowid);
+  empId = Number(
+    db
+      .prepare("INSERT INTO employees (employee_code, full_name, department_id, site_id) VALUES ('EMP-2004', 'Rafael Santos', ?, ?)")
+      .run(deptId, siteId).lastInsertRowid
+  );
+  db.exec('DELETE FROM billing_periods');
+  periodId = Number(
+    db
+      .prepare("INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES ('2026-11', '2026-11-01', '2026-11-30', 'open')")
+      .run().lastInsertRowid
+  );
+  billingToken = makeOperator('Billing Administrator', 'billing-admin');
+  auditorToken = makeOperator('Auditor', 'audit-user');
+  deptManagerToken = makeOperator('Department Manager', 'dept-mgr', deptId);
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api/v1', apiRouter);
+  server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`;
+});
+
+beforeEach(() => {
+  db.exec('SAVEPOINT recon_fixture');
+});
+
+afterEach(() => {
+  db.exec('ROLLBACK TO recon_fixture; RELEASE recon_fixture');
+});
+
+afterAll(async () => {
+  if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+  db.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe('carrier CSV parsing helpers', () => {
+  it('parses RFC-4180 CSV with BOM, quoted commas, CRLF, and suggests headers', () => {
+    const csv = '\uFEFFCall Start,Called Number,Duration (sec),Charge (PHP),Ref\r\n"2026-11-03 09:00:05","+63 917 123 4567",120,"1,234.50","REF,1"\r\n';
+    const parsed = parseCsvRecords(csv);
+    expect(parsed.totalRows).toBe(1);
+    expect(parsed.rows[0][4]).toBe('REF,1');
+    const suggested = suggestColumnMapping(parsed.headers);
+    expect(suggested.startedAtColumn).toBe('Call Start');
+    expect(suggested.calledNumberColumn).toBe('Called Number');
+    expect(suggested.durationColumn).toBe('Duration (sec)');
+    expect(suggested.chargeColumn).toBe('Charge (PHP)');
+    expect(suggested.externalRefColumn).toBe('Ref');
+  });
+
+  it('normalizes Philippine phone numbers and parses timestamps, durations, and amounts', () => {
+    expect(normalizePhoneForMatch('+63 917-123-4567')).toBe('9171234567');
+    expect(normalizePhoneForMatch('09171234567')).toBe('9171234567');
+    expect(normalizePhoneForMatch('00639171234567')).toBe('9171234567');
+    expect(parseInvoiceTimestamp('2026-11-05 14:20:30')?.iso).toBe('2026-11-05T14:20:30Z');
+    expect(parseInvoiceTimestamp('11/05/2026 02:20 PM', 'mdy')?.iso).toBe('2026-11-05T14:20:00Z');
+    expect(parseDurationSeconds('02:15')).toBe(135);
+    expect(parseDurationSeconds('01:02:03')).toBe(3723);
+    expect(parseDurationSeconds('2.5', 'minutes')).toBe(150);
+    expect(parseMoneyToCentavos('₱1,250.75')).toBe(125075);
+    expect(parseMoneyToCentavos('(45.20)')).toBe(-4520);
+  });
+});
+
+describe('carrier invoice reconciliation API end-to-end', () => {
+  it('matches against base cost, flags discrepancies, preserves notes on rerun, exports safe CSV, enforces RBAC, and warns on lock', async () => {
+    // 1. Exact match within tolerance (base cost 1300c, markup subscriber charge 1560c + tax 187c)
+    insertCall({
+      key: 'c1',
+      startedAt: '2026-11-02T10:00:00Z',
+      calledParty: '09171112222',
+      durationSec: 120,
+      baseCostCentavos: 1300,
+      subscriberChargeCentavos: 1560,
+      taxCentavos: 187,
+    });
+    // 2. Variance call (carrier charges 2500c vs SMDR base cost 1300c)
+    insertCall({
+      key: 'c2',
+      startedAt: '2026-11-03T11:00:00Z',
+      calledParty: '09173334444',
+      durationSec: 120,
+      baseCostCentavos: 1300,
+      subscriberChargeCentavos: 1560,
+    });
+    // 3. SMDR-only rated call missing from carrier invoice
+    insertCall({
+      key: 'c3',
+      startedAt: '2026-11-04T12:00:00Z',
+      calledParty: '09185556666',
+      durationSec: 60,
+      baseCostCentavos: 650,
+      subscriberChargeCentavos: 780,
+    });
+    // 4. Free local answered call should NOT flood SMDR-only queue
+    insertCall({
+      key: 'c4',
+      startedAt: '2026-11-05T13:00:00Z',
+      calledParty: '0281234567',
+      durationSec: 90,
+      baseCostCentavos: 0,
+      subscriberChargeCentavos: 0,
+      destinationType: 'LOCAL',
+      billingStatus: 'FREE',
+    });
+
+    const csv = [
+      'Date,Time,Destination,Duration,Amount,Ref',
+      '2026-11-02,10:00:35,+639171112222,02:02,₱13.00,INV-L1',
+      '2026-11-03,11:00:10,09173334444,125,25.00,INV-L2',
+      '2026-11-06,15:00:00,+639209998888,60,9.50,=CMD|calc',
+    ].join('\r\n');
+
+    // Preview CSV with split date/time columns
+    const previewRes = await fetch(`${base}/accounting/reconciliation/preview-csv`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${billingToken}` },
+      body: makeCsvForm(csv, 'nov-invoice.csv'),
+    });
+    expect(previewRes.status).toBe(200);
+    const preview = await previewRes.json();
+    expect(preview.totalRows).toBe(3);
+    expect(preview.suggestedMapping.dateColumn).toBe('Date');
+    expect(preview.suggestedMapping.timeColumn).toBe('Time');
+
+    // Department Manager cannot view summary
+    const deniedMgr = await fetch(`${base}/accounting/reconciliation/summary?periodId=${periodId}`, {
+      headers: { Authorization: `Bearer ${deptManagerToken}` },
+    });
+    expect(deniedMgr.status).toBe(403);
+
+    // Auditor cannot upload CSV
+    const uploadFormData = () =>
+      makeCsvForm(csv, 'nov-invoice.csv', {
+        billingPeriodId: String(periodId),
+        providerName: 'Primary SIP Provider',
+        invoiceNumber: 'INV-2026-1101',
+        timeToleranceSec: '120',
+        durationToleranceSec: '10',
+        amountTolerancePhp: '0.50',
+        mapping: JSON.stringify({
+          dateColumn: 'Date',
+          timeColumn: 'Time',
+          calledNumberColumn: 'Destination',
+          durationColumn: 'Duration',
+          chargeColumn: 'Amount',
+          externalRefColumn: 'Ref',
+        }),
+      });
+    const deniedAuditor = await fetch(`${base}/accounting/reconciliation/invoices`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${auditorToken}` },
+      body: uploadFormData(),
+    });
+    expect(deniedAuditor.status).toBe(403);
+
+    // Billing Administrator uploads and reconciles
+    const uploadRes = await fetch(`${base}/accounting/reconciliation/invoices`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${billingToken}` },
+      body: uploadFormData(),
+    });
+    expect(uploadRes.status).toBe(201);
+    const uploaded = await uploadRes.json();
+    const invoiceId = uploaded.invoice.id as number;
+    expect(uploaded.invoice.matched_count).toBe(1);
+    expect(uploaded.invoice.variance_count).toBe(1);
+    expect(uploaded.invoice.carrier_only_count).toBe(1);
+    expect(uploaded.invoice.smdr_only_count).toBe(1);
+    expect(uploaded.invoice.carrier_total_centavos).toBe(4750);
+    expect(uploaded.invoice.smdr_total_centavos).toBe(3250);
+    expect(uploaded.invoice.variance_total_centavos).toBe(1500);
+
+    // Duplicate upload rejected
+    const dupRes = await fetch(`${base}/accounting/reconciliation/invoices`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${billingToken}` },
+      body: uploadFormData(),
+    });
+    expect(dupRes.status).toBe(409);
+
+    // Fetch review queue items
+    const itemsRes = await fetch(`${base}/accounting/reconciliation/invoices/${invoiceId}/items?matchStatus=discrepancies`, {
+      headers: { Authorization: `Bearer ${auditorToken}` },
+    });
+    expect(itemsRes.status).toBe(200);
+    const itemsData = await itemsRes.json();
+    expect(itemsData.total).toBe(3);
+
+    const varianceItem = itemsData.items.find((i: { match_status: string }) => i.match_status === 'variance');
+    expect(varianceItem).toBeDefined();
+    expect(varianceItem.amount_delta_centavos).toBe(1200);
+    expect(varianceItem.smdr_employee_name).toBe('Rafael Santos');
+
+    // Resolve variance item as disputed with note
+    const patchRes = await fetch(`${base}/accounting/reconciliation/items/${varianceItem.id}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${billingToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ resolutionStatus: 'disputed', resolutionNote: 'Requested carrier credit memo' }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patched = await patchRes.json();
+    expect(patched.summary.disputedCount).toBe(1);
+    expect(patched.summary.openDiscrepancyCount).toBe(2);
+
+    // Re-run matching with wider tolerance preserves prior dispute note on unchanged pair
+    const rerunRes = await fetch(`${base}/accounting/reconciliation/invoices/${invoiceId}/rerun`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${billingToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ timeToleranceSec: 120, durationToleranceSec: 10, amountTolerancePhp: 15 }),
+    });
+    expect(rerunRes.status).toBe(200);
+    const rerun = await rerunRes.json();
+    expect(rerun.invoice.matched_count).toBe(2);
+    expect(rerun.invoice.variance_count).toBe(0);
+
+    const allAfterRerun = await fetch(`${base}/accounting/reconciliation/invoices/${invoiceId}/items?matchStatus=all`, {
+      headers: { Authorization: `Bearer ${billingToken}` },
+    });
+    const afterData = await allAfterRerun.json();
+    const preserved = afterData.items.find((i: { resolution_note: string }) => i.resolution_note === 'Requested carrier credit memo');
+    expect(preserved).toBeDefined();
+    expect(preserved.resolution_status).toBe('disputed');
+
+    // CSV export escapes formulas and formats employee as "Name (Ext)"
+    const exportRes = await fetch(`${base}/accounting/reconciliation/invoices/${invoiceId}/export.csv?filter=all`, {
+      headers: { Authorization: `Bearer ${auditorToken}` },
+    });
+    expect(exportRes.status).toBe(200);
+    const csvOut = await exportRes.text();
+    expect(csvOut).toContain('Rafael Santos (2004)');
+    expect(csvOut).toContain("'=CMD|calc");
+    expect(csvOut).toContain("'+639209998888");
+
+    // Lock period returns warning summary and prevents subsequent edits
+    const lockRes = await fetch(`${base}/accounting/periods/${periodId}/lock`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${billingToken}` },
+    });
+    expect(lockRes.status).toBe(200);
+    const lockData = await lockRes.json();
+    expect(lockData.locked).toBe(true);
+    expect(lockData.reconciliationSummary.openDiscrepancyCount).toBe(2);
+    expect(lockData.reconciliationSummary.disputedCount).toBe(1);
+
+    const lockedEdit = await fetch(`${base}/accounting/reconciliation/items/${preserved.id}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${billingToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ resolutionStatus: 'resolved', resolutionNote: 'Too late' }),
+    });
+    expect(lockedEdit.status).toBe(409);
+
+    const lockedDelete = await fetch(`${base}/accounting/reconciliation/invoices/${invoiceId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${billingToken}` },
+    });
+    expect(lockedDelete.status).toBe(409);
+  });
+});

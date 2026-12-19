@@ -1,0 +1,263 @@
+import crypto from 'node:crypto';
+import express from 'express';
+import fs from 'node:fs';
+import http from 'node:http';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const dir = vi.hoisted(() => {
+  process.env.SMDR_DATA_DIR = `/tmp/micas-notif-${process.pid}-${Date.now()}`;
+  process.env.SMDR_SECRETS_KEY = 'unit-test-secrets-key-32-bytes-ok';
+  return process.env.SMDR_DATA_DIR;
+});
+
+import { signToken } from '../src/server/auth.ts';
+import { db, initSchema } from '../src/server/db.ts';
+import {
+  buildWebhookBody,
+  decryptSecret,
+  encryptSecret,
+  notifyCollectorEvent,
+  processDeliveryById,
+  resetCollectorCooldownForTest,
+  setNotificationTransportsForTest,
+  signWebhookBody,
+  validateWebhookUrl,
+} from '../src/server/notifications.ts';
+import { apiRouter } from '../src/server/routes.ts';
+import { seedInitialData } from '../src/server/seed.ts';
+import type { UserRole } from '../src/types/smdr.ts';
+
+let server: http.Server;
+let base: string;
+let sysAdminToken: string;
+let auditorToken: string;
+let deptMgrToken: string;
+let pbxId: number;
+
+function makeOperator(role: UserRole, username: string, departmentId: number | null = null) {
+  const id = Number(
+    db
+      .prepare("INSERT INTO users (username, full_name, email, role, department_id, password_hash) VALUES (?, ?, '', ?, ?, '')")
+      .run(username, username, role, departmentId).lastInsertRowid
+  );
+  return signToken({ id, username, fullName: username, email: '', role, departmentId });
+}
+
+beforeAll(async () => {
+  initSchema();
+  seedInitialData({ cleanProduction: true });
+  const siteId = Number(db.prepare('SELECT id FROM sites').pluck().get());
+  pbxId = Number(db.prepare('SELECT id FROM pbx_systems').pluck().get());
+  const deptId = Number(db.prepare("INSERT INTO departments (site_id, name) VALUES (?, 'Ops')").run(siteId).lastInsertRowid);
+  sysAdminToken = makeOperator('System Administrator', 'sysadmin-test');
+  auditorToken = makeOperator('Auditor', 'auditor-test');
+  deptMgrToken = makeOperator('Department Manager', 'deptmgr-test', deptId);
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api/v1', apiRouter);
+  server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`;
+});
+
+beforeEach(() => {
+  resetCollectorCooldownForTest();
+  setNotificationTransportsForTest({ smtp: null, webhook: null });
+  db.exec('SAVEPOINT notif_fixture');
+});
+
+afterEach(() => {
+  setNotificationTransportsForTest({ smtp: null, webhook: null });
+  delete process.env.SMDR_ALLOW_PRIVATE_WEBHOOKS;
+  delete process.env.SMDR_SMTP_PASSWORD;
+  db.exec('ROLLBACK TO notif_fixture; RELEASE notif_fixture');
+});
+
+afterAll(async () => {
+  if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+  db.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe('notification security & formatting helpers', () => {
+  it('encrypts and decrypts stored secrets with AES-256-GCM', () => {
+    const raw = 'super-secret-smtp-pass-!@#';
+    const enc = encryptSecret(raw);
+    expect(enc).not.toContain(raw);
+    expect(decryptSecret(enc)).toBe(raw);
+    expect(decryptSecret('invalid.ciphertext')).toBeNull();
+  });
+
+  it('blocks loopback, private, link-local, metadata, and non-HTTP webhook URLs by default', async () => {
+    for (const badUrl of [
+      'http://localhost:8080/hook',
+      'http://127.0.0.1/hook',
+      'http://169.254.169.254/latest/meta-data',
+      'http://10.0.0.5/hook',
+      'http://192.168.1.10/hook',
+      'http://[::1]/hook',
+      'file:///etc/passwd',
+      'https://user:pass@example.com/hook',
+    ]) {
+      await expect(validateWebhookUrl(badUrl)).rejects.toThrow();
+    }
+  });
+
+  it('formats Slack, Teams, and HMAC-signed generic JSON payloads', () => {
+    const payload = {
+      eventType: 'collector' as const,
+      severity: 'critical' as const,
+      title: 'PBX Collector Disconnected',
+      message: 'TCP socket closed unexpectedly.',
+      occurredAt: '2026-12-18T12:00:00Z',
+      details: { PBX: 'MiVB-HQ' },
+    };
+
+    const slack = buildWebhookBody('slack', payload);
+    expect(String(slack.text)).toContain('[CRITICAL]');
+    expect(Array.isArray(slack.blocks)).toBe(true);
+
+    const teams = buildWebhookBody('teams', payload);
+    expect(teams['@type']).toBe('MessageCard');
+    expect(teams.themeColor).toBe('DC2626');
+
+    const jsonBody = JSON.stringify(buildWebhookBody('json', payload));
+    const sig = signWebhookBody(jsonBody, 'my-signing-secret');
+    const expected = `sha256=${crypto.createHmac('sha256', 'my-signing-secret').update(jsonBody, 'utf8').digest('hex')}`;
+    expect(sig).toBe(expected);
+  });
+});
+
+describe('notification API, retries, cooldown, and RBAC', () => {
+  it('saves encrypted SMTP/webhook secrets without exposing them, enforces RBAC, retries with backoff, and supports manual retry', async () => {
+    process.env.SMDR_ALLOW_PRIVATE_WEBHOOKS = 'true';
+
+    // RBAC checks
+    expect(
+      (await fetch(`${base}/notifications/settings`, { headers: { Authorization: `Bearer ${deptMgrToken}` } })).status
+    ).toBe(403);
+    expect(
+      (
+        await fetch(`${base}/notifications/smtp`, {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${auditorToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            enabled: true,
+            host: 'smtp.example.com',
+            port: 587,
+            security: 'starttls',
+            username: 'u',
+            fromAddress: 'micas@example.com',
+            alertRecipients: 'ops@example.com',
+          }),
+        })
+      ).status
+    ).toBe(403);
+
+    // Save SMTP config with secret
+    const saveSmtpRes = await fetch(`${base}/notifications/smtp`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${sysAdminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        enabled: true,
+        host: 'smtp.example.com',
+        port: 587,
+        security: 'starttls',
+        username: 'mailer',
+        password: 'smtp-secret-value',
+        fromAddress: 'micas@example.com',
+        alertRecipients: 'ops@example.com',
+      }),
+    });
+    expect(saveSmtpRes.status).toBe(200);
+    const savedSmtpText = await saveSmtpRes.text();
+    expect(savedSmtpText).not.toContain('smtp-secret-value');
+    const savedSmtp = JSON.parse(savedSmtpText).smtp;
+    expect(savedSmtp.hasPassword).toBe(true);
+    expect(savedSmtp.passwordSource).toBe('stored');
+
+    // Create HMAC-signed JSON webhook
+    const whRes = await fetch(`${base}/notifications/webhooks`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sysAdminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'NOC Webhook',
+        url: 'https://hooks.example.com/micas',
+        format: 'json',
+        events: ['collector', 'alert'],
+        enabled: true,
+        signingSecret: 'wh-secret-xyz',
+      }),
+    });
+    expect(whRes.status).toBe(201);
+    const whText = await whRes.text();
+    expect(whText).not.toContain('wh-secret-xyz');
+    const webhookId = JSON.parse(whText).webhook.id as number;
+
+    // Test webhook verifies HMAC signature header
+    let capturedSig = '';
+    let capturedBody = '';
+    setNotificationTransportsForTest({
+      webhook: async ({ headers, body }) => {
+        capturedSig = headers['X-MiCAS-Signature'] || '';
+        capturedBody = body;
+        return { status: 200, ok: true };
+      },
+    });
+    const testWhRes = await fetch(`${base}/notifications/webhooks/${webhookId}/test`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sysAdminToken}` },
+    });
+    expect(testWhRes.status).toBe(200);
+    expect(capturedSig).toBe(signWebhookBody(capturedBody, 'wh-secret-xyz'));
+
+    // Collector disconnect enqueues both SMTP and webhook, and cooldown blocks duplicate burst
+    const firstIds = notifyCollectorEvent(pbxId, 'disconnected', 'Connection refused');
+    expect(firstIds.length).toBe(2);
+    const duplicateIds = notifyCollectorEvent(pbxId, 'disconnected', 'Connection refused again');
+    expect(duplicateIds.length).toBe(0);
+
+    // Simulate 3 consecutive SMTP failures -> retrying -> retrying -> failed
+    const smtpRow = db
+      .prepare("SELECT id FROM notification_deliveries WHERE channel = 'smtp' AND event_type = 'collector'")
+      .get() as { id: number };
+    setNotificationTransportsForTest({
+      smtp: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+    });
+    expect((await processDeliveryById(smtpRow.id))?.status).toBe('retrying');
+    expect((await processDeliveryById(smtpRow.id))?.status).toBe('retrying');
+    const failedRow = await processDeliveryById(smtpRow.id);
+    expect(failedRow?.status).toBe('failed');
+    expect(failedRow?.attempts).toBe(3);
+
+    // Auditor can view failed delivery log but cannot retry
+    const listRes = await fetch(`${base}/notifications/deliveries?status=failed`, {
+      headers: { Authorization: `Bearer ${auditorToken}` },
+    });
+    expect(listRes.status).toBe(200);
+    const listJson = await listRes.json();
+    expect(listJson.counts.failed).toBe(1);
+
+    const deniedRetry = await fetch(`${base}/notifications/deliveries/${smtpRow.id}/retry`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${auditorToken}` },
+    });
+    expect(deniedRetry.status).toBe(403);
+
+    // SMTP recovers -> System Administrator triggers manual retry -> sent!
+    setNotificationTransportsForTest({
+      smtp: async () => {},
+    });
+    const retryRes = await fetch(`${base}/notifications/deliveries/${smtpRow.id}/retry`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sysAdminToken}` },
+    });
+    expect(retryRes.status).toBe(200);
+    const retried = (await retryRes.json()).delivery;
+    expect(retried.status).toBe('sent');
+    expect(retried.attempts).toBe(1);
+  });
+});

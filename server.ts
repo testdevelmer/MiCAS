@@ -6,6 +6,7 @@ import { hasAdminUser } from './src/server/auth.ts';
 import { db, initSchema } from './src/server/db.ts';
 import { startRetentionScheduler, stopRetentionScheduler } from './src/server/retention.ts';
 import { startReportScheduler, stopReportScheduler } from './src/server/report-scheduler.ts';
+import { startNotificationWorker, stopNotificationWorker } from './src/server/notifications.ts';
 import { apiRouter } from './src/server/routes.ts';
 import { seedInitialData } from './src/server/seed.ts';
 import { smdrCollector, recoverStartupCaptures } from './src/server/smdr/collector.ts';
@@ -57,6 +58,7 @@ async function bootstrapServer() {
   smdrCollector.startAll();
   startRetentionScheduler();
   startReportScheduler();
+  startNotificationWorker();
 
   const app = express();
   app.disable('x-powered-by');
@@ -186,6 +188,7 @@ async function bootstrapServer() {
     clearInterval(walCheckpointTimer);
     stopRetentionScheduler();
     stopReportScheduler();
+    stopNotificationWorker();
     smdrCollector.stopAll();
     stopSmdrSimulator();
     httpServer.close(() => {

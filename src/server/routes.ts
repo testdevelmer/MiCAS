@@ -69,6 +69,30 @@ import { currentPublishedVersionIds, refreshActiveRateVersionForPlan, resolveEff
 import { emitSimulatedBurst, getSimulatorStatus } from './smdr/simulator.ts';
 import type { SmdrLiveCapture, SmdrLiveController } from '../types/smdr.ts';
 import { getUiThemeSettings, saveUiThemeSettings } from './theme.ts';
+import {
+  computeCsvChecksum,
+  getPeriodReconciliationSummary,
+  listPeriodCarrierInvoices,
+  parseCarrierInvoiceLines,
+  parseCsvRecords,
+  runReconciliationForInvoice,
+  suggestColumnMapping,
+  type CarrierCsvMapping,
+} from './carrier-reconciliation.ts';
+import {
+  createWebhook,
+  deleteWebhook,
+  getSmtpSettingsPublic,
+  listNotificationDeliveries,
+  listWebhooks,
+  retryDeliveryManually,
+  saveSmtpSettings,
+  sendTestSmtp,
+  sendTestWebhook,
+  smtpSettingsSchema,
+  updateWebhook,
+  webhookInputSchema,
+} from './notifications.ts';
 
 const upload = multer({
   dest: IMPORTS_DIR,
@@ -4339,6 +4363,7 @@ apiRouter.post('/accounting/periods/:id/lock', requireAuth, requireRole('Billing
     res.status(409).json({ error: `Billing period ${period.period_code} is already locked.` });
     return;
   }
+  const reconciliationSummary = getPeriodReconciliationSummary(id);
   db.transaction(() => {
     db.prepare(
       `UPDATE logical_calls
@@ -4352,9 +4377,773 @@ apiRouter.post('/accounting/periods/:id/lock', requireAuth, requireRole('Billing
       id
     );
   })();
-  logAudit(req.user!.username, 'LOCK_BILLING_PERIOD', 'billing_periods', id, `Finalized and locked billing period ${period.period_code}`);
-  res.json({ locked: true });
+  const reconNote = reconciliationSummary.unreconciledPeriod
+    ? ' (no carrier invoice reconciled)'
+    : reconciliationSummary.openDiscrepancyCount > 0 || reconciliationSummary.disputedCount > 0
+      ? ` (warning: ${reconciliationSummary.openDiscrepancyCount} open, ${reconciliationSummary.disputedCount} disputed reconciliation item(s))`
+      : ' (carrier reconciliation clean)';
+  logAudit(
+    req.user!.username,
+    'LOCK_BILLING_PERIOD',
+    'billing_periods',
+    id,
+    `Finalized and locked billing period ${period.period_code}${reconNote}`
+  );
+  res.json({ locked: true, reconciliationSummary });
 });
+
+function readUploadedImportFile(file: Express.Multer.File | undefined): string {
+  if (!file) {
+    throw Object.assign(new Error('No CSV file was uploaded.'), { status: 400 });
+  }
+  const baseDir = path.resolve(IMPORTS_DIR);
+  const resolved = path.resolve(file.path);
+  if (!resolved.startsWith(baseDir + path.sep)) {
+    throw Object.assign(new Error('Invalid upload path.'), { status: 400 });
+  }
+  return fs.readFileSync(resolved, 'utf8');
+}
+
+function cleanupUploadedImportFile(file: Express.Multer.File | undefined): void {
+  if (!file) return;
+  try {
+    const baseDir = path.resolve(IMPORTS_DIR);
+    const resolved = path.resolve(file.path);
+    if (resolved.startsWith(baseDir + path.sep) && fs.existsSync(resolved)) {
+      fs.unlinkSync(resolved);
+    }
+  } catch {
+    // Non-fatal temp cleanup error
+  }
+}
+
+const carrierMappingSchema = z.object({
+  startedAtColumn: z.string().trim().min(1).max(160).optional(),
+  dateColumn: z.string().trim().min(1).max(160).optional(),
+  timeColumn: z.string().trim().min(1).max(160).optional(),
+  calledNumberColumn: z.string().trim().min(1).max(160),
+  durationColumn: z.string().trim().min(1).max(160),
+  chargeColumn: z.string().trim().min(1).max(160),
+  callingNumberColumn: z.string().trim().min(1).max(160).optional(),
+  trunkColumn: z.string().trim().min(1).max(160).optional(),
+  callTypeColumn: z.string().trim().min(1).max(160).optional(),
+  externalRefColumn: z.string().trim().min(1).max(160).optional(),
+  durationUnit: z.enum(['auto', 'seconds', 'minutes']).optional(),
+  dateOrder: z.enum(['auto', 'mdy', 'dmy']).optional(),
+});
+
+function formatCsvFilename(value: string): string {
+  return value.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'carrier-reconciliation';
+}
+
+apiRouter.get(
+  '/accounting/reconciliation/summary',
+  requireAuth,
+  requireRole('Billing Administrator', 'System Administrator', 'Auditor'),
+  (req, res) => {
+    const periodId = parsePositiveInt(req.query.periodId);
+    if (!periodId) {
+      res.status(400).json({ error: 'Valid periodId query parameter is required.' });
+      return;
+    }
+    const period = db
+      .prepare('SELECT id, period_code, start_date, end_date, status FROM billing_periods WHERE id = ?')
+      .get(periodId) as { id: number; period_code: string; start_date: string; end_date: string; status: string } | undefined;
+    if (!period) {
+      res.status(404).json({ error: 'Billing period not found.' });
+      return;
+    }
+    const summary = getPeriodReconciliationSummary(periodId);
+    const invoices = listPeriodCarrierInvoices(periodId);
+    res.json({ period, summary, invoices });
+  }
+);
+
+apiRouter.post(
+  '/accounting/reconciliation/preview-csv',
+  requireAuth,
+  requireRole('Billing Administrator'),
+  upload.single('file'),
+  (req, res) => {
+    try {
+      const csvText = readUploadedImportFile(req.file);
+      const parsed = parseCsvRecords(csvText);
+      const suggestedMapping = suggestColumnMapping(parsed.headers);
+      res.json({
+        filename: req.file?.originalname || 'carrier-invoice.csv',
+        headers: parsed.headers,
+        sampleRows: parsed.rows.slice(0, 5),
+        totalRows: parsed.totalRows,
+        suggestedMapping,
+      });
+    } catch (err) {
+      const status = typeof (err as { status?: number })?.status === 'number' ? (err as { status: number }).status : 400;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'Failed to parse CSV file.' });
+    } finally {
+      cleanupUploadedImportFile(req.file);
+    }
+  }
+);
+
+apiRouter.post(
+  '/accounting/reconciliation/invoices',
+  requireAuth,
+  requireRole('Billing Administrator'),
+  upload.single('file'),
+  (req, res) => {
+    try {
+      const csvText = readUploadedImportFile(req.file);
+      const billingPeriodId = parsePositiveInt(req.body?.billingPeriodId);
+      if (!billingPeriodId) {
+        res.status(400).json({ error: 'Valid billingPeriodId is required.' });
+        return;
+      }
+      const period = db
+        .prepare('SELECT id, period_code, start_date, end_date, status FROM billing_periods WHERE id = ?')
+        .get(billingPeriodId) as
+        | { id: number; period_code: string; start_date: string; end_date: string; status: string }
+        | undefined;
+      if (!period) {
+        res.status(404).json({ error: 'Billing period not found.' });
+        return;
+      }
+      if (period.status === 'locked') {
+        res.status(409).json({ error: `Billing period ${period.period_code} is locked. Unlock or select an open period before uploading carrier invoices.` });
+        return;
+      }
+
+      const metaSchema = z.object({
+        providerName: z.string().trim().min(1, 'Provider or carrier label is required.').max(120),
+        invoiceNumber: z.string().trim().min(1, 'Invoice number is required.').max(80),
+        invoiceDate: z.string().trim().optional().refine((val) => !val || isValidIsoDate(val), {
+          message: 'Invoice date must match YYYY-MM-DD.',
+        }),
+        timeToleranceSec: z.coerce.number().int().min(0).max(3600).default(120),
+        durationToleranceSec: z.coerce.number().int().min(0).max(600).default(10),
+        amountTolerancePhp: z.coerce.number().finite().min(0).max(10000).default(0.5),
+      });
+      const metaParsed = metaSchema.safeParse(req.body);
+      if (!metaParsed.success) {
+        res.status(400).json({ error: metaParsed.error.issues[0]?.message || 'Invalid invoice metadata.' });
+        return;
+      }
+
+      let rawMapping: unknown;
+      try {
+        rawMapping = typeof req.body?.mapping === 'string' ? JSON.parse(req.body.mapping) : req.body?.mapping;
+      } catch {
+        res.status(400).json({ error: 'Invalid column mapping JSON.' });
+        return;
+      }
+      const mappingParsed = carrierMappingSchema.safeParse(rawMapping);
+      if (!mappingParsed.success) {
+        res.status(400).json({ error: mappingParsed.error.issues[0]?.message || 'Invalid CSV column mapping.' });
+        return;
+      }
+      const mapping: CarrierCsvMapping = mappingParsed.data;
+
+      const checksum = computeCsvChecksum(csvText);
+      const duplicate = db
+        .prepare('SELECT id, invoice_number FROM carrier_invoices WHERE billing_period_id = ? AND source_checksum = ?')
+        .get(billingPeriodId, checksum) as { id: number; invoice_number: string } | undefined;
+      if (duplicate) {
+        res.status(409).json({
+          error: `This CSV file was already uploaded to ${period.period_code} as invoice ${duplicate.invoice_number}. Delete the existing batch first if you need to re-import it.`,
+        });
+        return;
+      }
+
+      const parsedCsv = parseCsvRecords(csvText);
+      const { lines, skippedErrors } = parseCarrierInvoiceLines(parsedCsv, mapping);
+      const tolerances = {
+        timeToleranceSec: metaParsed.data.timeToleranceSec,
+        durationToleranceSec: metaParsed.data.durationToleranceSec,
+        amountToleranceCentavos: phpToCentavos(metaParsed.data.amountTolerancePhp),
+      };
+
+      let invoiceId = 0;
+      db.transaction(() => {
+        const info = db
+          .prepare(
+            `INSERT INTO carrier_invoices (
+               billing_period_id, provider_name, invoice_number, invoice_date,
+               source_filename, source_checksum, column_mapping_json,
+               time_tolerance_sec, duration_tolerance_sec, amount_tolerance_centavos,
+               total_lines, uploaded_by
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            billingPeriodId,
+            metaParsed.data.providerName,
+            metaParsed.data.invoiceNumber,
+            metaParsed.data.invoiceDate || null,
+            (req.file?.originalname || 'carrier-invoice.csv').slice(0, 200),
+            checksum,
+            JSON.stringify(mapping),
+            tolerances.timeToleranceSec,
+            tolerances.durationToleranceSec,
+            tolerances.amountToleranceCentavos,
+            lines.length,
+            req.user!.username
+          );
+        invoiceId = Number(info.lastInsertRowid);
+
+        const insertLine = db.prepare(
+          `INSERT INTO carrier_invoice_lines (
+             invoice_id, line_number, started_at, started_at_ms,
+             called_number_raw, called_number_norm, calling_number,
+             trunk_identifier, call_type, external_ref,
+             duration_sec, charge_centavos, raw_row_json
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+        for (const line of lines) {
+          insertLine.run(
+            invoiceId,
+            line.lineNumber,
+            line.startedAt,
+            line.startedAtMs,
+            line.calledNumberRaw,
+            line.calledNumberNorm,
+            line.callingNumber,
+            line.trunkIdentifier,
+            line.callType,
+            line.externalRef,
+            line.durationSec,
+            line.chargeCentavos,
+            line.rawRowJson
+          );
+        }
+      })();
+
+      const invoice = runReconciliationForInvoice(invoiceId, tolerances);
+      const summary = getPeriodReconciliationSummary(billingPeriodId);
+
+      logAudit(
+        req.user!.username,
+        'UPLOAD_CARRIER_INVOICE',
+        'carrier_invoices',
+        invoiceId,
+        `Uploaded ${metaParsed.data.providerName} invoice ${metaParsed.data.invoiceNumber} (${lines.length} lines, ${skippedErrors.length} skipped) for ${period.period_code}`
+      );
+
+      res.status(201).json({
+        invoice,
+        summary,
+        skippedCount: skippedErrors.length,
+        skippedSamples: skippedErrors.slice(0, 10),
+      });
+    } catch (err) {
+      const status = typeof (err as { status?: number })?.status === 'number' ? (err as { status: number }).status : 400;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'Failed to reconcile carrier invoice.' });
+    } finally {
+      cleanupUploadedImportFile(req.file);
+    }
+  }
+);
+
+function buildReconciliationItemsQuery(
+  invoiceId: number,
+  matchStatus: string,
+  resolutionStatus: string,
+  search: string
+): { whereSql: string; params: Array<string | number> } {
+  const conditions = ['ri.invoice_id = ?'];
+  const params: Array<string | number> = [invoiceId];
+
+  if (matchStatus === 'discrepancies') {
+    conditions.push("ri.match_status != 'matched'");
+  } else if (['matched', 'variance', 'carrier_only', 'smdr_only'].includes(matchStatus)) {
+    conditions.push('ri.match_status = ?');
+    params.push(matchStatus);
+  }
+
+  if (['open', 'accepted', 'disputed', 'resolved'].includes(resolutionStatus)) {
+    conditions.push('ri.resolution_status = ?');
+    params.push(resolutionStatus);
+  }
+
+  if (search) {
+    const like = `%${search}%`;
+    conditions.push(
+      `(COALESCE(cil.called_number_raw, '') LIKE ? OR COALESCE(lc.called_party, '') LIKE ? OR COALESCE(lc.dialed_digits, '') LIKE ? OR COALESCE(cil.external_ref, '') LIKE ? OR COALESCE(lc.extension_number, '') LIKE ? OR COALESCE(emp.full_name, '') LIKE ? OR COALESCE(ri.resolution_note, '') LIKE ? OR COALESCE(ri.match_reason, '') LIKE ?)`
+    );
+    params.push(like, like, like, like, like, like, like, like);
+  }
+
+  return { whereSql: conditions.join(' AND '), params };
+}
+
+apiRouter.get(
+  '/accounting/reconciliation/invoices/:id/items',
+  requireAuth,
+  requireRole('Billing Administrator', 'System Administrator', 'Auditor'),
+  (req, res) => {
+    const invoiceId = parsePositiveInt(req.params.id);
+    if (!invoiceId) {
+      res.status(400).json({ error: 'Invalid carrier invoice ID.' });
+      return;
+    }
+    const invoice = db
+      .prepare(
+        `SELECT ci.*, bp.period_code, bp.status as period_status
+         FROM carrier_invoices ci
+         JOIN billing_periods bp ON bp.id = ci.billing_period_id
+         WHERE ci.id = ?`
+      )
+      .get(invoiceId) as Record<string, unknown> | undefined;
+    if (!invoice) {
+      res.status(404).json({ error: 'Carrier invoice not found.' });
+      return;
+    }
+
+    const matchStatus = typeof req.query.matchStatus === 'string' ? req.query.matchStatus : 'all';
+    const resolutionStatus = typeof req.query.resolutionStatus === 'string' ? req.query.resolutionStatus : 'all';
+    const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 100) : '';
+    const page = Math.max(1, parsePositiveInt(req.query.page) ?? 1);
+    const pageSize = Math.min(200, Math.max(1, parsePositiveInt(req.query.pageSize) ?? 50));
+    const offset = (page - 1) * pageSize;
+
+    const { whereSql, params } = buildReconciliationItemsQuery(invoiceId, matchStatus, resolutionStatus, search);
+
+    const total = (
+      db
+        .prepare(
+          `SELECT COUNT(*) as c
+           FROM carrier_reconciliation_items ri
+           LEFT JOIN carrier_invoice_lines cil ON cil.id = ri.invoice_line_id
+           LEFT JOIN logical_calls lc ON lc.id = ri.logical_call_id
+           LEFT JOIN employees emp ON emp.id = lc.employee_id
+           WHERE ${whereSql}`
+        )
+        .get(...params) as { c: number }
+    ).c;
+
+    const items = db
+      .prepare(
+        `SELECT ri.*,
+                cil.line_number as carrier_line_number,
+                cil.started_at as carrier_started_at,
+                cil.called_number_raw as carrier_called_number,
+                cil.calling_number as carrier_calling_number,
+                cil.trunk_identifier as carrier_trunk,
+                cil.call_type as carrier_call_type,
+                cil.external_ref as carrier_ref,
+                cil.duration_sec as carrier_duration_sec,
+                lc.started_at as smdr_started_at,
+                lc.called_party as smdr_called_number,
+                lc.dialed_digits as smdr_dialed_digits,
+                lc.extension_number as smdr_extension,
+                lc.destination_type as smdr_call_type,
+                lc.billing_status as smdr_billing_status,
+                lc.trunk_identifier as smdr_trunk,
+                COALESCE(lc.billable_duration_sec, lc.total_duration_sec) as smdr_duration_sec,
+                emp.full_name as smdr_employee_name,
+                dept.name as smdr_department_name
+         FROM carrier_reconciliation_items ri
+         LEFT JOIN carrier_invoice_lines cil ON cil.id = ri.invoice_line_id
+         LEFT JOIN logical_calls lc ON lc.id = ri.logical_call_id
+         LEFT JOIN employees emp ON emp.id = lc.employee_id
+         LEFT JOIN departments dept ON dept.id = lc.department_id
+         WHERE ${whereSql}
+         ORDER BY
+           CASE ri.resolution_status
+             WHEN 'disputed' THEN 0
+             WHEN 'open' THEN 1
+             WHEN 'accepted' THEN 2
+             ELSE 3
+           END,
+           CASE ri.match_status
+             WHEN 'carrier_only' THEN 0
+             WHEN 'variance' THEN 1
+             WHEN 'smdr_only' THEN 2
+             ELSE 3
+           END,
+           ABS(ri.amount_delta_centavos) DESC,
+           ri.id ASC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...params, pageSize, offset);
+
+    res.json({ invoice, items, total, page, pageSize });
+  }
+);
+
+apiRouter.post(
+  '/accounting/reconciliation/invoices/:id/rerun',
+  requireAuth,
+  requireRole('Billing Administrator'),
+  (req, res) => {
+    const invoiceId = parsePositiveInt(req.params.id);
+    if (!invoiceId) {
+      res.status(400).json({ error: 'Invalid carrier invoice ID.' });
+      return;
+    }
+    const existing = db
+      .prepare(
+        `SELECT ci.id, ci.billing_period_id, ci.invoice_number, bp.status as period_status, bp.period_code
+         FROM carrier_invoices ci
+         JOIN billing_periods bp ON bp.id = ci.billing_period_id
+         WHERE ci.id = ?`
+      )
+      .get(invoiceId) as
+      | { id: number; billing_period_id: number; invoice_number: string; period_status: string; period_code: string }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Carrier invoice not found.' });
+      return;
+    }
+    if (existing.period_status === 'locked') {
+      res.status(409).json({ error: `Billing period ${existing.period_code} is locked.` });
+      return;
+    }
+
+    const schema = z.object({
+      timeToleranceSec: z.number().int().min(0).max(3600),
+      durationToleranceSec: z.number().int().min(0).max(600),
+      amountTolerancePhp: z.number().finite().min(0).max(10000),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid tolerance values.' });
+      return;
+    }
+
+    const invoice = runReconciliationForInvoice(invoiceId, {
+      timeToleranceSec: parsed.data.timeToleranceSec,
+      durationToleranceSec: parsed.data.durationToleranceSec,
+      amountToleranceCentavos: phpToCentavos(parsed.data.amountTolerancePhp),
+    });
+    const summary = getPeriodReconciliationSummary(existing.billing_period_id);
+    logAudit(
+      req.user!.username,
+      'RERUN_CARRIER_RECONCILIATION',
+      'carrier_invoices',
+      invoiceId,
+      `Re-ran reconciliation for invoice ${existing.invoice_number} (±${parsed.data.timeToleranceSec}s, ±${parsed.data.durationToleranceSec}s, ±₱${parsed.data.amountTolerancePhp.toFixed(2)})`
+    );
+    res.json({ invoice, summary });
+  }
+);
+
+apiRouter.patch(
+  '/accounting/reconciliation/items/:itemId',
+  requireAuth,
+  requireRole('Billing Administrator'),
+  (req, res) => {
+    const itemId = parsePositiveInt(req.params.itemId);
+    if (!itemId) {
+      res.status(400).json({ error: 'Invalid reconciliation item ID.' });
+      return;
+    }
+    const existing = db
+      .prepare(
+        `SELECT ri.id, ri.invoice_id, ci.billing_period_id, bp.status as period_status, bp.period_code
+         FROM carrier_reconciliation_items ri
+         JOIN carrier_invoices ci ON ci.id = ri.invoice_id
+         JOIN billing_periods bp ON bp.id = ci.billing_period_id
+         WHERE ri.id = ?`
+      )
+      .get(itemId) as
+      | { id: number; invoice_id: number; billing_period_id: number; period_status: string; period_code: string }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Reconciliation item not found.' });
+      return;
+    }
+    if (existing.period_status === 'locked') {
+      res.status(409).json({ error: `Billing period ${existing.period_code} is locked. Reconciliation resolutions are read-only.` });
+      return;
+    }
+
+    const schema = z.object({
+      resolutionStatus: z.enum(['open', 'accepted', 'disputed', 'resolved']),
+      resolutionNote: z.string().trim().max(500).default(''),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid resolution payload.' });
+      return;
+    }
+
+    const isOpen = parsed.data.resolutionStatus === 'open';
+    db.prepare(
+      `UPDATE carrier_reconciliation_items
+       SET resolution_status = ?,
+           resolution_note = ?,
+           resolved_by = ?,
+           resolved_at = ?
+       WHERE id = ?`
+    ).run(
+      parsed.data.resolutionStatus,
+      parsed.data.resolutionNote,
+      isOpen ? null : req.user!.username,
+      isOpen ? null : new Date().toISOString(),
+      itemId
+    );
+
+    logAudit(
+      req.user!.username,
+      'RESOLVE_RECONCILIATION_ITEM',
+      'carrier_reconciliation_items',
+      itemId,
+      `Set reconciliation item #${itemId} to ${parsed.data.resolutionStatus}${parsed.data.resolutionNote ? `: ${parsed.data.resolutionNote}` : ''}`
+    );
+
+    const updated = db.prepare('SELECT * FROM carrier_reconciliation_items WHERE id = ?').get(itemId);
+    const summary = getPeriodReconciliationSummary(existing.billing_period_id);
+    res.json({ item: updated, summary });
+  }
+);
+
+apiRouter.post(
+  '/accounting/reconciliation/invoices/:id/bulk-resolve',
+  requireAuth,
+  requireRole('Billing Administrator'),
+  (req, res) => {
+    const invoiceId = parsePositiveInt(req.params.id);
+    if (!invoiceId) {
+      res.status(400).json({ error: 'Invalid carrier invoice ID.' });
+      return;
+    }
+    const existing = db
+      .prepare(
+        `SELECT ci.id, ci.billing_period_id, ci.invoice_number, bp.status as period_status, bp.period_code
+         FROM carrier_invoices ci
+         JOIN billing_periods bp ON bp.id = ci.billing_period_id
+         WHERE ci.id = ?`
+      )
+      .get(invoiceId) as
+      | { id: number; billing_period_id: number; invoice_number: string; period_status: string; period_code: string }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Carrier invoice not found.' });
+      return;
+    }
+    if (existing.period_status === 'locked') {
+      res.status(409).json({ error: `Billing period ${existing.period_code} is locked.` });
+      return;
+    }
+
+    const schema = z.object({
+      itemIds: z.array(z.number().int().positive()).min(1).max(500),
+      resolutionStatus: z.enum(['open', 'accepted', 'disputed', 'resolved']),
+      resolutionNote: z.string().trim().max(500).default(''),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid bulk resolution payload.' });
+      return;
+    }
+
+    const isOpen = parsed.data.resolutionStatus === 'open';
+    const nowIso = new Date().toISOString();
+    const placeholders = parsed.data.itemIds.map(() => '?').join(',');
+    const result = db
+      .prepare(
+        `UPDATE carrier_reconciliation_items
+         SET resolution_status = ?,
+             resolution_note = CASE WHEN ? != '' THEN ? ELSE resolution_note END,
+             resolved_by = ?,
+             resolved_at = ?
+         WHERE invoice_id = ? AND id IN (${placeholders})`
+      )
+      .run(
+        parsed.data.resolutionStatus,
+        parsed.data.resolutionNote,
+        parsed.data.resolutionNote,
+        isOpen ? null : req.user!.username,
+        isOpen ? null : nowIso,
+        invoiceId,
+        ...parsed.data.itemIds
+      );
+
+    logAudit(
+      req.user!.username,
+      'BULK_RESOLVE_RECONCILIATION',
+      'carrier_invoices',
+      invoiceId,
+      `Marked ${result.changes} item(s) on invoice ${existing.invoice_number} as ${parsed.data.resolutionStatus}`
+    );
+
+    const summary = getPeriodReconciliationSummary(existing.billing_period_id);
+    res.json({ updatedCount: result.changes, summary });
+  }
+);
+
+apiRouter.delete(
+  '/accounting/reconciliation/invoices/:id',
+  requireAuth,
+  requireRole('Billing Administrator'),
+  (req, res) => {
+    const invoiceId = parsePositiveInt(req.params.id);
+    if (!invoiceId) {
+      res.status(400).json({ error: 'Invalid carrier invoice ID.' });
+      return;
+    }
+    const existing = db
+      .prepare(
+        `SELECT ci.id, ci.billing_period_id, ci.provider_name, ci.invoice_number, bp.status as period_status, bp.period_code
+         FROM carrier_invoices ci
+         JOIN billing_periods bp ON bp.id = ci.billing_period_id
+         WHERE ci.id = ?`
+      )
+      .get(invoiceId) as
+      | { id: number; billing_period_id: number; provider_name: string; invoice_number: string; period_status: string; period_code: string }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Carrier invoice not found.' });
+      return;
+    }
+    if (existing.period_status === 'locked') {
+      res.status(409).json({ error: `Billing period ${existing.period_code} is locked. Cannot delete reconciled invoices.` });
+      return;
+    }
+
+    db.prepare('DELETE FROM carrier_invoices WHERE id = ?').run(invoiceId);
+    logAudit(
+      req.user!.username,
+      'DELETE_CARRIER_INVOICE',
+      'carrier_invoices',
+      invoiceId,
+      `Deleted ${existing.provider_name} invoice ${existing.invoice_number} from ${existing.period_code}`
+    );
+    const summary = getPeriodReconciliationSummary(existing.billing_period_id);
+    res.json({ deleted: true, summary });
+  }
+);
+
+apiRouter.get(
+  '/accounting/reconciliation/invoices/:id/export.csv',
+  requireAuth,
+  requireRole('Billing Administrator', 'System Administrator', 'Auditor'),
+  (req, res) => {
+    const invoiceId = parsePositiveInt(req.params.id);
+    if (!invoiceId) {
+      res.status(400).json({ error: 'Invalid carrier invoice ID.' });
+      return;
+    }
+    const invoice = db
+      .prepare(
+        `SELECT ci.id, ci.provider_name, ci.invoice_number, bp.period_code
+         FROM carrier_invoices ci
+         JOIN billing_periods bp ON bp.id = ci.billing_period_id
+         WHERE ci.id = ?`
+      )
+      .get(invoiceId) as { id: number; provider_name: string; invoice_number: string; period_code: string } | undefined;
+    if (!invoice) {
+      res.status(404).json({ error: 'Carrier invoice not found.' });
+      return;
+    }
+
+    const filter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
+    const { whereSql, params } = buildReconciliationItemsQuery(invoiceId, filter, 'all', '');
+
+    const rows = db
+      .prepare(
+        `SELECT ri.match_status,
+                ri.resolution_status,
+                ri.resolution_note,
+                ri.resolved_by,
+                ri.resolved_at,
+                ri.time_delta_sec,
+                ri.duration_delta_sec,
+                ri.carrier_charge_centavos,
+                ri.smdr_base_cost_centavos,
+                ri.amount_delta_centavos,
+                ri.match_reason,
+                cil.line_number as carrier_line_number,
+                cil.started_at as carrier_started_at,
+                cil.called_number_raw as carrier_called_number,
+                cil.duration_sec as carrier_duration_sec,
+                cil.external_ref as carrier_ref,
+                lc.started_at as smdr_started_at,
+                lc.called_party as smdr_called_number,
+                lc.extension_number as smdr_extension,
+                lc.billing_status as smdr_billing_status,
+                COALESCE(lc.billable_duration_sec, lc.total_duration_sec) as smdr_duration_sec,
+                emp.full_name as smdr_employee_name,
+                dept.name as smdr_department_name
+         FROM carrier_reconciliation_items ri
+         LEFT JOIN carrier_invoice_lines cil ON cil.id = ri.invoice_line_id
+         LEFT JOIN logical_calls lc ON lc.id = ri.logical_call_id
+         LEFT JOIN employees emp ON emp.id = lc.employee_id
+         LEFT JOIN departments dept ON dept.id = lc.department_id
+         WHERE ${whereSql}
+         ORDER BY ri.match_status ASC, ABS(ri.amount_delta_centavos) DESC, ri.id ASC`
+      )
+      .all(...params) as Array<Record<string, string | number | null>>;
+
+    const headers = [
+      'Match Status',
+      'Resolution Status',
+      'Carrier Line',
+      'Carrier Timestamp',
+      'Carrier Called Number',
+      'Carrier Duration (s)',
+      'Carrier Charge (PHP)',
+      'Carrier Ref',
+      'SMDR Timestamp',
+      'SMDR Called Number',
+      'SMDR Employee',
+      'Department',
+      'SMDR Billing Status',
+      'SMDR Duration (s)',
+      'SMDR Base Cost (PHP)',
+      'Time Delta (s)',
+      'Duration Delta (s)',
+      'Charge Variance (PHP)',
+      'Reason',
+      'Resolution Note',
+      'Resolved By',
+      'Resolved At',
+    ];
+
+    const csvLines = [headers.map((h) => escapeCsvCell(h)).join(',')];
+    for (const r of rows) {
+      const empDisplay = r.smdr_employee_name && r.smdr_extension
+        ? `${r.smdr_employee_name} (${r.smdr_extension})`
+        : r.smdr_employee_name || r.smdr_extension || '';
+      const lineCells: Array<string | number> = [
+        String(r.match_status ?? ''),
+        String(r.resolution_status ?? ''),
+        r.carrier_line_number ?? '',
+        String(r.carrier_started_at ?? ''),
+        String(r.carrier_called_number ?? ''),
+        r.carrier_duration_sec ?? '',
+        Number(((Number(r.carrier_charge_centavos ?? 0)) / 100).toFixed(2)),
+        String(r.carrier_ref ?? ''),
+        String(r.smdr_started_at ?? ''),
+        String(r.smdr_called_number ?? ''),
+        String(empDisplay),
+        String(r.smdr_department_name ?? ''),
+        String(r.smdr_billing_status ?? ''),
+        r.smdr_duration_sec ?? '',
+        Number(((Number(r.smdr_base_cost_centavos ?? 0)) / 100).toFixed(2)),
+        r.time_delta_sec ?? '',
+        r.duration_delta_sec ?? '',
+        Number(((Number(r.amount_delta_centavos ?? 0)) / 100).toFixed(2)),
+        String(r.match_reason ?? ''),
+        String(r.resolution_note ?? ''),
+        String(r.resolved_by ?? ''),
+        String(r.resolved_at ?? ''),
+      ];
+      csvLines.push(lineCells.map((c) => escapeCsvCell(c)).join(','));
+    }
+
+    const safeName = formatCsvFilename(`reconciliation-${invoice.period_code}-${invoice.invoice_number}-${filter}.csv`);
+    logAudit(
+      req.user!.username,
+      'EXPORT_CARRIER_RECONCILIATION',
+      'carrier_invoices',
+      invoiceId,
+      `Exported ${rows.length} reconciliation row(s) (${filter}) for invoice ${invoice.invoice_number}`
+    );
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+    res.send('\uFEFF' + csvLines.join('\r\n'));
+  }
+);
 
 apiRouter.post('/accounting/adjustments', requireAuth, requireRole('Billing Administrator'), (req, res) => {
   const schema = z.object({
@@ -8546,4 +9335,225 @@ apiRouter.get('/audit-logs/export', requireAuth, requireRole('System Administrat
   res.setHeader('Content-Disposition', `attachment; filename="smdr-audit-logs-${stamp}.csv"`);
   res.send(csvLines.join('\n'));
 });
+
+// Notification Settings, Webhooks, Test Sends, and Delivery Outbox / Retry Logs
+apiRouter.get(
+  '/notifications/settings',
+  requireAuth,
+  requireRole('System Administrator', 'Billing Administrator', 'Auditor'),
+  (_req, res) => {
+    res.json({
+      smtp: getSmtpSettingsPublic(),
+      webhooks: listWebhooks(),
+    });
+  }
+);
+
+apiRouter.put(
+  '/notifications/smtp',
+  requireAuth,
+  requireRole('System Administrator'),
+  (req, res) => {
+    const parsed = smtpSettingsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid SMTP configuration.' });
+      return;
+    }
+    try {
+      const smtp = saveSmtpSettings(parsed.data);
+      logAudit(
+        req.user!.username,
+        'UPDATE_SMTP_SETTINGS',
+        'system_settings',
+        'smtp',
+        `Updated SMTP configuration (enabled=${smtp.enabled}, host=${smtp.host || 'none'}, port=${smtp.port}, security=${smtp.security})`
+      );
+      res.json({ smtp });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save SMTP settings.' });
+    }
+  }
+);
+
+apiRouter.post(
+  '/notifications/smtp/test',
+  requireAuth,
+  requireRole('System Administrator'),
+  asyncHandler(async (req, res) => {
+    const schema = z.object({ recipient: z.string().trim().email('Enter a valid test recipient email.') });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter a valid test recipient email.' });
+      return;
+    }
+    try {
+      const delivery = await sendTestSmtp(parsed.data.recipient);
+      logAudit(
+        req.user!.username,
+        'TEST_SMTP_DELIVERY',
+        'notification_deliveries',
+        delivery.id,
+        `Test email to ${parsed.data.recipient}: ${delivery.status}${delivery.last_error ? ` (${delivery.last_error})` : ''}`
+      );
+      res.status(delivery.status === 'sent' ? 200 : 502).json({
+        delivery,
+        ...(delivery.status !== 'sent' ? { error: delivery.last_error || 'SMTP test delivery failed.' } : {}),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'SMTP test failed.' });
+    }
+  })
+);
+
+apiRouter.post(
+  '/notifications/webhooks',
+  requireAuth,
+  requireRole('System Administrator'),
+  asyncHandler(async (req, res) => {
+    const parsed = webhookInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid webhook configuration.' });
+      return;
+    }
+    try {
+      const webhook = await createWebhook(parsed.data, req.user!.username);
+      logAudit(
+        req.user!.username,
+        'CREATE_NOTIFICATION_WEBHOOK',
+        'notification_webhooks',
+        webhook.id,
+        `Created ${webhook.format} webhook "${webhook.name}" for [${webhook.events.join(', ')}]`
+      );
+      res.status(201).json({ webhook });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create webhook.' });
+    }
+  })
+);
+
+apiRouter.put(
+  '/notifications/webhooks/:id',
+  requireAuth,
+  requireRole('System Administrator'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid webhook ID.' });
+      return;
+    }
+    const parsed = webhookInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid webhook configuration.' });
+      return;
+    }
+    try {
+      const webhook = await updateWebhook(id, parsed.data);
+      if (!webhook) {
+        res.status(404).json({ error: 'Webhook not found.' });
+        return;
+      }
+      logAudit(
+        req.user!.username,
+        'UPDATE_NOTIFICATION_WEBHOOK',
+        'notification_webhooks',
+        webhook.id,
+        `Updated ${webhook.format} webhook "${webhook.name}" (enabled=${webhook.enabled})`
+      );
+      res.json({ webhook });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update webhook.' });
+    }
+  })
+);
+
+apiRouter.delete(
+  '/notifications/webhooks/:id',
+  requireAuth,
+  requireRole('System Administrator'),
+  (req, res) => {
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid webhook ID.' });
+      return;
+    }
+    const deleted = deleteWebhook(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Webhook not found.' });
+      return;
+    }
+    logAudit(req.user!.username, 'DELETE_NOTIFICATION_WEBHOOK', 'notification_webhooks', id, `Deleted webhook #${id}`);
+    res.json({ deleted: true });
+  }
+);
+
+apiRouter.post(
+  '/notifications/webhooks/:id/test',
+  requireAuth,
+  requireRole('System Administrator'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid webhook ID.' });
+      return;
+    }
+    try {
+      const delivery = await sendTestWebhook(id);
+      logAudit(
+        req.user!.username,
+        'TEST_WEBHOOK_DELIVERY',
+        'notification_deliveries',
+        delivery.id,
+        `Test webhook #${id}: ${delivery.status}${delivery.last_error ? ` (${delivery.last_error})` : ''}`
+      );
+      res.status(delivery.status === 'sent' ? 200 : 502).json({
+        delivery,
+        ...(delivery.status !== 'sent' ? { error: delivery.last_error || 'Webhook test delivery failed.' } : {}),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Webhook test failed.' });
+    }
+  })
+);
+
+apiRouter.get(
+  '/notifications/deliveries',
+  requireAuth,
+  requireRole('System Administrator', 'Billing Administrator', 'Auditor'),
+  (req, res) => {
+    const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+    const channel = typeof req.query.channel === 'string' ? req.query.channel : undefined;
+    const eventType = typeof req.query.eventType === 'string' ? req.query.eventType : undefined;
+    const page = Math.max(1, parsePositiveInt(req.query.page) ?? 1);
+    const pageSize = Math.min(200, Math.max(1, parsePositiveInt(req.query.pageSize) ?? 25));
+    const offset = (page - 1) * pageSize;
+    const result = listNotificationDeliveries({ status, channel, eventType, limit: pageSize, offset });
+    res.json({ ...result, page, pageSize });
+  }
+);
+
+apiRouter.post(
+  '/notifications/deliveries/:id/retry',
+  requireAuth,
+  requireRole('System Administrator', 'Billing Administrator'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid delivery ID.' });
+      return;
+    }
+    const delivery = await retryDeliveryManually(id);
+    if (!delivery) {
+      res.status(404).json({ error: 'Delivery record not found.' });
+      return;
+    }
+    logAudit(
+      req.user!.username,
+      'RETRY_NOTIFICATION_DELIVERY',
+      'notification_deliveries',
+      id,
+      `Manually retried delivery #${id} (${delivery.channel} -> ${delivery.target}): ${delivery.status}`
+    );
+    res.json({ delivery });
+  })
+);
 

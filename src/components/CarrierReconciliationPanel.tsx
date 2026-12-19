@@ -1,0 +1,1529 @@
+import {
+  AlertTriangle,
+  Check,
+  Download,
+  FileSpreadsheet,
+  Lock,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+
+export interface CarrierInvoiceSummary {
+  billingPeriodId: number;
+  invoiceCount: number;
+  matchedCount: number;
+  varianceCount: number;
+  carrierOnlyCount: number;
+  smdrOnlyCount: number;
+  openDiscrepancyCount: number;
+  disputedCount: number;
+  resolvedCount: number;
+  carrierTotalCentavos: number;
+  smdrTotalCentavos: number;
+  varianceTotalCentavos: number;
+  unreconciledPeriod: boolean;
+}
+
+interface CarrierInvoice {
+  id: number;
+  billing_period_id: number;
+  provider_name: string;
+  invoice_number: string;
+  invoice_date: string | null;
+  source_filename: string;
+  time_tolerance_sec: number;
+  duration_tolerance_sec: number;
+  amount_tolerance_centavos: number;
+  total_lines: number;
+  matched_count: number;
+  variance_count: number;
+  carrier_only_count: number;
+  smdr_only_count: number;
+  carrier_total_centavos: number;
+  smdr_total_centavos: number;
+  variance_total_centavos: number;
+  status: string;
+  uploaded_by: string;
+  created_at: string;
+  reconciled_at: string;
+  open_discrepancy_count?: number;
+  disputed_count?: number;
+  resolved_count?: number;
+}
+
+interface ReconciliationItem {
+  id: number;
+  invoice_id: number;
+  invoice_line_id: number | null;
+  logical_call_id: number | null;
+  match_status: 'matched' | 'variance' | 'carrier_only' | 'smdr_only';
+  time_delta_sec: number | null;
+  duration_delta_sec: number | null;
+  carrier_charge_centavos: number;
+  smdr_base_cost_centavos: number;
+  amount_delta_centavos: number;
+  match_reason: string;
+  resolution_status: 'open' | 'accepted' | 'disputed' | 'resolved';
+  resolution_note: string;
+  resolved_by: string | null;
+  resolved_at: string | null;
+  carrier_line_number: number | null;
+  carrier_started_at: string | null;
+  carrier_called_number: string | null;
+  carrier_calling_number: string | null;
+  carrier_trunk: string | null;
+  carrier_call_type: string | null;
+  carrier_ref: string | null;
+  carrier_duration_sec: number | null;
+  smdr_started_at: string | null;
+  smdr_called_number: string | null;
+  smdr_dialed_digits: string | null;
+  smdr_extension: string | null;
+  smdr_call_type: string | null;
+  smdr_billing_status: string | null;
+  smdr_trunk: string | null;
+  smdr_duration_sec: number | null;
+  smdr_employee_name: string | null;
+  smdr_department_name: string | null;
+}
+
+interface CsvPreviewResponse {
+  filename: string;
+  headers: string[];
+  sampleRows: string[][];
+  totalRows: number;
+  suggestedMapping: {
+    startedAtColumn?: string;
+    dateColumn?: string;
+    timeColumn?: string;
+    calledNumberColumn?: string;
+    durationColumn?: string;
+    chargeColumn?: string;
+    callingNumberColumn?: string;
+    trunkColumn?: string;
+    callTypeColumn?: string;
+    externalRefColumn?: string;
+    durationUnit?: 'auto' | 'seconds' | 'minutes';
+    dateOrder?: 'auto' | 'mdy' | 'dmy';
+  };
+}
+
+interface CarrierReconciliationPanelProps {
+  periodId: number;
+  periodCode: string;
+  periodLabel: string;
+  periodLocked: boolean;
+  canEdit: boolean;
+  onSummaryChange?: (summary: CarrierInvoiceSummary | null) => void;
+}
+
+const MATCH_FILTER_LABELS: Array<{ key: string; label: string }> = [
+  { key: 'discrepancies', label: 'Discrepancies' },
+  { key: 'all', label: 'All' },
+  { key: 'variance', label: 'Variance' },
+  { key: 'carrier_only', label: 'Carrier only' },
+  { key: 'smdr_only', label: 'SMDR only' },
+  { key: 'matched', label: 'Matched' },
+];
+
+const MATCH_STATUS_LABEL: Record<ReconciliationItem['match_status'], string> = {
+  matched: 'Matched',
+  variance: 'Variance',
+  carrier_only: 'Carrier only',
+  smdr_only: 'SMDR only',
+};
+
+const MATCH_STATUS_CLASS: Record<ReconciliationItem['match_status'], string> = {
+  matched: 'text-emerald-700 dark:text-emerald-400',
+  variance: 'text-amber-700 dark:text-amber-300',
+  carrier_only: 'text-red-700 dark:text-red-300',
+  smdr_only: 'text-sky-700 dark:text-sky-300',
+};
+
+const RESOLUTION_STATUS_CLASS: Record<ReconciliationItem['resolution_status'], string> = {
+  open: 'text-slate-600 dark:text-slate-400',
+  accepted: 'text-emerald-700 dark:text-emerald-400',
+  disputed: 'text-red-700 dark:text-red-300',
+  resolved: 'text-slate-700 dark:text-slate-200',
+};
+
+function formatSignedCentavos(centavos: number): string {
+  const sign = centavos > 0 ? '+' : centavos < 0 ? '-' : '';
+  return `${sign}${formatPhp(Math.abs(centavos))}`;
+}
+
+function formatEmployeeLabel(name: string | null, ext: string | null): string {
+  if (name && ext) return `${name} (${ext})`;
+  return name || ext || '—';
+}
+
+export function CarrierReconciliationPanel({
+  periodId,
+  periodCode,
+  periodLabel,
+  periodLocked,
+  canEdit,
+  onSummaryChange,
+}: CarrierReconciliationPanelProps) {
+  const canMutate = canEdit && !periodLocked;
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [summary, setSummary] = useState<CarrierInvoiceSummary | null>(null);
+  const [invoices, setInvoices] = useState<CarrierInvoice[]>([]);
+  const [selectedInvoiceId, setSelectedInvoiceId] = useState<number | null>(null);
+  const [loadingSummary, setLoadingSummary] = useState(false);
+
+  // Review queue state
+  const [items, setItems] = useState<ReconciliationItem[]>([]);
+  const [itemsTotal, setItemsTotal] = useState(0);
+  const [loadingItems, setLoadingItems] = useState(false);
+  const [matchFilter, setMatchFilter] = useState('discrepancies');
+  const [resolutionFilter, setResolutionFilter] = useState('all');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [page, setPage] = useState(1);
+  const pageSize = 25;
+
+  // Messages
+  const [notice, setNotice] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  // Inline upload & mapping flow
+  const [showUpload, setShowUpload] = useState(false);
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [csvPreview, setCsvPreview] = useState<CsvPreviewResponse | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [submittingUpload, setSubmittingUpload] = useState(false);
+
+  const [providerName, setProviderName] = useState('');
+  const [invoiceNumber, setInvoiceNumber] = useState('');
+  const [invoiceDate, setInvoiceDate] = useState('');
+  const [timestampMode, setTimestampMode] = useState<'combined' | 'split'>('combined');
+  const [startedAtColumn, setStartedAtColumn] = useState('');
+  const [dateColumn, setDateColumn] = useState('');
+  const [timeColumn, setTimeColumn] = useState('');
+  const [calledNumberColumn, setCalledNumberColumn] = useState('');
+  const [durationColumn, setDurationColumn] = useState('');
+  const [chargeColumn, setChargeColumn] = useState('');
+  const [callingNumberColumn, setCallingNumberColumn] = useState('');
+  const [trunkColumn, setTrunkColumn] = useState('');
+  const [callTypeColumn, setCallTypeColumn] = useState('');
+  const [externalRefColumn, setExternalRefColumn] = useState('');
+  const [durationUnit, setDurationUnit] = useState<'auto' | 'seconds' | 'minutes'>('auto');
+  const [dateOrder, setDateOrder] = useState<'auto' | 'mdy' | 'dmy'>('auto');
+  const [timeTolSec, setTimeTolSec] = useState('120');
+  const [durTolSec, setDurTolSec] = useState('10');
+  const [amtTolPhp, setAmtTolPhp] = useState('0.50');
+
+  // Re-run tolerances panel
+  const [showRerun, setShowRerun] = useState(false);
+  const [rerunTimeTol, setRerunTimeTol] = useState('120');
+  const [rerunDurTol, setRerunDurTol] = useState('10');
+  const [rerunAmtTol, setRerunAmtTol] = useState('0.50');
+  const [rerunning, setRerunning] = useState(false);
+
+  // Delete confirm
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+
+  // Inline item review editor
+  const [editingItemId, setEditingItemId] = useState<number | null>(null);
+  const [editStatus, setEditStatus] = useState<ReconciliationItem['resolution_status']>('resolved');
+  const [editNote, setEditNote] = useState('');
+  const [savingItem, setSavingItem] = useState(false);
+
+  // Bulk resolve selection
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [bulkStatus, setBulkStatus] = useState<ReconciliationItem['resolution_status']>('accepted');
+  const [bulkNote, setBulkNote] = useState('');
+  const [bulkSaving, setBulkSaving] = useState(false);
+
+  const selectedInvoice = invoices.find((inv) => inv.id === selectedInvoiceId) ?? invoices[0] ?? null;
+
+  const loadSummary = useCallback(async () => {
+    setLoadingSummary(true);
+    try {
+      const res = await apiFetch<{ summary: CarrierInvoiceSummary; invoices: CarrierInvoice[] }>(
+        `/api/v1/accounting/reconciliation/summary?periodId=${periodId}`
+      );
+      setSummary(res.summary);
+      setInvoices(res.invoices);
+      onSummaryChange?.(res.summary);
+      setSelectedInvoiceId((prev) => {
+        if (prev && res.invoices.some((i) => i.id === prev)) return prev;
+        return res.invoices[0]?.id ?? null;
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load carrier reconciliation summary.');
+      onSummaryChange?.(null);
+    } finally {
+      setLoadingSummary(false);
+    }
+  }, [periodId, onSummaryChange]);
+
+  const loadItems = useCallback(async () => {
+    if (!selectedInvoice) {
+      setItems([]);
+      setItemsTotal(0);
+      return;
+    }
+    setLoadingItems(true);
+    try {
+      const qs = new URLSearchParams({
+        matchStatus: matchFilter,
+        resolutionStatus: resolutionFilter,
+        page: String(page),
+        pageSize: String(pageSize),
+      });
+      if (searchTerm.trim()) qs.set('search', searchTerm.trim());
+      const res = await apiFetch<{ items: ReconciliationItem[]; total: number }>(
+        `/api/v1/accounting/reconciliation/invoices/${selectedInvoice.id}/items?${qs.toString()}`
+      );
+      setItems(res.items);
+      setItemsTotal(res.total);
+      setSelectedIds([]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load reconciliation items.');
+    } finally {
+      setLoadingItems(false);
+    }
+  }, [selectedInvoice, matchFilter, resolutionFilter, searchTerm, page]);
+
+  useEffect(() => {
+    setNotice('');
+    setErrorMsg('');
+    setShowUpload(false);
+    setShowRerun(false);
+    setConfirmDeleteId(null);
+    setEditingItemId(null);
+    setSelectedIds([]);
+    setPage(1);
+    void loadSummary();
+  }, [periodId, loadSummary]);
+
+  useEffect(() => {
+    void loadItems();
+  }, [loadItems]);
+
+  useEffect(() => {
+    if (selectedInvoice) {
+      setRerunTimeTol(String(selectedInvoice.time_tolerance_sec));
+      setRerunDurTol(String(selectedInvoice.duration_tolerance_sec));
+      setRerunAmtTol((selectedInvoice.amount_tolerance_centavos / 100).toFixed(2));
+    }
+  }, [selectedInvoice]);
+
+  function resetUploadForm() {
+    setUploadFile(null);
+    setCsvPreview(null);
+    setProviderName('');
+    setInvoiceNumber('');
+    setInvoiceDate('');
+    setStartedAtColumn('');
+    setDateColumn('');
+    setTimeColumn('');
+    setCalledNumberColumn('');
+    setDurationColumn('');
+    setChargeColumn('');
+    setCallingNumberColumn('');
+    setTrunkColumn('');
+    setCallTypeColumn('');
+    setExternalRefColumn('');
+    setDurationUnit('auto');
+    setDateOrder('auto');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }
+
+  async function handleFileSelected(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorMsg('');
+    setNotice('');
+    setUploadFile(file);
+    setPreviewLoading(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const preview = await apiFetch<CsvPreviewResponse>('/api/v1/accounting/reconciliation/preview-csv', {
+        method: 'POST',
+        body: formData,
+      });
+      setCsvPreview(preview);
+      const m = preview.suggestedMapping;
+      if (m.startedAtColumn) {
+        setTimestampMode('combined');
+        setStartedAtColumn(m.startedAtColumn);
+        setDateColumn('');
+        setTimeColumn('');
+      } else if (m.dateColumn) {
+        setTimestampMode('split');
+        setDateColumn(m.dateColumn);
+        setTimeColumn(m.timeColumn || '');
+        setStartedAtColumn('');
+      } else {
+        setTimestampMode('combined');
+        setStartedAtColumn('');
+        setDateColumn('');
+        setTimeColumn('');
+      }
+      setCalledNumberColumn(m.calledNumberColumn || '');
+      setDurationColumn(m.durationColumn || '');
+      setChargeColumn(m.chargeColumn || '');
+      setCallingNumberColumn(m.callingNumberColumn || '');
+      setTrunkColumn(m.trunkColumn || '');
+      setCallTypeColumn(m.callTypeColumn || '');
+      setExternalRefColumn(m.externalRefColumn || '');
+      setDurationUnit(m.durationUnit || 'auto');
+      setDateOrder(m.dateOrder || 'auto');
+      if (!invoiceNumber) {
+        const stem = file.name.replace(/\.[^.]+$/, '').replace(/[_]+/g, '-').slice(0, 40);
+        setInvoiceNumber(stem);
+      }
+    } catch (err) {
+      setCsvPreview(null);
+      setUploadFile(null);
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to read CSV headers.');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+
+  async function handleUploadSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!uploadFile || !csvPreview) return;
+    setErrorMsg('');
+    setNotice('');
+    setSubmittingUpload(true);
+    try {
+      const mapping = {
+        ...(timestampMode === 'combined'
+          ? { startedAtColumn }
+          : { dateColumn, ...(timeColumn ? { timeColumn } : {}) }),
+        calledNumberColumn,
+        durationColumn,
+        chargeColumn,
+        ...(callingNumberColumn ? { callingNumberColumn } : {}),
+        ...(trunkColumn ? { trunkColumn } : {}),
+        ...(callTypeColumn ? { callTypeColumn } : {}),
+        ...(externalRefColumn ? { externalRefColumn } : {}),
+        durationUnit,
+        dateOrder,
+      };
+      const formData = new FormData();
+      formData.append('file', uploadFile);
+      formData.append('billingPeriodId', String(periodId));
+      formData.append('providerName', providerName.trim());
+      formData.append('invoiceNumber', invoiceNumber.trim());
+      if (invoiceDate.trim()) formData.append('invoiceDate', invoiceDate.trim());
+      formData.append('timeToleranceSec', timeTolSec);
+      formData.append('durationToleranceSec', durTolSec);
+      formData.append('amountTolerancePhp', amtTolPhp);
+      formData.append('mapping', JSON.stringify(mapping));
+
+      const res = await apiFetch<{
+        invoice: CarrierInvoice;
+        summary: CarrierInvoiceSummary;
+        skippedCount: number;
+      }>('/api/v1/accounting/reconciliation/invoices', {
+        method: 'POST',
+        body: formData,
+      });
+
+      setSummary(res.summary);
+      onSummaryChange?.(res.summary);
+      setSelectedInvoiceId(res.invoice.id);
+      setMatchFilter(
+        res.invoice.variance_count + res.invoice.carrier_only_count + res.invoice.smdr_only_count > 0
+          ? 'discrepancies'
+          : 'all'
+      );
+      setPage(1);
+      setShowUpload(false);
+      resetUploadForm();
+      setNotice(
+        `Reconciled ${res.invoice.total_lines} line(s) for ${res.invoice.provider_name} (${res.invoice.invoice_number}): ${res.invoice.matched_count} matched, ${res.invoice.variance_count} variance, ${res.invoice.carrier_only_count} carrier-only, ${res.invoice.smdr_only_count} SMDR-only${res.skippedCount > 0 ? ` (${res.skippedCount} unparsed row(s) skipped)` : ''}.`
+      );
+      await loadSummary();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to reconcile carrier invoice.');
+    } finally {
+      setSubmittingUpload(false);
+    }
+  }
+
+  async function handleRerunMatching(e: FormEvent) {
+    e.preventDefault();
+    if (!selectedInvoice) return;
+    setErrorMsg('');
+    setNotice('');
+    setRerunning(true);
+    try {
+      const res = await apiFetch<{ invoice: CarrierInvoice; summary: CarrierInvoiceSummary }>(
+        `/api/v1/accounting/reconciliation/invoices/${selectedInvoice.id}/rerun`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            timeToleranceSec: Number(rerunTimeTol),
+            durationToleranceSec: Number(rerunDurTol),
+            amountTolerancePhp: Number(rerunAmtTol),
+          }),
+        }
+      );
+      setSummary(res.summary);
+      onSummaryChange?.(res.summary);
+      setShowRerun(false);
+      setNotice('Re-ran reconciliation with updated tolerances. Existing resolution notes were preserved for unchanged matches.');
+      await loadSummary();
+      await loadItems();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to re-run reconciliation.');
+    } finally {
+      setRerunning(false);
+    }
+  }
+
+  async function handleDeleteInvoice(invoiceId: number) {
+    setErrorMsg('');
+    setNotice('');
+    try {
+      const res = await apiFetch<{ deleted: boolean; summary: CarrierInvoiceSummary }>(
+        `/api/v1/accounting/reconciliation/invoices/${invoiceId}`,
+        { method: 'DELETE' }
+      );
+      setConfirmDeleteId(null);
+      setSummary(res.summary);
+      onSummaryChange?.(res.summary);
+      setNotice('Carrier invoice batch deleted.');
+      await loadSummary();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete carrier invoice.');
+    }
+  }
+
+  function startEditItem(item: ReconciliationItem) {
+    setEditingItemId(item.id);
+    setEditStatus(item.resolution_status === 'open' ? 'resolved' : item.resolution_status);
+    setEditNote(item.resolution_note || '');
+  }
+
+  async function handleSaveItemResolution(itemId: number) {
+    setErrorMsg('');
+    setSavingItem(true);
+    try {
+      const res = await apiFetch<{ summary: CarrierInvoiceSummary }>(
+        `/api/v1/accounting/reconciliation/items/${itemId}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            resolutionStatus: editStatus,
+            resolutionNote: editNote.trim(),
+          }),
+        }
+      );
+      setEditingItemId(null);
+      setSummary(res.summary);
+      onSummaryChange?.(res.summary);
+      await loadSummary();
+      await loadItems();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save resolution.');
+    } finally {
+      setSavingItem(false);
+    }
+  }
+
+  async function handleBulkResolve() {
+    if (!selectedInvoice || selectedIds.length === 0) return;
+    setErrorMsg('');
+    setBulkSaving(true);
+    try {
+      const res = await apiFetch<{ updatedCount: number; summary: CarrierInvoiceSummary }>(
+        `/api/v1/accounting/reconciliation/invoices/${selectedInvoice.id}/bulk-resolve`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            itemIds: selectedIds,
+            resolutionStatus: bulkStatus,
+            resolutionNote: bulkNote.trim(),
+          }),
+        }
+      );
+      setBulkNote('');
+      setSelectedIds([]);
+      setSummary(res.summary);
+      onSummaryChange?.(res.summary);
+      setNotice(`Updated ${res.updatedCount} reconciliation item(s) to ${bulkStatus}.`);
+      await loadSummary();
+      await loadItems();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Bulk update failed.');
+    } finally {
+      setBulkSaving(false);
+    }
+  }
+
+  async function handleExportCsv() {
+    if (!selectedInvoice) return;
+    setErrorMsg('');
+    try {
+      await apiDownload(
+        `/api/v1/accounting/reconciliation/invoices/${selectedInvoice.id}/export.csv?filter=${encodeURIComponent(matchFilter)}`,
+        `reconciliation-${periodCode}-${selectedInvoice.invoice_number}-${matchFilter}.csv`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to export reconciliation CSV.');
+    }
+  }
+
+  const allVisibleSelected = items.length > 0 && items.every((it) => selectedIds.includes(it.id));
+  const totalPages = Math.max(1, Math.ceil(itemsTotal / pageSize));
+
+  return (
+    <section className="glass-panel rounded-[18px] overflow-hidden">
+      <div className="px-4 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Carrier invoice reconciliation
+          </h2>
+          <p className="text-xs text-slate-600 dark:text-slate-400">
+            Compare carrier CSV line items against MiCAS SMDR base cost (before markup and tax) for {periodLabel}.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {selectedInvoice && (
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export CSV</span>
+            </button>
+          )}
+          {canMutate && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowUpload((prev) => !prev);
+                setShowRerun(false);
+              }}
+              className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Upload Carrier CSV</span>
+            </button>
+          )}
+          {periodLocked && (
+            <span className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400 font-medium">
+              <Lock className="w-3.5 h-3.5" />
+              <span>Read-only (locked)</span>
+            </span>
+          )}
+        </div>
+      </div>
+
+      {(notice || errorMsg) && (
+        <div className="px-4 pt-3 space-y-2">
+          {notice && (
+            <div className="glass-notice px-3.5 py-2 text-xs rounded-[12px] text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2">
+              <span>{notice}</span>
+              <button type="button" onClick={() => setNotice('')} className="text-slate-500 hover:text-slate-700 dark:hover:text-slate-200">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+          {errorMsg && (
+            <div className="px-3.5 py-2 text-xs rounded-[12px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200 flex items-center justify-between gap-2">
+              <span>{errorMsg}</span>
+              <button type="button" onClick={() => setErrorMsg('')} className="text-red-700 dark:text-red-300">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Upload & Column Mapping Form */}
+      {showUpload && canMutate && (
+        <form onSubmit={handleUploadSubmit} className="m-4 glass-subsurface border border-[var(--glass-line)] rounded-[14px] p-4 space-y-4 text-xs">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                <FileSpreadsheet className="w-4 h-4 text-[var(--dashboard-accent)]" />
+                <span>Import carrier invoice CSV</span>
+              </div>
+              <p className="text-slate-600 dark:text-slate-400 mt-0.5">
+                Upload a CSV export from your carrier, verify the mapped columns, and run tolerance-based matching against SMDR base costs.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowUpload(false);
+                resetUploadForm();
+              }}
+              className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+              aria-label="Close upload form"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+            <label className="flex flex-col gap-1 md:col-span-2">
+              <span className="text-[11px] text-slate-600 dark:text-slate-400">CSV file (max 5 MB)</span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".csv,text/csv"
+                onChange={handleFileSelected}
+                className="glass-input px-2.5 py-1.5 rounded-[11px] text-xs file:mr-2 file:py-0.5 file:px-2 file:rounded-[6px] file:border-0 file:bg-slate-200 dark:file:bg-slate-700 file:text-xs file:font-medium"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-slate-600 dark:text-slate-400">Carrier / provider</span>
+              <input
+                type="text"
+                required
+                placeholder="e.g. Primary SIP Provider"
+                value={providerName}
+                onChange={(e) => setProviderName(e.target.value)}
+                className="glass-input px-2.5 py-1.5 rounded-[11px]"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-slate-600 dark:text-slate-400">Invoice number</span>
+              <input
+                type="text"
+                required
+                placeholder="e.g. INV-2026-1201"
+                value={invoiceNumber}
+                onChange={(e) => setInvoiceNumber(e.target.value)}
+                className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
+              />
+            </label>
+          </div>
+
+          {previewLoading && (
+            <div className="text-slate-600 dark:text-slate-400 py-2">Analyzing CSV headers and preview rows...</div>
+          )}
+
+          {csvPreview && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--glass-line)] pt-3">
+                <div className="font-medium text-slate-800 dark:text-slate-200">
+                  Detected {csvPreview.headers.length} columns · {csvPreview.totalRows.toLocaleString()} call row(s) in {csvPreview.filename}
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Timestamp format:</span>
+                  <div className="glass-seg">
+                    <button
+                      type="button"
+                      aria-selected={timestampMode === 'combined'}
+                      onClick={() => setTimestampMode('combined')}
+                      className="glass-seg-btn"
+                    >
+                      Combined
+                    </button>
+                    <button
+                      type="button"
+                      aria-selected={timestampMode === 'split'}
+                      onClick={() => setTimestampMode('split')}
+                      className="glass-seg-btn"
+                    >
+                      Date + Time
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {timestampMode === 'combined' ? (
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">Date / Time column *</span>
+                    <select
+                      required
+                      value={startedAtColumn}
+                      onChange={(e) => setStartedAtColumn(e.target.value)}
+                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    >
+                      <option value="">Select column…</option>
+                      {csvPreview.headers.map((h) => (
+                        <option key={h} value={h}>{h}</option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[11px] text-slate-600 dark:text-slate-400">Date column *</span>
+                      <select
+                        required
+                        value={dateColumn}
+                        onChange={(e) => setDateColumn(e.target.value)}
+                        className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                      >
+                        <option value="">Select column…</option>
+                        {csvPreview.headers.map((h) => (
+                          <option key={h} value={h}>{h}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[11px] text-slate-600 dark:text-slate-400">Time column</span>
+                      <select
+                        value={timeColumn}
+                        onChange={(e) => setTimeColumn(e.target.value)}
+                        className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                      >
+                        <option value="">None</option>
+                        {csvPreview.headers.map((h) => (
+                          <option key={h} value={h}>{h}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </>
+                )}
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Called / Destination # *</span>
+                  <select
+                    required
+                    value={calledNumberColumn}
+                    onChange={(e) => setCalledNumberColumn(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  >
+                    <option value="">Select column…</option>
+                    {csvPreview.headers.map((h) => (
+                      <option key={h} value={h}>{h}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Duration column *</span>
+                  <select
+                    required
+                    value={durationColumn}
+                    onChange={(e) => setDurationColumn(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  >
+                    <option value="">Select column…</option>
+                    {csvPreview.headers.map((h) => (
+                      <option key={h} value={h}>{h}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Charge / Amount column *</span>
+                  <select
+                    required
+                    value={chargeColumn}
+                    onChange={(e) => setChargeColumn(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  >
+                    <option value="">Select column…</option>
+                    {csvPreview.headers.map((h) => (
+                      <option key={h} value={h}>{h}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Calling / Ext (optional)</span>
+                  <select
+                    value={callingNumberColumn}
+                    onChange={(e) => setCallingNumberColumn(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  >
+                    <option value="">None</option>
+                    {csvPreview.headers.map((h) => (
+                      <option key={h} value={h}>{h}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Trunk (optional)</span>
+                  <select
+                    value={trunkColumn}
+                    onChange={(e) => setTrunkColumn(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  >
+                    <option value="">None</option>
+                    {csvPreview.headers.map((h) => (
+                      <option key={h} value={h}>{h}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">External Ref (optional)</span>
+                  <select
+                    value={externalRefColumn}
+                    onChange={(e) => setExternalRefColumn(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  >
+                    <option value="">None</option>
+                    {csvPreview.headers.map((h) => (
+                      <option key={h} value={h}>{h}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Duration unit</span>
+                  <select
+                    value={durationUnit}
+                    onChange={(e) => setDurationUnit(e.target.value as 'auto' | 'seconds' | 'minutes')}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  >
+                    <option value="auto">Auto-detect</option>
+                    <option value="seconds">Seconds</option>
+                    <option value="minutes">Minutes</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 border-t border-[var(--glass-line)] pt-3">
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Invoice date (optional)</span>
+                  <input
+                    type="date"
+                    value={invoiceDate}
+                    onChange={(e) => setInvoiceDate(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Date order</span>
+                  <select
+                    value={dateOrder}
+                    onChange={(e) => setDateOrder(e.target.value as 'auto' | 'mdy' | 'dmy')}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                  >
+                    <option value="auto">Auto (YYYY-MM-DD / MDY)</option>
+                    <option value="mdy">MM/DD/YYYY</option>
+                    <option value="dmy">DD/MM/YYYY</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Time window (±sec)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={3600}
+                    value={timeTolSec}
+                    onChange={(e) => setTimeTolSec(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Duration tolerance (±sec)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={600}
+                    value={durTolSec}
+                    onChange={(e) => setDurTolSec(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Charge tolerance (±PHP)</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    max={10000}
+                    value={amtTolPhp}
+                    onChange={(e) => setAmtTolPhp(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                  />
+                </label>
+              </div>
+
+              {/* Sample CSV preview table */}
+              <div className="border border-[var(--glass-line)] rounded-[10px] overflow-x-auto bg-white/40 dark:bg-slate-900/40">
+                <table className="w-full text-[11px]">
+                  <thead className="border-b border-[var(--glass-line)] text-slate-600 dark:text-slate-400">
+                    <tr>
+                      {csvPreview.headers.map((h) => (
+                        <th key={h} className="text-left px-2.5 py-1.5 font-medium whitespace-nowrap">
+                          {h}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--glass-line)]">
+                    {csvPreview.sampleRows.map((row, idx) => (
+                      <tr key={idx}>
+                        {csvPreview.headers.map((h, colIdx) => (
+                          <td key={`${idx}-${h}`} className="px-2.5 py-1 font-mono whitespace-nowrap text-slate-700 dark:text-slate-300">
+                            {row[colIdx] || '—'}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowUpload(false);
+                    resetUploadForm();
+                  }}
+                  className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingUpload}
+                  className="glass-btn-primary px-4 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
+                >
+                  {submittingUpload ? 'Reconciling…' : 'Run Reconciliation'}
+                </button>
+              </div>
+            </div>
+          )}
+        </form>
+      )}
+
+      {/* Body */}
+      {loadingSummary && invoices.length === 0 ? (
+        <div className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+          Loading carrier reconciliation data…
+        </div>
+      ) : invoices.length === 0 ? (
+        <div className="px-4 py-8 text-center space-y-2 text-xs">
+          <div className="text-slate-700 dark:text-slate-300 font-medium">
+            No carrier invoices uploaded for {periodLabel} yet.
+          </div>
+          <p className="text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+            {periodLocked
+              ? 'This billing period was closed without an attached carrier invoice reconciliation batch.'
+              : 'Upload a carrier billing CSV to match line items against MiCAS SMDR base costs before closing the month.'}
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-4 p-4">
+          {/* Invoice selector + summary strip */}
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="text-slate-600 dark:text-slate-400">Invoice batch:</label>
+              <select
+                value={selectedInvoice ? String(selectedInvoice.id) : ''}
+                onChange={(e) => {
+                  setSelectedInvoiceId(Number(e.target.value));
+                  setPage(1);
+                  setEditingItemId(null);
+                  setConfirmDeleteId(null);
+                }}
+                className="glass-input px-3 py-1.5 rounded-[11px] font-medium"
+              >
+                {invoices.map((inv) => (
+                  <option key={inv.id} value={String(inv.id)}>
+                    {inv.provider_name} · {inv.invoice_number} ({inv.total_lines} lines)
+                  </option>
+                ))}
+              </select>
+              {selectedInvoice && (
+                <span className="text-slate-500 dark:text-slate-400">
+                  ±{selectedInvoice.time_tolerance_sec}s time · ±{selectedInvoice.duration_tolerance_sec}s dur · ±{formatPhp(selectedInvoice.amount_tolerance_centavos)}
+                </span>
+              )}
+            </div>
+
+            {selectedInvoice && canMutate && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowRerun((s) => !s)}
+                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] font-medium"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Adjust Tolerances</span>
+                </button>
+                {confirmDeleteId === selectedInvoice.id ? (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-red-700 dark:text-red-300 font-medium">Delete batch?</span>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteInvoice(selectedInvoice.id)}
+                      className="px-2.5 py-1 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700"
+                    >
+                      Confirm
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="glass-btn-secondary px-2.5 py-1 rounded-[9px]"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteId(selectedInvoice.id)}
+                    className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] text-red-700 dark:text-red-300 font-medium"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {showRerun && selectedInvoice && canMutate && (
+            <form
+              onSubmit={handleRerunMatching}
+              className="glass-subsurface border border-[var(--glass-line)] rounded-[12px] p-3 flex flex-wrap items-end gap-3 text-xs"
+            >
+              <label className="flex flex-col gap-1 w-36">
+                <span className="text-[11px] text-slate-600 dark:text-slate-400">Time window (±sec)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={3600}
+                  required
+                  value={rerunTimeTol}
+                  onChange={(e) => setRerunTimeTol(e.target.value)}
+                  className="glass-input px-2.5 py-1.5 rounded-[10px] font-mono tabular-nums"
+                />
+              </label>
+              <label className="flex flex-col gap-1 w-40">
+                <span className="text-[11px] text-slate-600 dark:text-slate-400">Duration tolerance (±sec)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={600}
+                  required
+                  value={rerunDurTol}
+                  onChange={(e) => setRerunDurTol(e.target.value)}
+                  className="glass-input px-2.5 py-1.5 rounded-[10px] font-mono tabular-nums"
+                />
+              </label>
+              <label className="flex flex-col gap-1 w-40">
+                <span className="text-[11px] text-slate-600 dark:text-slate-400">Charge tolerance (±PHP)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  max={10000}
+                  required
+                  value={rerunAmtTol}
+                  onChange={(e) => setRerunAmtTol(e.target.value)}
+                  className="glass-input px-2.5 py-1.5 rounded-[10px] font-mono tabular-nums"
+                />
+              </label>
+              <button
+                type="submit"
+                disabled={rerunning}
+                className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] font-semibold disabled:opacity-60"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>{rerunning ? 'Re-running…' : 'Re-run Matching'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowRerun(false)}
+                className="glass-btn-secondary px-3 py-1.5 rounded-[10px]"
+              >
+                Cancel
+              </button>
+            </form>
+          )}
+
+          {selectedInvoice && (
+            <>
+              {/* Metric strip */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <div className="glass-subsurface border border-[var(--glass-line)] rounded-[12px] p-3">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Carrier billed</div>
+                  <div className="text-base font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                    {formatPhp(selectedInvoice.carrier_total_centavos)}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {selectedInvoice.total_lines.toLocaleString()} invoice line(s)
+                  </div>
+                </div>
+                <div className="glass-subsurface border border-[var(--glass-line)] rounded-[12px] p-3">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">SMDR base cost</div>
+                  <div className="text-base font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                    {formatPhp(selectedInvoice.smdr_total_centavos)}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Before markup & tax
+                  </div>
+                </div>
+                <div className="glass-subsurface border border-[var(--glass-line)] rounded-[12px] p-3">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Net variance (carrier − SMDR)</div>
+                  <div
+                    className={`text-base font-semibold font-mono tabular-nums mt-0.5 ${
+                      selectedInvoice.variance_total_centavos > 0
+                        ? 'text-red-700 dark:text-red-300'
+                        : selectedInvoice.variance_total_centavos < 0
+                          ? 'text-sky-700 dark:text-sky-300'
+                          : 'text-emerald-700 dark:text-emerald-400'
+                    }`}
+                  >
+                    {formatSignedCentavos(selectedInvoice.variance_total_centavos)}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {selectedInvoice.matched_count} matched · {selectedInvoice.variance_count} variance
+                  </div>
+                </div>
+                <div className="glass-subsurface border border-[var(--glass-line)] rounded-[12px] p-3">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Review queue status</div>
+                  <div className="text-base font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                    {(selectedInvoice.open_discrepancy_count ?? 0).toLocaleString()} open
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {selectedInvoice.carrier_only_count} carrier-only · {selectedInvoice.smdr_only_count} SMDR-only · {selectedInvoice.disputed_count ?? 0} disputed
+                  </div>
+                </div>
+              </div>
+
+              {summary && (summary.openDiscrepancyCount > 0 || summary.disputedCount > 0) && !periodLocked && (
+                <div className="px-3.5 py-2 text-xs rounded-[12px] border border-amber-400/40 bg-amber-500/12 text-amber-900 dark:text-amber-200 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    {summary.openDiscrepancyCount} open and {summary.disputedCount} disputed reconciliation item(s) across {periodLabel}. Locking the period remains allowed with a warning.
+                  </span>
+                </div>
+              )}
+
+              {/* Filters & search */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                <div className="glass-seg" role="tablist" aria-label="Match status filter">
+                  {MATCH_FILTER_LABELS.map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={matchFilter === opt.key}
+                      onClick={() => {
+                        setMatchFilter(opt.key);
+                        setPage(1);
+                      }}
+                      className="glass-seg-btn"
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Resolution status filter"
+                    value={resolutionFilter}
+                    onChange={(e) => {
+                      setResolutionFilter(e.target.value);
+                      setPage(1);
+                    }}
+                    className="glass-input px-2.5 py-1.5 rounded-[10px]"
+                  >
+                    <option value="all">All resolutions</option>
+                    <option value="open">Open</option>
+                    <option value="accepted">Accepted</option>
+                    <option value="disputed">Disputed</option>
+                    <option value="resolved">Resolved</option>
+                  </select>
+
+                  <label className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={searchTerm}
+                      onChange={(e) => {
+                        setSearchTerm(e.target.value);
+                        setPage(1);
+                      }}
+                      placeholder="Search number, employee, ref…"
+                      className="glass-input pl-8 pr-2.5 py-1.5 rounded-[10px] w-52"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Bulk action bar */}
+              {canMutate && selectedIds.length > 0 && (
+                <div className="glass-subsurface border border-[var(--glass-line)] rounded-[12px] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="font-medium text-slate-800 dark:text-slate-200">
+                    {selectedIds.length} item(s) selected
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={bulkStatus}
+                      onChange={(e) => setBulkStatus(e.target.value as ReconciliationItem['resolution_status'])}
+                      className="glass-input px-2 py-1 rounded-[9px]"
+                    >
+                      <option value="accepted">Accepted</option>
+                      <option value="resolved">Resolved</option>
+                      <option value="disputed">Disputed</option>
+                      <option value="open">Re-open</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={bulkNote}
+                      onChange={(e) => setBulkNote(e.target.value)}
+                      placeholder="Optional note for selected rows"
+                      className="glass-input px-2.5 py-1 rounded-[9px] w-52"
+                    />
+                    <button
+                      type="button"
+                      disabled={bulkSaving}
+                      onClick={handleBulkResolve}
+                      className="glass-btn-primary px-3 py-1 rounded-[9px] font-semibold disabled:opacity-60"
+                    >
+                      {bulkSaving ? 'Saving…' : 'Apply'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Review Queue Table */}
+              <div className="border border-[var(--glass-line)] rounded-[14px] overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)]">
+                    <tr>
+                      {canMutate && (
+                        <th className="px-3 py-2.5 w-8">
+                          <input
+                            type="checkbox"
+                            checked={allVisibleSelected}
+                            onChange={(e) =>
+                              setSelectedIds(e.target.checked ? items.map((it) => it.id) : [])
+                            }
+                            aria-label="Select all visible rows"
+                          />
+                        </th>
+                      )}
+                      <th className="text-left px-3 py-2.5 font-medium whitespace-nowrap">Match</th>
+                      <th className="text-left px-3 py-2.5 font-medium">Carrier line</th>
+                      <th className="text-left px-3 py-2.5 font-medium">SMDR call</th>
+                      <th className="text-right px-3 py-2.5 font-medium whitespace-nowrap">Carrier</th>
+                      <th className="text-right px-3 py-2.5 font-medium whitespace-nowrap">SMDR cost</th>
+                      <th className="text-right px-3 py-2.5 font-medium whitespace-nowrap">Variance</th>
+                      <th className="text-left px-3 py-2.5 font-medium">Reason & resolution</th>
+                      {canMutate && <th className="text-right px-3 py-2.5 font-medium">Action</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--glass-line)]">
+                    {loadingItems ? (
+                      <tr>
+                        <td colSpan={canMutate ? 9 : 7} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
+                          Loading reconciliation items…
+                        </td>
+                      </tr>
+                    ) : items.length === 0 ? (
+                      <tr>
+                        <td colSpan={canMutate ? 9 : 7} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
+                          No reconciliation items match the current filters.
+                        </td>
+                      </tr>
+                    ) : (
+                      items.map((item) => {
+                        const isEditing = editingItemId === item.id;
+                        const checked = selectedIds.includes(item.id);
+                        return (
+                          <tr key={item.id} className="align-top hover:bg-[var(--glass-hover)]">
+                            {canMutate && (
+                              <td className="px-3 py-2.5">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) =>
+                                    setSelectedIds((prev) =>
+                                      e.target.checked
+                                        ? [...prev, item.id]
+                                        : prev.filter((id) => id !== item.id)
+                                    )
+                                  }
+                                  aria-label={`Select reconciliation item ${item.id}`}
+                                />
+                              </td>
+                            )}
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              <div className={`font-semibold ${MATCH_STATUS_CLASS[item.match_status]}`}>
+                                {MATCH_STATUS_LABEL[item.match_status]}
+                              </div>
+                              <div className={`text-[11px] capitalize ${RESOLUTION_STATUS_CLASS[item.resolution_status]}`}>
+                                {item.resolution_status}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5">
+                              {item.invoice_line_id ? (
+                                <>
+                                  <div className="font-mono text-slate-900 dark:text-slate-100">
+                                    {item.carrier_called_number}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                                    {formatTimestamp(item.carrier_started_at)} · {formatDuration(item.carrier_duration_sec ?? 0)}
+                                  </div>
+                                  {item.carrier_ref && (
+                                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                      Ref: {item.carrier_ref}
+                                    </div>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5">
+                              {item.logical_call_id ? (
+                                <>
+                                  <div className="font-mono text-slate-900 dark:text-slate-100">
+                                    {item.smdr_called_number}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                                    {formatTimestamp(item.smdr_started_at)} · {formatDuration(item.smdr_duration_sec ?? 0)}
+                                  </div>
+                                  <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                                    {formatEmployeeLabel(item.smdr_employee_name, item.smdr_extension)}
+                                    {item.smdr_department_name ? ` · ${item.smdr_department_name}` : ''}
+                                  </div>
+                                </>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap text-slate-900 dark:text-slate-100">
+                              {item.invoice_line_id ? formatPhp(item.carrier_charge_centavos) : '—'}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap text-slate-900 dark:text-slate-100">
+                              {item.logical_call_id ? formatPhp(item.smdr_base_cost_centavos) : '—'}
+                            </td>
+                            <td
+                              className={`px-3 py-2.5 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
+                                item.amount_delta_centavos > 0
+                                  ? 'text-red-700 dark:text-red-300'
+                                  : item.amount_delta_centavos < 0
+                                    ? 'text-sky-700 dark:text-sky-300'
+                                    : 'text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            >
+                              {formatSignedCentavos(item.amount_delta_centavos)}
+                            </td>
+                            <td className="px-3 py-2.5 max-w-xs">
+                              <div className="text-slate-800 dark:text-slate-200">{item.match_reason}</div>
+                              {isEditing ? (
+                                <div className="mt-2 space-y-2">
+                                  <select
+                                    value={editStatus}
+                                    onChange={(e) => setEditStatus(e.target.value as ReconciliationItem['resolution_status'])}
+                                    className="glass-input w-full px-2 py-1 rounded-[8px] text-xs"
+                                  >
+                                    <option value="open">Open</option>
+                                    <option value="accepted">Accepted</option>
+                                    <option value="disputed">Disputed</option>
+                                    <option value="resolved">Resolved</option>
+                                  </select>
+                                  <input
+                                    type="text"
+                                    value={editNote}
+                                    onChange={(e) => setEditNote(e.target.value)}
+                                    placeholder="Add resolution or dispute note…"
+                                    className="glass-input w-full px-2 py-1 rounded-[8px] text-xs"
+                                  />
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={savingItem}
+                                      onClick={() => handleSaveItemResolution(item.id)}
+                                      className="glass-btn-primary inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] text-[11px] font-semibold"
+                                    >
+                                      <Check className="w-3 h-3" />
+                                      <span>{savingItem ? 'Saving…' : 'Save'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingItemId(null)}
+                                      className="glass-btn-secondary px-2.5 py-1 rounded-[8px] text-[11px]"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : item.resolution_note ? (
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                  {item.resolution_note}
+                                  {item.resolved_by ? ` — ${item.resolved_by}` : ''}
+                                </div>
+                              ) : item.resolved_by ? (
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                  Updated by {item.resolved_by}
+                                </div>
+                              ) : null}
+                            </td>
+                            {canMutate && (
+                              <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                                {!isEditing && (
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditItem(item)}
+                                    className="glass-btn-secondary px-2.5 py-1 rounded-[8px] text-[11px] font-medium"
+                                  >
+                                    Review
+                                  </button>
+                                )}
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Pagination */}
+              {itemsTotal > pageSize && (
+                <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+                  <div>
+                    Showing {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, itemsTotal)} of {itemsTotal.toLocaleString()} item(s)
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={page <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      className="glass-btn-secondary px-2.5 py-1 rounded-[9px] disabled:opacity-50"
+                    >
+                      Previous
+                    </button>
+                    <span className="font-mono tabular-nums">
+                      Page {page} / {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={page >= totalPages}
+                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                      className="glass-btn-secondary px-2.5 py-1 rounded-[9px] disabled:opacity-50"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

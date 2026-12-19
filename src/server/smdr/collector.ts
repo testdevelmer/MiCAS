@@ -3,6 +3,7 @@ import net from 'net';
 import { db, spoolScope } from '../db.ts';
 import { processAndCorrelateParsedLeg } from './correlator.ts';
 import { resolveEffectiveTariffForCall } from './tariffs.ts';
+import { notifyCollectorEvent } from '../notifications.ts';
 import {
   cleanTelnetAndLineEndings,
   isSmdrCallRecordHeader,
@@ -2171,9 +2172,11 @@ class SmdrCollectorManager {
           now,
           pbxId
         );
+        const connMsg = `TCP stream established to ${latest.ip_address}:${latest.smdr_port}`;
         db.prepare(
           'INSERT INTO pbx_connection_events (pbx_id, event_type, message) VALUES (?, ?, ?)'
-        ).run(pbxId, 'connected', `TCP stream established to ${latest.ip_address}:${latest.smdr_port}`);
+        ).run(pbxId, 'connected', connMsg);
+        notifyCollectorEvent(pbxId, 'connected', connMsg);
       });
 
       const persistLine = (line: string) => {
@@ -2211,6 +2214,7 @@ class SmdrCollectorManager {
         db.prepare(
           'INSERT INTO pbx_connection_events (pbx_id, event_type, message) VALUES (?, ?, ?)'
         ).run(pbxId, 'disconnected', reason);
+        notifyCollectorEvent(pbxId, 'disconnected', reason);
 
         const baseDelay = Math.min(
           latest.max_reconnect_sec,

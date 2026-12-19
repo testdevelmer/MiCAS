@@ -157,7 +157,7 @@ const ACCEPTANCE_ITEMS: Array<{ id: string; label: string }> = [
   { id: 'acc_rate', label: 'Simulated 3m NDD/Mobile/IDD call matches carrier invoice to the centavo' },
   { id: 'acc_period', label: 'Open billing period reconciled and verified before month-end lock' },
   { id: 'acc_backup', label: 'Manual SQLite backup snapshot created and verified downloadable' },
-  { id: 'acc_systemd', label: 'Linux systemd service & firewall allowlist documented for on-prem cutover' },
+  { id: 'acc_systemd', label: 'Systemd service & firewall allowlist documented for on-prem cutover' },
 ];
 
 interface AdminLinuxViewProps {
@@ -173,11 +173,10 @@ export function AdminLinuxView({
   userRole,
   onThemeChange,
   onDatabaseRestored,
-  onOpenAuditLogs,
 }: AdminLinuxViewProps) {
   const isAuditor = userRole === 'Auditor';
   const isSuperAdmin = !userRole || userRole === 'Super Administrator';
-  const [subTab, setSubTab] = useState<'users' | 'appearance' | 'system' | 'commissioning'>('users');
+  const [subTab, setSubTab] = useState<'users' | 'system' | 'backups' | 'commissioning'>('users');
   const [data, setData] = useState<AdminOverview | null>(null);
   const [doctor, setDoctor] = useState<{ checkedAt: string; checks: DoctorCheck[] } | null>(null);
   const [doctorLoading, setDoctorLoading] = useState(false);
@@ -615,7 +614,7 @@ export function AdminLinuxView({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-            Administration &amp; Linux Operations
+            Administration &amp; Operations
           </h1>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
             Users &amp; RBAC, glass interface theme, backups, system doctor diagnostics, and commissioning checklists
@@ -627,8 +626,8 @@ export function AdminLinuxView({
             {(
               [
                 ['users', 'Users & Access'],
-                ['appearance', 'Appearance'],
-                ['system', 'System & Backups'],
+                ['system', 'System & Appearance'],
+                ['backups', 'Backups'],
                 ['commissioning', 'Commissioning'],
               ] as const
             ).map(([id, label]) => (
@@ -947,168 +946,6 @@ export function AdminLinuxView({
         </div>
       )}
 
-      {subTab === 'appearance' && (
-        <div className="glass-panel rounded-[18px] p-5 space-y-5 ui-view-enter">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-[var(--dashboard-accent)]" />
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Workspace appearance
-                </h2>
-                <p className="text-xs text-slate-600 dark:text-slate-400">
-                  Workspace settings are shared. The accent color also applies to PDF exports.
-                </p>
-              </div>
-            </div>
-
-            {!isAuditor && (
-              <button
-                type="button"
-                disabled={themeSaving}
-                onClick={() => persistTheme(uiTheme, true)}
-                className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
-              >
-                <Check className="w-3.5 h-3.5" />
-                <span>{themeSaving ? 'Saving...' : 'Save Theme to Server'}</span>
-              </button>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
-            <div>
-              <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Surface style</div>
-              <div className="glass-seg w-full" role="group" aria-label="Surface style">
-                {(
-                  [
-                    ['console', 'Console'],
-                    ['glass', 'Glass'],
-                    ['solid', 'Solid'],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    aria-pressed={uiTheme.designStyle === id}
-                    disabled={isAuditor || themeSaving}
-                    onClick={() => persistTheme({ ...uiTheme, designStyle: id }, true)}
-                    className="glass-seg-btn flex-1 text-slate-700 dark:text-slate-300 disabled:opacity-60"
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Color Mode</div>
-              <div className="glass-seg w-full" role="group" aria-label="Color Mode">
-                {(
-                  [
-                    ['light', 'Light'],
-                    ['dark', 'Dark'],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    aria-pressed={uiTheme.colorMode === id}
-                    disabled={isAuditor || themeSaving}
-                    onClick={() => persistTheme({ ...uiTheme, colorMode: id }, true)}
-                    className="glass-seg-btn flex-1 text-slate-700 dark:text-slate-300 disabled:opacity-60"
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="lg:col-span-2">
-              <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Accent Palette (UI &amp; Reports)</div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
-                {ACCENT_OPTIONS.map((opt) => {
-                  const selected = uiTheme.accentHue === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      disabled={isAuditor || themeSaving}
-                      onClick={() => persistTheme({ ...uiTheme, accentHue: opt.id }, true)}
-                      style={
-                        selected
-                          ? {
-                              backgroundColor: 'var(--accent-soft)',
-                              borderColor: 'var(--accent-soft-border)',
-                            }
-                          : undefined
-                      }
-                      className={`flex items-center gap-2 px-2.5 py-1.5 rounded-[11px] border text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-60 ${
-                        selected
-                          ? 'text-slate-950 dark:text-white font-semibold'
-                          : 'glass-subsurface text-slate-700 dark:text-slate-300 hover:brightness-105'
-                      }`}
-                    >
-                      <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: opt.swatch }} />
-                      <span>{opt.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          {uiTheme.designStyle === 'glass' && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1 text-xs">
-              <div className="glass-subsurface border rounded-[14px] p-3.5">
-                <div className="flex justify-between mb-1">
-                  <span className="text-slate-700 dark:text-slate-300 font-medium">Backdrop Blur Radius</span>
-                  <span className="font-mono tabular-nums font-semibold">{uiTheme.glassBlurPx} px</span>
-                </div>
-                <input
-                  type="range"
-                  min={8}
-                  max={32}
-                  step={1}
-                  disabled={isAuditor}
-                  value={uiTheme.glassBlurPx}
-                  onChange={(e) => onThemeChange({ ...uiTheme, glassBlurPx: Number(e.target.value) })}
-                  onPointerUp={(e) =>
-                    !isAuditor && persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false)
-                  }
-                  onKeyUp={(e) =>
-                    !isAuditor && persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false)
-                  }
-                  className="w-full accent-[var(--accent-primary)] disabled:opacity-60"
-                />
-              </div>
-
-              <div className="glass-subsurface border rounded-[14px] p-3.5">
-                <div className="flex justify-between mb-1">
-                  <span className="text-slate-700 dark:text-slate-300 font-medium">Glass Surface Tint Opacity</span>
-                  <span className="font-mono tabular-nums font-semibold">{uiTheme.glassTintPct}%</span>
-                </div>
-                <input
-                  type="range"
-                  min={45}
-                  max={92}
-                  step={1}
-                  disabled={isAuditor}
-                  value={uiTheme.glassTintPct}
-                  onChange={(e) => onThemeChange({ ...uiTheme, glassTintPct: Number(e.target.value) })}
-                  onPointerUp={(e) =>
-                    !isAuditor && persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false)
-                  }
-                  onKeyUp={(e) =>
-                    !isAuditor && persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false)
-                  }
-                  className="w-full accent-[var(--accent-primary)] disabled:opacity-60"
-                />
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
       {subTab === 'system' && (
         <div className="space-y-5 ui-view-enter">
           {/* Services Overview (from runtime services) */}
@@ -1215,6 +1052,170 @@ export function AdminLinuxView({
             )}
           </div>
 
+          <div className="glass-panel rounded-[18px] p-5 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-[var(--dashboard-accent)]" />
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Workspace appearance
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Workspace settings are shared. The accent color also applies to PDF exports.
+                  </p>
+                </div>
+              </div>
+
+              {!isAuditor && (
+                <button
+                  type="button"
+                  disabled={themeSaving}
+                  onClick={() => persistTheme(uiTheme, true)}
+                  className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{themeSaving ? 'Saving...' : 'Save Theme to Server'}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+              <div>
+                <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Surface style</div>
+                <div className="glass-seg w-full" role="group" aria-label="Surface style">
+                  {(
+                    [
+                      ['console', 'Console'],
+                      ['glass', 'Glass'],
+                      ['solid', 'Solid'],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={uiTheme.designStyle === id}
+                      disabled={isAuditor || themeSaving}
+                      onClick={() => persistTheme({ ...uiTheme, designStyle: id }, true)}
+                      className="glass-seg-btn flex-1 text-slate-700 dark:text-slate-300 disabled:opacity-60"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Color Mode</div>
+                <div className="glass-seg w-full" role="group" aria-label="Color Mode">
+                  {(
+                    [
+                      ['light', 'Light'],
+                      ['dark', 'Dark'],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={uiTheme.colorMode === id}
+                      disabled={isAuditor || themeSaving}
+                      onClick={() => persistTheme({ ...uiTheme, colorMode: id }, true)}
+                      className="glass-seg-btn flex-1 text-slate-700 dark:text-slate-300 disabled:opacity-60"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="lg:col-span-2">
+                <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Accent Palette (UI &amp; Reports)</div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+                  {ACCENT_OPTIONS.map((opt) => {
+                    const selected = uiTheme.accentHue === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={isAuditor || themeSaving}
+                        onClick={() => persistTheme({ ...uiTheme, accentHue: opt.id }, true)}
+                        style={
+                          selected
+                            ? {
+                                backgroundColor: 'var(--accent-soft)',
+                                borderColor: 'var(--accent-soft-border)',
+                              }
+                            : undefined
+                        }
+                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded-[11px] border text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-60 ${
+                          selected
+                            ? 'text-slate-950 dark:text-white font-semibold'
+                            : 'glass-subsurface text-slate-700 dark:text-slate-300 hover:brightness-105'
+                        }`}
+                      >
+                        <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: opt.swatch }} />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {uiTheme.designStyle === 'glass' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1 text-xs">
+                <div className="glass-subsurface border rounded-[14px] p-3.5">
+                  <div className="flex justify-between mb-1">
+                    <span className="text-slate-700 dark:text-slate-300 font-medium">Backdrop Blur Radius</span>
+                    <span className="font-mono tabular-nums font-semibold">{uiTheme.glassBlurPx} px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={8}
+                    max={32}
+                    step={1}
+                    disabled={isAuditor}
+                    value={uiTheme.glassBlurPx}
+                    onChange={(e) => onThemeChange({ ...uiTheme, glassBlurPx: Number(e.target.value) })}
+                    onPointerUp={(e) =>
+                      !isAuditor && persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false)
+                    }
+                    onKeyUp={(e) =>
+                      !isAuditor && persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false)
+                    }
+                    className="w-full accent-[var(--accent-primary)] disabled:opacity-60"
+                  />
+                </div>
+
+                <div className="glass-subsurface border rounded-[14px] p-3.5">
+                  <div className="flex justify-between mb-1">
+                    <span className="text-slate-700 dark:text-slate-300 font-medium">Glass Surface Tint Opacity</span>
+                    <span className="font-mono tabular-nums font-semibold">{uiTheme.glassTintPct}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={45}
+                    max={92}
+                    step={1}
+                    disabled={isAuditor}
+                    value={uiTheme.glassTintPct}
+                    onChange={(e) => onThemeChange({ ...uiTheme, glassTintPct: Number(e.target.value) })}
+                    onPointerUp={(e) =>
+                      !isAuditor && persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false)
+                    }
+                    onKeyUp={(e) =>
+                      !isAuditor && persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false)
+                    }
+                    className="w-full accent-[var(--accent-primary)] disabled:opacity-60"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {subTab === 'backups' && (
+        <div className="space-y-5 ui-view-enter">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Backups Table + Download */}
             <div className="lg:col-span-7 glass-panel rounded-[18px] overflow-hidden flex flex-col">
@@ -1832,36 +1833,6 @@ export function AdminLinuxView({
                   </tbody>
                 </table>
               </div>
-            </div>
-          </div>
-
-          <div className="glass-panel rounded-[18px] overflow-hidden">
-            <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between gap-2">
-              <span className="text-sm font-semibold">Security &amp; Configuration Audit Log</span>
-              {onOpenAuditLogs && (
-                <button
-                  type="button"
-                  onClick={onOpenAuditLogs}
-                  className="glass-btn-secondary px-2.5 py-1 text-xs font-medium whitespace-nowrap"
-                >
-                  Filter &amp; Export Full Log
-                </button>
-              )}
-            </div>
-            <div className="max-h-80 overflow-y-auto divide-y divide-[var(--glass-line)] text-xs">
-              {data.auditLogs.map((log) => (
-                <div key={log.id} className="px-4 py-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">{log.action}</span>
-                    <span className="font-mono text-slate-500 dark:text-slate-400">
-                      {formatTimestamp(log.created_at)}
-                    </span>
-                  </div>
-                  <div className="text-slate-600 dark:text-slate-400">
-                    {log.username} · {log.details}
-                  </div>
-                </div>
-              ))}
             </div>
           </div>
         </div>

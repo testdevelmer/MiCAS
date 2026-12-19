@@ -11,6 +11,8 @@ import { getChartTheme, useDocumentTheme } from '../lib/chart-theme.ts';
 import { isDepartmentScopedRole } from '../lib/permissions.ts';
 import { formatEmployeeExtension } from '../lib/formatEmployeeExtension.ts';
 import type { CallFilterPreset, CallRecordRow, ReportScheduleRun, ReportSettings, SavedReport, UserRole } from '../types/smdr.ts';
+import { DeliveryLogPanel } from '../components/DeliveryLogPanel.tsx';
+import { NotificationSettingsPanel } from '../components/NotificationSettingsPanel.tsx';
 
 interface ReportItem {
   id: string;
@@ -255,6 +257,8 @@ export function ReportsAlertsView({
     );
   const canManageSchedules =
     !userRole || ['Super Administrator', 'System Administrator', 'Billing Administrator'].includes(userRole);
+  const canViewDeliveries =
+    !userRole || ['Super Administrator', 'System Administrator', 'Billing Administrator', 'Auditor'].includes(userRole);
   const docTheme = useDocumentTheme();
   const chartTheme = useMemo(() => getChartTheme(docTheme.dark, docTheme.accentHue), [docTheme]);
 
@@ -1259,6 +1263,13 @@ export function ReportsAlertsView({
             </div>
           </div>
         )}
+
+        {canViewDeliveries && (
+          <NotificationSettingsPanel
+            canEdit={!userRole || userRole === 'Super Administrator' || userRole === 'System Administrator'}
+          />
+        )}
+        {canViewDeliveries && <DeliveryLogPanel canRetry={canManageSchedules} />}
       </div>
     );
   }
@@ -2447,7 +2458,8 @@ export function ReportsAlertsView({
                     {run.deliveries.map((delivery) => (
                       <p key={delivery.recipient}>{delivery.recipient} · {delivery.status === 'unconfigured'
                         ? 'Mail transport unconfigured'
-                        : delivery.status === 'submitted' ? 'Accepted by mail transport' : 'Delivery failed'}
+                        : delivery.status === 'submitted' ? 'Accepted by mail transport'
+                          : delivery.status === 'retrying' ? 'Queued for automatic retry' : 'Delivery failed'}
                         {delivery.error && ` · ${delivery.error}`}</p>
                     ))}
                   </li>
@@ -2455,6 +2467,8 @@ export function ReportsAlertsView({
               </ul>
             </section>
           )}
+
+          {canViewDeliveries && <DeliveryLogPanel canRetry={canManageSchedules} />}
 
           {/* Export Archive Card (Retained for re-downloading past CSV / XLSX / PDF artifacts) */}
           <section className="glass-panel rounded-[18px] overflow-hidden">
