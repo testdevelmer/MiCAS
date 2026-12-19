@@ -89,6 +89,21 @@ const EMPTY_DIRECTION_SUMMARY: CallDirectionSummary = {
   INTERNAL: { ...EMPTY_BUCKET },
 };
 
+const EMPTY_UNKNOWN_SUMMARY = {
+  totalCalls: 0,
+  missingDirectoryCalls: 0,
+  unassignedOnDateCalls: 0,
+  distinctExtensions: 0,
+};
+
+const EMPTY_ZERO_SUMMARY = {
+  totalAssignedInventory: 0,
+  zeroUsageCount: 0,
+  genuineZeroUsageCount: 0,
+  collectionGapCount: 0,
+  sitesWithGapsCount: 0,
+};
+
 function centavosToPhpInput(val?: number): string {
   if (val === undefined || !Number.isFinite(val)) return '';
   const php = val / 100;
@@ -99,7 +114,9 @@ function phpInputToCentavos(raw: string): string | null {
   const trimmed = raw.trim();
   if (trimmed === '') return null;
   if (!/^\d+(\.\d{1,2})?$/.test(trimmed)) return null;
-  return String(Math.round(Number(trimmed) * 100));
+  const [pesos, fraction = ''] = trimmed.split('.');
+  const centavos = Number(pesos + fraction.padEnd(2, '0'));
+  return Number.isSafeInteger(centavos) ? String(centavos) : null;
 }
 
 function getCallResolvedExtension(c: CallRecordRow): string {
@@ -207,32 +224,21 @@ export function CallRecordsView({
   );
 
   // Unknown Extensions view state
-  const [unknownExceptionType, setUnknownExceptionType] = useState<'ALL' | 'missing_directory' | 'unassigned_on_date'>('ALL');
+  const [unknownExceptionType, setUnknownExceptionType] = useState<'ALL' | 'missing_directory' | 'unassigned_on_date'>(initialRouteQuery?.exceptionType ?? 'ALL');
   const [unknownCalls, setUnknownCalls] = useState<UnknownExtensionCallRow[]>([]);
-  const [unknownSummary, setUnknownSummary] = useState({
-    totalCalls: 0,
-    missingDirectoryCalls: 0,
-    unassignedOnDateCalls: 0,
-    distinctExtensions: 0,
-  });
+  const [unknownSummary, setUnknownSummary] = useState(EMPTY_UNKNOWN_SUMMARY);
   const [unknownByExtension, setUnknownByExtension] = useState<UnknownExtensionSummaryItem[]>([]);
   const [unknownTotal, setUnknownTotal] = useState(0);
-  const [unknownPage, setUnknownPage] = useState(1);
+  const [unknownPage, setUnknownPage] = useState(initialRouteQuery?.view === 'unknown_extensions' ? initialRouteQuery.page ?? 1 : 1);
 
   // Zero Usage view state
-  const [zeroSilenceFilter, setZeroSilenceFilter] = useState<'ALL' | 'genuine' | 'gap'>('ALL');
+  const [zeroSilenceFilter, setZeroSilenceFilter] = useState<'ALL' | 'genuine' | 'gap'>(initialRouteQuery?.silenceFilter ?? 'ALL');
   const [zeroRows, setZeroRows] = useState<ZeroUsageExtensionRow[]>([]);
   const [zeroSiteGaps, setZeroSiteGaps] = useState<SiteCollectionGap[]>([]);
   const [zeroPeriod, setZeroPeriod] = useState<{ start: string; end: string }>({ start: '', end: '' });
-  const [zeroSummary, setZeroSummary] = useState({
-    totalAssignedInventory: 0,
-    zeroUsageCount: 0,
-    genuineZeroUsageCount: 0,
-    collectionGapCount: 0,
-    sitesWithGapsCount: 0,
-  });
+  const [zeroSummary, setZeroSummary] = useState(EMPTY_ZERO_SUMMARY);
   const [zeroTotal, setZeroTotal] = useState(0);
-  const [zeroPage, setZeroPage] = useState(1);
+  const [zeroPage, setZeroPage] = useState(initialRouteQuery?.view === 'zero_usage' ? initialRouteQuery.page ?? 1 : 1);
 
   const [exportOpen, setExportOpen] = useState(false);
   const [exportingAll, setExportingAll] = useState(false);
@@ -246,39 +252,6 @@ export function CallRecordsView({
   const initialPagePendingRef = useRef(
     Boolean(initialRouteQuery?.page && initialRouteQuery.page > 1),
   );
-
-  useEffect(() => {
-    if (!initialFilters) return;
-    setViewMode(initialFilters.view || 'calls');
-    setDirection(initialFilters.direction || 'ALL');
-    setDestType(initialFilters.destinationType || 'ALL');
-    setBillingStatus(initialFilters.billingStatus || 'ALL');
-    setOutcome(initialFilters.outcome || 'ALL');
-    setSearchField(initialFilters.searchField || 'any');
-    setSearchOp(initialFilters.searchOp || 'contains');
-    setSearch(initialFilters.search || '');
-    setDebouncedSearch(initialFilters.search || '');
-    setStartDate(initialFilters.startDate || '');
-    setEndDate(initialFilters.endDate || '');
-    setMinDur(initialFilters.minDur !== undefined ? String(initialFilters.minDur) : '');
-    setMinBaseCostPhp(centavosToPhpInput(initialFilters.minBaseCost));
-    setMaxBaseCostPhp(centavosToPhpInput(initialFilters.maxBaseCost));
-    setMinSubtotalPhp(centavosToPhpInput(initialFilters.minSubtotal ?? initialFilters.minCost));
-    setMaxSubtotalPhp(centavosToPhpInput(initialFilters.maxSubtotal));
-    setMinTotalWithTaxPhp(centavosToPhpInput(initialFilters.minTotalWithTax));
-    setMaxTotalWithTaxPhp(centavosToPhpInput(initialFilters.maxTotalWithTax));
-    setDepartmentId(initialFilters.departmentId ?? null);
-    setDepartmentName(initialFilters.departmentName || '');
-    setBillingPeriodId(initialFilters.billingPeriodId ?? null);
-    setPeriodLabel(initialFilters.periodLabel || '');
-    setOverrideSiteId(initialFilters.siteId ?? null);
-    setExtensionScope(initialFilters);
-    setTrunkKey(initialFilters.trunkKey || '');
-    setTrunkLabel(initialFilters.trunkLabel || '');
-    setScopeLabel(initialFilters.scopeLabel || '');
-    setDefaultDrawerTab(initialFilters.defaultDrawerTab);
-    setAfterHoursOnly(Boolean(initialFilters.afterHours));
-  }, [initialFilters]);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search), 250);
@@ -303,6 +276,7 @@ export function CallRecordsView({
 
   useEffect(() => {
     return () => {
+      loadSeqRef.current++;
       exportAbortRef.current?.abort();
     };
   }, []);
@@ -328,8 +302,27 @@ export function CallRecordsView({
       next.sortBy = sortBy;
       next.sortDir = sortDir;
     }
-    if (pageSize !== 25) next.limit = pageSize;
-    if (page > 1) next.page = page;
+    if (viewMode === 'calls' && (pageSize !== 25 || page > 1)) next.limit = pageSize;
+    const activePage = viewMode === 'calls' ? page : viewMode === 'unknown_extensions' ? unknownPage : zeroPage;
+    if (activePage > 1) next.page = activePage;
+    if (unknownExceptionType !== 'ALL') next.exceptionType = unknownExceptionType;
+    if (zeroSilenceFilter !== 'ALL') next.silenceFilter = zeroSilenceFilter;
+    if (departmentId !== null) next.departmentId = departmentId;
+    if (billingPeriodId !== null) next.billingPeriodId = billingPeriodId;
+    if (overrideSiteId !== null) next.siteId = overrideSiteId;
+    if (pbxId !== undefined) next.pbxId = pbxId;
+    if (employeeId !== undefined) next.employeeId = employeeId;
+    if (extensionNumber) next.extensionNumber = extensionNumber;
+    if (trunkKey) next.trunkKey = trunkKey;
+    if (defaultDrawerTab) next.defaultDrawerTab = defaultDrawerTab;
+    for (const [key, input] of [
+      ['minBaseCost', minBaseCostPhp], ['maxBaseCost', maxBaseCostPhp],
+      ['minSubtotal', minSubtotalPhp], ['maxSubtotal', maxSubtotalPhp],
+      ['minTotalWithTax', minTotalWithTaxPhp], ['maxTotalWithTax', maxTotalWithTaxPhp],
+    ] as const) {
+      const amount = phpInputToCentavos(input);
+      if (amount !== null) next[key] = Number(amount);
+    }
     if (selectedCallId && selectedCallId > 0) next.callId = selectedCallId;
     onRouteQueryChange(Object.keys(next).length > 0 ? next : null);
   }, [
@@ -350,12 +343,15 @@ export function CallRecordsView({
     sortDir,
     pageSize,
     page,
-    selectedCallId,
+    selectedCallId, unknownPage, zeroPage, unknownExceptionType, zeroSilenceFilter,
+    departmentId, billingPeriodId, overrideSiteId, pbxId, employeeId, extensionNumber, trunkKey, defaultDrawerTab,
+    minBaseCostPhp, maxBaseCostPhp, minSubtotalPhp, maxSubtotalPhp, minTotalWithTaxPhp, maxTotalWithTaxPhp,
   ]);
 
   const loadSeqRef = useRef(0);
 
   function buildCallsQueryParams(targetPage: number, targetLimit: number): URLSearchParams {
+    if (startDate && endDate && startDate > endDate) throw new Error('Start date must be on or before end date.');
     const qs = new URLSearchParams({
       page: String(targetPage),
       limit: String(targetLimit),
@@ -384,20 +380,29 @@ export function CallRecordsView({
     }
     if (startDate) qs.set('startDate', startDate);
     if (endDate) qs.set('endDate', endDate);
-    if (minDur.trim() !== '' && /^\d+$/.test(minDur.trim())) qs.set('minDur', minDur.trim());
+    if (minDur.trim()) {
+      if (!/^\d+$/.test(minDur.trim()) || !Number.isSafeInteger(Number(minDur))) {
+        throw new Error('Enter minimum duration as a whole number of seconds, zero or greater.');
+      }
+      qs.set('minDur', minDur.trim());
+    }
 
-    const minBaseC = phpInputToCentavos(minBaseCostPhp);
-    const maxBaseC = phpInputToCentavos(maxBaseCostPhp);
-    const minSubC = phpInputToCentavos(minSubtotalPhp);
-    const maxSubC = phpInputToCentavos(maxSubtotalPhp);
-    const minTotC = phpInputToCentavos(minTotalWithTaxPhp);
-    const maxTotC = phpInputToCentavos(maxTotalWithTaxPhp);
-    if (minBaseC !== null) qs.set('minBaseCost', minBaseC);
-    if (maxBaseC !== null) qs.set('maxBaseCost', maxBaseC);
-    if (minSubC !== null) qs.set('minSubtotal', minSubC);
-    if (maxSubC !== null) qs.set('maxSubtotal', maxSubC);
-    if (minTotC !== null) qs.set('minTotalWithTax', minTotC);
-    if (maxTotC !== null) qs.set('maxTotalWithTax', maxTotC);
+    for (const [field, label, low, high] of [
+      ['BaseCost', 'Carrier cost', minBaseCostPhp, maxBaseCostPhp],
+      ['Subtotal', 'Subscriber subtotal', minSubtotalPhp, maxSubtotalPhp],
+      ['TotalWithTax', 'Total including tax', minTotalWithTaxPhp, maxTotalWithTaxPhp],
+    ]) {
+      const min = phpInputToCentavos(low);
+      const max = phpInputToCentavos(high);
+      if ((low.trim() && min === null) || (high.trim() && max === null)) {
+        throw new Error(`${label} must be zero or greater with at most two decimal places.`);
+      }
+      if (min !== null && max !== null && Number(min) > Number(max)) {
+        throw new Error(`${label} minimum must be less than or equal to the maximum.`);
+      }
+      if (min !== null) qs.set('min' + field, min);
+      if (max !== null) qs.set('max' + field, max);
+    }
     if (afterHoursOnly) qs.set('afterHours', '1');
     return qs;
   }
@@ -436,6 +441,10 @@ export function CallRecordsView({
       setSummaryLoaded(true);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
+      setCalls([]);
+      setTotal(0);
+      setDirectionSummary(EMPTY_DIRECTION_SUMMARY);
+      setDirectionCounts({ ALL: 0, INBOUND: 0, OUTBOUND: 0, INTERNAL: 0 });
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load call records');
     } finally {
       if (seq === loadSeqRef.current) {
@@ -449,6 +458,7 @@ export function CallRecordsView({
     setLoading(true);
     setErrorMsg('');
     try {
+      if (startDate && endDate && startDate > endDate) throw new Error('Start date must be on or before end date.');
       const qs = new URLSearchParams({
         view: 'unknown_extensions',
         page: String(targetPage),
@@ -484,6 +494,10 @@ export function CallRecordsView({
       setUnknownPage(res.page);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
+      setUnknownCalls([]);
+      setUnknownByExtension([]);
+      setUnknownSummary(EMPTY_UNKNOWN_SUMMARY);
+      setUnknownTotal(0);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load unknown extension exceptions');
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
@@ -495,6 +509,7 @@ export function CallRecordsView({
     setLoading(true);
     setErrorMsg('');
     try {
+      if (startDate && endDate && startDate > endDate) throw new Error('Start date must be on or before end date.');
       const qs = new URLSearchParams({
         view: 'zero_usage',
         page: String(targetPage),
@@ -537,6 +552,10 @@ export function CallRecordsView({
       setZeroPage(res.page);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
+      setZeroRows([]);
+      setZeroSiteGaps([]);
+      setZeroSummary(EMPTY_ZERO_SUMMARY);
+      setZeroTotal(0);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load zero usage inventory');
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
@@ -544,15 +563,11 @@ export function CallRecordsView({
   }
 
   useEffect(() => {
-    if (viewMode === 'calls') {
-      const target = initialPagePendingRef.current ? page : 1;
-      initialPagePendingRef.current = false;
-      loadCalls(target, pageSize);
-    } else if (viewMode === 'unknown_extensions') {
-      loadUnknownExtensions(1);
-    } else {
-      loadZeroUsage(1);
-    }
+    const target = initialPagePendingRef.current ? initialRouteQuery?.page ?? 1 : 1;
+    initialPagePendingRef.current = false;
+    if (viewMode === 'calls') loadCalls(target, pageSize);
+    else if (viewMode === 'unknown_extensions') loadUnknownExtensions(target);
+    else loadZeroUsage(target);
   }, [
     viewMode,
     direction,
@@ -731,14 +746,19 @@ export function CallRecordsView({
           total: number;
           page: number;
         }>(`/api/v1/calls?${qs}`, { signal: controller.signal });
+        if (res.total !== expectedTotal || res.page !== nextPage ||
+            res.items.length !== Math.min(batchSize, expectedTotal - collected.length)) {
+          throw new Error('Call records changed during export. Refresh and retry.');
+        }
         collected.push(...res.items);
         setExportProgress({ fetched: collected.length, total: Math.max(res.total, collected.length) });
-        if (res.items.length < batchSize || collected.length >= res.total || nextPage >= Math.ceil(Math.max(res.total, expectedTotal) / batchSize) + 1) {
-          break;
-        }
+        if (collected.length === expectedTotal) break;
         nextPage += 1;
       }
       if (!controller.signal.aborted) {
+        if (new Set(collected.map(call => call.id)).size !== expectedTotal) {
+          throw new Error('Call records changed during export. Refresh and retry.');
+        }
         triggerCsvDownload(collected, getExportFilename('micas_calls_all'));
         toast.success(`Exported ${collected.length.toLocaleString()} filtered call record(s).`);
       } else {
@@ -919,7 +939,7 @@ export function CallRecordsView({
     <div className="space-y-4">
       <PageHeader
         title="Call Records"
-        description="Correlated calls, extension directory exceptions, zero-usage inventory audit, and independent finance charge filtering."
+        description="Review calls and charges, find unknown extensions or check for unused lines."
         actions={
           <>
             <Tabs
@@ -954,7 +974,7 @@ export function CallRecordsView({
                 type="button"
                 aria-expanded={exportOpen}
                 onClick={() => setExportOpen((o) => !o)}
-                disabled={calls.length === 0}
+                disabled={calls.length === 0 || loading || Boolean(errorMsg) || search !== debouncedSearch}
                 className="glass-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
@@ -970,6 +990,10 @@ export function CallRecordsView({
           <div className="flex flex-wrap items-center gap-2 text-slate-800 dark:text-slate-200">
             <span className="font-semibold">Drill-through scope:</span>
             {scopeLabel && <span>{scopeLabel}</span>}
+            {overrideSiteId && <span>Site #{overrideSiteId}</span>}
+            {pbxId && <span>PBX #{pbxId}</span>}
+            {extensionNumber && <span>Extension {extensionNumber}</span>}
+            {employeeId && <span>{employeeId === 'unassigned' ? 'Unassigned employee' : `Employee #${employeeId}`}</span>}
             {departmentId !== null && (
               <span>
                 Department:{' '}
@@ -1003,7 +1027,7 @@ export function CallRecordsView({
         </div>
       )}
 
-      {viewMode === 'calls' && exportOpen && (
+      {viewMode === 'calls' && exportOpen && (exportingAll || (!loading && !errorMsg && debouncedSearch === search && calls.length > 0)) && (
         <div className="glass-panel p-3.5 flex flex-wrap items-center justify-between gap-3 ui-notice-enter">
           <div className="text-xs text-muted tabular-nums">
             {exportingAll && exportProgress
@@ -1070,7 +1094,7 @@ export function CallRecordsView({
       )}
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
           {errorMsg}
         </div>
       )}
@@ -1084,13 +1108,13 @@ export function CallRecordsView({
         >
           {/* Inbound / Outbound / Internal Call Summary Cards */}
           {loading && !summaryLoaded ? (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            <div className="grid grid-cols-3 gap-2 xl:gap-3.5">
               {[1, 2, 3].map((n) => (
-                <div key={n} className="glass-panel p-4 h-36 animate-pulse" />
+                <div key={n} className="glass-panel h-24 xl:h-36 animate-pulse" />
               ))}
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            <div className="grid grid-cols-3 gap-2 xl:gap-3.5">
               {(
                 [
                   {
@@ -1127,89 +1151,102 @@ export function CallRecordsView({
                     type="button"
                     aria-pressed={active}
                     onClick={() => setDirection((prev) => (prev === key ? 'ALL' : key))}
-                    className={`glass-panel p-4 text-left transition-all cursor-pointer ${
+                    className={`glass-panel min-w-0 p-2.5 xl:p-4 text-left transition-all cursor-pointer ${
                       active
                         ? 'ring-2 ring-[var(--dashboard-accent)]/70 bg-white/85 dark:bg-slate-900/70'
                         : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="w-7 h-7 rounded-lg bg-slate-900/5 dark:bg-white/10 flex items-center justify-center shrink-0">
-                          <Icon className={`w-3.5 h-3.5 ${iconColor}`} />
-                        </span>
-                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">{label}</span>
+                    <div className="xl:hidden space-y-1 text-xs">
+                      <div className="flex flex-wrap gap-1.5 items-center font-semibold text-strong">
+                        <Icon aria-hidden="true" className={`hidden min-[440px]:block w-4 h-4 ${iconColor}`} />
+                        {label.replace(' Calls', '')}
                       </div>
-                      <span className="text-[11px] font-medium tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                        {active ? `Filtered · ${sharePct}%` : `${sharePct}% of total`}
-                      </span>
-                    </div>
-
-                    <div className="mt-2.5 flex items-baseline justify-between gap-2">
-                      <div className="flex items-baseline gap-1.5">
-                        <span className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
-                          {bucket.count.toLocaleString()}
-                        </span>
-                        <span className="text-xs text-slate-500 dark:text-slate-400">calls</span>
+                      <div className="text-xl font-bold tabular-nums text-strong [overflow-wrap:anywhere]">{bucket.count.toLocaleString()}</div>
+                      <div className="glass-track h-1 overflow-hidden rounded-full">
+                        <div className="h-full bg-[var(--workspace-accent)]" style={{ width: `${answerRate}%` }} />
                       </div>
-                      <span className="text-xs font-medium tabular-nums text-slate-600 dark:text-slate-300">
-                        {bucket.answeredCount.toLocaleString()} answered ({answerRate}%)
-                      </span>
+                      <div className="text-muted tabular-nums">{bucket.answeredCount} answered</div>
                     </div>
+                    <div className="hidden xl:block">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-7 h-7 rounded-lg bg-slate-900/5 dark:bg-white/10 flex items-center justify-center shrink-0">
+                            <Icon className={`w-3.5 h-3.5 ${iconColor}`} />
+                          </span>
+                          <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">{label}</span>
+                        </div>
+                        <span className="text-[11px] font-medium tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                          {active ? `Filtered · ${sharePct}%` : `${sharePct}% of total`}
+                        </span>
+                      </div>
 
-                    <div className="mt-2.5 space-y-1" aria-hidden="true">
-                      <div className="glass-track h-1.5 w-full flex">
-                        <div
-                          className="h-full rounded-l-full"
-                          style={{
-                            width: `${answerRate}%`,
-                            background:
-                              key === 'OUTBOUND'
-                                ? 'var(--dashboard-accent)'
-                                : key === 'INBOUND'
-                                  ? '#0284c7'
-                                  : '#4f46e5',
-                          }}
-                        />
-                        {missedCount > 0 && bucket.count > 0 && (
+                      <div className="mt-2.5 flex items-baseline justify-between gap-2">
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
+                            {bucket.count.toLocaleString()}
+                          </span>
+                          <span className="text-xs text-slate-500 dark:text-slate-400">calls</span>
+                        </div>
+                        <span className="text-xs font-medium tabular-nums text-slate-600 dark:text-slate-300">
+                          {bucket.answeredCount.toLocaleString()} answered ({answerRate}%)
+                        </span>
+                      </div>
+
+                      <div className="mt-2.5 space-y-1" aria-hidden="true">
+                        <div className="glass-track h-1.5 w-full flex">
                           <div
-                            className="h-full bg-amber-500/75 rounded-r-full"
-                            style={{ width: `${Math.max(0, 100 - answerRate)}%` }}
+                            className="h-full rounded-l-full"
+                            style={{
+                              width: `${answerRate}%`,
+                              background:
+                                key === 'OUTBOUND'
+                                  ? 'var(--dashboard-accent)'
+                                  : key === 'INBOUND'
+                                    ? '#0284c7'
+                                    : '#4f46e5',
+                            }}
                           />
-                        )}
+                          {missedCount > 0 && bucket.count > 0 && (
+                            <div
+                              className="h-full bg-amber-500/75 rounded-r-full"
+                              style={{ width: `${Math.max(0, 100 - answerRate)}%` }}
+                            />
+                          )}
+                        </div>
                       </div>
-                    </div>
 
-                    <div className="mt-2.5 pt-2.5 border-t border-slate-200/60 dark:border-white/10 grid grid-cols-2 gap-3 text-xs">
-                      <div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">Talk Time</div>
-                        <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                          {formatDuration(bucket.durationSec)}
+                      <div className="mt-2.5 pt-2.5 border-t border-slate-200/60 dark:border-white/10 grid grid-cols-2 gap-3 text-xs">
+                        <div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">Talk Time</div>
+                          <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                            {formatDuration(bucket.durationSec)}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            Avg {formatDuration(avgSec)}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                          Avg {formatDuration(avgSec)}
+                        <div className="text-right">
+                          {key === 'OUTBOUND' || bucket.subscriberChargeCentavos > 0 ? (
+                            <>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">Incl. VAT / Subtotal</div>
+                              <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                                {formatPhp(bucket.subscriberChargeCentavos + bucket.taxCentavos)}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                Base {formatPhp(bucket.baseCostCentavos)} · Sub {formatPhp(bucket.subscriberChargeCentavos)}
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">Unanswered / Other</div>
+                              <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                                {missedCount.toLocaleString()}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">No PSTN toll charge</div>
+                            </>
+                          )}
                         </div>
-                      </div>
-                      <div className="text-right">
-                        {key === 'OUTBOUND' || bucket.subscriberChargeCentavos > 0 ? (
-                          <>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">Incl. VAT / Subtotal</div>
-                            <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                              {formatPhp(bucket.subscriberChargeCentavos + bucket.taxCentavos)}
-                            </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                              Base {formatPhp(bucket.baseCostCentavos)} · Sub {formatPhp(bucket.subscriberChargeCentavos)}
-                            </div>
-                          </>
-                        ) : (
-                          <>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">Unanswered / Other</div>
-                            <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                              {missedCount.toLocaleString()}
-                            </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">No PSTN toll charge</div>
-                          </>
-                        )}
                       </div>
                     </div>
                   </button>
@@ -1220,12 +1257,12 @@ export function CallRecordsView({
 
           {/* Filter Bar */}
           <div className="glass-panel p-4 space-y-3">
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="call-controls md:flex md:flex-wrap items-center md:gap-2.5">
               <select
                 value={searchField}
                 onChange={(e) => setSearchField(e.target.value as NonNullable<CallFilterPreset['searchField']>)}
                 aria-label="Search field"
-                className="glass-input px-2.5 py-1.5 text-xs"
+                className="glass-input md:px-2.5 py-1.5 text-xs"
               >
                 <option value="any">Field: Any</option>
                 <option value="ext">Extension</option>
@@ -1239,7 +1276,7 @@ export function CallRecordsView({
                 value={searchOp}
                 onChange={(e) => setSearchOp(e.target.value as NonNullable<CallFilterPreset['searchOp']>)}
                 aria-label="Search match operator"
-                className="glass-input px-2.5 py-1.5 text-xs"
+                className="glass-input md:px-2.5 py-1.5 text-xs"
               >
                 <option value="contains">Contains</option>
                 <option value="starts">Starts with</option>
@@ -1247,7 +1284,7 @@ export function CallRecordsView({
                 <option value="exact">Exact</option>
               </select>
 
-              <div className="relative flex-1 min-w-[200px]">
+              <div className="relative flex-1 min-w-[200px] max-sm:basis-full max-sm:order-first">
                 <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" aria-hidden="true" />
                 <input
                   type="text"
@@ -1262,7 +1299,8 @@ export function CallRecordsView({
                       }
                     }
                   }}
-                  placeholder="Filter calls by extension, party, employee, or Call ID..."
+                  aria-label="Search call records"
+                  placeholder="Search calls, people or extensions"
                   className="glass-input w-full pl-9 pr-8 py-1.5 text-xs"
                 />
                 {search && (
@@ -1277,7 +1315,7 @@ export function CallRecordsView({
                 )}
               </div>
 
-              <div className="glass-seg" role="group" aria-label="Call direction filter">
+              <div className="glass-seg call-direction" role="group" aria-label="Call direction filter">
                 {(
                   [
                     ['ALL', 'All', directionCounts.ALL],
@@ -1303,7 +1341,7 @@ export function CallRecordsView({
                 aria-expanded={filtersOpen}
                 aria-controls="call-secondary-filters"
                 onClick={() => setFiltersOpen((prev) => !prev)}
-                className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0"
+                className="glass-btn-secondary inline-flex items-center gap-1.5 md:px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0"
               >
                 <Filter className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{secondaryFilterCount > 0 ? `Filters (${secondaryFilterCount})` : 'Filters'}</span>
@@ -1329,6 +1367,7 @@ export function CallRecordsView({
                     <option value="MOBILE">Mobile</option>
                     <option value="IDD">IDD</option>
                     <option value="TOLL_FREE">Toll-Free</option>
+                    <option value="UNKNOWN">Unknown</option>
                     <option value="PRIVATE_NETWORK">Internal / Tie</option>
                     <option value="INVALID">Invalid</option>
                   </select>
@@ -1359,9 +1398,11 @@ export function CallRecordsView({
                     <option value="RATED">Rated</option>
                     <option value="FREE">Free</option>
                     <option value="UNRATED">Unrated</option>
+                    <option value="EXCLUDED">Excluded</option>
+                    <option value="REVIEW_REQUIRED">Review required</option>
                   </select>
 
-                  <div className="flex items-center gap-1.5 text-xs text-muted">
+                  <div className="date-range flex items-center gap-1.5 text-xs text-muted">
                     <span>From</span>
                     <input
                       type="date"
@@ -1515,7 +1556,7 @@ export function CallRecordsView({
           {/* High-Density Data Table */}
           <div className="glass-panel overflow-hidden">
             <div className="px-4 py-2.5 border-b border-line flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-muted tabular-nums">
+              <span role="status" className="text-muted tabular-nums">
                 {total.toLocaleString()} logical call{total === 1 ? '' : 's'}
               </span>
               <div className="flex flex-wrap items-center gap-2">
@@ -1532,22 +1573,70 @@ export function CallRecordsView({
                     <option value={100}>100</option>
                   </select>
                 </label>
-                <SegmentedControl
-                  ariaLabel="Table row density"
-                  value={density}
-                  onChange={setDensity}
-                  items={[
-                    { id: 'comfortable', label: 'Comfortable' },
-                    { id: 'compact', label: 'Compact' },
-                  ]}
-                />
+                <div className="hidden lg:block">
+                  <SegmentedControl
+                    ariaLabel="Table row density"
+                    value={density}
+                    onChange={setDensity}
+                    items={[
+                      { id: 'comfortable', label: 'Comfortable' },
+                      { id: 'compact', label: 'Compact' },
+                    ]}
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-2 lg:hidden w-full">
+                <label className="flex items-center gap-2 text-muted flex-1">
+                  Sort by
+                  <select aria-label="Sort calls by" className="glass-input flex-1 px-2 py-2" value={sortBy}
+                    onChange={e => handleSort(e.target.value as SortKey)}>
+                    <option value="started_at">Start time</option>
+                    <option value="duration">Duration</option>
+                    <option value="base_cost">Carrier cost</option>
+                    <option value="charge">Subtotal</option>
+                    <option value="total_with_tax">Total incl. VAT</option>
+                  </select>
+                </label>
+                <button type="button" className="glass-btn-secondary inline-flex items-center gap-1 px-2 py-2"
+                  aria-label={sortDir === 'desc' ? 'Sort ascending' : 'Sort descending'} onClick={() => handleSort(sortBy)}>
+                  {sortDir === 'desc' ? <ArrowDown size={15}/> : <ArrowUp size={15}/>}
+                  {sortDir === 'desc' ? 'Desc' : 'Asc'}
+                </button>
               </div>
             </div>
 
-            <div className="overflow-x-auto">
+            {calls.length > 0 && (
+              <ul className="lg:hidden divide-y divide-[var(--workspace-line)] text-xs" aria-label="Call records">
+                {calls.map(c => (
+                  <li key={c.id}>
+                    <button type="button" onClick={() => setSelectedCallId(c.id)}
+                      className="block w-full text-left px-4 py-3.5 space-y-1.5 hover:bg-[var(--workspace-hover)] [overflow-wrap:anywhere]"
+                      aria-haspopup="dialog">
+                      <span className="sr-only">Open call #{c.id}</span>
+                      <span className="flex justify-between flex-wrap gap-1 text-muted tabular-nums">
+                        <span>{formatTimestamp(c.started_at)}</span>
+                        <span>{formatDuration(c.total_duration_sec)}</span>
+                      </span>
+                      <span className="flex flex-wrap items-center justify-between gap-1 font-semibold text-sm text-strong">
+                        <span>{c.calling_party} → {c.direction === 'OUTBOUND' ? c.normalized_number || c.dialed_digits || c.called_party : c.called_party}</span>
+                        <span className="tabular-nums">
+                          {c.billing_status === 'UNRATED' ? <span className="text-[var(--workspace-warning)]">Unrated</span> :
+                            c.billing_status === 'FREE' ? 'Free' : formatPhp(c.subscriber_charge_centavos + c.tax_centavos)}
+                        </span>
+                      </span>
+                      <span className="flex justify-between gap-2 items-center text-muted">
+                        <span>{formatCallOwnerExtension(c)} · {c.direction.toLowerCase()} · {c.outcome.toLowerCase().replaceAll('_', ' ')}</span>
+                        <ChevronRight aria-hidden="true" className="shrink-0" size={16} />
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className={calls.length ? 'hidden lg:block overflow-x-auto' : 'overflow-x-auto'}>
               <table className={`w-full text-xs ${density === 'compact' ? 'calls-table-compact' : ''}`}>
                 <caption className="sr-only">Call records</caption>
-                <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
+                <thead className="hidden lg:table-header-group glass-subsurface border-b text-slate-600 dark:text-slate-400">
                   <tr>
                     <th scope="col" aria-sort={getAriaSort('started_at')} className="text-left px-4 py-2.5">
                       {renderSortHeader('Started', 'started_at')}
@@ -1582,7 +1671,7 @@ export function CallRecordsView({
                   ) : calls.length === 0 ? (
                     <tr>
                       <td colSpan={9} className="px-4 py-8 text-center text-muted">
-                        <div>No call records matched your active filters.</div>
+                        <div>{errorMsg ? 'Results unavailable.' : 'No call records matched your active filters.'}</div>
                         {hasFilters && (
                           <button
                             type="button"
@@ -1694,7 +1783,7 @@ export function CallRecordsView({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={page <= 1}
+                  disabled={loading || page <= 1}
                   onClick={() => loadCalls(page - 1, pageSize)}
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
                   aria-label="Previous page"
@@ -1703,7 +1792,7 @@ export function CallRecordsView({
                 </button>
                 <button
                   type="button"
-                  disabled={page >= totalPages}
+                  disabled={loading || page >= totalPages}
                   onClick={() => loadCalls(page + 1, pageSize)}
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
                   aria-label="Next page"

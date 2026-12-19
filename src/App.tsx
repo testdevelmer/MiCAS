@@ -186,23 +186,6 @@ function readInitialCallsRoute(): CallRouteQuery | null {
   return hashed?.module === 'calls' && hashed.calls ? hashed.calls : null;
 }
 
-function callRouteToPreset(query: CallRouteQuery): CallFilterPreset {
-  return {
-    view: query.view,
-    direction: query.direction,
-    destinationType: query.destinationType,
-    billingStatus: query.billingStatus,
-    outcome: query.outcome,
-    search: query.search,
-    searchField: query.searchField,
-    searchOp: query.searchOp,
-    startDate: query.startDate,
-    endDate: query.endDate,
-    minDur: query.minDur,
-    afterHours: query.afterHours,
-  };
-}
-
 function readPrefersReducedMotion(): boolean {
   try {
     return typeof window !== 'undefined' &&
@@ -229,10 +212,8 @@ export default function App() {
   const [sessionNotice, setSessionNotice] = useState('');
   const [activeTab, setActiveTab] = useState<NavModuleId>(() => readStoredTab());
   const [callsRouteQuery, setCallsRouteQuery] = useState<CallRouteQuery | null>(() => readInitialCallsRoute());
-  const [callFilterPreset, setCallFilterPreset] = useState<CallFilterPreset | null>(() => {
-    const initial = readInitialCallsRoute();
-    return initial ? callRouteToPreset(initial) : null;
-  });
+  const [callFilterPreset, setCallFilterPreset] = useState<CallFilterPreset | null>(callsRouteQuery);
+  const [callsEntry, setCallsEntry] = useState(0);
   const [quarantineSite, setQuarantineSite] = useState<{ id?: number; name?: string } | null>(null);
   const [simulatorPreset, setSimulatorPreset] = useState<{
     dialedNumber?: string;
@@ -257,7 +238,6 @@ export default function App() {
   const [skipLoginBoot, setSkipLoginBoot] = useState(false);
   const transitionTimerRef = useRef<number | null>(null);
   const mainContentRef = useRef<HTMLElement | null>(null);
-  const isHandlingHashChangeRef = useRef(false);
 
   const scheduleTransitionEnd = useCallback((durationMs: number, onComplete?: () => void) => {
     if (transitionTimerRef.current !== null) {
@@ -338,20 +318,15 @@ export default function App() {
     const handleHashChange = () => {
       const parsed = parseRouteHash(window.location.hash);
       if (!parsed) return;
-      isHandlingHashChangeRef.current = true;
       const guarded = guardRouteModule(parsed.module, user.role);
+      const query = guarded === 'calls' ? parsed.calls ?? null : null;
       setActiveTab(guarded);
       setSiteFilter(parsed.siteFilter);
-      if (guarded === 'calls') {
-        const q = parsed.calls ?? null;
-        setCallsRouteQuery(q);
-        setCallFilterPreset(q ? callRouteToPreset(q) : null);
-      } else {
-        setCallsRouteQuery(null);
-      }
-      window.setTimeout(() => {
-        isHandlingHashChangeRef.current = false;
-      }, 0);
+      setCallsRouteQuery(query);
+      setCallFilterPreset(query);
+      if (guarded === 'calls') setCallsEntry(entry => entry + 1);
+      setQuarantineSite(null);
+      setMobileNavOpen(false);
     };
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
@@ -428,20 +403,25 @@ export default function App() {
     try {
       window.sessionStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
       window.sessionStorage.setItem(SITE_FILTER_STORAGE_KEY, siteFilter);
-      if (!isHandlingHashChangeRef.current) {
-        const nextHash = formatRouteHash({
-          module: activeTab,
-          siteFilter,
-          calls: activeTab === 'calls' ? callsRouteQuery ?? undefined : undefined,
-        });
-        if (window.location.hash !== nextHash) {
-          window.history.replaceState(null, '', nextHash);
-        }
-      }
     } catch {
-      // Ignore storage/history access errors
+      // A blocked session store should not disable shareable links.
     }
+    const nextHash = formatRouteHash({
+      module: activeTab, siteFilter, calls: activeTab === 'calls' ? callsRouteQuery ?? undefined : undefined,
+    });
+    if (window.location.hash !== nextHash) window.history.replaceState(null, '', nextHash);
   }, [user, activeTab, siteFilter, callsRouteQuery]);
+
+  useEffect(() => {
+    const desktop = window.matchMedia('(min-width: 768px)');
+    const closeOnDesktop = () => { if (desktop.matches) setMobileNavOpen(false); };
+    desktop.addEventListener('change', closeOnDesktop);
+    return () => desktop.removeEventListener('change', closeOnDesktop);
+  }, []);
+
+  useEffect(() => {
+    if (user) window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [activeTab, user]);
 
   const loadSites = useCallback(() => {
     if (!user) return Promise.resolve();
@@ -487,65 +467,19 @@ export default function App() {
     return () => alertsRequest.current?.abort();
   }, [refreshOpenAlerts, activeTab]);
 
-  function navigateToModule(target: NavModuleId, preset?: CallFilterPreset) {
+  function navigateToModule(target: NavModuleId, preset?: CallFilterPreset, site = siteFilter) {
     const guarded = guardRouteModule(target, user?.role);
-    if (guarded !== target && target === 'inspector') return;
-    if (guarded === 'inspector') {
-      setQuarantineSite(null);
-    }
-    if (guarded === 'calls') {
-      setCallFilterPreset(preset ?? null);
-      setCallsRouteQuery(
-        preset
-          ? {
-              view: preset.view,
-              direction: preset.direction,
-              destinationType: preset.destinationType,
-              billingStatus: preset.billingStatus,
-              outcome: preset.outcome,
-              search: preset.search,
-              searchField: preset.searchField,
-              searchOp: preset.searchOp,
-              startDate: preset.startDate,
-              endDate: preset.endDate,
-              minDur: preset.minDur,
-              afterHours: preset.afterHours,
-            }
-          : null,
-      );
-    } else {
-      setCallsRouteQuery(null);
-    }
-    if (guarded !== activeTab) {
-      try {
-        const nextHash = formatRouteHash({
-          module: guarded,
-          siteFilter,
-          calls:
-            guarded === 'calls' && preset
-              ? {
-                  view: preset.view,
-                  direction: preset.direction,
-                  destinationType: preset.destinationType,
-                  billingStatus: preset.billingStatus,
-                  outcome: preset.outcome,
-                  search: preset.search,
-                  searchField: preset.searchField,
-                  searchOp: preset.searchOp,
-                  startDate: preset.startDate,
-                  endDate: preset.endDate,
-                  minDur: preset.minDur,
-                  afterHours: preset.afterHours,
-                }
-              : undefined,
-        });
-        if (window.location.hash !== nextHash) {
-          window.history.pushState(null, '', nextHash);
-        }
-      } catch {
-        // Ignore history errors
-      }
-    }
+    if (guarded !== target || (guarded === activeTab && !preset)) return;
+    const query = guarded === 'calls' && preset
+      ? { ...preset, minSubtotal: preset.minSubtotal ?? preset.minCost }
+      : null;
+    setQuarantineSite(null);
+    setCallFilterPreset(query);
+    setCallsRouteQuery(query);
+    if (guarded === 'calls') setCallsEntry(entry => entry + 1);
+    const hash = formatRouteHash({ module: guarded, siteFilter: site, calls: query ?? undefined });
+    if (window.location.hash !== hash) window.history.pushState(null, '', hash);
+    setSiteFilter(site);
     setActiveTab(guarded);
   }
 
@@ -747,7 +681,10 @@ export default function App() {
         className="app-shell min-h-screen flex"
         data-login-reveal={loginRevealAttr}
       >
-        <a href="#main" className="sr-only focus:not-sr-only skip-to-content">
+        <a href="#main" onClick={(event) => {
+          event.preventDefault();
+          mainContentRef.current?.focus();
+        }} className="sr-only focus:not-sr-only skip-to-content">
           Skip to content
         </a>
         <aside data-app-sidebar="desktop"
@@ -783,7 +720,15 @@ export default function App() {
             <div className="flex min-w-0 shrink-0 items-center gap-2">
               <div className="app-site-filter">
                 <Building2 size={15} aria-hidden="true" />
-                <select value={siteFilter} onChange={(event) => setSiteFilter(event.target.value)} aria-label="Global site filter">
+                <select value={siteFilter} onChange={(event) => {
+                  setSiteFilter(event.target.value);
+                  if (activeTab === 'calls' && callsRouteQuery?.siteId) {
+                    const next = { ...callsRouteQuery, siteId: undefined, page: undefined };
+                    setCallsRouteQuery(next);
+                    setCallFilterPreset(next);
+                    setCallsEntry(entry => entry + 1);
+                  }
+                }} aria-label="Global site filter">
                   <option value="all">All sites</option>
                   {sites.map((site) => <option key={site.id} value={String(site.id)}>{site.name}</option>)}
                 </select>
@@ -814,16 +759,17 @@ export default function App() {
                 onAlertsChanged={refreshOpenAlerts}
                 onAlertCount={updateAlertBadge}
                 onOpenQuarantine={isDepartmentScopedRole(user.role) ? undefined : () => {
+                  navigateToModule('inspector');
                   setQuarantineSite(siteFilter === 'all' ? {} : {
                     id: Number(siteFilter),
                     name: sites.find((site) => String(site.id) === siteFilter)?.name,
                   });
-                  setActiveTab('inspector');
                 }}
               />
             )}
             {activeTab === 'calls' && (
               <CallRecordsView
+                key={callsEntry}
                 siteFilter={siteFilter}
                 initialFilters={callFilterPreset}
                 initialRouteQuery={callsRouteQuery}
@@ -837,8 +783,7 @@ export default function App() {
                 userRole={user.role}
                 onNavigateCalls={(preset) => {
                   // Accounting statements span all sites, including shared departments.
-                  setSiteFilter('all');
-                  navigateToModule('calls', preset);
+                  navigateToModule('calls', preset, 'all');
                 }}
               />
             )}
@@ -877,6 +822,7 @@ export default function App() {
             )}
             {activeTab === 'alerts' && (
               <ReportsAlertsView
+                key={siteFilter}
                 mode="alerts"
                 siteFilter={siteFilter}
                 userRole={user.role}

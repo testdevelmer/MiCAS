@@ -189,7 +189,7 @@ async function executeReportSchedule(scheduleId: number, manual: boolean, now: D
         Period: `${period.startDate} to ${period.endDate}`,
         Format: schedule.format.toUpperCase(),
         File: job.fileName,
-        Recipients: recipients.join(', '),
+        RecipientCount: recipients.length,
       },
     };
     const sendmailFile = smtpActive ? null : await readFile(safePath);

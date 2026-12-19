@@ -1,5 +1,5 @@
 import { isDepartmentScopedRole } from './permissions.ts';
-import type { UserRole } from '../types/smdr.ts';
+import type { CallFilterPreset, UserRole } from '../types/smdr.ts';
 
 export type NavModuleId =
   | 'dashboard'
@@ -36,24 +36,15 @@ export type CallsSearchField = 'any' | 'ext' | 'party' | 'emp' | 'acct' | 'cid';
 export type CallsSearchOp = 'contains' | 'starts' | 'ends' | 'exact';
 export type CallsViewMode = 'calls' | 'unknown_extensions' | 'zero_usage';
 
-export interface CallRouteQuery {
-  view?: CallsViewMode;
-  direction?: string;
-  destinationType?: string;
-  billingStatus?: string;
-  outcome?: string;
-  search?: string;
-  searchField?: CallsSearchField;
-  searchOp?: CallsSearchOp;
-  startDate?: string;
-  endDate?: string;
-  minDur?: number;
-  afterHours?: boolean;
+// Keep drill-through display labels out of links.
+export interface CallRouteQuery extends Omit<CallFilterPreset,
+  'departmentName' | 'periodLabel' | 'trunkLabel' | 'scopeLabel' | 'minCost'> {
+  exceptionType?: 'missing_directory' | 'unassigned_on_date';
+  silenceFilter?: 'genuine' | 'gap';
   page?: number;
   limit?: number;
   sortBy?: CallsSortKey;
   sortDir?: CallsSortDir;
-  callId?: number;
 }
 
 export interface RouteState {
@@ -96,6 +87,7 @@ const VALID_DEST_TYPES: ReadonlySet<string> = new Set([
   'TOLL_FREE',
   'PRIVATE_NETWORK',
   'INVALID',
+  'UNKNOWN',
 ]);
 const VALID_OUTCOMES: ReadonlySet<string> = new Set([
   'ALL',
@@ -107,11 +99,26 @@ const VALID_OUTCOMES: ReadonlySet<string> = new Set([
   'TOLL_DENIED',
   'DND',
 ]);
-const VALID_BILLING: ReadonlySet<string> = new Set(['ALL', 'RATED', 'FREE', 'UNRATED']);
+const VALID_BILLING: ReadonlySet<string> = new Set(['ALL', 'RATED', 'FREE', 'UNRATED', 'EXCLUDED', 'REVIEW_REQUIRED']);
 const VALID_VIEWS: ReadonlySet<string> = new Set<CallsViewMode>(['calls', 'unknown_extensions', 'zero_usage']);
 const VALID_LIMITS: ReadonlySet<number> = new Set([25, 50, 100]);
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const MONEY_KEYS = ['minBaseCost', 'maxBaseCost', 'minSubtotal', 'maxSubtotal', 'minTotalWithTax', 'maxTotalWithTax'] as const;
+const ID_KEYS = ['billingPeriodId', 'siteId', 'pbxId', 'departmentId', 'employeeId'] as const;
+
+function validDate(value: string) {
+  if (!ISO_DATE_RE.test(value)) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function integer(value: string | null, min = 1) {
+  if (!value || !/^\d+$/.test(value)) return undefined;
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n >= min ? n : undefined;
+}
 
 function isNavModule(value: string): value is NavModuleId {
   return (VALID_NAV_MODULES as ReadonlyArray<string>).includes(value);
@@ -142,7 +149,7 @@ export function parseRouteHash(rawHash: string): RouteState | null {
 
   const params = new URLSearchParams(queryPart);
   const rawSite = params.get('site') ?? '';
-  const siteFilter = rawSite && /^\d+$/.test(rawSite) ? rawSite : 'all';
+  const siteFilter = String(integer(rawSite) ?? 'all');
 
   if (pathPart !== 'calls') {
     return { module: pathPart, siteFilter };
@@ -153,6 +160,26 @@ export function parseRouteHash(rawHash: string): RouteState | null {
   if (view && VALID_VIEWS.has(view) && view !== 'calls') {
     calls.view = view as CallsViewMode;
   }
+  for (const key of ID_KEYS) {
+    const value = params.get(key);
+    const id = integer(value);
+    if (id) calls[key] = id;
+    else if (value === 'unassigned' && (key === 'departmentId' || key === 'employeeId')) calls[key] = value;
+  }
+  for (const key of MONEY_KEYS) {
+    const amount = integer(params.get(key), 0);
+    if (amount !== undefined) calls[key] = amount;
+  }
+  const ext = params.get('extensionNumber')?.trim();
+  if (ext) calls.extensionNumber = ext;
+  const trunk = params.get('trunkKey');
+  if (trunk && /^(NONE|TG:[1-9]\d*|ID:.+)$/.test(trunk)) calls.trunkKey = trunk;
+  const tab = params.get('tab');
+  if (tab === 'overview' || tab === 'timeline' || tab === 'accounting' || tab === 'raw' || tab === 'fields') calls.defaultDrawerTab = tab;
+  const exception = params.get('exception');
+  if (exception === 'missing_directory' || exception === 'unassigned_on_date') calls.exceptionType = exception;
+  const silence = params.get('silence');
+  if (silence === 'genuine' || silence === 'gap') calls.silenceFilter = silence;
   const dir = params.get('dir')?.toUpperCase();
   if (dir && VALID_DIRECTIONS.has(dir) && dir !== 'ALL') {
     calls.direction = dir;
@@ -170,17 +197,15 @@ export function parseRouteHash(rawHash: string): RouteState | null {
     calls.billingStatus = billing;
   }
   const from = params.get('from');
-  if (from && ISO_DATE_RE.test(from)) {
+  if (from && validDate(from)) {
     calls.startDate = from;
   }
   const to = params.get('to');
-  if (to && ISO_DATE_RE.test(to)) {
+  if (to && validDate(to)) {
     calls.endDate = to;
   }
-  const minSec = params.get('minSec');
-  if (minSec && /^\d+$/.test(minSec)) {
-    calls.minDur = Number(minSec);
-  }
+  const minSec = integer(params.get('minSec'), 0);
+  if (minSec !== undefined) calls.minDur = minSec;
   const q = params.get('q');
   if (q && q.trim()) {
     calls.search = q.trim();
@@ -199,7 +224,7 @@ export function parseRouteHash(rawHash: string): RouteState | null {
   const page = params.get('page');
   if (page && /^\d+$/.test(page)) {
     const parsedPage = Number(page);
-    if (parsedPage > 1) calls.page = parsedPage;
+    if (Number.isSafeInteger(parsedPage) && parsedPage > 1) calls.page = parsedPage;
   }
   const limit = params.get('limit');
   if (limit && /^\d+$/.test(limit)) {
@@ -222,7 +247,7 @@ export function parseRouteHash(rawHash: string): RouteState | null {
   const callId = params.get('call');
   if (callId && /^\d+$/.test(callId)) {
     const parsedId = Number(callId);
-    if (parsedId > 0) calls.callId = parsedId;
+    if (Number.isSafeInteger(parsedId) && parsedId > 0) calls.callId = parsedId;
   }
 
   return {
@@ -240,8 +265,8 @@ export function formatRouteHash(state: RouteState): string {
   if (state.module === 'calls' && state.calls) {
     const c = state.calls;
     if (c.view && c.view !== 'calls') params.set('view', c.view);
-    if (c.startDate && ISO_DATE_RE.test(c.startDate)) params.set('from', c.startDate);
-    if (c.endDate && ISO_DATE_RE.test(c.endDate)) params.set('to', c.endDate);
+    if (c.startDate && validDate(c.startDate)) params.set('from', c.startDate);
+    if (c.endDate && validDate(c.endDate)) params.set('to', c.endDate);
     if (c.direction && c.direction !== 'ALL') params.set('dir', c.direction);
     if (c.destinationType && c.destinationType !== 'ALL') params.set('dest', c.destinationType);
     if (c.outcome && c.outcome !== 'ALL') params.set('outcome', c.outcome);
@@ -256,7 +281,13 @@ export function formatRouteHash(state: RouteState): string {
     if (c.sortBy && c.sortDir && !(c.sortBy === 'started_at' && c.sortDir === 'desc')) {
       params.set('sort', `${c.sortBy}:${c.sortDir}`);
     }
-    if (c.limit && VALID_LIMITS.has(c.limit) && c.limit !== 25) {
+    for (const key of [...ID_KEYS, ...MONEY_KEYS, 'extensionNumber', 'trunkKey'] as const) {
+      if (c[key] !== undefined) params.set(key, String(c[key]));
+    }
+    if (c.defaultDrawerTab) params.set('tab', c.defaultDrawerTab);
+    if (c.exceptionType) params.set('exception', c.exceptionType);
+    if (c.silenceFilter) params.set('silence', c.silenceFilter);
+    if (c.limit && VALID_LIMITS.has(c.limit) && (c.limit !== 25 || (c.page ?? 1) > 1)) {
       params.set('limit', String(c.limit));
     }
     if (c.page && c.page > 1) params.set('page', String(c.page));

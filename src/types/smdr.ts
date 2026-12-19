@@ -27,6 +27,7 @@ export interface UiThemeSettings {
 }
 
 export interface CallFilterPreset {
+  callId?: number;
   view?: 'calls' | 'unknown_extensions' | 'zero_usage';
   direction?: string;
   destinationType?: string;

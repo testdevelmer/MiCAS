@@ -153,3 +153,43 @@ it('rejects malformed historical import scopes before storing captures', async (
   }
   expect(db.prepare("SELECT id FROM raw_smdr_records WHERE raw_text = 'invalid-scope'").get()).toBeUndefined();
 });
+
+it('pages the full alert feed per department and preserves the original acknowledgement', async () => {
+  db.exec('SAVEPOINT pagedAlerts');
+  try {
+    db.exec('DELETE FROM alert_events');
+    const add = db.prepare("INSERT INTO alert_events (pbx_id,logical_call_id,severity,title,details,acknowledged) VALUES (1,?,'warning','Event','Details',?)");
+    const oldId = Number(add.run(ownCall, 1).lastInsertRowid);
+    const firstId = Number(add.run(ownCall, 0).lastInsertRowid);
+    for (let i = 0; i < 104; i++) add.run(ownCall, 0);
+    add.run(otherCall, 0);
+    const first = await supervisor.json('/alerts?siteId=1&status=open');
+    expect(first.events).toHaveLength(100);
+    expect(first.pagination).toMatchObject({ total: 105, open: 105, page: 1, pages: 2 });
+    const second = await supervisor.json('/alerts?status=open&page=30');
+    expect(second.events).toHaveLength(5);
+    expect(second.pagination.page).toBe(2);
+    expect((await supervisor.json('/alerts?status=ack')).events).toMatchObject([{ id: oldId }]);
+    expect((await user('Employee').json('/alerts')).pagination.total).toBe(0);
+    await supervisor.json('/alerts/' + firstId + '/acknowledge', {});
+    await admin.json('/alerts/' + firstId + '/acknowledge', {});
+    expect(db.prepare('SELECT acknowledged_by FROM alert_events WHERE id=?').pluck().get(firstId)).toBe('Supervisor' + own);
+    add.run(ownCall, 0);
+    expect(await supervisor.json('/alerts/acknowledge-all', { throughId: first.pagination.throughId, siteId: 1 })).toMatchObject({ updated: 104 });
+    expect((await admin.json('/alerts?status=open')).events).toHaveLength(2);
+    for (const qs of ['page=0', 'status=closed', 'siteId=1&siteId=2']) {
+      expect((await admin.request('/alerts?' + qs)).status).toBe(400);
+    }
+    expect((await admin.request('/alerts/acknowledge-all', { throughId: 0 })).status).toBe(400);
+  } finally {
+    db.exec('ROLLBACK TO pagedAlerts; RELEASE pagedAlerts');
+  }
+});
+
+it('restores a valid page after call and exception results shrink', async () => {
+  for (const path of ['/calls?', '/calls/exceptions?view=unknown_extensions&', '/calls/exceptions?view=zero_usage&']) {
+    const page = await admin.json(path + 'page=999');
+    expect(page.page).toBe(1);
+    expect(page.items).toHaveLength(page.total);
+  }
+});

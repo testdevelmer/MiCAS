@@ -89,6 +89,12 @@ describe('hash router', () => {
     ).toBe('#/calls');
   });
 
+  it('keeps page boundaries when the reader prefers a different page size', () => {
+    const calls = { limit: 25, page: 2 };
+    const link = formatRouteHash({ module: 'calls', siteFilter: 'all', calls });
+    expect(parseRouteHash(link)?.calls).toEqual(calls);
+  });
+
   it('enforces role guards on restricted routes', () => {
     expect(guardRouteModule('admin', 'Super Administrator')).toBe('admin');
     expect(guardRouteModule('admin', 'System Administrator')).toBe('admin');
@@ -98,4 +104,23 @@ describe('hash router', () => {
     expect(guardRouteModule('inspector', 'Department Manager')).toBe('dashboard');
     expect(guardRouteModule('inspector', 'Super Administrator')).toBe('inspector');
   });
+});
+
+it('retains drill-through identifiers and centavo filters without sharing display labels', () => {
+  const calls = {
+    departmentId: 'unassigned' as const, employeeId: 44, billingPeriodId: 5, siteId: 3, pbxId: 8, extensionNumber: '0024',
+    trunkKey: 'TG:2', minBaseCost: 0, maxBaseCost: 999, minSubtotal: 102, maxSubtotal: 1000,
+    minTotalWithTax: 130, maxTotalWithTax: 1150, defaultDrawerTab: 'accounting' as const,
+    destinationType: 'UNKNOWN', billingStatus: 'EXCLUDED',
+  };
+  const hash = formatRouteHash({ module: 'calls', siteFilter: 'all', calls });
+  expect(parseRouteHash(hash)?.calls).toEqual(calls);
+  expect(parseRouteHash('#/calls?view=unknown_extensions&exception=missing_directory&page=2')?.calls)
+    .toEqual({ view: 'unknown_extensions', exceptionType: 'missing_directory', page: 2 });
+  expect(parseRouteHash('#/calls?view=zero_usage&silence=gap')?.calls).toEqual({ view: 'zero_usage', silenceFilter: 'gap' });
+});
+
+it('discards impossible dates, zero site and unsafe page or call identifiers', () => {
+  expect(parseRouteHash('#/calls?site=0&from=2026-02-29&to=2026-14-02&page=9007199254740993&call=9007199254740999'))
+    .toEqual({ module: 'calls', siteFilter: 'all', calls: undefined });
 });

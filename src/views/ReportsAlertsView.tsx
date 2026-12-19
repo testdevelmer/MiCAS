@@ -146,6 +146,7 @@ interface AlertRule {
 }
 
 interface AlertEvent {
+  logical_call_id: number | null;
   id: number;
   pbx_name: string | null;
   severity: string;
@@ -233,17 +234,6 @@ function getCallPresetForAlertRule(rule: AlertRule): CallFilterPreset {
   return {};
 }
 
-function getCallPresetForEvent(ev: AlertEvent): CallFilterPreset {
-  const lower = `${ev.title} ${ev.details}`.toLowerCase();
-  if (lower.includes('idd') || lower.includes('international')) return { destinationType: 'IDD' };
-  if (lower.includes('unrated')) return { billingStatus: 'UNRATED' };
-  if (lower.includes('after-hours') || lower.includes('after hours') || lower.includes('outside business hours')) {
-    return { direction: 'OUTBOUND', afterHours: true };
-  }
-  if (lower.includes('duration') || lower.includes('long')) return { direction: 'OUTBOUND' };
-  return { direction: 'OUTBOUND' };
-}
-
 export function ReportsAlertsView({
   mode,
   siteFilter,
@@ -326,12 +316,18 @@ export function ReportsAlertsView({
   // Alerts state
   const [alertTab, setAlertTab] = useState<'feed' | 'rules'>('feed');
   const [alertFilter, setAlertFilter] = useState<'all' | 'open' | 'ack'>('all');
+  const [alertPage, setAlertPage] = useState(1);
+  const [loadingAlerts, setLoadingAlerts] = useState(true);
+  const alertRequest = useRef(0);
+  const alertFeedRef = useRef<HTMLDivElement>(null);
+  const [refreshAlerts, setRefreshAlerts] = useState(0);
   const [ruleDrafts, setRuleDrafts] = useState<Record<number, string>>({});
   const [savingRuleId, setSavingRuleId] = useState<number | null>(null);
   const [ackingAll, setAckingAll] = useState(false);
   const [alerts, setAlerts] = useState<{
     rules: AlertRule[];
     events: AlertEvent[];
+    pagination?: { page: number; pages: number; total: number; open: number; throughId: number | null };
     departmentSpend?: DepartmentSpend[];
   }>({
     rules: [],
@@ -551,21 +547,31 @@ export function ReportsAlertsView({
     };
   }
 
-  async function loadAlerts() {
-    setErrorMsg('');
-    try {
-      const qs = numericSiteId ? `?siteId=${numericSiteId}` : '';
-      const res = await apiFetch<typeof alerts>(`/api/v1/alerts${qs}`);
-      setAlerts(res);
-      const nextDrafts: Record<number, string> = {};
-      for (const r of res.rules) {
-        nextDrafts[r.id] = ruleToDisplayThreshold(r);
-      }
-      setRuleDrafts(nextDrafts);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load alerts');
-    }
+  function loadAlerts() {
+    setRefreshAlerts(value => value + 1);
   }
+
+  useEffect(() => {
+    if (mode !== 'alerts') return;
+    const seq = ++alertRequest.current;
+    const controller = new AbortController();
+    setLoadingAlerts(true);
+    setErrorMsg('');
+    const qs = new URLSearchParams({ status: alertFilter, page: String(alertPage) });
+    if (numericSiteId) qs.set('siteId', String(numericSiteId));
+    apiFetch<typeof alerts>(`/api/v1/alerts?${qs}`, { signal: controller.signal }).then(res => {
+      if (seq !== alertRequest.current || controller.signal.aborted) return;
+      setAlerts(res);
+      setAlertPage(res.pagination?.page ?? 1);
+    }).catch(err => {
+      if (controller.signal.aborted || seq !== alertRequest.current) return;
+      setAlerts({ rules: [], events: [] });
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load alerts');
+    }).finally(() => {
+      if (!controller.signal.aborted && seq === alertRequest.current) setLoadingAlerts(false);
+    });
+    return () => controller.abort();
+  }, [mode, numericSiteId, alertFilter, alertPage, refreshAlerts]);
 
   useEffect(() => {
     setNotice('');
@@ -573,8 +579,6 @@ export function ReportsAlertsView({
     if (mode === 'reports') {
       loadReports();
       loadPreview(selectedReport);
-    } else {
-      loadAlerts();
     }
   }, [mode, siteFilter]);
 
@@ -763,7 +767,7 @@ export function ReportsAlertsView({
     setErrorMsg('');
     try {
       await apiFetch(`/api/v1/alerts/${id}/acknowledge`, { method: 'POST' });
-      await loadAlerts();
+      loadAlerts();
       onAlertsChanged?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to acknowledge alert');
@@ -771,20 +775,21 @@ export function ReportsAlertsView({
   }
 
   async function handleAckAllAlerts() {
+    if (!alerts.pagination?.throughId || loadingAlerts || ackingAll) return;
     setAckingAll(true);
     setErrorMsg('');
     setNotice('');
     try {
       const res = await apiFetch<{ ok: boolean; updated: number }>('/api/v1/alerts/acknowledge-all', {
         method: 'POST',
-        body: JSON.stringify({ siteId: numericSiteId }),
+        body: JSON.stringify({ siteId: numericSiteId, throughId: alerts.pagination.throughId }),
       });
       setNotice(
         res.updated > 0
           ? `Acknowledged ${res.updated} open alert${res.updated === 1 ? '' : 's'}.`
           : 'No open alerts remaining.'
       );
-      await loadAlerts();
+      loadAlerts();
       onAlertsChanged?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to acknowledge open alerts');
@@ -803,7 +808,7 @@ export function ReportsAlertsView({
         body: JSON.stringify({ enabled: !rule.enabled }),
       });
       setNotice(`${rule.name} ${rule.enabled ? 'disabled' : 'enabled'}.`);
-      await loadAlerts();
+      loadAlerts();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update alert rule');
     } finally {
@@ -827,8 +832,15 @@ export function ReportsAlertsView({
         method: 'PUT',
         body: JSON.stringify({ thresholdValue: rawThreshold }),
       });
+      // Preserve unrelated edits and any new input made while this save was pending.
+      setRuleDrafts(prev => {
+        if (prev[rule.id] !== draft) return prev;
+        const next = { ...prev };
+        delete next[rule.id];
+        return next;
+      });
       setNotice(`Updated threshold for ${rule.name}.`);
-      await loadAlerts();
+      loadAlerts();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update threshold');
     } finally {
@@ -837,12 +849,14 @@ export function ReportsAlertsView({
   }
 
   if (mode === 'alerts') {
-    const openCount = alerts.events.filter((ev) => !ev.acknowledged).length;
-    const filteredEvents = alerts.events.filter((ev) => {
-      if (alertFilter === 'open') return !ev.acknowledged;
-      if (alertFilter === 'ack') return Boolean(ev.acknowledged);
-      return true;
-    });
+    const openCount = alerts.pagination?.open ?? 0;
+    const filteredEvents = alerts.events;
+    const pagination = alerts.pagination;
+    const goToAlertPage = (page: number) => {
+      setAlertPage(page);
+      alertFeedRef.current?.scrollIntoView({ block: 'start' });
+      alertFeedRef.current?.focus({ preventScroll: true });
+    };
     const gridRules = alerts.rules.filter((r) => r.rule_type !== 'dept_spend_limit');
     const deptRule = alerts.rules.find((r) => r.rule_type === 'dept_spend_limit') ?? null;
     const deptSpendList = alerts.departmentSpend ?? [];
@@ -859,8 +873,8 @@ export function ReportsAlertsView({
           <div>
             <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Alerts</h1>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-              {openCount} open {openCount === 1 ? 'alert needs' : 'alerts need'} attention · Call accounting rules
-              evaluate completed SMDR records
+              {pagination ? `${openCount} open ${openCount === 1 ? 'alert needs' : 'alerts need'} attention` :
+                loadingAlerts ? 'Loading alerts…' : 'Alert count unavailable'} · Rules evaluate completed SMDR records
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -876,12 +890,12 @@ export function ReportsAlertsView({
             {openCount > 0 && canAckAlerts && (
               <button
                 type="button"
-                disabled={ackingAll}
+                disabled={ackingAll || loadingAlerts}
                 onClick={handleAckAllAlerts}
                 className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-medium whitespace-nowrap"
               >
                 <Check className="w-3.5 h-3.5" />
-                <span>{ackingAll ? 'Acknowledging...' : 'Acknowledge all open'}</span>
+                <span>{ackingAll ? 'Acknowledging...' : `Acknowledge all open (${openCount})`}</span>
               </button>
             )}
             <div className="glass-seg" role="tablist" aria-label="Alerts workspace view">
@@ -920,13 +934,13 @@ export function ReportsAlertsView({
         )}
 
         {alertTab === 'feed' ? (
-          <div key="feed" className="space-y-4 ui-view-enter">
+          <div key="feed" ref={alertFeedRef} tabIndex={-1} aria-busy={loadingAlerts} className="space-y-4 ui-view-enter scroll-mt-24">
             <div className="glass-panel rounded-[18px] overflow-hidden">
               <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Alert Events</h2>
                   <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-                    {filteredEvents.length} {filteredEvents.length === 1 ? 'event' : 'events'}
+                    <span role="status">{loadingAlerts ? 'Loading…' : pagination ? `${pagination.total} ${pagination.total === 1 ? 'event' : 'events'} · Page ${pagination.page} of ${pagination.pages}` : ''}</span>
                   </span>
                 </div>
 
@@ -942,7 +956,7 @@ export function ReportsAlertsView({
                       key={id}
                       type="button"
                       aria-pressed={alertFilter === id}
-                      onClick={() => setAlertFilter(id)}
+                      onClick={() => { setAlertFilter(id); setAlertPage(1); }}
                       className="glass-seg-btn text-slate-700 dark:text-slate-300"
                     >
                       {label}
@@ -952,7 +966,9 @@ export function ReportsAlertsView({
               </div>
 
               <div className="divide-y divide-[var(--glass-line)] text-xs">
-                {filteredEvents.length === 0 ? (
+                {loadingAlerts ? (
+                  <div className="p-6 text-center text-muted">Loading alerts…</div>
+                ) : !pagination ? null : filteredEvents.length === 0 ? (
                   <div className="p-6 text-center text-slate-500 dark:text-slate-400">
                     No matching alert events recorded.
                   </div>
@@ -980,15 +996,15 @@ export function ReportsAlertsView({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        {onNavigateCalls && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {onNavigateCalls && ev.logical_call_id && (
                           <button
                             type="button"
-                            onClick={() => onNavigateCalls(getCallPresetForEvent(ev))}
+                            onClick={() => onNavigateCalls({ callId: ev.logical_call_id! })}
                             className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
                           >
                             <ExternalLink className="w-3 h-3" />
-                            <span>View calls</span>
+                            <span>View call #{ev.logical_call_id}</span>
                           </button>
                         )}
                         {ev.acknowledged ? (
@@ -1012,6 +1028,15 @@ export function ReportsAlertsView({
                   ))
                 )}
               </div>
+              {pagination && pagination.pages > 1 && (
+                <nav aria-label="Alert pages" className="flex flex-wrap gap-3 items-center justify-between p-3 text-xs border-t border-line">
+                  <button type="button" className="glass-btn-secondary px-3 py-2" disabled={loadingAlerts || pagination.page === 1}
+                    onClick={() => goToAlertPage(pagination.page - 1)}>Previous</button>
+                  <span>Page {pagination.page} of {pagination.pages}</span>
+                  <button type="button" className="glass-btn-secondary px-3 py-2" disabled={loadingAlerts || pagination.page >= pagination.pages}
+                    onClick={() => goToAlertPage(pagination.page + 1)}>Next</button>
+                </nav>
+              )}
             </div>
 
             <div className="glass-panel rounded-[14px] px-4 py-3 text-xs text-slate-600 dark:text-slate-400">
@@ -2462,7 +2487,7 @@ export function ReportsAlertsView({
                       <p key={delivery.recipient}>{delivery.recipient} · {delivery.status === 'unconfigured'
                         ? 'Mail transport unconfigured'
                         : delivery.status === 'submitted' ? 'Accepted by mail transport'
-                          : delivery.status === 'retrying' ? 'Queued for automatic retry' : 'Delivery failed'}
+                          : delivery.status === 'retrying' ? 'Queued for automatic retry' : delivery.status === 'pending' ? 'Pending delivery' : 'Delivery failed'}
                         {delivery.error && ` · ${delivery.error}`}</p>
                     ))}
                   </li>

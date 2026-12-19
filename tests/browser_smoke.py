@@ -1,0 +1,155 @@
+"""Optional end-to-end checks against a disposable local production build."""
+import csv
+import os
+import re
+import secrets
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import parse_qs, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+NODE = ["node", "--import", "tsx"]
+SEED = """
+import { db, initSchema } from './src/server/db.ts';
+import { seedInitialData } from './src/server/seed.ts';
+import { hashPassword } from './src/server/auth.ts';
+initSchema();
+seedInitialData({ cleanProduction: false });
+db.prepare("INSERT INTO users(username,full_name,email,role,password_hash) VALUES ('demo','Demo','demo@example.invalid','Super Administrator',?)")
+  .run(hashPassword(process.env.TEST_PASSWORD));
+db.exec(`
+  UPDATE pbx_systems SET collection_enabled = 0;
+  UPDATE report_schedules SET enabled = 0;
+  DELETE FROM alert_events;
+  INSERT INTO alert_events(pbx_id,logical_call_id,severity,title,details,acknowledged)
+    VALUES (1,1,'warning','Older acknowledged','Check',1);
+  WITH RECURSIVE counts(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM counts WHERE n<105)
+  INSERT INTO alert_events(pbx_id,logical_call_id,severity,title,details)
+    SELECT 1,1,'warning','Sample '||n,'Details' FROM counts;
+  WITH RECURSIVE counts(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM counts WHERE n<105)
+  INSERT INTO logical_calls (correlation_key,pbx_id,site_id,department_id,started_at,ended_at,
+    total_duration_sec,billable_duration_sec,direction,destination_type,outcome,billing_status,
+    calling_party,called_party,billing_period_id,base_cost_centavos,subscriber_charge_centavos,tax_centavos)
+    SELECT 'test'||n,1,1,1,'2026-12-11T08:00:00Z','2026-12-11T08:01:00Z',60,60,
+      'OUTBOUND','MOBILE','ANSWERED','RATED','5500','T001',2,1000,1200,144 FROM counts;
+`);
+db.close();
+"""
+
+
+def check_ui(page, url, password):
+    def button(label):
+        return page.get_by_role("button", name=label, exact=True)
+
+    def navigate(fragment):
+        page.evaluate("fragment => { location.hash = fragment }", fragment)
+
+    def query():
+        return parse_qs(urlsplit(page.url).fragment.partition("?")[2])
+
+    def resize(width):
+        page.set_viewport_size({"width": width, "height": 850})
+        page.wait_for_function("document.documentElement.scrollWidth <= innerWidth")
+
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.goto(url)
+    page.get_by_placeholder("Enter username").fill("demo")
+    page.get_by_placeholder("Enter password").fill(password)
+    page.locator("[type=submit]").click()
+    chart = page.get_by_role("img", name="Distribution of calls by direction")
+    expect(chart).to_be_visible()
+    for width in (390, 320, 1440):
+        resize(width)
+        expect(chart).to_be_visible()
+
+    button("Alerts").click()
+    expect(page.get_by_text("105 open alerts").first).to_be_visible()
+    button("Acknowledged").click()
+    expect(page.get_by_text("Older acknowledged")).to_be_visible()
+    button("Open").click()
+    button("Next").click()
+    expect(page.get_by_text("105 events · Page 2 of 2")).to_be_visible()
+    button("View call #1").first.click()
+    expect(page.get_by_text("Call Record #1", exact=True)).to_be_visible()
+    assert query()["call"] == ["1"]
+    page.keyboard.press("Escape")
+    expect(page.locator("dialog")).to_be_hidden()
+    page.go_back()
+    expect(page.get_by_text("105 open alerts").first).to_be_visible()
+
+    navigate("#/calls?from=2026-12-10&departmentId=1&billingPeriodId=2"
+             "&minSubtotal=1200&sort=duration:asc&limit=50&page=2")
+    expect(page.get_by_text("Page 2 of 3").first).to_be_visible()
+    page.reload()
+    expect(page.get_by_text("Page 2 of 3").first).to_be_visible()
+    amount = page.get_by_label("Min subscriber subtotal PHP")
+    expect(amount).to_have_value("12")
+    assert query()["departmentId"] == ["1"] and query()["billingPeriodId"] == ["2"]
+    page.locator(".skip-to-content").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("main")).to_be_focused()
+    assert query()["page"] == ["2"]
+    button("Export").click()
+    with page.expect_download() as download:
+        button("Export all 105").click()
+    with download.value.path().open(encoding="utf-8-sig", newline="") as stream:
+        assert len(list(csv.reader(stream))) == 106  # header plus both API batches
+    amount.fill("12.345")
+    expect(page.get_by_role("alert").filter(has_text="two decimal places")).to_be_visible()
+    expect(button("Export")).to_be_disabled()
+
+    navigate("#/calls?call=3")
+    expect(page.get_by_text("Call Record #3", exact=True)).to_be_visible()
+    navigate("#/calls")
+    expect(page.locator("dialog")).to_be_hidden()
+    resize(390)
+    page.get_by_label("Sort calls by").select_option("duration")
+    page.get_by_role("button", name=re.compile("Open call #")).first.click()
+    expect(button("Close detail")).to_be_visible()
+    page.keyboard.press("Escape")
+    button("Open navigation menu").click()
+    expect(page.locator("dialog")).to_be_visible()
+    resize(1200)
+    expect(page.locator("dialog")).to_be_hidden()
+    assert page.evaluate("document.body.style.overflow") != "hidden"
+    button("Toggle color theme").click()
+    resize(320)
+    assert not errors, errors
+
+
+def main():
+    if not (ROOT / "dist/index.html").exists():
+        raise SystemExit("Run npm run build first.")
+    with TemporaryDirectory() as directory, sync_playwright() as playwright:
+        password = secrets.token_hex(16)
+        env = {key: value for key, value in os.environ.items() if not key.startswith("SMDR_")}
+        env.update(SMDR_DATA_DIR=directory, SMDR_SESSION_SECRET=secrets.token_hex(32),
+                   SMDR_HTTP_HOST="127.0.0.1", PORT="0", SMDR_ENABLE_SIMULATOR="false",
+                   DOTENV_CONFIG_PATH=os.devnull)
+        subprocess.run([*NODE, "--input-type=module", "-e", SEED], cwd=ROOT,
+                       env={**env, "TEST_PASSWORD": password}, check=True)
+        server = subprocess.Popen([*NODE, "scripts/start-production.ts"], cwd=ROOT,
+                                  env=env, stdout=subprocess.PIPE, text=True)
+        try:
+            for line in server.stdout:
+                if "listening on 127.0.0.1:" in line:
+                    url = "http://" + line.split()[-1]
+                    break
+            else:
+                raise RuntimeError("Local test server failed to start")
+            browser = playwright.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))
+            page = browser.new_page(reduced_motion="reduce", viewport={"width": 1440, "height": 910})
+            check_ui(page, url, password)
+            browser.close()
+            print("Browser smoke checks passed")
+        finally:
+            server.terminate()
+            server.wait(timeout=10)
+
+
+if __name__ == "__main__":
+    main()

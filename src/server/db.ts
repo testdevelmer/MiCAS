@@ -691,6 +691,7 @@ function initializeSchema(db: Database.Database): void {
       sent_at TEXT,
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE INDEX IF NOT EXISTS idx_notification_deliveries_source ON notification_deliveries(source_id);
     CREATE INDEX IF NOT EXISTS idx_notification_deliveries_queue ON notification_deliveries(status, next_attempt_at);
     CREATE INDEX IF NOT EXISTS idx_notification_deliveries_created ON notification_deliveries(created_at DESC);
   `);

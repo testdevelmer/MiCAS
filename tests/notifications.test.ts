@@ -11,13 +11,14 @@ const dir = vi.hoisted(() => {
 });
 
 import { signToken } from '../src/server/auth.ts';
-import { db, initSchema } from '../src/server/db.ts';
+import { db, hasActiveDatabaseTasks, initSchema } from '../src/server/db.ts';
 import {
   buildWebhookBody,
   decryptSecret,
   encryptSecret,
   notifyCollectorEvent,
   processDeliveryById,
+  processDueNotificationDeliveries, saveSmtpSettings, enqueueDelivery, retryDeliveryManually,
   resetCollectorCooldownForTest,
   setNotificationTransportsForTest,
   signWebhookBody,
@@ -287,4 +288,70 @@ describe('notification API, retries, cooldown, and RBAC', () => {
     await Promise.all([processDeliveryById(whDeliveryRow.id), processDeliveryById(whDeliveryRow.id)]);
     expect(webhookSendCount).toBe(1);
   });
+});
+
+function queueMail(target: string, sourceId?: string) {
+  saveSmtpSettings({
+    enabled: true, host: 'mail.example.invalid', port: 587, security: 'starttls', username: '',
+    fromAddress: 'operator@example.invalid', alertRecipients: '',
+  });
+  return enqueueDelivery({
+    channel: 'smtp', eventType: 'report', target, sourceId, subject: 'Example report',
+    payload: { eventType: 'report', severity: 'info', title: 'Example report', message: 'Generated', occurredAt: new Date().toISOString() },
+  });
+}
+
+it('protects a manual send from database replacement and overlapping retries', async () => {
+  const id = queueMail('a@example.invalid');
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  let sends = 0;
+  setNotificationTransportsForTest({ smtp: async () => { sends++; await blocked; } });
+  const sending = retryDeliveryManually(id);
+  try {
+    expect(hasActiveDatabaseTasks()).toBe(true);
+    const retry = await fetch(base + '/notifications/deliveries/' + id + '/retry', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + sysAdminToken },
+    });
+    expect(retry.status).toBe(409);
+    expect(sends).toBe(1);
+  } finally {
+    release();
+    await sending;
+  }
+  expect(hasActiveDatabaseTasks()).toBe(false);
+});
+
+it('rechecks backoff for a due item manually retried while another item was sending', async () => {
+  queueMail('slow@example.invalid');
+  const later = queueMail('later@example.invalid');
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  let laterAttempts = 0;
+  setNotificationTransportsForTest({ smtp: async ({ to }) => {
+    if (to === 'slow@example.invalid') return blocked;
+    laterAttempts++;
+    throw new Error('Temporary failure');
+  } });
+  const batch = processDueNotificationDeliveries();
+  try {
+    expect((await retryDeliveryManually(later))?.status).toBe('retrying');
+  } finally { release(); await batch; }
+  expect(laterAttempts).toBe(1);
+});
+
+it('shows current delivery outcomes in schedule history and excludes payloads from log rows', async () => {
+  const recipient = 'staff@example.invalid';
+  const schedule = db.prepare("INSERT INTO report_schedules (name,report_type,frequency,recipients) VALUES ('Test','department_summary','daily',?)").run(recipient).lastInsertRowid;
+  const run = db.prepare(`INSERT INTO report_schedule_runs (schedule_id,run_key,start_date,end_date,status,delivery_json)
+    VALUES (?,'key','2026-05-01','2026-05-01','completed',?)`).run(schedule, JSON.stringify([{recipient, status:'retrying', error:'outdated'}])).lastInsertRowid;
+  const id = queueMail(recipient, 'schedule-run:' + run);
+  setNotificationTransportsForTest({ smtp: async () => {} });
+  await processDeliveryById(id);
+  const headers = { Authorization: 'Bearer ' + sysAdminToken };
+  const history = await fetch(base + '/reports/schedules/' + schedule + '/runs', { headers }).then(res => res.json());
+  expect(history.runs[0].deliveries[0]).toMatchObject({ recipient, status: 'submitted' });
+  expect(history.runs[0].deliveries[0].error).toBeUndefined();
+  const log = await fetch(base + '/notifications/deliveries', { headers }).then(res => res.json());
+  expect(log.items[0]).not.toHaveProperty('payload_json');
 });

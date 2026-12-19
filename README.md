@@ -73,6 +73,10 @@ Run `npm run lint`, `npm test`, and `npm run build` to validate changes. Report 
 
 Existing Linux installations continue to use their current systemd units, settings directory, and SQLite database filename when upgraded to MiCAS.
 
+### Optional browser checks
+
+After `npm run build`, run `python3 tests/browser_smoke.py` with Python Playwright and Chromium installed (`python3 -m pip install playwright` in a virtual environment, then `python3 -m playwright install chromium`). Set `CHROMIUM_PATH` to use an existing Chromium executable. The test starts a loopback server with a temporary database, collection and scheduled reports disabled. It checks dashboard resizing, alert navigation, saved call filters, CSV export, invalid amounts and mobile navigation.
+
 ## Operations dashboard
 
 Use the global site filter and dashboard date controls to scope traffic, spending, and recent calls. Live mode refreshes the same backend view every 15 seconds. Select a recent call to open its stored details, or switch the main chart between Calls and Spend. Workspace appearance (**Glass**, **Console**, or **Solid** surface style, **Light** or **Dark** mode, **Burgundy** default accent or **Teal** / **Sky Blue** / **Indigo** / **Emerald** palettes, and glass blur/tint settings) is saved server-side under **Administration → Appearance** and applies to both the UI and PDF reports while preserving existing customized appearance settings.

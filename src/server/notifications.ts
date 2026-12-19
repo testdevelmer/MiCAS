@@ -803,7 +803,12 @@ export function resetCollectorCooldownForTest(): void {
 
 const inFlightDeliveries = new Set<number>();
 
-export async function processDeliveryById(deliveryId: number): Promise<NotificationDeliveryRow | null> {
+export function processDeliveryById(deliveryId: number): Promise<NotificationDeliveryRow | null> {
+  // Manual retries and test sends also span asynchronous work outside the worker.
+  return runDatabaseTask(() => deliver(deliveryId));
+}
+
+async function deliver(deliveryId: number): Promise<NotificationDeliveryRow | null> {
   if (inFlightDeliveries.has(deliveryId)) {
     return (db.prepare('SELECT * FROM notification_deliveries WHERE id = ?').get(deliveryId) as NotificationDeliveryRow | undefined) ?? null;
   }
@@ -909,11 +914,14 @@ export async function processDueNotificationDeliveries(limit = 25): Promise<numb
     )
     .all(limit) as Array<{ id: number }>;
 
+  // An operator may have sent or rescheduled a later item while we awaited an earlier one.
+  const stillDue = db.prepare(`SELECT 1 FROM notification_deliveries
+    WHERE id = ? AND status IN ('pending', 'retrying') AND next_attempt_at <= datetime('now')`);
   let processed = 0;
   for (const item of due) {
-    await runDatabaseTask(async () => {
-      await processDeliveryById(item.id);
-    });
+    if (!db.open || isDatabaseRestoreInProgress()) break;
+    if (inFlightDeliveries.has(item.id) || !stillDue.get(item.id)) continue;
+    await processDeliveryById(item.id);
     processed++;
   }
   return processed;
@@ -924,7 +932,9 @@ export async function retryDeliveryManually(deliveryId: number): Promise<Notific
     .prepare('SELECT * FROM notification_deliveries WHERE id = ?')
     .get(deliveryId) as NotificationDeliveryRow | undefined;
   if (!existing) return null;
-  if (existing.status === 'sent') return existing;
+  if (inFlightDeliveries.has(deliveryId) || existing.status === 'sent') {
+    throw Object.assign(new Error(existing.status === 'sent' ? 'This delivery was already sent.' : 'Delivery is already in progress.'), { status: 409 });
+  }
 
   // Reset attempt allowance for a deliberate operator retry so backoff restarts cleanly.
   db.prepare(
@@ -990,7 +1000,7 @@ export function listNotificationDeliveries(opts: {
   eventType?: string;
   limit?: number;
   offset?: number;
-}): { items: NotificationDeliveryRow[]; total: number; counts: Record<DeliveryStatus, number> } {
+}): { items: Omit<NotificationDeliveryRow, 'payload_json'>[]; total: number; counts: Record<DeliveryStatus, number> } {
   const conditions: string[] = [];
   const params: Array<string | number> = [];
 
@@ -1009,16 +1019,14 @@ export function listNotificationDeliveries(opts: {
 
   const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const limit = Math.min(200, Math.max(1, opts.limit ?? 50));
-  const offset = Math.max(0, opts.offset ?? 0);
 
   const total = (db.prepare(`SELECT COUNT(*) as c FROM notification_deliveries ${whereSql}`).get(...params) as { c: number }).c;
-  const items = db
-    .prepare(
-      `SELECT * FROM notification_deliveries ${whereSql}
-       ORDER BY id DESC
-       LIMIT ? OFFSET ?`
-    )
-    .all(...params, limit, offset) as NotificationDeliveryRow[];
+  const offset = Math.min(Math.max(0, opts.offset ?? 0), Math.max(0, Math.ceil(total / limit) - 1) * limit);
+  const items = db.prepare(`
+    SELECT id, channel, webhook_id, event_type, source_id, target, subject, attachment_filename,
+           status, attempts, max_attempts, next_attempt_at, last_error, response_code, created_at, updated_at, sent_at
+    FROM notification_deliveries ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?
+  `).all(...params, limit, offset) as Omit<NotificationDeliveryRow, 'payload_json'>[];
 
   const countRows = db
     .prepare('SELECT status, COUNT(*) as c FROM notification_deliveries GROUP BY status')

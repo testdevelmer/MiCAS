@@ -386,7 +386,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             ))}
           </select>
 
-          <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
+          <div className="date-range flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
             <span>From</span>
             <input
               type="date"

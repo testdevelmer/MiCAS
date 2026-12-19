@@ -27,7 +27,7 @@ import {
   verifyToken,
   type UserRole,
 } from './auth.ts';
-import { ARCHIVES_DIR, BACKUPS_DIR, createDatabaseBackup, refreshSpoolScope, db, DB_PATH, hasActiveDatabaseTasks, IMPORTS_DIR, REPORTS_DIR, restoreDatabaseFromBackupFile, isDatabaseRestoreInProgress, SPOOL_DIR, validateBackupDatabaseFile } from './db.ts';
+import { ARCHIVES_DIR, BACKUPS_DIR, createDatabaseBackup, refreshSpoolScope, db, DB_PATH, runDatabaseTask, hasActiveDatabaseTasks, IMPORTS_DIR, REPORTS_DIR, restoreDatabaseFromBackupFile, isDatabaseRestoreInProgress, SPOOL_DIR, validateBackupDatabaseFile } from './db.ts';
 import {
   getDataRetentionPolicy,
   listArchiveFiles,
@@ -981,7 +981,6 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     }
     limit = Math.min(100, Math.max(10, parsedLimit));
   }
-  const offset = (page - 1) * limit;
 
   const baseWhere: string[] = ['1=1'];
   const baseParams: unknown[] = [];
@@ -1351,7 +1350,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     tax: 'lc.tax_centavos',
     total_with_tax: '(lc.subscriber_charge_centavos + lc.tax_centavos)',
   };
-  const sortKey = typeof req.query.sortBy === 'string' && SORT_COLUMN_MAP[req.query.sortBy] ? SORT_COLUMN_MAP[req.query.sortBy] : 'lc.started_at';
+  const sortKey = typeof req.query.sortBy === 'string' && Object.hasOwn(SORT_COLUMN_MAP, req.query.sortBy) ? SORT_COLUMN_MAP[req.query.sortBy] : 'lc.started_at';
   const sortDir = req.query.sortDir === 'asc' ? 'ASC' : 'DESC';
 
   const whereSql = where.join(' AND ');
@@ -1363,6 +1362,8 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
       .get(...params) as { cnt: number }
   ).cnt;
 
+  page = Math.min(page, Math.max(1, Math.ceil(total / limit)));
+  const offset = (page - 1) * limit;
   const items = db
     .prepare(
       `SELECT lc.*, p.name as pbx_name, s.name as site_name,
@@ -1398,8 +1399,8 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
               (SELECT tp.name FROM call_charges ch LEFT JOIN tariff_plans tp ON tp.id = ch.tariff_plan_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as tariff_plan_name,
               (SELECT rv.version_name FROM call_charges ch LEFT JOIN rate_versions rv ON rv.id = ch.rate_version_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as rate_version_name,
               (SELECT rv.effective_from FROM call_charges ch LEFT JOIN rate_versions rv ON rv.id = ch.rate_version_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as rate_version_effective_from,
-              (SELECT COALESCE(dp.rate_name, json_extract(ch.trace_json, '$.matchedRateName')) FROM call_charges ch LEFT JOIN digit_patterns dp ON dp.id = ch.digit_pattern_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as matched_rule_name,
-              (SELECT COALESCE(dp.pattern, json_extract(ch.trace_json, '$.matchedPattern')) FROM call_charges ch LEFT JOIN digit_patterns dp ON dp.id = ch.digit_pattern_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as matched_pattern
+              (SELECT COALESCE(dp.rate_name, CASE WHEN json_valid(ch.trace_json) THEN json_extract(ch.trace_json, '$.matchedRateName') END) FROM call_charges ch LEFT JOIN digit_patterns dp ON dp.id = ch.digit_pattern_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as matched_rule_name,
+              (SELECT COALESCE(dp.pattern, CASE WHEN json_valid(ch.trace_json) THEN json_extract(ch.trace_json, '$.matchedPattern') END) FROM call_charges ch LEFT JOIN digit_patterns dp ON dp.id = ch.digit_pattern_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as matched_pattern
        FROM logical_calls lc
        JOIN pbx_systems p ON p.id = lc.pbx_id
        JOIN sites s ON s.id = lc.site_id
@@ -1453,7 +1454,6 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     }
     limit = Math.min(100, Math.max(10, parsedLimit));
   }
-  const offset = (page - 1) * limit;
 
   let siteId: number | null = null;
   if (req.query.siteId !== undefined && req.query.siteId !== '') {
@@ -1583,6 +1583,8 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
         .get(...baseParams) as { cnt: number }
     ).cnt;
 
+    page = Math.min(page, Math.max(1, Math.ceil(total / limit)));
+    const offset = (page - 1) * limit;
     const summaryByExtension = db
       .prepare(
         `${extCandidatesCte}
@@ -1921,6 +1923,8 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
         : allZeroUsage;
 
   const total = filteredZeroUsage.length;
+  page = Math.min(page, Math.max(1, Math.ceil(total / limit)));
+  const offset = (page - 1) * limit;
   const pagedItems = filteredZeroUsage.slice(offset, offset + limit);
 
   res.json({
@@ -8046,11 +8050,24 @@ apiRouter.get('/reports/schedules/:id/runs', requireAuth, manageReportSchedules,
     LEFT JOIN report_jobs jobs ON jobs.id = runs.job_id
     WHERE runs.schedule_id = ? ORDER BY runs.id DESC LIMIT 100`)
     .all(id) as Array<{ delivery_json: string; [key: string]: unknown }>;
+  // The run stores the initial submission. The outbox tracks later automatic and manual attempts.
+  const outcomes = db.prepare(`SELECT source_id, target, status, last_error, updated_at
+    FROM notification_deliveries WHERE channel = 'smtp' AND event_type = 'report'
+      AND source_id IN (SELECT value FROM json_each(?)) ORDER BY id`)
+    .all(JSON.stringify(rows.map(row => `schedule-run:${row.id}`))) as Array<{
+      source_id: string; target: string; status: string; last_error: string | null; updated_at: string;
+    }>;
+  const latest = new Map(outcomes.map(item => [`${item.source_id}:${item.target}`, item]));
   res.json({ runs: rows.map(({ delivery_json, ...row }) => {
     let deliveries: unknown[] = [];
     try {
-      const parsedDeliveries = JSON.parse(delivery_json || '[]');
-      if (Array.isArray(parsedDeliveries)) deliveries = parsedDeliveries;
+      const parsed = JSON.parse(delivery_json || '[]');
+      if (Array.isArray(parsed)) deliveries = parsed.map(item => {
+        const current = latest.get(`schedule-run:${row.id}:${item?.recipient}`);
+        if (!current) return item;
+        const status = current.status === 'sent' ? 'submitted' : current.status;
+        return { recipient: current.target, status, at: current.updated_at, error: current.last_error ?? undefined };
+      });
     } catch {
       deliveries = [];
     }
@@ -8115,11 +8132,12 @@ apiRouter.get('/alerts/count', requireAuth, (req, res) => {
 });
 
 apiRouter.get('/alerts', requireAuth, (req, res) => {
-  const rawSiteId = req.query.siteId;
-  const siteId =
-    typeof rawSiteId === 'string' && rawSiteId !== '' && rawSiteId !== 'all' ? parsePositiveInt(rawSiteId) : null;
-  if (typeof rawSiteId === 'string' && rawSiteId !== '' && rawSiteId !== 'all' && !siteId) {
-    res.status(400).json({ error: 'Invalid siteId query parameter' });
+  const { siteId: rawSiteId, status = 'all' } = req.query;
+  const siteId = !rawSiteId || rawSiteId === 'all' ? null : parsePositiveInt(rawSiteId);
+  const requestedPage = req.query.page === undefined ? 1 : parsePositiveInt(req.query.page);
+  if ((rawSiteId && rawSiteId !== 'all' && !siteId) || !requestedPage ||
+      (status !== 'open' && status !== 'ack' && status !== 'all')) {
+    res.status(400).json({ error: 'Invalid alert site, status or page.' });
     return;
   }
 
@@ -8258,20 +8276,23 @@ apiRouter.get('/alerts', requireAuth, (req, res) => {
   });
 
   const { conditions: eventConds, params: eventParams } = getAlertEventScope(siteId, deptScope);
-  const eventWhere = eventConds.length > 0 ? `WHERE ${eventConds.join(' AND ')}` : '';
+  const source = `FROM alert_events ae
+    LEFT JOIN pbx_systems p ON p.id = ae.pbx_id
+    LEFT JOIN logical_calls lc ON lc.id = ae.logical_call_id
+    WHERE ${eventConds.join(' AND ') || '1=1'}`;
+  const { count, open, throughId } = db.prepare(`
+    SELECT COUNT(*) AS count, COUNT(*) FILTER (WHERE ae.acknowledged = 0) AS open,
+           MAX(ae.id) AS throughId ${source}
+  `).get(...eventParams) as { count: number; open: number; throughId: number | null };
+  const total = status === 'open' ? open : status === 'ack' ? count - open : count;
+  const pages = Math.max(1, Math.ceil(total / 100));
+  const page = Math.min(requestedPage, pages);
+  const filter = status === 'all' ? '' : ' AND ae.acknowledged = ?';
+  const events = db.prepare(`SELECT ae.*, p.name AS pbx_name ${source}${filter}
+    ORDER BY ae.acknowledged ASC, ae.id DESC LIMIT 100 OFFSET ?`)
+    .all(...eventParams, ...(filter ? [status === 'ack' ? 1 : 0] : []), (page - 1) * 100);
 
-  const events = db
-    .prepare(
-      `SELECT ae.*, p.name as pbx_name
-       FROM alert_events ae
-       LEFT JOIN pbx_systems p ON p.id = ae.pbx_id
-       LEFT JOIN logical_calls lc ON lc.id = ae.logical_call_id
-       ${eventWhere}
-       ORDER BY ae.acknowledged ASC, ae.id DESC LIMIT 100`
-    )
-    .all(...eventParams);
-
-  res.json({ rules, events, departmentSpend });
+  res.json({ rules, events, departmentSpend, pagination: { total, open, page, pages, throughId } });
 });
 
 apiRouter.put(
@@ -8328,32 +8349,30 @@ apiRouter.post(
       return;
     }
 
+    const throughId = parsePositiveInt(req.body?.throughId);
+    if (req.body?.throughId !== undefined && !throughId) {
+      res.status(400).json({ error: 'Invalid last alert ID.' });
+      return;
+    }
     const deptScope = getDepartmentScope(req.user);
     if (deptScope.scoped && !deptScope.departmentId) {
       res.json({ ok: true, updated: 0 });
       return;
     }
 
-    const conds: string[] = ['acknowledged = 0'];
-    const params: unknown[] = [req.user!.username];
-    if (deptScope.scoped && deptScope.departmentId) {
-      conds.push('logical_call_id IN (SELECT id FROM logical_calls WHERE department_id = ?)');
-      params.push(deptScope.departmentId);
+    const { conditions, params } = getAlertEventScope(siteId, deptScope);
+    if (throughId) {
+      conditions.push('ae.id <= ?');
+      params.push(throughId);
     }
-    if (siteId) {
-      conds.push(
-        'COALESCE((SELECT site_id FROM logical_calls WHERE id = logical_call_id), (SELECT site_id FROM pbx_systems WHERE id = pbx_id)) = ?'
-      );
-      params.push(siteId);
-    }
-
-    const info = db
-      .prepare(
-        `UPDATE alert_events
-         SET acknowledged = 1, acknowledged_by = ?, acknowledged_at = datetime('now')
-         WHERE ${conds.join(' AND ')}`
-      )
-      .run(...params);
+    const info = db.prepare(`
+      UPDATE alert_events SET acknowledged = 1, acknowledged_by = ?, acknowledged_at = datetime('now')
+      WHERE id IN (
+        SELECT ae.id FROM alert_events ae
+        LEFT JOIN logical_calls lc ON lc.id = ae.logical_call_id
+        LEFT JOIN pbx_systems p ON p.id = ae.pbx_id
+        WHERE ${['ae.acknowledged = 0', ...conditions].join(' AND ')}
+      )`).run(req.user!.username, ...params);
 
     logAudit(req.user!.username, 'ACK_ALL_ALERTS', 'alert_events', null, `Acknowledged ${info.changes} alert(s)`);
     res.json({ ok: true, updated: info.changes });
@@ -8387,11 +8406,9 @@ apiRouter.post(
       res.status(403).json({ error: 'Insufficient permissions for this alert event.' });
       return;
     }
-    db.prepare("UPDATE alert_events SET acknowledged = 1, acknowledged_by = ?, acknowledged_at = datetime('now') WHERE id = ?").run(
-      req.user!.username,
-      id
-    );
-    logAudit(req.user!.username, 'ACK_ALERT', 'alert_events', id, 'Alert acknowledged');
+    const result = db.prepare(`UPDATE alert_events SET acknowledged = 1, acknowledged_by = ?, acknowledged_at = datetime('now')
+      WHERE id = ? AND acknowledged = 0`).run(req.user!.username, id);
+    if (result.changes) logAudit(req.user!.username, 'ACK_ALERT', 'alert_events', id, 'Alert acknowledged');
     res.json({ ok: true });
   }
 );
@@ -9386,7 +9403,7 @@ apiRouter.post(
       return;
     }
     try {
-      const webhook = await createWebhook(parsed.data, req.user!.username);
+      const webhook = await runDatabaseTask(() => createWebhook(parsed.data, req.user!.username));
       logAudit(
         req.user!.username,
         'CREATE_NOTIFICATION_WEBHOOK',
@@ -9417,7 +9434,7 @@ apiRouter.put(
       return;
     }
     try {
-      const webhook = await updateWebhook(id, parsed.data);
+      const webhook = await runDatabaseTask(() => updateWebhook(id, parsed.data));
       if (!webhook) {
         res.status(404).json({ error: 'Webhook not found.' });
         return;
@@ -9497,7 +9514,7 @@ apiRouter.get(
     const pageSize = Math.min(200, Math.max(1, parsePositiveInt(req.query.pageSize) ?? 25));
     const offset = (page - 1) * pageSize;
     const result = listNotificationDeliveries({ status, channel, eventType, limit: pageSize, offset });
-    res.json({ ...result, page, pageSize });
+    res.json({ ...result, page: Math.min(page, Math.max(1, Math.ceil(result.total / pageSize))), pageSize });
   }
 );
 
@@ -9511,7 +9528,16 @@ apiRouter.post(
       res.status(400).json({ error: 'Invalid delivery ID.' });
       return;
     }
-    const delivery = await retryDeliveryManually(id);
+    let delivery;
+    try {
+      delivery = await retryDeliveryManually(id);
+    } catch (err) {
+      if (err instanceof Error && 'status' in err && err.status === 409) {
+        res.status(409).json({ error: err.message });
+        return;
+      }
+      throw err;
+    }
     if (!delivery) {
       res.status(404).json({ error: 'Delivery record not found.' });
       return;
@@ -9523,7 +9549,8 @@ apiRouter.post(
       id,
       `Manually retried delivery #${id} (${delivery.channel} -> ${delivery.target}): ${delivery.status}`
     );
-    res.json({ delivery });
+    const { payload_json: _payload, ...summary } = delivery;
+    res.json({ delivery: summary });
   })
 );
 

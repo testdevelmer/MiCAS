@@ -1,7 +1,6 @@
 import { Copy, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
-import { formatPartyWithEmployee } from '../lib/formatEmployeeExtension.ts';
 import type { CallRecordRow } from '../types/smdr.ts';
 import { Drawer } from './ui/Drawer.tsx';
 import { getTabId, getTabPanelId, Tabs } from './ui/Tabs.tsx';
@@ -217,7 +216,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
       ariaLabelledBy="call-detail-drawer-title"
       panelClassName="glass-drawer"
     >
-      <div className="px-6 py-4 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between">
+      <div className="px-4 sm:px-6 py-4 gap-3 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between">
         <div>
           <h2 id="call-detail-drawer-title" className="text-base font-semibold text-strong">
             Call Record #{callId}
@@ -231,14 +230,14 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
         <button
           type="button"
           onClick={onClose}
-          className="glass-btn-secondary p-2"
+          className="glass-btn-secondary p-2 shrink-0"
           aria-label="Close detail"
         >
           <X className="w-4 h-4" aria-hidden="true" />
         </button>
       </div>
 
-      <div className="px-6 py-2.5 border-b border-slate-200/60 dark:border-white/10 overflow-x-auto shrink-0">
+      <div className="px-4 sm:px-6 py-2.5 border-b border-slate-200/60 dark:border-white/10 overflow-x-auto shrink-0">
         <Tabs
           idPrefix="call-detail"
           ariaLabel="Call record details"
@@ -256,7 +255,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
         />
       </div>
 
-      <div className="flex-1 overflow-y-auto p-6">
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6 [overflow-wrap:anywhere]">
         {errorMsg ? (
           <div className="glass-subsurface border border-rose-300/60 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 rounded-[14px] px-4 py-3 text-sm">
             {errorMsg}
@@ -277,7 +276,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                     <div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">Calling Party</div>
                       <div className="text-sm font-mono font-medium mt-0.5">
-                        {formatPartyWithEmployee(data.call.calling_party, data.call.calling_employee_name)}
+                        {data.call.calling_party || '—'}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">
                         {data.call.calling_employee_name ||
@@ -288,10 +287,12 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                     <div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">Called / Trunk</div>
                       <div className="text-sm font-mono font-medium mt-0.5">
-                        {formatPartyWithEmployee(data.call.called_party, data.call.called_employee_name)}
+                        {data.call.called_party || '—'}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">
-                        {data.call.called_employee_name || data.call.department_name || data.call.site_name}
+                        {data.call.called_employee_name ||
+                          (data.call.direction === 'INBOUND' ? data.call.employee_name : null) ||
+                          data.call.site_name}
                       </div>
                     </div>
                     <div>
@@ -307,10 +308,10 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                         {formatDuration(data.call.total_duration_sec)}
                       </div>
                     </div>
-                    <div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">Carrier / Subscriber / Incl. VAT</div>
+                    <div className="col-span-2">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Total incl. VAT</div>
                       <div className="text-sm font-mono font-semibold tabular-nums text-[var(--dashboard-accent)] mt-0.5">
-                        {formatPhp(data.call.subscriber_charge_centavos + data.call.tax_centavos)}
+                        {data.call.billing_status === 'UNRATED' ? 'Unrated' : formatPhp(data.call.subscriber_charge_centavos + data.call.tax_centavos)}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                         Base {formatPhp(data.call.base_cost_centavos)} · Sub {formatPhp(data.call.subscriber_charge_centavos)} · VAT {formatPhp(data.call.tax_centavos)}

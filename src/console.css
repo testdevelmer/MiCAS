@@ -745,6 +745,8 @@
   }
 
   .dash-donut-canvas {
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
     position: relative;
     min-height: 164px;
     display: grid;
@@ -1197,5 +1199,55 @@
   @media (prefers-reduced-motion: reduce) {
     .app-rail { transition: none; }
     .dash-skeleton-block { animation: none; }
+  }
+}
+
+@layer components {
+  /* Opaque backing keeps the page underneath from bleeding into the active surface. */
+  dialog[open] > :is(.ui-dialog-drawer-panel, .ui-dialog-panel),
+  .ui-toast-region .ui-toast-item,
+  .app-shell .app-topbar {
+    background-image: linear-gradient(var(--workspace-toolbar), var(--workspace-toolbar));
+    background-color: var(--workspace);
+  }
+
+  .app-shell :is(button, a, select, input, textarea):focus-visible {
+    outline: 2px solid var(--workspace-accent);
+    outline-offset: 2px;
+  }
+
+  .app-shell :is(button, a, select, input, textarea, main) {
+    scroll-margin-top: 90px;
+  }
+
+  @media (max-width: 767px) {
+    .app-topbar { padding-inline: 8px; gap: 6px; }
+    .app-site-filter { max-width: min(33vw, 156px); padding-inline: 6px; }
+    .app-shell .app-icon-button,
+    .app-mobile-rail .app-nav-item { min-height: 40px; }
+    .app-shell :is(.glass-btn-primary, .glass-btn-secondary, .glass-input, .glass-seg-btn) {
+      min-height: 36px;
+    }
+    /* The three summary buttons already toggle direction on phones. */
+    .app-shell .call-direction { display: none; }
+    .app-shell .call-controls {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+      gap: 6px;
+    }
+    .call-controls > .relative { grid-column: 1 / -1; grid-row: 1; }
+    .app-shell .call-controls > select { min-width: 0; width: 100%; padding-inline: 5px; }
+    .app-shell .call-controls > button { padding-inline: 7px; }
+    @media (max-width: 359px) {
+      .app-shell .call-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .call-controls > button { grid-column: 1 / -1; justify-content: center; }
+    }
+    .app-shell .date-range {
+      width: 100%;
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+    .date-range input { min-width: 0; width: 100%; }
+    .app-content :is(.glass-input, select) { max-width: 100%; }
   }
 }

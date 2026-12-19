@@ -1,5 +1,5 @@
 import { RefreshCw, RotateCcw } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch, formatTimestamp } from '../lib/api.ts';
 
 interface DeliveryItem {
@@ -43,9 +43,15 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelP
   const [errorMsg, setErrorMsg] = useState('');
   const [notice, setNotice] = useState('');
   const pageSize = 15;
+  const requestRef = useRef<AbortController | null>(null);
+  const [refresh, setRefresh] = useState(0);
 
   const loadDeliveries = useCallback(async () => {
+    requestRef.current?.abort();
+    const request = new AbortController();
+    requestRef.current = request;
     setLoading(true);
+    setErrorMsg('');
     try {
       const qs = new URLSearchParams({
         page: String(page),
@@ -55,23 +61,30 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelP
       if (channelFilter !== 'all') qs.set('channel', channelFilter);
       if (eventFilter !== 'all') qs.set('eventType', eventFilter);
       const res = await apiFetch<{
+        page: number;
         items: DeliveryItem[];
         total: number;
         counts: { pending: number; retrying: number; sent: number; failed: number };
-      }>(`/api/v1/notifications/deliveries?${qs.toString()}`);
+      }>(`/api/v1/notifications/deliveries?${qs.toString()}`, { signal: request.signal });
+      if (request.signal.aborted) return;
+      setPage(res.page);
       setItems(res.items);
       setTotal(res.total);
       setCounts(res.counts);
     } catch (err) {
+      if (request.signal.aborted) return;
+      setItems([]);
+      setTotal(0);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load delivery logs.');
     } finally {
-      setLoading(false);
+      if (!request.signal.aborted) setLoading(false);
     }
   }, [page, statusFilter, channelFilter, eventFilter]);
 
   useEffect(() => {
     void loadDeliveries();
-  }, [loadDeliveries, refreshKey]);
+    return () => requestRef.current?.abort();
+  }, [loadDeliveries, refreshKey, refresh]);
 
   async function handleRetry(id: number) {
     setErrorMsg('');
@@ -86,7 +99,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelP
           ? `Delivery #${id} succeeded on retry.`
           : `Retry attempted for #${id}: ${res.delivery.status}${res.delivery.last_error ? ` (${res.delivery.last_error})` : ''}.`
       );
-      await loadDeliveries();
+      setRefresh(value => value + 1);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Manual retry failed.');
     } finally {
@@ -251,7 +264,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelP
                       {item.status !== 'sent' && (
                         <button
                           type="button"
-                          disabled={retryingId === item.id}
+                          disabled={retryingId !== null || loading}
                           onClick={() => void handleRetry(item.id)}
                           className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] text-[11px] font-medium"
                         >
