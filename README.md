@@ -50,7 +50,7 @@ If `curl` is not installed yet on a minimal server image, run `sudo apt-get upda
 
 The installer downloads Node.js and npm when needed, installs the native build tools and locked npm dependencies, and builds MiCAS. It configures Nginx, the systemd service, and daily SQLite backups, then checks the service and prints the web URL. It keeps the database at `/var/lib/smdr-insight` and stores the session secret in `/etc/smdr-insight/secrets.env`. For production HTTPS, replace the Nginx template's locally generated certificate with one trusted by your clients.
 
-Rerun the same one-line command anytime to upgrade to the latest commit while preserving the database, secrets, and internal port. Repeat `--domain`, `--port`, or `--no-nginx` options when upgrading if customized.
+Rerun the same one-line command anytime to upgrade to the latest commit while preserving the database, secrets, and internal port. Use `--upgrade` to stop if the application or secrets file is missing. Repeat `--domain`, `--port`, or `--no-nginx` options when upgrading if customized.
 
 ### Build and run without systemd
 
@@ -67,7 +67,7 @@ Before running `npm start`, set `SMDR_SESSION_SECRET` in `.env` using `openssl r
 
 ## Local Development
 
-Use Node.js 22.12 or later. Run `npm ci` to install the locked dependencies and `npm run dev` to start MiCAS at `http://localhost:3000`. Local development uses demo data by default. Set `SMDR_CLEAN_INSTALL=true` and `SMDR_ENABLE_SIMULATOR=false` for a fresh setup with real PBX equipment.
+Use Node.js 22.12 or later. Run `npm ci` to install the locked dependencies and `npm run dev` to start MiCAS at `http://localhost:3000`. Development binds to loopback by default. For a remote development proxy, set `SMDR_HTTP_HOST` explicitly and allow the specific proxy hostname with `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS`. Local development uses demo data by default. Set `SMDR_CLEAN_INSTALL=true` and `SMDR_ENABLE_SIMULATOR=false` for a fresh setup with real PBX equipment.
 
 Run `npm run lint`, `npm test`, and `npm run build` to validate changes. Report definitions can save filters, columns, date range, and grouping. Dashboard and Reports compare a bounded range with the immediately preceding range of equal length. Trunk Concurrency Analysis uses reported SMDR leg intervals and shows recorded channel occupancy at or above 80% of configured capacity.
 

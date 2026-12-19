@@ -13,7 +13,7 @@ import { startSmdrSimulator, stopSmdrSimulator } from './src/server/smdr/simulat
 
 async function bootstrapServer() {
   const production = process.env.NODE_ENV === 'production';
-  const host = process.env.SMDR_HTTP_HOST?.trim() || (production ? '127.0.0.1' : '0.0.0.0');
+  const host = process.env.SMDR_HTTP_HOST?.trim() || '127.0.0.1';
   const port = Number(process.env.PORT || 3000);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error('PORT must be an integer between 0 and 65535.');

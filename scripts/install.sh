@@ -45,7 +45,7 @@ Options:
   --domain <host>   Server hostname/domain for Nginx & TLS SAN (default: auto-detected)
   --no-nginx        Skip Nginx and keep MiCAS on loopback for a separately managed proxy
   --local           Force installing from the current checkout directory
-  --upgrade         Rebuild while keeping the existing database, secrets, and config
+  --upgrade         Require an existing MiCAS installation and secrets file
   -h, --help        Show this help message
 EOF
 }
@@ -69,6 +69,7 @@ main() {
   local SERVER_DOMAIN="${SMDR_DOMAIN:-}"
   local ENABLE_NGINX=1
   local FORCE_LOCAL=0
+  local UPGRADE_ONLY=0
 
   local APP_BASE="/opt/smdr-insight"
   local APP_DIR="${APP_BASE}/app"
@@ -100,6 +101,7 @@ main() {
         shift
         ;;
       --upgrade)
+        UPGRADE_ONLY=1
         shift
         ;;
       -h|--help)
@@ -116,6 +118,11 @@ main() {
 
   if [[ "${EUID}" -ne 0 ]]; then
     echo "ERROR: Please run as root (for example, pipe to 'sudo bash')." >&2
+    exit 1
+  fi
+
+  if [[ "${UPGRADE_ONLY}" -eq 1 && ( ! -f "${APP_DIR}/package.json" || ! -s "${ETC_DIR}/secrets.env" ) ]]; then
+    echo "ERROR: --upgrade requires an installed application and existing secrets.env. Omit --upgrade for a fresh installation." >&2
     exit 1
   fi
 
@@ -379,7 +386,9 @@ EOF
       chmod 600 /etc/ssl/private/smdr-insight.key
     fi
 
-    cp packaging/nginx/smdr-insight.conf /etc/nginx/sites-available/smdr-insight
+    local NGINX_CONFIG
+    NGINX_CONFIG="$(bash packaging/nginx/render.sh)"
+    printf '%s\n' "${NGINX_CONFIG}" > /etc/nginx/sites-available/smdr-insight
     if [[ "${APP_PORT}" -ne 3000 ]]; then
       sed -i "s|http://127.0.0.1:3000|http://127.0.0.1:${APP_PORT}|g" /etc/nginx/sites-available/smdr-insight
     fi
