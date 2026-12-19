@@ -1,3 +1,4 @@
+import { escapeCsvCell } from '../lib/csv.ts';
 import writeXlsxFile, { type SheetData } from 'write-excel-file/node';
 import fs from 'fs';
 import { randomUUID } from 'node:crypto';
@@ -1052,14 +1053,6 @@ function buildUnprojectedReportDataset(reportType: string, filters: ReportFilter
         : null,
     reconciliation,
   };
-}
-
-export function escapeCsvCell(val: string | number): string {
-  let s = String(val);
-  if (/^[=+\-@\t\r]/.test(s)) {
-    s = `'${s}`;
-  }
-  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 export function writeReportExportFile(params: Parameters<typeof createReportExport>[0]) {

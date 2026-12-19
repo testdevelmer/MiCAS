@@ -20,7 +20,8 @@ import {
   verifyPassword,
 } from '../src/server/auth.ts';
 import { ARCHIVES_DIR, BACKUPS_DIR, db, initSchema, openVerifiedDatabase, REPORTS_DIR } from '../src/server/db.ts';
-import { buildReportDataset, escapeCsvCell, writeReportExportFile } from '../src/server/reports.ts';
+import { escapeCsvCell } from '../src/lib/csv.ts';
+import { buildReportDataset, writeReportExportFile } from '../src/server/reports.ts';
 import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 import { processAndCorrelateParsedLeg } from '../src/server/smdr/correlator.ts';
@@ -43,6 +44,15 @@ afterAll(() => {
 });
 
 describe('CSV Formula Neutralization', () => {
+  it('preserves numeric credits and placeholders while keeping formula-like strings and plus-prefixed numbers as text', () => {
+    for (const value of [-5, -12.5, '-5', '-12.50', '-']) {
+      expect(escapeCsvCell(value)).toBe(String(value));
+    }
+    for (const value of ['=1+1', '+639171234567', '@cmd', '-1+2', '-12.50+1']) {
+      expect(escapeCsvCell(value)).toBe("'" + value);
+    }
+  });
+
   it('prefixes formula-triggering leading characters with a single quote', () => {
     expect(escapeCsvCell('=SUM(A1:A2)')).toBe("'=SUM(A1:A2)");
     expect(escapeCsvCell('+cmd|calc')).toBe("'+cmd|calc");

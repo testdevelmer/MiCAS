@@ -1,3 +1,4 @@
+import { escapeCsvCell } from '../lib/csv.ts';
 import {
   AlertTriangle,
   ArrowDown,
@@ -492,14 +493,6 @@ export function CallRecordsView({ siteFilter, initialFilters, onClearInitialFilt
       setSortBy(column);
       setSortDir('desc');
     }
-  }
-
-  function escapeCsvCell(val: string | number): string {
-    let s = String(val);
-    if (/^[=+\-@\t\r]/.test(s)) {
-      s = `'${s}`;
-    }
-    return `"${s.replace(/"/g, '""')}"`;
   }
 
   function buildExportRows() {

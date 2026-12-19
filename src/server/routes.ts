@@ -1,3 +1,4 @@
+import { escapeCsvCell } from '../lib/csv.ts';
 import { percentageCentavos, phpToCentavos } from '../lib/money.ts';
 import crypto from 'crypto';
 import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
@@ -38,7 +39,6 @@ import {
   buildReportDataset,
   compareReportPeriods,
   type ReportFilterInput,
-  escapeCsvCell,
   queryReportDrilldownCalls,
   REPORT_CATALOG,
   REPORT_GROUP_OPTIONS,
