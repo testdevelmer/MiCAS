@@ -90,7 +90,7 @@ const HELP_SECTIONS: HelpSectionMeta[] = [
     id: 'billing',
     title: '05. Billing Periods, Chargebacks & Alerts',
     summary: 'Open vs locked accounting periods, adjustments, cost centers, and fraud monitoring rules.',
-    keywords: 'billing period lock adjustment chargeback cost center account code alert high cost after hours repeated destination spend limit',
+    keywords: 'billing period lock adjustment chargeback cost center account code carrier invoice reconciliation csv variance smtp webhook slack teams delivery retry alert high cost after hours repeated destination spend limit',
   },
   {
     id: 'rbac',
@@ -102,7 +102,7 @@ const HELP_SECTIONS: HelpSectionMeta[] = [
     id: 'ops',
     title: '07. Audit Logs, Backups & Retention',
     summary: 'Peer change tracking, database snapshots, verified restores, and automated .json.gz archival.',
-    keywords: 'audit logs other users export csv backup restore checkpoint sqlite quick_check diagnostics linux theme retention archival purge json gz',
+    keywords: 'audit logs security configuration other users export csv backup restore checkpoint sqlite quick_check diagnostics appearance theme retention archival purge json gz',
   },
   {
     id: 'faq',
@@ -257,9 +257,10 @@ const MODULE_GUIDE: Array<{
     icon: Calculator,
     roles: 'Read: All · Write Periods / Adjustments / Markup: Super Admin & Billing Admin',
     description:
-      'Departmental chargeback ledger, monthly accounting period control, cost-center billing, manual adjustments, subscriber markup modeling, and direct drill-through to exact underlying calls.',
+      'Departmental chargeback ledger, monthly accounting period control, carrier invoice reconciliation, cost-center billing, manual adjustments, subscriber markup modeling, and direct drill-through to exact underlying calls.',
     keyActions: [
       'Create monthly Billing Periods (YYYY-MM) and Lock closed months so historical rates and call charges cannot be altered retroactively.',
+      'Upload carrier invoice CSVs with custom column mapping to match against SMDR base cost (before markup & tax), review discrepancies, bulk resolve items, export CSV, and check lock-period warnings.',
       'Click any department’s Billable Calls, Total Due, Calls button, or Statement category row (Local, NDD, Mobile, IDD) to open the exact matching calls with tariff version, matched rule, and charge calculation.',
       'Preview markup percentage changes per call category before applying updates to open-period calls.',
     ],
@@ -316,19 +317,20 @@ const MODULE_GUIDE: Array<{
     keyActions: [
       'Switch any report—including Department Accounting Summary and Outbound Call Detail—between Summary, Usage View (telecom), and Cost View (finance).',
       'Click any Site, Trunk / Route, Destination, or combined breakdown row in either Usage or Cost view to drill into the exact same underlying call records.',
-      'Save filtered reports and columns, compare periods, and review scheduled exports and delivery attempts.',
+      'Save filtered reports and columns, compare periods, configure scheduled exports (Direct SMTP or sendmail fallback + webhooks), and review the notification delivery log.',
     ],
   },
   {
     tab: 'alerts',
     title: 'Alerts',
     icon: ShieldAlert,
-    roles: 'View: All · Acknowledge: Super/System/Billing Admin, Dept Manager, Supervisor · Edit Rules: Super/System/Billing Admin',
+    roles: 'View: All · Acknowledge: Super/System/Billing Admin, Dept Manager, Supervisor · Edit Rules: Super/System/Billing Admin · SMTP & Webhooks: Super/System Admin (read: Billing Admin, Auditor)',
     description:
-      'Automated toll-fraud and telephony anomaly detection evaluating live SMDR streams and historical open-period metrics.',
+      'Automated toll-fraud and telephony anomaly detection with Direct SMTP Delivery, Webhook Endpoints, and a retryable Notification Delivery Log.',
     keyActions: [
       'Tune thresholds (in PHP, Minutes, or Call Count) and enable/disable rules for High-Cost, Long Duration, IDD, After-Hours, Repeated Destination, and Department Spend Limit.',
-      'Jump directly from any alert rule or event to the matching filtered Call Records.',
+      'Configure Direct SMTP Delivery and HMAC-signed JSON, Slack, or Microsoft Teams webhook endpoints (with encrypted secret storage or server env variables) for alert events, PBX collector alerts, and scheduled reports.',
+      'Monitor the Notification delivery log & retries panel (up to 3 automatic exponential-backoff retries plus manual Retry), and jump directly from any alert to matching Call Records.',
       'Acknowledge individual events or clear all open alerts for a site.',
     ],
   },
@@ -353,7 +355,7 @@ const MODULE_GUIDE: Array<{
     icon: ScrollText,
     roles: 'Super Administrator, System Administrator, Auditor',
     description:
-      'Dedicated accountability ledger tracking sign-ins, configuration updates, tariff edits, billing locks, user changes, and exports across all operators.',
+      'Dedicated accountability ledger tracking security events, configuration updates, sign-ins, tariff edits, billing locks, carrier reconciliations, user changes, notification tests, and exports across all operators.',
     keyActions: [
       'Switch to Other Users Only to isolate actions made by colleagues separate from your own session.',
       'Toggle Changes Only (Hide Logins) to focus strictly on configuration, data, and billing modifications.',
@@ -398,7 +400,7 @@ const RBAC_ROWS: Array<{
     callsReports: 'All sites · Preview & export',
     accountingTariffs: 'Re-rate open calls & edit alert rules',
     pbxOrg: 'Full write (controllers, SMDR import, trunks, org)',
-    auditAdmin: 'Audit Logs + System, Backups & Theme (no user mutations)',
+    auditAdmin: 'Audit Logs + System, Appearance & Backups + SMTP/Webhooks on Alerts',
   },
   {
     role: 'Billing Administrator',
@@ -406,7 +408,7 @@ const RBAC_ROWS: Array<{
     callsReports: 'All sites · Preview, export & schedules',
     accountingTariffs: 'Full write (tariffs, periods, locks, adjustments, markup)',
     pbxOrg: 'Assign PBX/trunk tariff plans, cost centers & account codes',
-    auditAdmin: 'No access',
+    auditAdmin: 'View delivery log & retry (no Admin/Audit access)',
   },
   {
     role: 'Department Manager',
@@ -430,7 +432,7 @@ const RBAC_ROWS: Array<{
     callsReports: 'All sites · Read, preview & export',
     accountingTariffs: 'Read-only inspection',
     pbxOrg: 'Read-only inspection',
-    auditAdmin: 'Read-only Audit Logs + CSV export + Admin System diagnostics',
+    auditAdmin: 'Read-only Audit Logs + CSV export + System, Backups & delivery log',
   },
   {
     role: 'Report Viewer',
@@ -1178,6 +1180,15 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     </p>
                   </div>
                 </div>
+
+                <div className="glass-subsurface rounded-[14px] p-3.5 text-xs space-y-1.5">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    Carrier Invoice Reconciliation (Call Accounting)
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                    Upload carrier invoice CSVs for any open billing period with flexible column mapping and PH number normalization. MiCAS matches lines one-to-one against rated SMDR <span className="font-medium text-slate-800 dark:text-slate-200">base cost before markup and tax</span> using configurable time, duration, and amount tolerances (including a ±1 day boundary window for clock skew), flags variances / carrier-only / SMDR-only exceptions, supports inline and bulk resolution notes, exports CSV, and warns before locking a period with unreconciled or disputed items.
+                  </p>
+                </div>
               </section>
 
               <section className="glass-panel p-5 space-y-3">
@@ -1221,6 +1232,15 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                       ))}
                     </tbody>
                   </table>
+                </div>
+
+                <div className="glass-subsurface rounded-[14px] p-3.5 text-xs space-y-1.5">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    Direct SMTP Delivery, Webhooks &amp; Retry Log
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                    System and Super Administrators configure <span className="font-medium text-slate-800 dark:text-slate-200">Direct SMTP Delivery</span> (with local sendmail fallback when disabled) and <span className="font-medium text-slate-800 dark:text-slate-200">Webhook Endpoints</span> (HMAC-SHA256 signed JSON, Slack, or Microsoft Teams) directly on the <span className="font-medium text-slate-800 dark:text-slate-200">Alerts</span> page. Secrets are stored encrypted or read from server environment variables (<span className="font-mono">SMDR_SMTP_PASSWORD</span>, <span className="font-mono">SMDR_WEBHOOK_SECRET</span>, <span className="font-mono">SMDR_SECRETS_KEY</span>), PBX collector connect/disconnect alerts are rate-limited with a 10-minute cooldown, and failed deliveries retry automatically up to 3 times with exponential backoff plus a manual <span className="font-medium text-slate-800 dark:text-slate-200">Retry</span> button in the delivery log.
+                  </p>
                 </div>
               </section>
             </div>
@@ -1340,7 +1360,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                       Audit Logs &amp; Peer Change Tracking
                     </div>
                     <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                      Every login, user creation/deactivation, tariff/rate-version edit, billing lock, PBX modification, trunk/account mapping, SMDR import, report export, and backup restore is stamped with UTC time, username, action, entity type, and change summary. In <span className="font-medium text-slate-800 dark:text-slate-200">Audit Logs</span>, click <span className="font-medium text-slate-800 dark:text-slate-200">Other Users Only</span> + <span className="font-medium text-slate-800 dark:text-slate-200">Changes Only</span> to review actions made by other administrators, or export CSV.
+                      Every security event, configuration change, login, user creation/deactivation, tariff/rate-version edit, billing lock, carrier reconciliation action, PBX modification, trunk/account mapping, SMDR import, notification test/update, report export, and backup restore is stamped with UTC time, username, action, entity type, and change summary. In <span className="font-medium text-slate-800 dark:text-slate-200">Audit Logs</span>, click <span className="font-medium text-slate-800 dark:text-slate-200">Other Users Only</span> + <span className="font-medium text-slate-800 dark:text-slate-200">Changes Only</span> to review actions made by other administrators, or export CSV.
                     </p>
                   </div>
                   <div className="glass-subsurface rounded-[14px] p-3.5 space-y-1.5">

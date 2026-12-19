@@ -173,6 +173,8 @@ export function CarrierReconciliationPanel({
 }: CarrierReconciliationPanelProps) {
   const canMutate = canEdit && !periodLocked;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const onSummaryChangeRef = useRef(onSummaryChange);
+  onSummaryChangeRef.current = onSummaryChange;
 
   const [summary, setSummary] = useState<CarrierInvoiceSummary | null>(null);
   const [invoices, setInvoices] = useState<CarrierInvoice[]>([]);
@@ -252,18 +254,18 @@ export function CarrierReconciliationPanel({
       );
       setSummary(res.summary);
       setInvoices(res.invoices);
-      onSummaryChange?.(res.summary);
+      onSummaryChangeRef.current?.(res.summary);
       setSelectedInvoiceId((prev) => {
         if (prev && res.invoices.some((i) => i.id === prev)) return prev;
         return res.invoices[0]?.id ?? null;
       });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load carrier reconciliation summary.');
-      onSummaryChange?.(null);
+      onSummaryChangeRef.current?.(null);
     } finally {
       setLoadingSummary(false);
     }
-  }, [periodId, onSummaryChange]);
+  }, [periodId]);
 
   const loadItems = useCallback(async () => {
     if (!selectedInvoice) {

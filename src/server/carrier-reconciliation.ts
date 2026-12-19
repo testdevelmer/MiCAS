@@ -498,6 +498,7 @@ export function parseCarrierInvoiceLines(
 
 interface CandidateSmdrCall {
   id: number;
+  billing_period_id: number | null;
   started_at: string;
   started_at_ms: number;
   called_party: string;
@@ -639,7 +640,7 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
   // Pull candidate SMDR calls in the billing period (include 1-day padding around boundary for clock skew matching).
   const rawCalls = db
     .prepare(
-      `SELECT id, started_at, called_party, dialed_digits, normalized_number,
+      `SELECT id, billing_period_id, started_at, called_party, dialed_digits, normalized_number,
               billable_duration_sec, total_duration_sec, base_cost_centavos,
               billing_status, direction, destination_type, outcome
        FROM logical_calls
@@ -647,7 +648,7 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
          AND outcome = 'ANSWERED'
          AND (
            billing_period_id = ?
-           OR (billing_period_id IS NULL AND substr(started_at, 1, 10) >= ? AND substr(started_at, 1, 10) <= ?)
+           OR (substr(started_at, 1, 10) >= date(?, '-1 day') AND substr(started_at, 1, 10) <= date(?, '+1 day'))
          )`
     )
     .all(period.id, period.start_date, period.end_date) as Array<
@@ -831,10 +832,15 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
       );
     }
 
-    // 3. SMDR-only billable or unrated outbound calls (no matching carrier line)
+    // 3. SMDR-only billable or unrated outbound calls inside the target period (exclude ±1d boundary padding calls)
     for (let callIdx = 0; callIdx < calls.length; callIdx++) {
       if (matchedCalls.has(callIdx)) continue;
       const call = calls[callIdx];
+      const callDate = call.started_at.slice(0, 10);
+      const belongsToPeriod =
+        call.billing_period_id === period.id ||
+        (call.billing_period_id === null && callDate >= period.start_date && callDate <= period.end_date);
+      if (!belongsToPeriod) continue;
       const shouldFlag =
         (call.billing_status === 'RATED' && call.base_cost_centavos > 0) ||
         (call.direction === 'OUTBOUND' && call.billing_status === 'UNRATED');

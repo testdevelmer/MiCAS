@@ -20,6 +20,7 @@ interface DeliveryItem {
 
 interface DeliveryLogPanelProps {
   canRetry: boolean;
+  refreshKey?: number;
 }
 
 const STATUS_STYLE: Record<DeliveryItem['status'], string> = {
@@ -29,7 +30,7 @@ const STATUS_STYLE: Record<DeliveryItem['status'], string> = {
   failed: 'text-red-700 dark:text-red-300',
 };
 
-export function DeliveryLogPanel({ canRetry }: DeliveryLogPanelProps) {
+export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelProps) {
   const [items, setItems] = useState<DeliveryItem[]>([]);
   const [total, setTotal] = useState(0);
   const [counts, setCounts] = useState({ pending: 0, retrying: 0, sent: 0, failed: 0 });
@@ -70,7 +71,7 @@ export function DeliveryLogPanel({ canRetry }: DeliveryLogPanelProps) {
 
   useEffect(() => {
     void loadDeliveries();
-  }, [loadDeliveries]);
+  }, [loadDeliveries, refreshKey]);
 
   async function handleRetry(id: number) {
     setErrorMsg('');

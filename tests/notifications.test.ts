@@ -97,6 +97,9 @@ describe('notification security & formatting helpers', () => {
       'http://10.0.0.5/hook',
       'http://192.168.1.10/hook',
       'http://[::1]/hook',
+      'http://[::ffff:127.0.0.1]/hook',
+      'http://[::ffff:7f00:1]/hook',
+      'http://[64:ff9b::169.254.169.254]/hook',
       'file:///etc/passwd',
       'https://user:pass@example.com/hook',
     ]) {
@@ -259,5 +262,29 @@ describe('notification API, retries, cooldown, and RBAC', () => {
     const retried = (await retryRes.json()).delivery;
     expect(retried.status).toBe('sent');
     expect(retried.attempts).toBe(1);
+
+    // Concurrent processDeliveryById calls on the same pending row only send once.
+    const whDeliveryRow = db
+      .prepare("SELECT id FROM notification_deliveries WHERE channel = 'webhook' AND event_type = 'collector'")
+      .get() as { id: number };
+    let webhookSendCount = 0;
+    setNotificationTransportsForTest({
+      webhook: async () => {
+        webhookSendCount++;
+        await new Promise((r) => setTimeout(r, 40));
+        return { status: 200, ok: true };
+      },
+    });
+    // Disabling the webhook blocks queued non-test deliveries.
+    db.prepare('UPDATE notification_webhooks SET enabled = 0 WHERE id = ?').run(webhookId);
+    const disabledAttempt = await processDeliveryById(whDeliveryRow.id);
+    expect(disabledAttempt?.status).toBe('retrying');
+    expect(disabledAttempt?.last_error).toContain('disabled');
+    expect(webhookSendCount).toBe(0);
+
+    // Re-enable and fire two concurrent dispatches; only one HTTP call runs.
+    db.prepare('UPDATE notification_webhooks SET enabled = 1 WHERE id = ?').run(webhookId);
+    await Promise.all([processDeliveryById(whDeliveryRow.id), processDeliveryById(whDeliveryRow.id)]);
+    expect(webhookSendCount).toBe(1);
   });
 });

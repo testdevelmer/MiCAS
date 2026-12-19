@@ -177,7 +177,6 @@ async function executeReportSchedule(scheduleId: number, manual: boolean, now: D
     if (!safePath.startsWith(reportsRoot + path.sep)) {
       throw new Error('Invalid report export file path.');
     }
-    const file = await readFile(safePath);
     const smtpActive = isSmtpEnabled();
     const reportPayload = {
       eventType: 'report' as const,
@@ -193,6 +192,7 @@ async function executeReportSchedule(scheduleId: number, manual: boolean, now: D
         Recipients: recipients.join(', '),
       },
     };
+    const sendmailFile = smtpActive ? null : await readFile(safePath);
 
     for (const recipient of recipients) {
       if (smtpActive) {
@@ -214,7 +214,7 @@ async function executeReportSchedule(scheduleId: number, manual: boolean, now: D
         });
       } else {
         try {
-          const status = await submitReportMail(recipient, schedule.name, job.fileName, file);
+          const status = await submitReportMail(recipient, schedule.name, job.fileName, sendmailFile!);
           deliveries.push({ recipient, status, at: new Date().toISOString() });
         } catch (error) {
           deliveries.push({ recipient, status: 'failed', at: new Date().toISOString(),

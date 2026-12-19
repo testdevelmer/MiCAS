@@ -29,6 +29,7 @@ interface WebhookItem {
 
 interface NotificationSettingsPanelProps {
   canEdit: boolean;
+  onDeliveryActivity?: () => void;
 }
 
 const EVENT_OPTIONS: Array<{ key: 'alert' | 'collector' | 'report'; label: string }> = [
@@ -37,7 +38,7 @@ const EVENT_OPTIONS: Array<{ key: 'alert' | 'collector' | 'report'; label: strin
   { key: 'report', label: 'Scheduled reports' },
 ];
 
-export function NotificationSettingsPanel({ canEdit }: NotificationSettingsPanelProps) {
+export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: NotificationSettingsPanelProps) {
   const [smtp, setSmtp] = useState<SmtpConfig | null>(null);
   const [webhooks, setWebhooks] = useState<WebhookItem[]>([]);
   const [notice, setNotice] = useState('');
@@ -143,6 +144,7 @@ export function NotificationSettingsPanel({ canEdit }: NotificationSettingsPanel
       setErrorMsg(err instanceof Error ? err.message : 'SMTP test delivery failed.');
     } finally {
       setTestingSmtp(false);
+      onDeliveryActivity?.();
     }
   }
 
@@ -228,6 +230,7 @@ export function NotificationSettingsPanel({ canEdit }: NotificationSettingsPanel
       setErrorMsg(err instanceof Error ? err.message : 'Webhook test failed.');
     } finally {
       setTestingWhId(null);
+      onDeliveryActivity?.();
     }
   }
 

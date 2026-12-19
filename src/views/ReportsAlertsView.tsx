@@ -259,6 +259,7 @@ export function ReportsAlertsView({
     !userRole || ['Super Administrator', 'System Administrator', 'Billing Administrator'].includes(userRole);
   const canViewDeliveries =
     !userRole || ['Super Administrator', 'System Administrator', 'Billing Administrator', 'Auditor'].includes(userRole);
+  const [deliveryRefreshKey, setDeliveryRefreshKey] = useState(0);
   const docTheme = useDocumentTheme();
   const chartTheme = useMemo(() => getChartTheme(docTheme.dark, docTheme.accentHue), [docTheme]);
 
@@ -1267,9 +1268,10 @@ export function ReportsAlertsView({
         {canViewDeliveries && (
           <NotificationSettingsPanel
             canEdit={!userRole || userRole === 'Super Administrator' || userRole === 'System Administrator'}
+            onDeliveryActivity={() => setDeliveryRefreshKey((k) => k + 1)}
           />
         )}
-        {canViewDeliveries && <DeliveryLogPanel canRetry={canManageSchedules} />}
+        {canViewDeliveries && <DeliveryLogPanel canRetry={canManageSchedules} refreshKey={deliveryRefreshKey} />}
       </div>
     );
   }

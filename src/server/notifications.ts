@@ -298,11 +298,20 @@ function isPrivateOrBlockedIp(ip: string): boolean {
   if (version === 4) return isPrivateOrBlockedIpv4(normalized);
   if (version === 6) {
     if (normalized === '::' || normalized === '::1') return true;
-    // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1)
+    // IPv4-mapped IPv6 (both dotted-quad ::ffff:127.0.0.1 and URL-normalized hex ::ffff:7f00:1)
     if (normalized.startsWith('::ffff:')) {
       const tail = normalized.slice(7);
       if (net.isIP(tail) === 4) return isPrivateOrBlockedIpv4(tail);
+      const hexMatch = tail.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+      if (hexMatch) {
+        const hi = parseInt(hexMatch[1], 16);
+        const lo = parseInt(hexMatch[2], 16);
+        const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+        return isPrivateOrBlockedIpv4(ipv4);
+      }
+      return true;
     }
+    if (normalized.startsWith('64:ff9b::')) return true; // NAT64 well-known prefix
     if (/^(fc|fd)/.test(normalized)) return true; // Unique local fc00::/7
     if (/^fe[89ab]/.test(normalized)) return true; // Link-local fe80::/10
     if (normalized.startsWith('ff')) return true; // Multicast
@@ -792,21 +801,28 @@ export function resetCollectorCooldownForTest(): void {
   collectorCooldown.clear();
 }
 
+const inFlightDeliveries = new Set<number>();
+
 export async function processDeliveryById(deliveryId: number): Promise<NotificationDeliveryRow | null> {
+  if (inFlightDeliveries.has(deliveryId)) {
+    return (db.prepare('SELECT * FROM notification_deliveries WHERE id = ?').get(deliveryId) as NotificationDeliveryRow | undefined) ?? null;
+  }
   const row = db
     .prepare('SELECT * FROM notification_deliveries WHERE id = ?')
     .get(deliveryId) as NotificationDeliveryRow | undefined;
   if (!row || row.status === 'sent') return row ?? null;
 
-  let payload: NotificationPayload;
+  inFlightDeliveries.add(deliveryId);
   try {
-    payload = JSON.parse(row.payload_json) as NotificationPayload;
-  } catch {
-    db.prepare(
-      "UPDATE notification_deliveries SET status = 'failed', attempts = attempts + 1, last_error = 'Corrupted delivery payload.', updated_at = datetime('now') WHERE id = ?"
-    ).run(deliveryId);
-    return db.prepare('SELECT * FROM notification_deliveries WHERE id = ?').get(deliveryId) as NotificationDeliveryRow;
-  }
+    let payload: NotificationPayload;
+    try {
+      payload = JSON.parse(row.payload_json) as NotificationPayload;
+    } catch {
+      db.prepare(
+        "UPDATE notification_deliveries SET status = 'failed', attempts = attempts + 1, last_error = 'Corrupted delivery payload.', updated_at = datetime('now') WHERE id = ?"
+      ).run(deliveryId);
+      return db.prepare('SELECT * FROM notification_deliveries WHERE id = ?').get(deliveryId) as NotificationDeliveryRow;
+    }
 
   let attachment: { filename: string; content: Buffer } | undefined;
   try {
@@ -843,6 +859,7 @@ export async function processDeliveryById(deliveryId: number): Promise<Notificat
       if (!row.webhook_id) throw new Error('Webhook endpoint was removed.');
       const wh = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(row.webhook_id) as WebhookRow | undefined;
       if (!wh) throw new Error('Webhook endpoint no longer exists.');
+      if (!wh.enabled && row.event_type !== 'test') throw new Error('Webhook endpoint is disabled.');
       responseCode = await sendViaWebhook(wh, deliveryId, payload);
     }
 
@@ -875,7 +892,10 @@ export async function processDeliveryById(deliveryId: number): Promise<Notificat
     }
   }
 
-  return db.prepare('SELECT * FROM notification_deliveries WHERE id = ?').get(deliveryId) as NotificationDeliveryRow;
+    return db.prepare('SELECT * FROM notification_deliveries WHERE id = ?').get(deliveryId) as NotificationDeliveryRow;
+  } finally {
+    inFlightDeliveries.delete(deliveryId);
+  }
 }
 
 export async function processDueNotificationDeliveries(limit = 25): Promise<number> {
