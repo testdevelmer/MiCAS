@@ -2725,6 +2725,16 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
       const cookiePair = httpSetCookie.split(';')[0];
       expect(cookiePair.startsWith('smdr_session=')).toBe(true);
 
+      // An HTTPS embedding site does not mean the transport to MiCAS is HTTPS.
+      const crossOriginLogin = await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://portal.example.test' },
+        body: JSON.stringify({ username, password: 'CookiePass123!' }),
+      });
+      expect(crossOriginLogin.status).toBe(200);
+      expect(crossOriginLogin.headers.get('set-cookie')).toContain('SameSite=Lax');
+      expect(crossOriginLogin.headers.get('set-cookie')).not.toContain('Secure');
+
       // 2. HTTPS / proxied iframe login issues HttpOnly; Secure; SameSite=None; Partitioned
       const httpsLoginRes = await fetch(`${baseUrl}/auth/login`, {
         method: 'POST',

@@ -250,17 +250,8 @@ export const SESSION_COOKIE_NAME = 'smdr_session';
 const SESSION_MAX_AGE_SEC = 60 * 60 * 12;
 
 export function isHttpsRequest(req: Request): boolean {
-  if (req.secure) return true;
-  const forwardedProto = req.get('x-forwarded-proto');
-  if (forwardedProto) {
-    const first = forwardedProto.split(',')[0].trim().toLowerCase();
-    if (first === 'https') return true;
-  }
-  const origin = req.get('origin');
-  if (origin && origin.toLowerCase().startsWith('https://')) {
-    return true;
-  }
-  return false;
+  // Express considers X-Forwarded-Proto only for the configured trusted proxy.
+  return req.secure;
 }
 
 function buildSessionCookieHeader(req: Request, value: string, maxAgeSec: number): string {
