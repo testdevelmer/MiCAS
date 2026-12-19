@@ -83,6 +83,7 @@ import {
   createWebhook,
   deleteWebhook,
   getSmtpSettingsPublic,
+  isSmtpEnabled,
   listNotificationDeliveries,
   listWebhooks,
   retryDeliveryManually,
@@ -8502,7 +8503,7 @@ apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator'
       unit: 'smdr-insight-scheduler',
       fn: 'Scheduled report execution',
       state: schedStats.active ? 'active' : 'standby',
-      detail: `${schedStats.active ?? 0}/${schedStats.total ?? 0} enabled · Mail transport ${process.env.SMDR_REPORT_SENDMAIL && process.env.SMDR_REPORT_FROM ? 'configured' : 'unconfigured'}`,
+      detail: `${schedStats.active ?? 0}/${schedStats.total ?? 0} enabled · Mail transport ${isSmtpEnabled() ? 'Direct SMTP' : process.env.SMDR_REPORT_SENDMAIL && process.env.SMDR_REPORT_FROM ? 'Sendmail' : 'unconfigured'}`,
     },
     {
       unit: 'smdr-insight-backup',
@@ -9041,7 +9042,7 @@ const AUDIT_CATEGORY_FILTERS: Record<string, string> = {
   organization:
     "al.entity_type IN ('enterprises', 'sites', 'trunk_groups', 'trunks', 'account_codes', 'area_codes', 'employees', 'departments', 'cost_centers', 'extensions')",
   reports: "al.entity_type IN ('report_jobs', 'report_schedules')",
-  alerts: "al.entity_type IN ('alert_rules', 'alert_events')",
+  alerts: "al.entity_type IN ('alert_rules', 'alert_events', 'notification_webhooks', 'notification_deliveries')",
   system: "al.entity_type IN ('system_settings', 'backup', 'audit_logs')",
   auth: "(al.entity_type = 'session' OR al.action IN ('LOGIN', 'LOGOUT', 'ADMIN_BOOTSTRAP'))",
 };
@@ -9156,8 +9157,6 @@ apiRouter.get('/audit-logs', requireAuth, requireRole('System Administrator', 'A
     }
     limit = Math.min(100, Math.max(10, parsedLimit));
   }
-  const offset = (page - 1) * limit;
-
   const filters = parseAuditQueryFilters(req, res);
   if (!filters) return;
 
@@ -9193,6 +9192,10 @@ apiRouter.get('/audit-logs', requireAuth, requireRole('System Administrator', 'A
       )
       .get(...filters.params) as { cnt: number }
   ).cnt;
+
+  const maxPage = Math.max(1, Math.ceil(total / limit));
+  const clampedPage = Math.min(page, maxPage);
+  const offset = (clampedPage - 1) * limit;
 
   const rawItems = db
     .prepare(
@@ -9247,7 +9250,7 @@ apiRouter.get('/audit-logs', requireAuth, requireRole('System Administrator', 'A
   res.json({
     items,
     total,
-    page,
+    page: clampedPage,
     limit,
     currentUsername,
     summary: {

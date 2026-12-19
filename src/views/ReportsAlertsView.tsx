@@ -704,6 +704,7 @@ export function ReportsAlertsView({
         await loadReports();
       } else {
         await apiFetch(`/api/v1/reports/schedules/${schedule.id}/run`, { method: 'POST' });
+        setDeliveryRefreshKey((k) => k + 1);
         await loadScheduleHistory(schedule.id);
         await loadReports();
       }
@@ -2496,7 +2497,7 @@ export function ReportsAlertsView({
             </section>
           )}
 
-          {canViewDeliveries && <DeliveryLogPanel canRetry={canManageSchedules} />}
+          {canViewDeliveries && <DeliveryLogPanel canRetry={canManageSchedules} refreshKey={deliveryRefreshKey} />}
 
           {/* Export Archive Card (Retained for re-downloading past CSV / XLSX / PDF artifacts) */}
           <section className="glass-panel rounded-[18px] overflow-hidden">
