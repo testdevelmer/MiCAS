@@ -16,6 +16,7 @@ import {
   CarrierReconciliationPanel,
   type CarrierInvoiceSummary,
 } from '../components/CarrierReconciliationPanel.tsx';
+import { CallVolumeTrendsPanel } from '../components/CallVolumeTrendsPanel.tsx';
 
 interface TariffPlan {
   id: number;
@@ -1943,6 +1944,16 @@ export function AccountingTariffsView({
                   </div>
                 </section>
               )}
+
+              <CallVolumeTrendsPanel
+                periodId={currentPeriod.id}
+                periodLabel={formatPeriodLabel(currentPeriod.period_code)}
+                periodStartDate={currentPeriod.start_date}
+                periodEndDate={currentPeriod.end_date}
+                departments={departments}
+                userRole={userRole}
+                onNavigateCalls={onNavigateCalls}
+              />
 
               {/* Bottom 2-Column Row: Adjustments & Markup Change Preview (mirrors uploaded HTML) */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">

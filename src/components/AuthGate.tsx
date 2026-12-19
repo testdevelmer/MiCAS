@@ -28,6 +28,9 @@ interface AuthGateProps {
   transitionMode?: AuthTransitionMode;
   originRect?: TouchscreenRect | null;
   skipBoot?: boolean;
+  colorMode: 'light' | 'dark';
+  defaultPhoneSoundEnabled?: boolean;
+  onToggleColorMode: () => void;
   onAuthenticated: (
     user: SessionUser,
     enterpriseName?: string,
@@ -48,6 +51,9 @@ export function AuthGate({
   transitionMode = 'none',
   originRect = null,
   skipBoot = false,
+  colorMode,
+  defaultPhoneSoundEnabled = true,
+  onToggleColorMode,
   onAuthenticated,
 }: AuthGateProps) {
   const [mode, setMode] = useState<'bootstrap' | 'login'>(needsBootstrap ? 'bootstrap' : 'login');
@@ -56,7 +62,7 @@ export function AuthGate({
 
   const reducedMotion = useReducedMotion();
   const pageVisible = usePageVisibility();
-  const { soundEnabled, toggleSound, playTone } = usePhoneSound();
+  const { soundEnabled, toggleSound, playTone } = usePhoneSound(defaultPhoneSoundEnabled);
   const handset = useHandsetInteraction(reducedMotion);
 
   const auth = useAuthenticationState({
@@ -77,7 +83,12 @@ export function AuthGate({
     playTone(nextOffHook ? 'pickup' : 'hangup');
   }
 
-  const keys = usePhoneKeys({ offHook: handset.offHook, onToggleOffHook: handleToggleOffHook });
+  const keys = usePhoneKeys({
+    offHook: handset.offHook,
+    onToggleOffHook: handleToggleOffHook,
+    muted: !soundEnabled,
+    onToggleMute: toggleSound,
+  });
   const isTransitioning = transitionMode !== 'none';
   const isEntering = transitionMode === 'entering';
   const isEnteringReduced = transitionMode === 'entering-reduced';
@@ -162,9 +173,11 @@ export function AuthGate({
             reducedMotion={reducedMotion}
             pageVisible={pageVisible}
             soundEnabled={soundEnabled}
+            colorMode={colorMode}
             transitionMode={transitionMode}
             touchscreenRef={touchscreenRef}
             onToggleSound={toggleSound}
+            onToggleColorMode={onToggleColorMode}
             onInputFocusChange={setInputFocused}
             onClearError={auth.clearErrorState}
             onValidationError={auth.triggerValidationError}

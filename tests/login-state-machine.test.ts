@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   isConnectionFailureError,
+  PHONE_SOUND_MUTED_KEY,
   REMEMBERED_USERNAME_KEY,
+  resolvePhoneSoundEnabled,
 } from '../src/components/login/hooks.ts';
 import {
   computeFlipTransform,
@@ -58,6 +60,15 @@ describe('IP Phone Login State Machine & Visual Mapping', () => {
 
   it('uses a dedicated client-only key for remembered username without storing secrets', () => {
     expect(REMEMBERED_USERNAME_KEY).toBe('micas_remembered_username');
+  });
+
+  it('defaults login phone sound to server setting (on) and honors explicit local mute/unmute overrides', () => {
+    expect(PHONE_SOUND_MUTED_KEY).toBe('micas_phone_sound_muted');
+    expect(resolvePhoneSoundEnabled(null, true)).toBe(true);
+    expect(resolvePhoneSoundEnabled(undefined, true)).toBe(true);
+    expect(resolvePhoneSoundEnabled(null, false)).toBe(false);
+    expect(resolvePhoneSoundEnabled('1', true)).toBe(false);
+    expect(resolvePhoneSoundEnabled('0', false)).toBe(true);
   });
 });
 

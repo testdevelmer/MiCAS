@@ -1068,7 +1068,7 @@ function migrateUiThemeDefaults(db: Database.Database): void {
   const stamp = 'burgundy_glass_v2_migrated';
   const defaults = [
     ['ui_design_style', 'glass'], ['ui_color_mode', 'light'], ['ui_glass_blur', '20'],
-    ['ui_glass_tint', '78'], ['ui_accent_hue', 'burgundy'],
+    ['ui_glass_tint', '78'], ['ui_accent_hue', 'burgundy'], ['ui_phone_sound_enabled', '1'],
   ];
   const insert = db.prepare(
     "INSERT OR IGNORE INTO system_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))"

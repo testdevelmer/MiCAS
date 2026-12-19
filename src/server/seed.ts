@@ -230,6 +230,7 @@ export function seedInitialData(options?: { cleanProduction?: boolean }): void {
     db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_glass_blur', '20')").run();
     db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_glass_tint', '78')").run();
     db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_accent_hue', 'burgundy')").run();
+    db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_phone_sound_enabled', '1')").run();
   })();
 
   if (isProductionClean) return;

@@ -2,7 +2,6 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
-import { hasAdminUser } from './src/server/auth.ts';
 import { db, initSchema } from './src/server/db.ts';
 import { startRetentionScheduler, stopRetentionScheduler } from './src/server/retention.ts';
 import { startReportScheduler, stopReportScheduler } from './src/server/report-scheduler.ts';
@@ -71,8 +70,8 @@ async function bootstrapServer() {
     if (production) {
       res.setHeader('Content-Security-Policy', [
         "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
-        "font-src 'self' data:", "img-src 'self' data: blob:", "object-src 'none'",
-        "base-uri 'none'", "form-action 'self'",
+        "font-src 'self' data:", "img-src 'self' data: blob:", "connect-src 'self'",
+        "object-src 'none'", "base-uri 'none'", "form-action 'self'",
       ].join('; '));
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -191,7 +190,18 @@ async function bootstrapServer() {
     stopNotificationWorker();
     smdrCollector.stopAll();
     stopSmdrSimulator();
+    const forceTimer = setTimeout(() => {
+      httpServer.closeAllConnections?.();
+      try {
+        db.close();
+      } catch {
+        // Ignore if already closed
+      }
+      process.exit(1);
+    }, 10_000);
+    forceTimer.unref();
     httpServer.close(() => {
+      clearTimeout(forceTimer);
       try {
         db.pragma('wal_checkpoint(TRUNCATE)');
       } catch {
@@ -204,7 +214,7 @@ async function bootstrapServer() {
       }
       process.exit(0);
     });
-    httpServer.closeAllConnections?.();
+    httpServer.closeIdleConnections?.();
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

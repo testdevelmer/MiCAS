@@ -28,6 +28,13 @@ export default defineConfig(() => {
               return 'vendor-echarts';
             }
             if (
+              id.includes('node_modules/recharts/') ||
+              id.includes('node_modules/victory-vendor/') ||
+              id.includes('node_modules/d3-')
+            ) {
+              return 'vendor-recharts';
+            }
+            if (
               id.includes('node_modules/react/') ||
               id.includes('node_modules/react-dom/') ||
               id.includes('node_modules/lucide-react')

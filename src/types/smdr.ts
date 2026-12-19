@@ -23,6 +23,7 @@ export interface UiThemeSettings {
   glassBlurPx: number;
   glassTintPct: number;
   accentHue: 'burgundy' | 'teal' | 'sky' | 'indigo' | 'emerald';
+  phoneSoundEnabled: boolean;
   updatedAt: string | null;
 }
 

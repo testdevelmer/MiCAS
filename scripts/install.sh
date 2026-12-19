@@ -336,6 +336,7 @@ main() {
       umask 077
       cat > "${ETC_DIR}/secrets.env" <<EOF
 SMDR_SESSION_SECRET=$(openssl rand -hex 32)
+SMDR_SECRETS_KEY=$(openssl rand -hex 32)
 SMDR_DATA_DIR=${DATA_DIR}
 SMDR_ENABLE_SIMULATOR=false
 PORT=${APP_PORT}
@@ -347,6 +348,10 @@ EOF
       sed -i "s/^PORT=.*/PORT=${APP_PORT}/" "${ETC_DIR}/secrets.env"
     else
       printf '\nPORT=%s\n' "${APP_PORT}" >> "${ETC_DIR}/secrets.env"
+    fi
+    if ! grep -q '^SMDR_SECRETS_KEY=.\{16,\}' "${ETC_DIR}/secrets.env"; then
+      sed -i '/^SMDR_SECRETS_KEY=/d' "${ETC_DIR}/secrets.env"
+      printf '\nSMDR_SECRETS_KEY=%s\n' "$(openssl rand -hex 32)" >> "${ETC_DIR}/secrets.env"
     fi
   fi
 

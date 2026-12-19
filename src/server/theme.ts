@@ -10,6 +10,7 @@ export interface UiThemeSettings {
   glassBlurPx: number;
   glassTintPct: number;
   accentHue: UiAccentHue;
+  phoneSoundEnabled: boolean;
   updatedAt: string | null;
 }
 
@@ -19,6 +20,7 @@ export const DEFAULT_UI_THEME: UiThemeSettings = {
   glassBlurPx: 20,
   glassTintPct: 78,
   accentHue: 'burgundy',
+  phoneSoundEnabled: true,
   updatedAt: null,
 };
 
@@ -58,12 +60,21 @@ export function getUiThemeSettings(): UiThemeSettings {
       ? hueVal
       : DEFAULT_UI_THEME.accentHue;
 
+  const rawPhoneSound = map.get('ui_phone_sound_enabled')?.value;
+  const phoneSoundEnabled =
+    rawPhoneSound === '0' || rawPhoneSound === 'false'
+      ? false
+      : rawPhoneSound === '1' || rawPhoneSound === 'true'
+        ? true
+        : DEFAULT_UI_THEME.phoneSoundEnabled;
+
   return {
     designStyle,
     colorMode,
     glassBlurPx,
     glassTintPct,
     accentHue,
+    phoneSoundEnabled,
     updatedAt: latestUpdated,
   };
 }
@@ -76,6 +87,7 @@ export function saveUiThemeSettings(partial: Partial<Omit<UiThemeSettings, 'upda
     glassBlurPx: partial.glassBlurPx !== undefined ? Math.min(32, Math.max(8, Math.round(partial.glassBlurPx))) : current.glassBlurPx,
     glassTintPct: partial.glassTintPct !== undefined ? Math.min(92, Math.max(45, Math.round(partial.glassTintPct))) : current.glassTintPct,
     accentHue: partial.accentHue ?? current.accentHue,
+    phoneSoundEnabled: partial.phoneSoundEnabled ?? current.phoneSoundEnabled,
   };
 
   const upsert = db.prepare(
@@ -87,6 +99,7 @@ export function saveUiThemeSettings(partial: Partial<Omit<UiThemeSettings, 'upda
     upsert.run('ui_glass_blur', String(next.glassBlurPx));
     upsert.run('ui_glass_tint', String(next.glassTintPct));
     upsert.run('ui_accent_hue', next.accentHue);
+    upsert.run('ui_phone_sound_enabled', next.phoneSoundEnabled ? '1' : '0');
   })();
 
   return getUiThemeSettings();

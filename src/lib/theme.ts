@@ -131,6 +131,7 @@ export const DEFAULT_CLIENT_UI_THEME: UiThemeSettings = {
   glassBlurPx: 20,
   glassTintPct: 78,
   accentHue: 'burgundy',
+  phoneSoundEnabled: true,
   updatedAt: null,
 };
 
@@ -155,6 +156,10 @@ export function normalizeUiTheme(input: unknown, fallback: UiThemeSettings = DEF
       candidate.accentHue && candidate.accentHue in ACCENT_PALETTE
         ? candidate.accentHue
         : fallback.accentHue,
+    phoneSoundEnabled:
+      typeof candidate.phoneSoundEnabled === 'boolean'
+        ? candidate.phoneSoundEnabled
+        : fallback.phoneSoundEnabled,
     updatedAt: typeof candidate.updatedAt === 'string' || candidate.updatedAt === null ? candidate.updatedAt : fallback.updatedAt,
   };
 }

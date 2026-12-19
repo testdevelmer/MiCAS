@@ -16,12 +16,17 @@ const frequencies: Record<string, number[]> = {
 export function usePhoneKeys({
   offHook,
   onToggleOffHook,
+  muted: controlledMuted,
+  onToggleMute,
 }: {
   offHook: boolean;
   onToggleOffHook: () => void;
+  muted?: boolean;
+  onToggleMute?: () => void;
 }) {
   const [number, setNumber] = React.useState('');
-  const [muted, setMuted] = React.useState(false);
+  const [internalMuted, setInternalMuted] = React.useState(false);
+  const muted = controlledMuted ?? internalMuted;
   const [held, setHeld] = React.useState(false);
   const [volume, setVolume] = React.useState(3);
   const [message, setMessage] = React.useState('');
@@ -97,7 +102,11 @@ export function usePhoneKeys({
         setMessage('');
         break;
       case 'mute':
-        setMuted((e) => !e);
+        if (onToggleMute) {
+          onToggleMute();
+        } else {
+          setInternalMuted((e) => !e);
+        }
         setMessage('');
         break;
       case 'speaker':

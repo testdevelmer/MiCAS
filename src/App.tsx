@@ -231,8 +231,8 @@ export default function App() {
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   // Administration edits the shared theme. Only the toolbar changes the browser preference.
   const [workspaceTheme, setWorkspaceTheme] = useState(DEFAULT_CLIENT_UI_THEME);
-  const [localColorMode, setLocalColorMode] = useState(() => readStoredColorMode() ?? readSystemColorMode());
-  const colorMode = localColorMode ?? workspaceTheme.colorMode;
+  const [localColorMode, setLocalColorMode] = useState(() => readStoredColorMode());
+  const colorMode = localColorMode ?? (authStatus?.uiTheme ? workspaceTheme.colorMode : (readSystemColorMode() ?? workspaceTheme.colorMode));
   const [transitionMode, setTransitionMode] = useState<AuthTransitionMode>('none');
   const [originRect, setOriginRect] = useState<TouchscreenRect | null>(null);
   const [skipLoginBoot, setSkipLoginBoot] = useState(false);
@@ -553,6 +553,9 @@ export default function App() {
       transitionMode={transitionMode}
       originRect={originRect}
       skipBoot={skipLoginBoot}
+      colorMode={colorMode}
+      defaultPhoneSoundEnabled={workspaceTheme.phoneSoundEnabled}
+      onToggleColorMode={toggleColorMode}
       onAuthenticated={handleAuthenticated}
     />
   ) : null;

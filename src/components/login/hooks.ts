@@ -40,12 +40,42 @@ export function usePageVisibility(): boolean {
   return visible;
 }
 
+export const PHONE_SOUND_MUTED_KEY = 'micas_phone_sound_muted';
+
+export function resolvePhoneSoundEnabled(
+  storedMutedValue: string | null | undefined,
+  serverDefaultEnabled = true
+): boolean {
+  if (storedMutedValue === '1') return false;
+  if (storedMutedValue === '0') return true;
+  return serverDefaultEnabled;
+}
+
+function readStoredPhoneSoundMuted(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(PHONE_SOUND_MUTED_KEY);
+    return raw === '1' || raw === '0' ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredPhoneSoundMuted(muted: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PHONE_SOUND_MUTED_KEY, muted ? '1' : '0');
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
 /**
- * Optional synthesized Web Audio telephony cues (muted/disabled by default).
- * Never runs unless the user explicitly unmutes audio feedback on the phone.
+ * Synthesized Web Audio telephony cues (defaults to backend setting, ON unless muted).
  */
-export function usePhoneSound() {
-  const [soundEnabled, setSoundEnabled] = useState(false);
+export function usePhoneSound(defaultEnabled = true) {
+  const [localOverride, setLocalOverride] = useState<string | null>(() => readStoredPhoneSoundMuted());
+  const soundEnabled = resolvePhoneSoundEnabled(localOverride, defaultEnabled);
   const ctxRef = useRef<AudioContext | null>(null);
 
   const playTone = useCallback(
@@ -110,9 +140,15 @@ export function usePhoneSound() {
     };
   }, []);
 
+  const toggleSound = useCallback(() => {
+    const nextMuted = soundEnabled;
+    writeStoredPhoneSoundMuted(nextMuted);
+    setLocalOverride(nextMuted ? '1' : '0');
+  }, [soundEnabled]);
+
   return {
     soundEnabled,
-    toggleSound: () => setSoundEnabled((prev) => !prev),
+    toggleSound,
     playTone,
   };
 }

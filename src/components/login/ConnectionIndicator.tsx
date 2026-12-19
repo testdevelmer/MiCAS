@@ -45,7 +45,7 @@ export function ConnectionIndicator({
           </span>
         )}
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1">
         {children}
         <button
           type="button"
@@ -53,7 +53,7 @@ export function ConnectionIndicator({
           aria-pressed={soundEnabled}
           aria-label={soundEnabled ? 'Mute phone audio cues' : 'Enable phone audio cues'}
           title={soundEnabled ? 'Mute phone audio cues' : 'Enable phone audio cues'}
-          className="p-1 rounded-md text-white/80 hover:text-white hover:bg-white/15 transition-colors cursor-pointer"
+          className="p-1 rounded-md text-white/80 hover:text-white hover:bg-white/15 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-white/70"
         >
           {soundEnabled ? (
             <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />

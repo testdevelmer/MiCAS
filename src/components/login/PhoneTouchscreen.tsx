@@ -8,9 +8,11 @@ import {
   EyeOff,
   LoaderCircle,
   Lock,
+  Moon,
   PhoneCall,
   RefreshCw,
   ShieldCheck,
+  Sun,
   User,
 } from 'lucide-react';
 import { AudioWaveform } from './AudioWaveform.tsx';
@@ -274,9 +276,11 @@ interface PhoneTouchscreenProps {
   reducedMotion: boolean;
   pageVisible: boolean;
   soundEnabled: boolean;
+  colorMode: 'light' | 'dark';
   transitionMode?: AuthTransitionMode;
   touchscreenRef?: React.RefObject<HTMLDivElement | null>;
   onToggleSound: () => void;
+  onToggleColorMode: () => void;
   onInputFocusChange: (focused: boolean) => void;
   onClearError: () => void;
   onValidationError: (msg: string) => void;
@@ -341,9 +345,11 @@ export function PhoneTouchscreen({
   reducedMotion,
   pageVisible,
   soundEnabled,
+  colorMode,
   transitionMode = 'none',
   touchscreenRef,
   onToggleSound,
+  onToggleColorMode,
   onInputFocusChange,
   onClearError,
   onValidationError,
@@ -614,7 +620,22 @@ export function PhoneTouchscreen({
               soundEnabled={soundEnabled}
               onToggleSound={onToggleSound}
               message={keyStatus}
-            />
+            >
+              <button
+                type="button"
+                onClick={onToggleColorMode}
+                aria-pressed={colorMode === 'dark'}
+                aria-label={colorMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                title={colorMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                className="p-1 rounded-md text-white/80 hover:text-white hover:bg-white/15 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-white/70"
+              >
+                {colorMode === 'dark' ? (
+                  <Sun className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <Moon className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+              </button>
+            </ConnectionIndicator>
             <div
               className={
                 mode === 'login' ? 'flex-1 grid md:grid-cols-[minmax(0,4fr)_minmax(0,5fr)]' : 'flex-1'

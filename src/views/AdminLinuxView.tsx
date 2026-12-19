@@ -302,13 +302,14 @@ export function AdminLinuxView({
           glassBlurPx: next.glassBlurPx,
           glassTintPct: next.glassTintPct,
           accentHue: next.accentHue,
+          phoneSoundEnabled: next.phoneSoundEnabled,
         }),
       });
       const savedTheme = normalizeUiTheme(res, next);
       onThemeChange(savedTheme);
       if (notifyUser) {
         setNotice(
-          `Saved backend UI appearance (${savedTheme.designStyle}, ${savedTheme.colorMode}, ${savedTheme.glassBlurPx}px blur, ${savedTheme.accentHue} accent).`
+          `Saved backend UI appearance (${savedTheme.designStyle}, ${savedTheme.colorMode}, ${savedTheme.glassBlurPx}px blur, ${savedTheme.accentHue} accent, phone sound ${savedTheme.phoneSoundEnabled ? 'on' : 'muted'}).`
         );
       }
       await loadOverview();
@@ -1079,7 +1080,7 @@ export function AdminLinuxView({
               )}
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
               <div>
                 <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Surface style</div>
                 <div className="glass-seg w-full" role="group" aria-label="Surface style">
@@ -1127,7 +1128,30 @@ export function AdminLinuxView({
                 </div>
               </div>
 
-              <div className="lg:col-span-2">
+              <div>
+                <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Default login phone sound</div>
+                <div className="glass-seg w-full" role="group" aria-label="Default login phone sound">
+                  {(
+                    [
+                      [true, 'On'],
+                      [false, 'Muted'],
+                    ] as const
+                  ).map(([enabled, label]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      aria-pressed={uiTheme.phoneSoundEnabled === enabled}
+                      disabled={isAuditor || themeSaving}
+                      onClick={() => persistTheme({ ...uiTheme, phoneSoundEnabled: enabled }, true)}
+                      className="glass-seg-btn flex-1 text-slate-700 dark:text-slate-300 disabled:opacity-60"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="md:col-span-2 lg:col-span-3">
                 <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Accent Palette (UI &amp; Reports)</div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
                   {ACCENT_OPTIONS.map((opt) => {

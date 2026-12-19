@@ -2794,6 +2794,21 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
       });
       expect(missingHeaderRes.status).toBe(403);
 
+      const appearanceBefore = await fetch(`${baseUrl}/system/theme`).then((response) => response.json());
+      expect(appearanceBefore).toMatchObject({ phoneSoundEnabled: true });
+
+      const invalidPhoneSoundRes = await fetch(`${baseUrl}/system/theme`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookiePair,
+          Origin: localOrigin,
+          'X-Requested-With': 'SMDR-Insight',
+        },
+        body: JSON.stringify({ phoneSoundEnabled: 'yes' }),
+      });
+      expect(invalidPhoneSoundRes.status).toBe(400);
+
       const sameOriginRes = await fetch(`${baseUrl}/system/theme`, {
         method: 'PUT',
         headers: {
@@ -2802,12 +2817,12 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
           Origin: localOrigin,
           'X-Requested-With': 'SMDR-Insight',
         },
-        body: JSON.stringify({ designStyle: 'console', colorMode: 'dark' }),
+        body: JSON.stringify({ designStyle: 'console', colorMode: 'dark', phoneSoundEnabled: false }),
       });
       expect(sameOriginRes.status).toBe(200);
 
       const appearance = await fetch(`${baseUrl}/system/theme`).then((response) => response.json());
-      expect(appearance).toMatchObject({ designStyle: 'console', colorMode: 'dark' });
+      expect(appearance).toMatchObject({ designStyle: 'console', colorMode: 'dark', phoneSoundEnabled: false });
 
       // 5. Logout rejects cross-origin CSRF, and on valid same-origin clears cookie + logs LOGOUT
       const evilLogoutRes = await fetch(`${baseUrl}/auth/logout`, {
