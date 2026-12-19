@@ -71,7 +71,7 @@ const HELP_SECTIONS: HelpSectionMeta[] = [
     id: 'modules',
     title: '02. Modules & Workspace Guide',
     summary: 'Detailed walkthrough of every screen, tab, filter, and interactive drawer.',
-    keywords: 'dashboard call records accounting tariffs pbx organization reports alerts inspector audit admin',
+    keywords: 'dashboard call records accounting volume trends hourly extension recharts tariffs pbx organization reports alerts inspector audit admin',
   },
   {
     id: 'smdr',
@@ -102,7 +102,7 @@ const HELP_SECTIONS: HelpSectionMeta[] = [
     id: 'ops',
     title: '07. Audit Logs, Backups & Retention',
     summary: 'Peer change tracking, database snapshots, verified restores, and automated .json.gz archival.',
-    keywords: 'audit logs security configuration other users export csv backup restore checkpoint sqlite quick_check diagnostics appearance theme retention archival purge json gz',
+    keywords: 'audit logs security configuration other users export csv backup restore checkpoint sqlite quick_check diagnostics appearance theme dark mode light mode sound mute login phone node 26 secrets key retention archival purge json gz',
   },
   {
     id: 'faq',
@@ -257,8 +257,9 @@ const MODULE_GUIDE: Array<{
     icon: Calculator,
     roles: 'Read: All · Write Periods / Adjustments / Markup: Super Admin & Billing Admin',
     description:
-      'Departmental chargeback ledger, monthly accounting period control, carrier invoice reconciliation, cost-center billing, manual adjustments, subscriber markup modeling, and direct drill-through to exact underlying calls.',
+      'Departmental chargeback ledger, interactive Call Volume Trends by Hour & Extension, monthly accounting period control, carrier invoice reconciliation, cost-center billing, manual adjustments, subscriber markup modeling, and direct drill-through to exact underlying calls.',
     keyActions: [
+      'Explore Call Volume Trends by Hour & Extension (interactive Recharts) with backend-computed billable vs. non-billable duration/charge splits, metric-aware peak hours, and click-through drill-down to Call Records (including Unassigned extensions).',
       'Create monthly Billing Periods (YYYY-MM) and Lock closed months so historical rates and call charges cannot be altered retroactively.',
       'Upload carrier invoice CSVs with custom column mapping to match against SMDR base cost (before markup & tax), review discrepancies, bulk resolve items, export CSV, and check lock-period warnings.',
       'Click any department’s Billable Calls, Total Due, Calls button, or Statement category row (Local, NDD, Mobile, IDD) to open the exact matching calls with tariff version, matched rule, and charge calculation.',
@@ -369,11 +370,12 @@ const MODULE_GUIDE: Array<{
     roles: 'Super Administrator, System Administrator, Auditor (User mutations restricted to Super Administrator)',
     subTabs: ['Users & Access', 'System & Appearance', 'Backups', 'Commissioning'],
     description:
-      'Operator RBAC management, admin password resets, UI glass/solid appearance controls, SQLite health diagnostics, database backups, automated data retention & archival, and MiVB go-live checklists.',
+      'Operator RBAC management, admin password resets, workspace appearance & login phone sound defaults, SQLite & runtime health diagnostics, database backups, automated data retention & archival, and MiVB go-live checklists.',
     keyActions: [
       'Create operator accounts across 8 roles, reset operator passwords (revoking older sessions immediately), and activate/deactivate access safely.',
+      'Configure workspace defaults under System & Appearance (surface style, default Light/Dark mode, default login phone sound On/Muted, accent palette, and glass blur/tint). Individual browsers override color mode and phone audio locally from the login phone status bar or workspace toolbar.',
       'Configure Automated Data Retention & Archival to preview impact, archive historical records to .json.gz bundles, and prune excess .db backups while protecting open billing periods.',
-      'Use the Commissioning checklist and 36-field MiVB SMDR Options Configuration Guidelines during PBX cutover.',
+      'Use System Doctor to verify SQLite integrity, writable directories, Node.js 26 LTS runtime status, and configured session/encryption secrets, and track go-live steps in Commissioning.',
     ],
   },
 ];
@@ -1382,12 +1384,21 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                   </p>
                 </div>
 
+                <div className="glass-subsurface rounded-[14px] p-3.5 text-xs space-y-1.5">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    Workspace Appearance &amp; Login Phone Controls
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                    Under <span className="font-medium text-slate-800 dark:text-slate-200">Administration &rarr; System &amp; Appearance</span>, System Administrators set server-wide defaults for surface style (Glass, Console, Solid), <span className="font-medium text-slate-800 dark:text-slate-200">Default color mode</span> (Light/Dark), <span className="font-medium text-slate-800 dark:text-slate-200">Default login phone sound</span> (On/Muted), accent palette, and glass blur/tint. On the sign-in screen, the Light/Dark mode toggle sits inside the phone&rsquo;s top status bar beside the Mute/Unmute button; audio defaults to On unless muted, and per-browser overrides stay saved locally without modifying server defaults.
+                  </p>
+                </div>
+
                 <div className="glass-subsurface rounded-[14px] p-3.5 text-xs space-y-1">
                   <div className="font-semibold text-slate-900 dark:text-slate-100">
                     System Diagnostics &amp; Commissioning Reference
                   </div>
                   <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                    Run <span className="font-medium text-slate-800 dark:text-slate-200">Run System Check</span> inside Administration &rarr; System &amp; Appearance to verify SQLite integrity (<span className="font-mono">quick_check=ok</span>, WAL journal mode), writable spool/backup/archive/export directories, active TCP collectors, unresolved SMDR quarantine count, and open billing periods. The <span className="font-medium text-slate-800 dark:text-slate-200">Commissioning</span> tab tracks your 5-step go-live wizard, acceptance sign-offs, and searchable Mitel MiVB SMDR Golden Rules.
+                    Run <span className="font-medium text-slate-800 dark:text-slate-200">Run System Check</span> inside Administration &rarr; System &amp; Appearance to verify SQLite integrity (<span className="font-mono">quick_check=ok</span>, WAL journal mode), writable spool/backup/archive/export directories, active TCP collectors, unresolved SMDR quarantine count, open billing periods, the <span className="font-medium text-slate-800 dark:text-slate-200">Node.js Runtime</span> (targeting Node.js 26 LTS; 22.12+ supported), and whether <span className="font-mono">SMDR_SESSION_SECRET</span> and <span className="font-mono">SMDR_SECRETS_KEY</span> are configured (pass/warn status only — secret values are never displayed). The <span className="font-medium text-slate-800 dark:text-slate-200">Commissioning</span> tab tracks your 5-step go-live wizard, acceptance sign-offs, and searchable Mitel MiVB SMDR Golden Rules.
                   </p>
                 </div>
               </section>

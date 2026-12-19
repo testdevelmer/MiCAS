@@ -9334,6 +9334,26 @@ apiRouter.get('/admin/doctor', requireAuth, requireRole('System Administrator', 
     detail: `${activePlans} active rate version(s), ${openPeriods} open billing period(s)`,
   });
 
+  const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);
+  checks.push({
+    name: 'Node.js Runtime',
+    status: nodeMajor >= 26 ? 'pass' : nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 12) ? 'warn' : 'fail',
+    detail:
+      nodeMajor >= 26
+        ? `${process.version} (Active LTS target met)`
+        : nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 12)
+          ? `${process.version} (supported; Node.js 26 LTS recommended)`
+          : `${process.version} (unsupported; upgrade to Node.js 26 LTS)`,
+  });
+
+  const hasSessionSecret = (process.env.SMDR_SESSION_SECRET?.trim().length ?? 0) >= 16;
+  const hasSecretsKey = (process.env.SMDR_SECRETS_KEY?.trim().length ?? 0) >= 16;
+  checks.push({
+    name: 'Session & Credential Encryption Keys',
+    status: hasSessionSecret && hasSecretsKey ? 'pass' : 'warn',
+    detail: `SMDR_SESSION_SECRET=${hasSessionSecret ? 'configured' : 'missing/ephemeral'} · SMDR_SECRETS_KEY=${hasSecretsKey ? 'configured' : 'missing/ephemeral'}`,
+  });
+
   res.json({ checkedAt: new Date().toISOString(), checks });
 });
 

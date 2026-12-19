@@ -24,13 +24,14 @@ The screenshots show MiCAS with sample call data.
 - **Philippine NTC Classification & Carrier-Neutral Rating:** Classifies `LOCAL`, `NDD`, `MOBILE`, `IDD`, `TOLL_FREE`, and `PRIVATE` tie-trunks, calculates base carrier cost, subscriber markup, fixed fees, and VAT, and enforces locked monthly billing periods.
 - **Automated Data Retention & Archival:** Configurable daily lifecycle scheduler for raw SMDR lines, closed-period call records, alerts/events, audit logs, and `.db` backup rotation — writing downloadable `.json.gz` archive bundles before purging while automatically protecting open billing periods.
 - **Account Security & RBAC:** 8 granular operator roles with fail-closed department scoping, `HttpOnly` session cookies, self-service password change for all operators, Super Administrator password resets with instant session revocation, and full peer-change Audit Logs.
-- **25 Built-in Reports & Fraud Alerts:** Preview and export CSV / Excel (`.xlsx`) / PDF reports plus automated alerts for high-cost calls, long duration, IDD, after-hours activity, repeated destinations, and department spend limits.
+- **Call Volume Trends & Analytics:** Interactive hourly and per-extension volume trends in **Call Accounting** powered by backend aggregations with exact billable vs. non-billable duration/charge splits, metric-aware peak-hour rankings, and direct drill-down into **Call Records** (including unassigned extensions).
+- **25 Built-in Reports & Fraud Alerts:** Preview and export CSV / Excel (`.xlsx`) / PDF reports plus automated alerts for high-cost calls, long duration, IDD, after-hours activity, repeated destinations, and department spend limits, with Direct SMTP delivery and HMAC-signed webhooks.
 
 ---
 
 ## Production deployment
 
-MiCAS runs as one Node.js process with a persistent SQLite data directory. The production entry point starts with empty call records and disables the SMDR simulator by default. Use Node.js 22.12 or later and run MiCAS on a host that can reach your MiVoice Business controllers.
+MiCAS runs as one Node.js process with a persistent SQLite data directory. The production entry point starts with empty call records and disables the SMDR simulator by default. The native installer targets **Node.js 26 LTS** (Node.js 22.12 or later is supported for existing environments). Run MiCAS on a host that can reach your MiVoice Business controllers.
 
 ### Native Ubuntu or Debian service
 
@@ -63,11 +64,11 @@ chmod 600 .env
 npm start
 ```
 
-Before running `npm start`, set `SMDR_SESSION_SECRET` in `.env` using `openssl rand -hex 32`. Set `SMDR_DATA_DIR` to an existing or creatable, persistent directory writable by the service user. MiCAS listens on `127.0.0.1:3000` by default. Set `SMDR_HTTP_HOST` and `PORT` when your deployment supplies its own network boundary and reverse proxy.
+Before running `npm start`, set `SMDR_SESSION_SECRET` and `SMDR_SECRETS_KEY` in `.env` using `openssl rand -hex 32` (the native installer generates both automatically in `/etc/smdr-insight/secrets.env` so UI-saved SMTP passwords and webhook signing secrets persist across restarts). Set `SMDR_DATA_DIR` to an existing or creatable, persistent directory writable by the service user. MiCAS listens on `127.0.0.1:3000` by default. Set `SMDR_HTTP_HOST` and `PORT` when your deployment supplies its own network boundary and reverse proxy.
 
 ## Local Development
 
-Use Node.js 22.12 or later. Run `npm ci` to install the locked dependencies and `npm run dev` to start MiCAS at `http://localhost:3000`. Development binds to loopback by default. For a remote development proxy, set `SMDR_HTTP_HOST` explicitly and allow the specific proxy hostname with `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS`. Local development uses demo data by default. Set `SMDR_CLEAN_INSTALL=true` and `SMDR_ENABLE_SIMULATOR=false` for a fresh setup with real PBX equipment.
+Use **Node.js 26 LTS** (minimum Node.js 22.12). Run `npm ci` to install the locked dependencies and `npm run dev` to start MiCAS at `http://localhost:3000`. Development binds to loopback by default. For a remote development proxy, set `SMDR_HTTP_HOST` explicitly and allow the specific proxy hostname with `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS`. Local development uses demo data by default. Set `SMDR_CLEAN_INSTALL=true` and `SMDR_ENABLE_SIMULATOR=false` for a fresh setup with real PBX equipment.
 
 Run `npm run lint`, `npm test`, and `npm run build` to validate changes. Report definitions can save filters, columns, date range, and grouping. Dashboard and Reports compare a bounded range with the immediately preceding range of equal length. Trunk Concurrency Analysis uses reported SMDR leg intervals and shows recorded channel occupancy at or above 80% of configured capacity.
 
@@ -79,13 +80,13 @@ After `npm run build`, run `python3 tests/browser_smoke.py` with Python Playwrig
 
 ## Operations dashboard
 
-Use the global site filter and dashboard date controls to scope traffic, spending, and recent calls. Live mode refreshes the same backend view every 15 seconds. Select a recent call to open its stored details, or switch the main chart between Calls and Spend. The toolbar saves your light or dark preference in this browser. Without a saved preference, MiCAS uses your system setting, then the workspace default. Workspace appearance (**Glass**, **Console**, or **Solid** surface style, default **Light** or **Dark** mode, **Burgundy** default accent or **Teal** / **Sky Blue** / **Indigo** / **Emerald** palettes, and glass blur/tint settings) is saved server-side under **Administration → Appearance** and applies to both the UI and PDF reports while preserving existing customized appearance settings.
+Use the global site filter and dashboard date controls to scope traffic, spending, and recent calls. Live mode refreshes the same backend view every 15 seconds. Select a recent call to open its stored details, or switch the main chart between Calls and Spend. On the login screen, the Light/Dark mode toggle sits inside the phone's top status bar beside the Mute/Unmute button (audio defaults to **On** unless muted). Both the login phone controls and the workspace toolbar save your personal preference in this browser. New browsers automatically inherit the server's saved workspace defaults (**Glass**, **Console**, or **Solid** surface style, default **Light** or **Dark** mode, default login phone sound **On** or **Muted**, **Burgundy** default accent or **Teal** / **Sky Blue** / **Indigo** / **Emerald** palettes, and glass blur/tint settings) configured under **Administration → System & Appearance**.
 
 ## Scheduled reports
 
 In Reports, choose **Monthly department chargeback**, **Weekly call exceptions**, or a saved report. Scheduled exports cover the previous completed calendar period and run at 06:00 in the enterprise time zone. Weekly periods start Monday. Previously saved schedules require **Enable runs** before automatic execution begins. **Run now** executes the schedule outside that cadence and shows its result in **History**.
 
-To submit email through your mail relay, set `SMDR_REPORT_SENDMAIL` to a sendmail-compatible executable, such as `/usr/sbin/sendmail`, and set `SMDR_REPORT_FROM` to the sender address. For a native install, use `/etc/smdr-insight/secrets.env` and restart the service. With no mail transport configured, MiCAS still saves the export and records the delivery status as unconfigured. Submission history reflects acceptance by the local mail transport.
+Configure **Direct SMTP Delivery** and HMAC-signed **Webhook Endpoints** under **Alerts**. To fall back to a local mail relay instead of Direct SMTP, set `SMDR_REPORT_SENDMAIL` to a sendmail-compatible executable (such as `/usr/sbin/sendmail`) and `SMDR_REPORT_FROM` to the sender address in `/etc/smdr-insight/secrets.env` and restart the service. With no mail transport configured, MiCAS still saves the export and records the delivery status as unconfigured. Submission history reflects acceptance by the configured mail transport.
 
 ## First-Time Setup
 
@@ -104,6 +105,7 @@ After installation, open the MiCAS HTTPS address and complete the setup wizard.
 - **Restart service:** `sudo systemctl restart smdr-insight`
 - **Run manual DB backup:** `sudo systemctl start smdr-insight-backup.service`
 - **Check application readiness:** `curl --fail http://127.0.0.1:3000/api/v1/health`
+- **Run system diagnostics:** Open **Administration → System & Appearance → Run System Check** to verify SQLite integrity, writable directories, PBX collectors, quarantine queue, billing state, **Node.js Runtime** (Node.js 26 LTS target; 22.12+ supported), and `SMDR_SESSION_SECRET` / `SMDR_SECRETS_KEY` status (configured/missing only).
 
 ### Department access after an upgrade
 

@@ -53,8 +53,8 @@ EOF
 node_runtime_ready() {
   command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 &&
     node -e '
-      const [major, minor] = process.versions.node.split(".").map(Number);
-      process.exit(major > 22 || (major === 22 && minor >= 12) ? 0 : 1);
+      const [major] = process.versions.node.split(".").map(Number);
+      process.exit(major >= 26 ? 0 : 1);
     ' && npm --version >/dev/null 2>&1
 }
 
@@ -224,12 +224,12 @@ main() {
   # Step 2: Ensure the build and SQLite runtime have a supported Node.js version
   # ----------------------------------------------------------------------------
   if ! node_runtime_ready; then
-    echo "[2/6] Installing Node.js 22 LTS and npm from NodeSource..."
+    echo "[2/6] Installing Node.js 26 LTS and npm from NodeSource..."
     (
       setup_script="$(mktemp /tmp/micas-node-setup.XXXXXX)"
       trap 'rm -f -- "$setup_script"' EXIT
       curl --fail --silent --show-error --location --retry 3 \
-        --output "$setup_script" https://deb.nodesource.com/setup_22.x </dev/null
+        --output "$setup_script" https://deb.nodesource.com/setup_26.x </dev/null
       bash "$setup_script" </dev/null
     )
     apt-get install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold nodejs </dev/null
@@ -239,7 +239,7 @@ main() {
   fi
 
   if ! node_runtime_ready; then
-    echo "ERROR: Node.js 22.12 or newer and npm must both be available. Check the NodeSource APT output and PATH." >&2
+    echo "ERROR: Node.js 26 LTS or newer and npm must both be available. Check the NodeSource APT output and PATH." >&2
     exit 1
   fi
   echo "      Using node $(node -v) and npm $(npm -v)"
