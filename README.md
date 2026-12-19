@@ -109,10 +109,16 @@ Supervisors, Department Managers and Employees need an assigned department. A Su
 
 **Call Accounting** counts each call once per billing period, including departments with several cost centers. Enterprise totals include an **Unassigned** row when calls lack a department. General credits and debits stay separate. Opening a statement’s calls resets the site filter to all sites so the list matches the statement. Department permissions still apply.
 
+**Re-rate Open Period** in Call Accounting updates the selected month. In **Tariff Plans**, the button names the newest open month and applies to all plans for that month. Trunk synchronization still covers all open calls. The audit log records the scope of manual re-rating. For transfers, the earliest reported start determines the billing period and tariff date. The charge links to the leg that supplied the billable duration.
+
+When reviewing a carrier CSV, check the skipped-row count and sample errors before locking the month. Use an explicit zero for a zero charge or duration and quote amounts containing commas. A failed initial match rolls back the invoice and lines together so you can retry the same file.
+
 Review previously issued statements for periods with multiple cost centers or unassigned calls. The upgrade does not regenerate past exports. Check your published tariff versions if a draft was saved against a live start date before the upgrade. A new draft now leaves the published rules and charge references intact. The latest published version covering the call date takes precedence, with the newest version ID breaking same-date ties.
 
 ### Recovering interrupted SMDR captures
 
 At startup MiCAS checks pending disk captures before reconnecting to PBX controllers. It recovers entries associated with the current database and checks for existing records before posting. Incomplete imports, interrupted TCP fragments and potential duplicate charges go to **SMDR Inspector → Quarantine** for review.
+
+Quarantine displays up to 100 records at a time. Batch reprocessing applies only to eligible rows on the displayed page. Supply the correct year for historical records missing date context. Review records that overlap existing calls before accepting a repeat. When raw records expire, MiCAS retains controller and spool identifiers to prevent a second posting while the corresponding disk captures remain.
 
 Check **Quarantine → Read-Only Discrepancy Audit → Pending SMDR captures** for entries still on disk. MiCAS leaves captures on disk for manual review if they lack a verified database identifier, predate a restore or first-run reset, or have an invalid ID, timestamp or source. Check the source controller and existing call history before importing any matching records. The service log records startup recovery counts and warnings.

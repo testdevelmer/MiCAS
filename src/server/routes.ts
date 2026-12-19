@@ -4563,8 +4563,8 @@ apiRouter.post(
         amountToleranceCentavos: phpToCentavos(metaParsed.data.amountTolerancePhp),
       };
 
-      let invoiceId = 0;
-      db.transaction(() => {
+      // Keep the checksum, invoice lines and initial matches atomic so a failed upload can be retried.
+      const invoice = db.transaction(() => {
         const info = db
           .prepare(
             `INSERT INTO carrier_invoices (
@@ -4588,7 +4588,7 @@ apiRouter.post(
             lines.length,
             req.user!.username
           );
-        invoiceId = Number(info.lastInsertRowid);
+        const invoiceId = Number(info.lastInsertRowid);
 
         const insertLine = db.prepare(
           `INSERT INTO carrier_invoice_lines (
@@ -4615,16 +4615,15 @@ apiRouter.post(
             line.rawRowJson
           );
         }
+        return runReconciliationForInvoice(invoiceId, tolerances);
       })();
-
-      const invoice = runReconciliationForInvoice(invoiceId, tolerances);
       const summary = getPeriodReconciliationSummary(billingPeriodId);
 
       logAudit(
         req.user!.username,
         'UPLOAD_CARRIER_INVOICE',
         'carrier_invoices',
-        invoiceId,
+        invoice.id,
         `Uploaded ${metaParsed.data.providerName} invoice ${metaParsed.data.invoiceNumber} (${lines.length} lines, ${skippedErrors.length} skipped) for ${period.period_code}`
       );
 

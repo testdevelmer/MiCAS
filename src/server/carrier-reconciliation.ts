@@ -105,6 +105,18 @@ export function parseCsvRecords(input: string): ParsedCarrierCsv {
   let field = '';
   let inQuotes = false;
 
+  function finishRow() {
+    row.push(field.trim());
+    field = '';
+    if (row.some((cell) => cell.length > 0)) {
+      rows.push(row);
+      if (rows.length > MAX_CSV_ROWS + 1) {
+        throw new Error(`CSV exceeds the maximum supported limit of ${MAX_CSV_ROWS.toLocaleString()} data rows.`);
+      }
+    }
+    row = [];
+  }
+
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (inQuotes) {
@@ -126,27 +138,9 @@ export function parseCsvRecords(input: string): ParsedCarrierCsv {
     } else if (ch === ',') {
       row.push(field.trim());
       field = '';
-    } else if (ch === '\r') {
-      if (text[i + 1] === '\n') i++;
-      row.push(field.trim());
-      field = '';
-      if (row.some((cell) => cell.length > 0)) {
-        rows.push(row);
-        if (rows.length > MAX_CSV_ROWS + 1) {
-          throw new Error(`CSV exceeds the maximum supported limit of ${MAX_CSV_ROWS.toLocaleString()} data rows.`);
-        }
-      }
-      row = [];
-    } else if (ch === '\n') {
-      row.push(field.trim());
-      field = '';
-      if (row.some((cell) => cell.length > 0)) {
-        rows.push(row);
-        if (rows.length > MAX_CSV_ROWS + 1) {
-          throw new Error(`CSV exceeds the maximum supported limit of ${MAX_CSV_ROWS.toLocaleString()} data rows.`);
-        }
-      }
-      row = [];
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      finishRow();
     } else {
       field += ch;
     }
@@ -156,10 +150,7 @@ export function parseCsvRecords(input: string): ParsedCarrierCsv {
     throw new Error('Malformed CSV: unclosed quoted field detected.');
   }
 
-  row.push(field.trim());
-  if (row.some((cell) => cell.length > 0)) {
-    rows.push(row);
-  }
+  finishRow();
 
   if (rows.length < 2) {
     throw new Error('CSV must include a header row and at least one call record.');
@@ -167,11 +158,16 @@ export function parseCsvRecords(input: string): ParsedCarrierCsv {
 
   const rawHeaders = rows[0];
   const seen = new Map<string, number>();
+  const usedHeaders = new Set<string>();
   const headers = rawHeaders.map((h, idx) => {
     const base = h.trim() || `Column ${idx + 1}`;
-    const count = (seen.get(base.toLowerCase()) ?? 0) + 1;
-    seen.set(base.toLowerCase(), count);
-    return count === 1 ? base : `${base} (${count})`;
+    const key = base.toLowerCase();
+    let count = seen.get(key) ?? 1;
+    let name = base;
+    while (usedHeaders.has(name.toLowerCase())) name = `${base} (${++count})`;
+    seen.set(key, count);
+    usedHeaders.add(name.toLowerCase());
+    return name;
   });
 
   const dataRows = rows.slice(1);
@@ -276,6 +272,7 @@ function parseTimeParts(timeText: string): { hour: number; minute: number; secon
   const minute = Number(match[2]);
   const second = match[3] ? Number(match[3]) : 0;
   const ampm = match[4]?.toUpperCase();
+  if (ampm && (hour < 1 || hour > 12)) return null;
   if (ampm === 'AM' && hour === 12) hour = 0;
   else if (ampm === 'PM' && hour < 12) hour += 12;
   if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return null;
@@ -291,6 +288,10 @@ export function parseInvoiceTimestamp(
 
   // ISO with explicit timezone (e.g. 2026-12-01T14:30:05Z or +08:00)
   if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i.test(text)) {
+    // Date.parse silently rolls dates such as February 30 into March.
+    const parts = parseTimeParts(text.slice(11).split(/[Z+-]/i)[0]);
+    if (!parts || !buildUtcTimestamp(Number(text.slice(0, 4)), Number(text.slice(5, 7)), Number(text.slice(8, 10)),
+      parts.hour, parts.minute, parts.second)) return null;
     const normalized = text.replace(' ', 'T');
     const ms = Date.parse(normalized);
     if (!Number.isFinite(ms)) return null;
@@ -342,21 +343,35 @@ export function parseInvoiceTimestamp(
   return null;
 }
 
+// A misplaced comma must not multiply an invoice amount or duration by 100.
+function parseUnsignedDecimal(text: string): number | null {
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,3}(?:\s\d{3})+)(?:\.\d+)?$/.test(text)) return null;
+  const value = Number(text.replace(/[,\s]/g, ''));
+  return Number.isFinite(value) ? value : null;
+}
+
+function roundedSeconds(value: number): number | null {
+  const seconds = Math.round(value);
+  return Number.isSafeInteger(seconds) ? seconds : null;
+}
+
 export function parseDurationSeconds(
   raw: string,
   unit: 'auto' | 'seconds' | 'minutes' = 'auto',
   headerHint = ''
 ): number | null {
   const text = raw.trim();
-  if (!text) return 0;
+  if (!text) return null;
 
   // HH:MM:SS or MM:SS
   const colonMatch = text.match(/^(\d+):(\d{2})(?::(\d{2}))?$/);
   if (colonMatch) {
+    if (Number(colonMatch[2]) >= 60) return null;
     if (colonMatch[3] !== undefined) {
-      return Number(colonMatch[1]) * 3600 + Number(colonMatch[2]) * 60 + Number(colonMatch[3]);
+      if (Number(colonMatch[3]) >= 60) return null;
+      return roundedSeconds(Number(colonMatch[1]) * 3600 + Number(colonMatch[2]) * 60 + Number(colonMatch[3]));
     }
-    return Number(colonMatch[1]) * 60 + Number(colonMatch[2]);
+    return roundedSeconds(Number(colonMatch[1]) * 60 + Number(colonMatch[2]));
   }
 
   // Suffix hints like "135s", "2.5m"
@@ -364,35 +379,33 @@ export function parseDurationSeconds(
   if (suffixMatch) {
     const num = Number(suffixMatch[1]);
     if (!Number.isFinite(num) || num < 0) return null;
-    return /^m/i.test(suffixMatch[2]) ? Math.round(num * 60) : Math.round(num);
+    return roundedSeconds(/^m/i.test(suffixMatch[2]) ? num * 60 : num);
   }
 
-  const numeric = Number(text.replace(/,/g, ''));
-  if (!Number.isFinite(numeric) || numeric < 0) return null;
-
-  const isMinutes = unit === 'minutes' || (unit === 'auto' && /\b(min|mins|minutes)\b/i.test(headerHint));
-  return isMinutes ? Math.round(numeric * 60) : Math.round(numeric);
+  const numeric = parseUnsignedDecimal(text);
+  if (numeric === null) return null;
+  const isMinutes = unit === 'minutes' || (unit === 'auto' && /\b(min|mins|minute|minutes)\b/i.test(headerHint.replace(/_/g, ' ')));
+  return roundedSeconds(isMinutes ? numeric * 60 : numeric);
 }
 
 export function parseMoneyToCentavos(raw: string): number | null {
   let text = raw.trim();
-  if (!text) return 0;
+  if (!text) return null;
 
   let negative = false;
   if (/^\(.*\)$/.test(text)) {
     negative = true;
     text = text.slice(1, -1).trim();
   }
-  text = text.replace(/^(PHP|Php|php|₱|\$|USD)\s*/i, '').replace(/,/g, '').replace(/\s+/g, '');
+  text = text.replace(/^(PHP|Php|php|₱|\$|USD)\s*/i, '').trim();
   if (text.startsWith('-')) {
     negative = true;
     text = text.slice(1);
   } else if (text.startsWith('+')) {
     text = text.slice(1);
   }
-  if (!/^\d+(?:\.\d+)?$/.test(text)) return null;
-  const amount = Number(text);
-  if (!Number.isFinite(amount) || amount > 100_000_000) return null;
+  const amount = parseUnsignedDecimal(text.trim());
+  if (amount === null || amount > 100_000_000) return null;
   const centavos = phpToCentavos(amount);
   return negative ? -centavos : centavos;
 }
@@ -422,6 +435,7 @@ export function parseCarrierInvoiceLines(
   if (startedIdx < 0 && dateIdx < 0) {
     throw new Error('Map either a combined Date/Time column or a Date column.');
   }
+  if (startedIdx < 0 && mapping.timeColumn && timeIdx < 0) throw new Error('Mapped time column was not found.');
   if (calledIdx < 0) throw new Error('Map the Called / Destination Number column.');
   if (durationIdx < 0) throw new Error('Map the Duration column.');
   if (chargeIdx < 0) throw new Error('Map the Charge / Amount column.');
@@ -432,6 +446,14 @@ export function parseCarrierInvoiceLines(
   for (let i = 0; i < parsed.rows.length; i++) {
     const r = parsed.rows[i];
     const lineNumber = i + 2; // 1-indexed including header row
+    if (r.length > parsed.headers.length) {
+      skippedErrors.push(`Line ${lineNumber}: too many columns. Quote values containing commas.`);
+      continue;
+    }
+    if (startedIdx < 0 && timeIdx >= 0 && !r[timeIdx]?.trim()) {
+      skippedErrors.push(`Line ${lineNumber}: missing time`);
+      continue;
+    }
     const tsRaw =
       startedIdx >= 0
         ? r[startedIdx] ?? ''

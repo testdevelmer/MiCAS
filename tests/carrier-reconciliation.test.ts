@@ -12,6 +12,7 @@ import { signToken } from '../src/server/auth.ts';
 import {
   normalizePhoneForMatch,
   parseCsvRecords,
+  parseCarrierInvoiceLines,
   parseDurationSeconds,
   parseInvoiceTimestamp,
   parseMoneyToCentavos,
@@ -371,4 +372,68 @@ describe('carrier invoice reconciliation API end-to-end', () => {
     });
     expect(lockedDelete.status).toBe(409);
   });
+});
+
+describe('carrier invoice input integrity', () => {
+  it('rejects impossible dates and clock times before timezone conversion', () => {
+    expect(parseInvoiceTimestamp('2026-02-29T12:00:00Z')).toBeNull();
+    expect(parseInvoiceTimestamp('2026-04-31T10:10:10+08:00')).toBeNull();
+    expect(parseInvoiceTimestamp('2026-02-28T24:00:00Z')).toBeNull();
+    expect(parseInvoiceTimestamp('2026-02-28 00:30 PM')).toBeNull();
+    expect(parseInvoiceTimestamp('2026-02-28 13:00 AM')).toBeNull();
+    expect(parseInvoiceTimestamp('2028-02-29T00:30:00+08:00')?.iso).toBe('2028-02-28T16:30:00Z');
+  });
+
+  it('skips missing or shifted fields without discarding explicit zeroes and credits', () => {
+    const parsed = parseCsvRecords([
+      'Date,Time,Called,Duration_min,Amount',
+      '2026-02-10,12:30,09175550199,0,0',
+      '2026-02-10,12:31,09175550199,2.5,"(1,234.25)"',
+      '2026-02-10,12:32,09175550199,,2.00',
+      '2026-02-10,12:33,09175550199,2.5,',
+      '2026-02-10,12:34,09175550199,60,1,250.00',
+      '2026-02-10,,09175550199,1,2.00',
+      '2026-02-10,12:36,09175550199,60,"1,50"',
+    ].join('\n'));
+    const mapping = { dateColumn: 'Date', timeColumn: 'Time', calledNumberColumn: 'Called', durationColumn: 'Duration_min', chargeColumn: 'Amount' };
+    const result = parseCarrierInvoiceLines(parsed, mapping);
+    expect(result.lines.map(l => [l.durationSec, l.chargeCentavos])).toEqual([[0, 0], [150, -123425]]);
+    expect(result.skippedErrors).toHaveLength(5);
+    expect(() => parseCarrierInvoiceLines(parsed, { ...mapping, timeColumn: 'Missing' })).toThrow(/time column/i);
+  });
+
+  it('checks duration components, digit grouping and numeric limits', () => {
+    for (const raw of ['00:60', '00:78:15', '1,5', '0x10', '99999999999999999999m']) {
+      expect(parseDurationSeconds(raw), raw).toBeNull();
+    }
+    expect(parseDurationSeconds('1,200')).toBe(1200);
+    expect(parseDurationSeconds('60:00')).toBe(3600);
+    expect(parseMoneyToCentavos('1 234.50')).toBe(123450);
+    expect(parseMoneyToCentavos('1 2.50')).toBeNull();
+  });
+
+  it('enforces the row limit even without a final newline and keeps header names unique', () => {
+    expect(() => parseCsvRecords('A\n' + '1\n'.repeat(25000) + '1')).toThrow(/maximum/);
+    const { headers } = parseCsvRecords('Amt,Amt,Amt (2)\n5,6,7');
+    expect(new Set(headers).size).toBe(3);
+  });
+});
+
+it('rolls back the upload if matching fails and lets the same invoice be retried', async () => {
+  const send = () => fetch(base + '/accounting/reconciliation/invoices', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + billingToken },
+    body: makeCsvForm('Date,Called,Duration,Amount\n2026-11-01,09175550199,60,6.50', 'retry.csv', {
+      billingPeriodId: String(periodId), providerName: 'Test', invoiceNumber: 'retry-1',
+      mapping: JSON.stringify({ dateColumn: 'Date', calledNumberColumn: 'Called', durationColumn: 'Duration', chargeColumn: 'Amount' }),
+    }),
+  });
+  db.exec("CREATE TEMP TRIGGER fail_match BEFORE INSERT ON carrier_reconciliation_items BEGIN SELECT RAISE(ABORT,'fixture write failure'); END");
+  const failed = await send();
+  expect(failed.ok).toBe(false);
+  expect((await failed.json()).error).toContain('fixture write failure');
+  expect(db.prepare('SELECT count(*) FROM carrier_invoices').pluck().get()).toBe(0);
+  expect(db.prepare('SELECT count(*) FROM carrier_invoice_lines').pluck().get()).toBe(0);
+  db.exec('DROP TRIGGER fail_match');
+  expect((await send()).status).toBe(201);
+  expect(db.prepare('SELECT count(*) FROM carrier_reconciliation_items').pluck().get()).toBe(1);
 });

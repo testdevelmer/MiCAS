@@ -1344,7 +1344,7 @@ export function AccountingTariffsView({
                       setSelectedPeriodId(p.id);
                       setConfirmLockId(null);
                       setStatementDeptId(null);
-                      setReconSummary(null);
+                      if (p.id !== currentPeriod?.id) setReconSummary(null);
                     }}
                     className="glass-seg-btn text-slate-700 dark:text-slate-300"
                   >
@@ -1510,7 +1510,9 @@ export function AccountingTariffsView({
                       (confirmLockId === currentPeriod.id ? (
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-amber-700 dark:text-amber-300 font-medium">
-                            {reconSummary && reconSummary.unreconciledPeriod
+                            {reconSummary?.billingPeriodId !== currentPeriod.id
+                              ? `Carrier reconciliation status is unavailable. Lock ${formatPeriodLabel(currentPeriod.period_code)} anyway?`
+                              : reconSummary.unreconciledPeriod
                               ? `No carrier invoice reconciled for ${formatPeriodLabel(currentPeriod.period_code)}. Lock anyway? Rates and adjustments become read-only.`
                               : reconSummary && (reconSummary.openDiscrepancyCount > 0 || reconSummary.disputedCount > 0)
                                 ? `${reconSummary.openDiscrepancyCount} open and ${reconSummary.disputedCount} disputed reconciliation item(s) remain. Lock ${formatPeriodLabel(currentPeriod.period_code)} anyway?`
@@ -2166,6 +2168,7 @@ export function AccountingTariffsView({
 
               {canViewReconciliation && (
                 <CarrierReconciliationPanel
+                  key={currentPeriod.id}
                   periodId={currentPeriod.id}
                   periodCode={currentPeriod.period_code}
                   periodLabel={formatPeriodLabel(currentPeriod.period_code)}

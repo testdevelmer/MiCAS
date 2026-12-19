@@ -175,6 +175,9 @@ export function CarrierReconciliationPanel({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const onSummaryChangeRef = useRef(onSummaryChange);
   onSummaryChangeRef.current = onSummaryChange;
+  const summaryRequest = useRef(0);
+  const previewRequest = useRef(0);
+  const itemRequest = useRef(0);
 
   const [summary, setSummary] = useState<CarrierInvoiceSummary | null>(null);
   const [invoices, setInvoices] = useState<CarrierInvoice[]>([]);
@@ -247,29 +250,39 @@ export function CarrierReconciliationPanel({
   const selectedInvoice = invoices.find((inv) => inv.id === selectedInvoiceId) ?? invoices[0] ?? null;
 
   const loadSummary = useCallback(async () => {
+    const request = ++summaryRequest.current;
     setLoadingSummary(true);
     try {
       const res = await apiFetch<{ summary: CarrierInvoiceSummary; invoices: CarrierInvoice[] }>(
         `/api/v1/accounting/reconciliation/summary?periodId=${periodId}`
       );
+      if (request !== summaryRequest.current) return;
       setSummary(res.summary);
       setInvoices(res.invoices);
-      onSummaryChangeRef.current?.(res.summary);
+
       setSelectedInvoiceId((prev) => {
         if (prev && res.invoices.some((i) => i.id === prev)) return prev;
         return res.invoices[0]?.id ?? null;
       });
     } catch (err) {
+      if (request !== summaryRequest.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load carrier reconciliation summary.');
-      onSummaryChangeRef.current?.(null);
+      setSummary(null);
     } finally {
-      setLoadingSummary(false);
+      if (request === summaryRequest.current) setLoadingSummary(false);
     }
   }, [periodId]);
 
+  useEffect(() => {
+    onSummaryChangeRef.current?.(summary);
+  }, [summary]);
+
   const loadItems = useCallback(async () => {
+    const request = ++itemRequest.current;
+    setSelectedIds([]);
+    setItems([]);
     if (!selectedInvoice) {
-      setItems([]);
+      setLoadingItems(false);
       setItemsTotal(0);
       return;
     }
@@ -285,13 +298,16 @@ export function CarrierReconciliationPanel({
       const res = await apiFetch<{ items: ReconciliationItem[]; total: number }>(
         `/api/v1/accounting/reconciliation/invoices/${selectedInvoice.id}/items?${qs.toString()}`
       );
+      if (request !== itemRequest.current) return;
       setItems(res.items);
       setItemsTotal(res.total);
-      setSelectedIds([]);
+      setPage(Math.min(page, Math.max(1, Math.ceil(res.total / pageSize))));
     } catch (err) {
+      if (request !== itemRequest.current) return;
+      setItemsTotal(0);
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load reconciliation items.');
     } finally {
-      setLoadingItems(false);
+      if (request === itemRequest.current) setLoadingItems(false);
     }
   }, [selectedInvoice, matchFilter, resolutionFilter, searchTerm, page]);
 
@@ -320,6 +336,8 @@ export function CarrierReconciliationPanel({
   }, [selectedInvoice]);
 
   function resetUploadForm() {
+    previewRequest.current++;
+    setPreviewLoading(false);
     setUploadFile(null);
     setCsvPreview(null);
     setProviderName('');
@@ -345,6 +363,8 @@ export function CarrierReconciliationPanel({
     if (!file) return;
     setErrorMsg('');
     setNotice('');
+    const request = ++previewRequest.current;
+    setCsvPreview(null);
     setUploadFile(file);
     setPreviewLoading(true);
     try {
@@ -354,6 +374,7 @@ export function CarrierReconciliationPanel({
         method: 'POST',
         body: formData,
       });
+      if (request !== previewRequest.current) return;
       setCsvPreview(preview);
       const m = preview.suggestedMapping;
       if (m.startedAtColumn) {
@@ -386,18 +407,19 @@ export function CarrierReconciliationPanel({
         setInvoiceNumber(stem);
       }
     } catch (err) {
+      if (request !== previewRequest.current) return;
       setCsvPreview(null);
       setUploadFile(null);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to read CSV headers.');
       if (fileInputRef.current) fileInputRef.current.value = '';
     } finally {
-      setPreviewLoading(false);
+      if (request === previewRequest.current) setPreviewLoading(false);
     }
   }
 
   async function handleUploadSubmit(e: FormEvent) {
     e.preventDefault();
-    if (!uploadFile || !csvPreview) return;
+    if (submittingUpload || previewLoading || !uploadFile || !csvPreview) return;
     setErrorMsg('');
     setNotice('');
     setSubmittingUpload(true);
@@ -431,13 +453,13 @@ export function CarrierReconciliationPanel({
         invoice: CarrierInvoice;
         summary: CarrierInvoiceSummary;
         skippedCount: number;
+        skippedSamples: string[];
       }>('/api/v1/accounting/reconciliation/invoices', {
         method: 'POST',
         body: formData,
       });
 
       setSummary(res.summary);
-      onSummaryChange?.(res.summary);
       setSelectedInvoiceId(res.invoice.id);
       setMatchFilter(
         res.invoice.variance_count + res.invoice.carrier_only_count + res.invoice.smdr_only_count > 0
@@ -448,7 +470,8 @@ export function CarrierReconciliationPanel({
       setShowUpload(false);
       resetUploadForm();
       setNotice(
-        `Reconciled ${res.invoice.total_lines} line(s) for ${res.invoice.provider_name} (${res.invoice.invoice_number}): ${res.invoice.matched_count} matched, ${res.invoice.variance_count} variance, ${res.invoice.carrier_only_count} carrier-only, ${res.invoice.smdr_only_count} SMDR-only${res.skippedCount > 0 ? ` (${res.skippedCount} unparsed row(s) skipped)` : ''}.`
+        `Reconciled ${res.invoice.total_lines} line(s) for ${res.invoice.provider_name} (${res.invoice.invoice_number}): ${res.invoice.matched_count} matched, ${res.invoice.variance_count} variance, ${res.invoice.carrier_only_count} carrier-only, ${res.invoice.smdr_only_count} SMDR-only${res.skippedCount > 0 ? ` (${res.skippedCount} unparsed row(s) skipped)` : ''}.` +
+        (res.skippedSamples.length ? ' ' + res.skippedSamples.slice(0, 3).map((reason) => reason.slice(0, 160)).join(' · ') : '')
       );
       await loadSummary();
     } catch (err) {
@@ -477,11 +500,9 @@ export function CarrierReconciliationPanel({
         }
       );
       setSummary(res.summary);
-      onSummaryChange?.(res.summary);
       setShowRerun(false);
       setNotice('Re-ran reconciliation with updated tolerances. Existing resolution notes were preserved for unchanged matches.');
       await loadSummary();
-      await loadItems();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to re-run reconciliation.');
     } finally {
@@ -499,7 +520,6 @@ export function CarrierReconciliationPanel({
       );
       setConfirmDeleteId(null);
       setSummary(res.summary);
-      onSummaryChange?.(res.summary);
       setNotice('Carrier invoice batch deleted.');
       await loadSummary();
     } catch (err) {
@@ -529,9 +549,7 @@ export function CarrierReconciliationPanel({
       );
       setEditingItemId(null);
       setSummary(res.summary);
-      onSummaryChange?.(res.summary);
       await loadSummary();
-      await loadItems();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save resolution.');
     } finally {
@@ -558,10 +576,8 @@ export function CarrierReconciliationPanel({
       setBulkNote('');
       setSelectedIds([]);
       setSummary(res.summary);
-      onSummaryChange?.(res.summary);
       setNotice(`Updated ${res.updatedCount} reconciliation item(s) to ${bulkStatus}.`);
       await loadSummary();
-      await loadItems();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Bulk update failed.');
     } finally {
@@ -634,7 +650,7 @@ export function CarrierReconciliationPanel({
         <div className="px-4 pt-3 space-y-2">
           {notice && (
             <div className="glass-notice px-3.5 py-2 text-xs rounded-[12px] text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2">
-              <span>{notice}</span>
+              <span className="break-words min-w-0">{notice}</span>
               <button type="button" onClick={() => setNotice('')} className="text-slate-500 hover:text-slate-700 dark:hover:text-slate-200">
                 <X className="w-3.5 h-3.5" />
               </button>
