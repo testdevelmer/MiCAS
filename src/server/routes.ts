@@ -209,6 +209,10 @@ apiRouter.get('/health', (_req, res) => {
   }
 });
 
+apiRouter.get('/docs/smdr-options', requireAuth, (_req, res) => {
+  res.download(path.resolve('docs/reference/SMDR_Options_MIVB.pdf'));
+});
+
 // Auth & First-Run Admin Claim
 apiRouter.get('/auth/status', (_req, res) => {
   const adminExists = hasAdminUser();

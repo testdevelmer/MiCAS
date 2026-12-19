@@ -40,6 +40,11 @@ export default defineConfig(() => {
       },
     },
     server: {
+      // Retain Vite's default denials and keep non-public documentation out of dev responses.
+      fs: {
+        deny: ['.env', '.env.*', '*.{crt,pem,key,p12,pfx,cer,der}', '.npmrc', '.yarnrc.yml', '**/.git/**',
+          '**/docs/internal/**', '**/docs/reference/**'],
+      },
       host: '0.0.0.0',
       port: 3000,
       allowedHosts: true,

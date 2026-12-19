@@ -1941,7 +1941,7 @@ export function AdminLinuxView({
                 </div>
 
                 <a
-                  href="/assets/aistudio/SMDR_Options_MIVB_bc501d60.pdf"
+                  href="/api/v1/docs/smdr-options"
                   download="SMDR_Options_MIVB.pdf"
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
                 >

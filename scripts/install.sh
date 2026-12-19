@@ -272,7 +272,7 @@ main() {
     git -c safe.directory="${SRC_DIR}" -C "${SRC_DIR}" archive HEAD |
       tar --no-same-owner -C "${STAGED_APP_DIR}" -xf -
   else
-    tar --exclude='node_modules' --exclude='dist' --exclude='data' --exclude='.env*' \
+    tar --exclude='./docs/internal' --exclude='node_modules' --exclude='dist' --exclude='data' --exclude='.env*' \
       -C "${SRC_DIR}" -cf - . | tar --no-same-owner -C "${STAGED_APP_DIR}" -xf -
   fi
 

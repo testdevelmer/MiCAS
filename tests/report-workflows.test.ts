@@ -308,3 +308,12 @@ it('protects locked call history on controller deletion and shows disabled colle
   expect((await remove()).status).toBe(409);
   expect(db.prepare('SELECT count(*) FROM logical_calls WHERE pbx_id = ?').pluck().get(id)).toBe(1);
 });
+
+it('requires a session for the SMDR reference guide', async () => {
+  const url = base + '/docs/smdr-options';
+  expect((await fetch(url)).status).toBe(401);
+  const guide = await fetch(url, { headers });
+  expect(guide.status).toBe(200);
+  expect(guide.headers.get('content-type')).toBe('application/pdf');
+  expect(Buffer.from(await guide.arrayBuffer()).subarray(0, 5).toString()).toBe('%PDF-');
+});

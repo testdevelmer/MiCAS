@@ -82,11 +82,6 @@ async function bootstrapServer() {
 
   if (production) {
     const assetsDir = path.join(distDir, 'assets');
-    const aistudioAssetsDir = path.join(assetsDir, 'aistudio');
-
-    if (fs.existsSync(aistudioAssetsDir)) {
-      app.use('/assets/aistudio', express.static(aistudioAssetsDir, { maxAge: '1d' }));
-    }
     if (fs.existsSync(assetsDir)) {
       app.use('/assets', express.static(assetsDir, { maxAge: '1y', immutable: true }));
     }
