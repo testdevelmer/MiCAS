@@ -4,7 +4,7 @@ import path from 'path';
 import zlib from 'zlib';
 import { logAudit } from './auth.ts';
 import { ARCHIVES_DIR, BACKUPS_DIR, db, isDatabaseRestoreInProgress } from './db.ts';
-import { listExpiredCommittedSpoolSegments, listUncommittedSpoolEntries, pruneExpiredCommittedSpoolSegments } from './smdr/spool.ts';
+import { listExpiredCommittedSpoolSegments, listSpoolSegments, listUncommittedSpoolEntries, pruneExpiredCommittedSpoolSegments, readSpoolSegment } from './smdr/spool.ts';
 
 export interface DataRetentionPolicy {
   enabled: boolean;
@@ -203,7 +203,7 @@ function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): Elig
       db
         // Raw deletion cascades to parse errors. Keep the source while any error is retained.
         .prepare(`SELECT raw.id FROM raw_smdr_records raw
-                  WHERE raw.parse_status IN ('parsed', 'quarantined')
+                  WHERE raw.parse_status IN ('parsed', 'quarantined', 'dismissed', 'superseded')
                     AND substr(replace(raw.received_at, 'T', ' '), 1, 19) < ?
                     AND NOT EXISTS (
                       SELECT 1 FROM smdr_parse_errors
@@ -403,6 +403,40 @@ function deleteRowsByIds(table: string, ids: number[]): number {
   return totalChanges;
 }
 
+// The acknowledgment file may be lost after the raw record expires. Save
+// the ID in the same transaction as deletion, then discard it once the
+// capture is no longer present on disk, regardless of segment rotation.
+function rememberRetiredCaptures(ids: number[]) {
+  for (let i = 0; i < ids.length; i += SQLITE_CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + SQLITE_CHUNK_SIZE);
+    db.prepare(`INSERT OR IGNORE INTO retired_spool_entries (pbx_id, spool_entry_id)
+      SELECT pbx_id, spool_entry_id FROM raw_smdr_records
+      WHERE spool_entry_id IS NOT NULL AND id IN (${chunk.map(() => '?').join(',')})`).run(...chunk);
+  }
+}
+
+function forgetRemovedCaptures() {
+  const expired = new Map<number, Set<string>>();
+  for (const row of db.prepare('SELECT pbx_id, spool_entry_id FROM retired_spool_entries').iterate() as
+      Iterable<{ pbx_id: number; spool_entry_id: string }>) {
+    const ids = expired.get(row.pbx_id) ?? new Set<string>();
+    ids.add(row.spool_entry_id);
+    expired.set(row.pbx_id, ids);
+  }
+  if (!expired.size) return;
+  for (const segment of listSpoolSegments()) {
+    const ids = expired.get(segment.pbxId);
+    if (!ids?.size) continue;
+    for (const entry of readSpoolSegment(segment)) ids.delete(entry.id);
+  }
+  const remove = db.prepare('DELETE FROM retired_spool_entries WHERE pbx_id = ? AND spool_entry_id = ?');
+  db.transaction(() => {
+    for (const [pbxId, ids] of expired) {
+      for (const id of ids) remove.run(pbxId, id);
+    }
+  })();
+}
+
 let retentionRunInProgress = false;
 
 export function runDataRetention(options?: {
@@ -502,6 +536,7 @@ export function runDataRetention(options?: {
         purgedPbxEvents = deleteRowsByIds('pbx_connection_events', eligible.pbxEventIds);
         purgedAlerts = deleteRowsByIds('alert_events', eligible.acknowledgedAlertIds);
         deleteRowsByIds('call_legs', eligible.callLegIds);
+        rememberRetiredCaptures(eligible.rawRecordIds);
         purgedRaw = deleteRowsByIds('raw_smdr_records', eligible.rawRecordIds);
         purgedCalls = deleteRowsByIds('logical_calls', eligible.logicalCallIds);
         purgedAudits = deleteRowsByIds('audit_logs', eligible.auditLogIds);
@@ -519,6 +554,7 @@ export function runDataRetention(options?: {
     }
 
     const spoolPruned = pruneExpiredCommittedSpoolSegments(policy.spoolRetentionDays, now);
+    forgetRemovedCaptures();
 
     const summary =
       totalRows === 0 && backupsPruned === 0 && spoolPruned.prunedSegments === 0

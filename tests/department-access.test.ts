@@ -130,3 +130,26 @@ it('requires a department at creation and lets only a Super Administrator assign
   const fresh = await fetch(base + '/calls', { headers: { Authorization: 'Bearer ' + unassigned.token() } });
   expect((await fresh.json()).items).toMatchObject([{ id: otherCall }]);
 });
+
+it('pages quarantine results within the selected site and keeps older entries reachable', async () => {
+  const content = Array.from({ length: 105 }, (_, i) => 'fragment-' + i).join('\n');
+  expect(await admin.json('/smdr/import', { pbxId: 1, content })).toMatchObject({ quarantined: 105 });
+  const page1 = await admin.json('/smdr/errors?siteId=1');
+  expect(page1.pagination).toEqual({ page: 1, pages: 2, total: 105, unresolved: 105 });
+  expect(page1.errors).toHaveLength(100);
+  const page2 = await admin.json('/smdr/errors?siteId=1&page=2');
+  expect(page2.errors.map((e: { raw_text: string }) => e.raw_text))
+    .toEqual(['fragment-4', 'fragment-3', 'fragment-2', 'fragment-1', 'fragment-0']);
+  expect((await admin.json('/smdr/errors?siteId=999&page=2')).pagination)
+    .toEqual({ page: 1, pages: 1, total: 0, unresolved: 0 });
+  expect((await admin.request('/smdr/errors?page=0')).status).toBe(400);
+  expect((await supervisor.request('/smdr/errors?page=2')).status).toBe(403);
+});
+
+it('rejects malformed historical import scopes before storing captures', async () => {
+  for (const scope of [{ importYear: [2025] }, { importYear: '2.025e3' }, { startDate: 20250101, endDate: 20251231 }]) {
+    const res = await admin.request('/smdr/import', { pbxId: 1, content: 'invalid-scope', ...scope });
+    expect(res.status).toBe(400);
+  }
+  expect(db.prepare("SELECT id FROM raw_smdr_records WHERE raw_text = 'invalid-scope'").get()).toBeUndefined();
+});

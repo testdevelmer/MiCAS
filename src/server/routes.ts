@@ -3017,8 +3017,21 @@ apiRouter.get('/smdr/errors', requireAuth, requireSmdrDiagnostics, (req, res) =>
     res.status(400).json({ error: 'Invalid siteId query parameter' });
     return;
   }
+  const requestedPage = req.query.page === undefined ? 1 : parsePositiveInt(req.query.page);
+  if (!requestedPage) {
+    res.status(400).json({ error: 'Invalid quarantine page.' });
+    return;
+  }
   const siteWhere = siteId ? 'WHERE p.site_id = ?' : '';
   const params = siteId ? [siteId] : [];
+  const pageSize = 100;
+  const { total, unresolved } = db.prepare(`
+    SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE e.resolved = 0) AS unresolved
+    FROM smdr_parse_errors e JOIN pbx_systems p ON p.id = e.pbx_id
+    ${siteWhere}
+  `).get(...params) as { total: number; unresolved: number };
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(requestedPage, pages);
   const errors = db
     .prepare(
       `SELECT e.*, r.import_year, r.import_start_date, r.import_end_date, r.source_type,
@@ -3027,9 +3040,9 @@ apiRouter.get('/smdr/errors', requireAuth, requireSmdrDiagnostics, (req, res) =>
        JOIN raw_smdr_records r ON r.id = e.raw_record_id
        JOIN pbx_systems p ON p.id = e.pbx_id
        ${siteWhere}
-       ORDER BY e.resolved ASC, e.id DESC LIMIT 100`
+       ORDER BY e.resolved ASC, e.id DESC LIMIT ? OFFSET ?`
     )
-    .all(...params);
+    .all(...params, pageSize, (page - 1) * pageSize);
   const rawRecords = db
     .prepare(
       `SELECT r.*, p.name as pbx_name
@@ -3038,7 +3051,7 @@ apiRouter.get('/smdr/errors', requireAuth, requireSmdrDiagnostics, (req, res) =>
        ORDER BY r.id DESC LIMIT 60`
     )
     .all(...params);
-  res.json({ errors, rawRecords });
+  res.json({ errors, rawRecords, pagination: { page, pages, total, unresolved } });
 });
 
 apiRouter.get('/smdr/stream', requireAuth, requireSmdrDiagnostics, (req, res) => {
@@ -3185,14 +3198,22 @@ function parseHistoricalScopeOptions(raw: {
   | { ok: true; importYear: number | null; startDate: string | null; endDate: string | null }
   | { ok: false; error: string } {
   let importYear: number | null = null;
-  if (raw.importYear !== undefined && raw.importYear !== null && String(raw.importYear).trim() !== '') {
-    const parsedYear = Number(String(raw.importYear).trim());
+  if (raw.importYear != null && (typeof raw.importYear !== 'string' || raw.importYear.trim() !== '')) {
+    if ((typeof raw.importYear !== 'number' && typeof raw.importYear !== 'string') ||
+        !/^\d{4}$/.test(String(raw.importYear).trim())) {
+      return { ok: false, error: 'Enter a four-digit import year.' };
+    }
+    const parsedYear = Number(raw.importYear);
     if (!Number.isInteger(parsedYear) || parsedYear < 2000 || parsedYear > 2100) {
       return { ok: false, error: 'Invalid importYear (expected an integer year between 2000 and 2100).' };
     }
     importYear = parsedYear;
   }
 
+  if ((raw.startDate != null && typeof raw.startDate !== 'string') ||
+      (raw.endDate != null && typeof raw.endDate !== 'string')) {
+    return { ok: false, error: 'Invalid historical date range (expected YYYY-MM-DD).' };
+  }
   const startRaw = typeof raw.startDate === 'string' ? raw.startDate.trim() : '';
   const endRaw = typeof raw.endDate === 'string' ? raw.endDate.trim() : '';
   const hasStart = startRaw.length > 0;

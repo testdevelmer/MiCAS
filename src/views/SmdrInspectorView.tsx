@@ -13,6 +13,13 @@ const recoveryIssues = {
   PENDING_RECOVERY: 'Awaiting recovery.',
 };
 
+interface QuarantinePage {
+  page: number;
+  pages: number;
+  total: number;
+  unresolved: number;
+}
+
 interface QuarantineError {
   id: number;
   raw_record_id: number;
@@ -87,6 +94,7 @@ export function SmdrInspectorView({
   const canManageSmdr = !userRole || userRole === 'Super Administrator' || userRole === 'System Administrator';
   const [subTab, setSubTab] = useState<'raw' | 'quarantine' | 'stream' | 'import' | 'map'>(initialQuarantineSite ? 'quarantine' : 'stream');
   const [quarantineSiteId, setQuarantineSiteId] = useState(initialQuarantineSite?.id);
+  const [pagination, setPagination] = useState<QuarantinePage>({ page: 1, pages: 1, total: 0, unresolved: 0 });
   const [errors, setErrors] = useState<QuarantineError[]>([]);
   const [rawRecords, setRawRecords] = useState<RawRecord[]>([]);
   const [profiles, setProfiles] = useState<ProfileSpec[]>([]);
@@ -168,19 +176,21 @@ export function SmdrInspectorView({
 
   const loadSequence = useRef(0);
 
-  async function loadData() {
+  async function loadData(page = pagination.page) {
     const sequence = ++loadSequence.current;
     setLoading(true);
     setErrorMsg('');
-    const query = quarantineSiteId ? `?siteId=${quarantineSiteId}` : '';
+    const query = new URLSearchParams({ page: String(page) });
+    if (quarantineSiteId) query.set('siteId', String(quarantineSiteId));
     try {
       const [errRes, profRes, pbxRes] = await Promise.all([
-        apiFetch<{ errors: QuarantineError[]; rawRecords: RawRecord[] }>(`/api/v1/smdr/errors${query}`),
+        apiFetch<{ errors: QuarantineError[]; rawRecords: RawRecord[]; pagination: QuarantinePage }>(`/api/v1/smdr/errors?${query}`),
         apiFetch<{ profiles: ProfileSpec[] }>('/api/v1/smdr/profiles'),
         apiFetch<{ controllers: ControllerOption[] }>('/api/v1/pbx'),
       ]);
       if (sequence !== loadSequence.current) return;
       setErrors(errRes.errors);
+      setPagination(errRes.pagination);
       setRawRecords(errRes.rawRecords);
       setProfiles(profRes.profiles);
       setControllers(pbxRes.controllers);
@@ -200,7 +210,7 @@ export function SmdrInspectorView({
   }
 
   useEffect(() => {
-    if (subTab !== 'stream') void loadData();
+    if (subTab !== 'stream') void loadData(1);
     return () => { loadSequence.current++; };
   }, [subTab, quarantineSiteId]);
 
@@ -292,7 +302,7 @@ export function SmdrInspectorView({
       );
       setNotice(
         res.skippedDuplicateFile
-          ? 'Duplicate import skipped (checksum already processed).'
+          ? 'Duplicate import skipped. These records and dates were already processed.'
           : `Import complete: ${res.imported} parsed, ${res.quarantined} quarantined.`
       );
       setPasteContent('');
@@ -326,7 +336,7 @@ export function SmdrInspectorView({
       );
       setNotice(
         res.skippedDuplicateFile
-          ? `File ${file.name} already imported (checksum match).`
+          ? `Duplicate file skipped. MiCAS already processed the records and dates in ${file.name}.`
           : `Uploaded ${file.name}: ${res.imported} parsed, ${res.quarantined} quarantined.`
       );
       loadData();
@@ -395,10 +405,14 @@ export function SmdrInspectorView({
     }
   }
 
-  async function handleReprocessAllOpen() {
-    const openIds = errors
-      .filter((e) => !e.resolved && e.error_code !== 'OVERLAP_DUPLICATE_REVIEW')
-      .map((e) => e.id);
+  // Interrupted captures and incomplete files require individual review.
+  const openIds = errors.filter((e) =>
+    !e.resolved &&
+    !['OVERLAP_DUPLICATE_REVIEW', 'INCOMPLETE_IMPORT_BATCH', 'INTERRUPTED_TCP_RECORD', 'AMBIGUOUS_LINE_BREAK'].includes(e.error_code) &&
+    (e.error_code !== 'MISSING_IMPORT_METADATA' || reprocessScopeMode !== 'persisted')
+  ).map((e) => e.id);
+
+  async function handleReprocessPage() {
     if (openIds.length === 0) return;
     setNotice('');
     setErrorMsg('');
@@ -455,7 +469,7 @@ export function SmdrInspectorView({
         <span>{errorMsg}</span>
         <button
           type="button"
-          onClick={loadData}
+          onClick={() => void loadData()}
           className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
         >
           Retry
@@ -464,7 +478,7 @@ export function SmdrInspectorView({
     );
   }
 
-  const unresolvedCount = errors.filter((e) => !e.resolved).length;
+  const unresolvedCount = pagination.unresolved;
 
   return (
     <div className="space-y-5">
@@ -815,18 +829,33 @@ export function SmdrInspectorView({
                   <span>{discrepancyLoading ? 'Auditing…' : 'Read-Only Discrepancy Audit'}</span>
                 </button>
               )}
-              {canManageSmdr && unresolvedCount > 0 && (
+              {canManageSmdr && openIds.length > 0 && (
                 <button
                   type="button"
-                  onClick={handleReprocessAllOpen}
+                  disabled={loading}
+                  onClick={handleReprocessPage}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[11px] font-medium whitespace-nowrap"
                 >
                   <RefreshCw className="w-3 h-3" />
-                  <span>Reprocess All Open ({unresolvedCount})</span>
+                  <span>Reprocess Eligible on This Page ({openIds.length})</span>
                 </button>
               )}
             </div>
           </div>
+          {pagination.pages > 1 && (
+            <nav aria-label="Quarantine pages" className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--glass-line)] px-4 py-2 text-xs">
+              <span>{pagination.unresolved.toLocaleString()} open · {pagination.total.toLocaleString()} total</span>
+              <div className="flex items-center gap-3">
+                <button type="button" disabled={loading || pagination.page <= 1}
+                  onClick={() => void loadData(pagination.page - 1)}
+                  className="glass-btn-secondary rounded-lg px-3 py-1 disabled:opacity-50">Previous</button>
+                <span aria-live="polite">Page {pagination.page} of {pagination.pages}</span>
+                <button type="button" disabled={loading || pagination.page >= pagination.pages}
+                  onClick={() => void loadData(pagination.page + 1)}
+                  className="glass-btn-secondary rounded-lg px-3 py-1 disabled:opacity-50">Next</button>
+              </div>
+            </nav>
+          )}
           <div className="divide-y divide-[var(--glass-line)] text-xs">
             {loading ? (
               <div className="p-6 text-center text-slate-500 dark:text-slate-400">Loading quarantined records…</div>
@@ -874,6 +903,10 @@ export function SmdrInspectorView({
                               <span>Dismiss Duplicate</span>
                             </button>
                           </div>
+                        ) : err.error_code === 'MISSING_IMPORT_METADATA' && reprocessScopeMode === 'persisted' ? (
+                          <span>Select a year or date range to retry</span>
+                        ) : err.error_code === 'AMBIGUOUS_LINE_BREAK' ? (
+                          <span>Import a corrected copy to retry</span>
                         ) : (
                           <button
                             type="button"

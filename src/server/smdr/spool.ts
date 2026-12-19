@@ -346,6 +346,15 @@ export function getSpoolStorageStats(): { spoolFiles: number; spoolSizeBytes: nu
   return { spoolFiles, spoolSizeBytes };
 }
 
+export function* readSpoolSegment(seg: SpoolSegmentInfo): Generator<SpoolEntryRecord> {
+  const fallbackIso = new Date(seg.mtimeMs).toISOString();
+  const lines = fs.readFileSync(seg.fullPath, 'utf8').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const parsed = parseSpoolLine(lines[i], seg.fileName, i + 1, fallbackIso);
+    if (parsed) yield parsed;
+  }
+}
+
 export function listUncommittedSpoolEntries(filterPbxId?: number): UncommittedSpoolEntry[] {
   const segments = listSpoolSegments(filterPbxId);
   const ackCache = new Map<number, Set<string>>();
@@ -358,11 +367,7 @@ export function listUncommittedSpoolEntries(filterPbxId?: number): UncommittedSp
       ackCache.set(seg.pbxId, committed);
     }
 
-    const fallbackIso = new Date(seg.mtimeMs).toISOString();
-    const lines = fs.readFileSync(seg.fullPath, 'utf8').split(/\r?\n/);
-    for (let i = 0; i < lines.length; i++) {
-      const parsed = parseSpoolLine(lines[i], seg.fileName, i + 1, fallbackIso);
-      if (!parsed) continue;
+    for (const parsed of readSpoolSegment(seg)) {
       if (!committed.has(parsed.id)) {
         uncommitted.push({
           pbxId: seg.pbxId,

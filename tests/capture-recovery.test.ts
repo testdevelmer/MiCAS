@@ -228,3 +228,129 @@ it('does not automatically bill a damaged capture using an invented ID, timestam
   expect(inspectBillingAndRecoveryDiscrepancies().uncommittedSpoolFindings.map((entry) => entry.issue))
     .toEqual(Array(3).fill('INVALID_CAPTURE_METADATA'));
 });
+
+it('remembers posted captures after raw expiry until the spool is removed', () => {
+  ingestRawSmdrLine(1, a, 'tcp', { receivedAt });
+  importHistoricalSmdrContent(1, 'export.log', b, options);
+  const retention = { now: Date.parse('2027-01-01'), policyOverride: {
+    rawRecordsDays: 7, spoolRetentionDays: 30, callRecordsDays: 0, archiveBeforePurge: false,
+  } };
+  expect(runDataRetention(retention).purged.rawRecords).toBe(2);
+  fs.writeFileSync(ackPath, '');
+  expect(inspectBillingAndRecoveryDiscrepancies().uncommittedSpoolFindings.map((e) => e.issue))
+    .toEqual(['ALREADY_COMMITTED_UNACKED', 'ALREADY_COMMITTED_UNACKED']);
+  expect(recoverStartupCaptures()).toMatchObject({ acknowledged: 2, recovered: 0, failed: 0 });
+  expect(db.prepare('SELECT sum(total_duration_sec) FROM logical_calls').pluck().get()).toBe(120);
+  expect(db.prepare('SELECT count(*) FROM raw_smdr_records').pluck().get()).toBe(0);
+  expect(pending()).toEqual([]);
+  expect(runDataRetention({ ...retention, now: Date.parse('2027-02-01') }).purged.spoolSegmentsPruned).toBe(1);
+  expect(db.prepare('SELECT count(*) FROM retired_spool_entries').pluck().get()).toBe(0);
+});
+
+it('ignores the UTF-8 file marker and isolates a complete 207-column record from a damaged line', () => {
+  const content = '\uFEFF' + a + '\r\ntruncated line\r\n' + b;
+  expect(importHistoricalSmdrContent(1, 'marked.log', content, options)).toMatchObject({ imported: 2, quarantined: 1 });
+  expect(db.prepare('SELECT raw_text FROM smdr_parse_errors').pluck().get()).toBe('truncated line');
+  expect(db.prepare('SELECT raw_text FROM raw_smdr_records WHERE source_line = 1').pluck().get()).toBe(a);
+  expect(importHistoricalSmdrContent(1, 'again.log', content.slice(1), options).skippedDuplicateFile).toBe(true);
+});
+
+it('preserves embedded blank lines and keeps ambiguous wraps on hold during reprocessing', () => {
+  const broken = [a.slice(0, 80), '', a.slice(80, 160), a.slice(160)].join('\n');
+  expect(importHistoricalSmdrContent(1, 'broken.log', broken, options).quarantined).toBe(1);
+  const error = db.prepare('SELECT id, raw_text FROM smdr_parse_errors').get() as { id: number; raw_text: string };
+  expect(reprocessQuarantinedRecords([error.id])).toEqual({ resolved: 0, stillFailing: 1 });
+  expect(error.raw_text).toBe(broken);
+  expect(db.prepare('SELECT id FROM logical_calls').all()).toHaveLength(0);
+  expect(importHistoricalSmdrContent(1, 'fixed.log', broken.replace('\n\n', '\n'), options).imported).toBe(1);
+});
+
+it('does not create another set of holds on a mixed file until a blocked row can post', () => {
+  db.exec(`INSERT INTO billing_periods (period_code, start_date, end_date, status)
+    VALUES ('2026-11','2026-11-01','2026-11-30','locked')`);
+  const mixed = a + '\n' + b.replace('12/14', '11/14');
+  expect(importHistoricalSmdrContent(1, 'mixed.log', mixed, options)).toMatchObject({ imported: 1, quarantined: 1 });
+  expect(importHistoricalSmdrContent(1, 'again.log', mixed, options).skippedDuplicateFile).toBe(true);
+  expect(db.prepare('SELECT id FROM smdr_parse_errors').all()).toHaveLength(1);
+  db.exec("UPDATE billing_periods SET status = 'open'");
+  expect(importHistoricalSmdrContent(1, 'unlocked.log', mixed, options)).toMatchObject({ imported: 1, quarantined: 1 });
+  expect(db.prepare('SELECT id FROM logical_calls').all()).toHaveLength(2);
+});
+
+it('holds imported copies of live calls, honors dismissals and retires resolved evidence on schedule', () => {
+  ingestRawSmdrLine(1, a, 'tcp', { receivedAt });
+  expect(importHistoricalSmdrContent(1, 'copy.log', a, options)).toMatchObject({ imported: 0, quarantined: 1 });
+  const id = db.prepare('SELECT id FROM smdr_parse_errors').pluck().get() as number;
+  expect(dismissQuarantinedOverlapRecords([id]).dismissed).toBe(1);
+  expect(importHistoricalSmdrContent(1, 'retry.log', a, options).skippedDuplicateFile).toBe(true);
+  ingestRawSmdrLine(1, a, 'import', { ...options, forceQuarantine: { errorCode: 'PARSE_ERROR', errorMessage: 'Retry' } });
+  const other = db.prepare('SELECT id FROM smdr_parse_errors WHERE resolved = 0').pluck().get() as number;
+  expect(reprocessQuarantinedRecords([other]).resolved).toBe(1);
+  expect(db.prepare('SELECT parse_status FROM raw_smdr_records ORDER BY id').pluck().all()).toEqual(['parsed','dismissed','superseded']);
+  const expired = runDataRetention({ now: Date.now() + 366 * 86400000, policyOverride: {
+    rawRecordsDays: 7, eventsAndAlertsDays: 7, archiveBeforePurge: false,
+  } });
+  expect(expired.purged).toMatchObject({ rawRecords: 3, parseErrors: 2 });
+  expect(db.prepare('SELECT count(*) FROM call_legs').pluck().get()).toBe(1);
+});
+
+it('requires a year or date range before reprocessing an import with missing metadata', () => {
+  appendToDiskSpool(1, a, { sourceType: 'import', ts: receivedAt.toISOString() });
+  expect(recoverStartupCaptures().quarantined).toBe(1);
+  const id = db.prepare('SELECT id FROM smdr_parse_errors').pluck().get() as number;
+  expect(reprocessQuarantinedRecords([id])).toEqual({ resolved: 0, stillFailing: 1 });
+  expect(reprocessQuarantinedRecords([id], 'auto', { importYear: 2025 }).resolved).toBe(1);
+  expect(db.prepare('SELECT started_at FROM logical_calls').pluck().get()).toMatch(/^2025-12-14/);
+});
+
+it('keeps batch dates independent when two imports share the same timestamp and content', () => {
+  db.exec(`INSERT INTO billing_periods (period_code, start_date, end_date, status)
+    VALUES ('2025-12','2025-12-01','2025-12-31','locked')`);
+  importHistoricalSmdrContent(1, 'prior.log', a, { ...options, importYear: 2025 });
+  importHistoricalSmdrContent(1, 'current.log', a, options);
+  db.exec("UPDATE billing_periods SET status = 'open'");
+  const id = db.prepare('SELECT id FROM smdr_parse_errors').pluck().get() as number;
+  expect(reprocessQuarantinedRecords([id]).resolved).toBe(1);
+  for (const importYear of [2025, 2026]) {
+    expect(importHistoricalSmdrContent(1, 'repeat.log', a, { ...options, importYear }).skippedDuplicateFile).toBe(true);
+  }
+});
+
+it('checks older standalone import captures for overlap before replaying them', () => {
+  ingestRawSmdrLine(1, a, 'tcp', { receivedAt });
+  appendToDiskSpool(1, a, {
+    ts: receivedAt.toISOString(), sourceType: 'import', meta: { importYear: 2026, sourceFile: 'legacy.log' },
+  });
+  expect(recoverStartupCaptures()).toMatchObject({ recovered: 1, quarantined: 1 });
+  expect(db.prepare('SELECT error_code FROM smdr_parse_errors').pluck().get()).toBe('OVERLAP_DUPLICATE_REVIEW');
+  expect(db.prepare('SELECT count(*) FROM call_legs').pluck().get()).toBe(1);
+});
+
+it('does not infer a historical year from a file name or partial range on startup', () => {
+  for (const meta of [{ sourceFile: 'old.log' }, { hasImportContext: true, importStartDate: '2025-12-01' }]) {
+    appendToDiskSpool(1, a, { sourceType: 'import', ts: receivedAt.toISOString(), meta });
+  }
+  expect(inspectBillingAndRecoveryDiscrepancies().uncommittedSpoolFindings.map((e) => e.issue))
+    .toEqual(['MISSING_IMPORT_METADATA', 'MISSING_IMPORT_METADATA']);
+  expect(recoverStartupCaptures()).toMatchObject({ recovered: 2, quarantined: 2 });
+  expect(db.prepare('SELECT id FROM logical_calls').all()).toHaveLength(0);
+});
+
+it('keeps an interrupted batch together when the stored import years disagree', () => {
+  for (const [index, raw] of [a, b].entries()) {
+    appendToDiskSpool(1, raw, { sourceType: 'import', ts: receivedAt.toISOString(),
+      meta: { batchId: 'mixed-dates', batchIndex: index, batchTotal: 2, importYear: 2025 + index } });
+  }
+  expect(recoverStartupCaptures()).toMatchObject({ recovered: 2, quarantined: 2 });
+  expect(db.prepare('SELECT id FROM logical_calls').all()).toHaveLength(0);
+});
+
+it('keeps the original quarantine after an interrupted mixed file was already retried', () => {
+  const mixed = a + '\ninvalid';
+  db.exec(abortSecond);
+  expect(() => importHistoricalSmdrContent(1, 'interrupted.log', mixed, options)).toThrow('interrupted');
+  db.exec('DROP TRIGGER abort_second');
+  expect(importHistoricalSmdrContent(1, 'retry.log', mixed, options)).toMatchObject({ imported: 1, quarantined: 1 });
+  expect(recoverStartupCaptures()).toMatchObject({ recovered: 0, acknowledged: 2 });
+  expect(db.prepare('SELECT id FROM smdr_parse_errors').all()).toHaveLength(1);
+});

@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 import net from 'net';
+import { z } from 'zod';
 import { db, spoolScope } from '../db.ts';
+import { SMDR_PROFILES } from './profiles.ts';
 import { processAndCorrelateParsedLeg } from './correlator.ts';
 import { resolveEffectiveTariffForCall } from './tariffs.ts';
 import { notifyCollectorEvent } from '../notifications.ts';
@@ -345,9 +347,11 @@ type PhysicalSmdrUnit =
   | { kind: 'single'; line: string; sourceLine: number }
   | { kind: 'wrapped'; lines: string[]; sourceLine: number; hadBlankLineInside: boolean };
 
+const MAX_RECORD_LENGTH = Math.max(...Object.values(SMDR_PROFILES).map((profile) => profile.recordLength));
+
 function groupPhysicalSmdrUnits(cleanedLines: string[]): PhysicalSmdrUnit[] {
   const units: PhysicalSmdrUnit[] = [];
-  let pending: { lines: string[]; sourceLine: number; sawBlank: boolean; hadBlankInside: boolean } | null = null;
+  let pending: { lines: string[]; sourceLine: number; blankCount: number; hadBlankInside: boolean } | null = null;
 
   const flushPending = () => {
     if (!pending) return;
@@ -367,7 +371,7 @@ function groupPhysicalSmdrUnits(cleanedLines: string[]): PhysicalSmdrUnit[] {
   for (let idx = 0; idx < cleanedLines.length; idx++) {
     const line = cleanedLines[idx];
     if (line.length === 0) {
-      if (pending) pending.sawBlank = true;
+      if (pending) pending.blankCount++;
       continue;
     }
 
@@ -380,15 +384,19 @@ function groupPhysicalSmdrUnits(cleanedLines: string[]): PhysicalSmdrUnit[] {
 
     if (isSmdrCallRecordHeader(line)) {
       flushPending();
-      pending = { lines: [line], sourceLine: lineNo, sawBlank: false, hadBlankInside: false };
+      pending = { lines: [line], sourceLine: lineNo, blankCount: 0, hadBlankInside: false };
+      // At the longest supported width a subsequent fragment cannot be
+      // a continuation. Preserve the complete call and review it separately.
+      if (line.length === MAX_RECORD_LENGTH) flushPending();
       continue;
     }
 
     if (pending) {
-      if (pending.sawBlank) {
+      if (pending.blankCount) {
+        for (let n = 0; n < pending.blankCount; n++) pending.lines.push('');
         pending.hadBlankInside = true;
       }
-      pending.sawBlank = false;
+      pending.blankCount = 0;
       pending.lines.push(line);
     } else {
       units.push({ kind: 'single', line, sourceLine: lineNo });
@@ -485,22 +493,10 @@ function hashResolvedDateTokens(dateTokens: string[]): string {
   return crypto.createHash('sha256').update(JSON.stringify(dateTokens), 'utf8').digest('hex');
 }
 
-function canAnyPreparedUnitProgress(preparedUnits: PreparedImportUnit[]): boolean {
-  const lockedStmt = db.prepare(
-    `SELECT 1 FROM billing_periods
-     WHERE start_date <= ? AND end_date >= ? AND status = 'locked'
-     LIMIT 1`
-  );
-  for (const unit of preparedUnits) {
-    if (unit.forceQuarantine) continue;
-    if (!unit.preParsed?.ok) continue;
-    if (unit.preParsed.recordType === 'call' && unit.preParsed.startedAtIso) {
-      const isoDay = unit.preParsed.startedAtIso.slice(0, 10);
-      if (lockedStmt.get(isoDay, isoDay)) continue;
-    }
-    return true;
-  }
-  return false;
+// A posted row in a mixed file cannot make the other rows retryable.
+// Match by position within a complete batch, including repeated lines.
+function canRetryImportRow(pbxId: number, unit: Pick<PreparedImportUnit, 'preParsed' | 'forceQuarantine'>) {
+  return !unit.forceQuarantine && unit.preParsed?.ok && !findLockedPeriodBlockForParsed(pbxId, unit.preParsed);
 }
 
 function normOccurrenceVal(val: string | null | undefined): string {
@@ -681,6 +677,44 @@ function findLockedPeriodBlockForParsed(
   return null;
 }
 
+function hasHandledImportBatch(params: {
+  pbxId: number;
+  contentFingerprint: string;
+  resolvedDatesSignature: string;
+  preparedUnits: Pick<PreparedImportUnit, 'preParsed' | 'forceQuarantine'>[];
+}): boolean {
+  const matches = db.prepare(`
+    SELECT r.import_batch_id, r.received_at, r.source_checksum, r.parse_status,
+           EXISTS (SELECT 1 FROM smdr_parse_errors e WHERE e.raw_record_id = r.id
+                   AND e.resolved = 0 AND e.error_code = 'OVERLAP_DUPLICATE_REVIEW') AS overlap
+    FROM raw_smdr_records r
+    WHERE r.pbx_id = ? AND r.source_type = 'import' AND r.content_fingerprint = ?
+      AND r.resolved_dates_signature = ?
+    ORDER BY r.source_line, r.id
+  `).all(params.pbxId, params.contentFingerprint, params.resolvedDatesSignature) as Array<{
+    import_batch_id: string | null;
+    received_at: string;
+    source_checksum: string | null;
+    parse_status: string;
+    overlap: number;
+  }>;
+  const batches = new Map<string, typeof matches>();
+  for (const row of matches) {
+    const key = row.import_batch_id ?? `legacy:${row.received_at}:${row.source_checksum}`;
+    const rows = batches.get(key) ?? [];
+    rows.push(row);
+    batches.set(key, rows);
+  }
+  for (const rows of batches.values()) {
+    if (rows.length !== params.preparedUnits.length) continue;
+    if (rows.every((row, index) => isCommittedStatus(row.parse_status) &&
+        (row.parse_status !== 'quarantined' || row.overlap ||
+         !canRetryImportRow(params.pbxId, params.preparedUnits[index])))) return true;
+  }
+
+  return false;
+}
+
 function hasEquivalentHistoricalDuplicate(params: {
   pbxId: number;
   checksum: string;
@@ -690,105 +724,7 @@ function hasEquivalentHistoricalDuplicate(params: {
   configuredProfile: string;
   preparedUnits: PreparedImportUnit[];
 }): boolean {
-  const cleanlyCompletedBatch = db
-    .prepare(
-      `SELECT 1 FROM raw_smdr_records r
-       WHERE r.pbx_id = ?
-         AND r.source_type = 'import'
-         AND r.content_fingerprint = ?
-         AND r.resolved_dates_signature = ?
-         AND r.parse_status = 'parsed'
-         AND NOT EXISTS (
-           SELECT 1
-           FROM raw_smdr_records rq
-           JOIN smdr_parse_errors eq ON eq.raw_record_id = rq.id AND eq.resolved = 0
-           WHERE rq.pbx_id = r.pbx_id
-             AND rq.source_type = 'import'
-             AND rq.content_fingerprint = r.content_fingerprint
-             AND rq.resolved_dates_signature = r.resolved_dates_signature
-             AND rq.parse_status = 'quarantined'
-             AND eq.error_code != 'OVERLAP_DUPLICATE_REVIEW'
-             AND (
-               (r.import_batch_id IS NOT NULL AND rq.import_batch_id = r.import_batch_id)
-               OR (r.import_batch_id IS NULL AND rq.import_batch_id IS NULL)
-             )
-         )
-       LIMIT 1`
-    )
-    .get(params.pbxId, params.contentFingerprint, params.resolvedDatesSignature);
-
-  if (cleanlyCompletedBatch) {
-    return true;
-  }
-
-  const modernParsedMatch = db
-    .prepare(
-      `SELECT 1 FROM raw_smdr_records
-       WHERE pbx_id = ?
-         AND source_type = 'import'
-         AND content_fingerprint = ?
-         AND resolved_dates_signature = ?
-         AND parse_status = 'parsed'
-       LIMIT 1`
-    )
-    .get(params.pbxId, params.contentFingerprint, params.resolvedDatesSignature);
-
-  if (modernParsedMatch && !canAnyPreparedUnitProgress(params.preparedUnits)) {
-    return true;
-  }
-
-  // If every unit in this exact batch already landed in overlap review quarantine (no non-overlap errors), treat a repeat upload as already handled
-  const modernOverlapHeld = db
-    .prepare(
-      `SELECT 1 FROM raw_smdr_records r
-       JOIN smdr_parse_errors e ON e.raw_record_id = r.id AND e.resolved = 0
-       WHERE r.pbx_id = ?
-         AND r.source_type = 'import'
-         AND r.content_fingerprint = ?
-         AND r.resolved_dates_signature = ?
-         AND r.parse_status = 'quarantined'
-         AND e.error_code = 'OVERLAP_DUPLICATE_REVIEW'
-       LIMIT 1`
-    )
-    .get(params.pbxId, params.contentFingerprint, params.resolvedDatesSignature);
-
-  if (modernOverlapHeld) {
-    const otherQuarantined = db
-      .prepare(
-        `SELECT 1 FROM raw_smdr_records r
-         JOIN smdr_parse_errors e ON e.raw_record_id = r.id AND e.resolved = 0
-         WHERE r.pbx_id = ?
-           AND r.source_type = 'import'
-           AND r.content_fingerprint = ?
-           AND r.resolved_dates_signature = ?
-           AND r.parse_status = 'quarantined'
-           AND e.error_code != 'OVERLAP_DUPLICATE_REVIEW'
-         LIMIT 1`
-      )
-      .get(params.pbxId, params.contentFingerprint, params.resolvedDatesSignature);
-    if (!otherQuarantined) {
-      return true;
-    }
-  }
-
-  // Check if an identical/equivalent batch landed entirely in quarantine.
-  // Skip repeated unparseable/still-locked uploads, but keep a correction path open whenever
-  // at least one unit now parses into an unlocked period.
-  const modernQuarantinedMatch = db
-    .prepare(
-      `SELECT 1 FROM raw_smdr_records
-       WHERE pbx_id = ?
-         AND source_type = 'import'
-         AND content_fingerprint = ?
-         AND resolved_dates_signature = ?
-         AND parse_status = 'quarantined'
-       LIMIT 1`
-    )
-    .get(params.pbxId, params.contentFingerprint, params.resolvedDatesSignature);
-
-  if (modernQuarantinedMatch && !canAnyPreparedUnitProgress(params.preparedUnits)) {
-    return true;
-  }
+  if (hasHandledImportBatch(params)) return true;
 
   // Backward-compatible duplicate verification against pre-upgrade rows whose resolved_dates_signature is NULL
   const legacyCandidates = db
@@ -838,8 +774,8 @@ function hasEquivalentHistoricalDuplicate(params: {
 
   for (const batchRows of grouped.values()) {
     if (batchRows.length !== params.dateTokens.length) continue;
-    const anyParsed = batchRows.some((r) => r.parse_status === 'parsed');
-    if (!anyParsed && canAnyPreparedUnitProgress(params.preparedUnits)) {
+    if (batchRows.some((row, index) => row.parse_status === 'quarantined' &&
+        canRetryImportRow(params.pbxId, params.preparedUnits[index]))) {
       continue;
     }
 
@@ -960,7 +896,7 @@ function checkImportOverlaps(
             ORDER BY bp2.start_date DESC, bp2.id DESC LIMIT 1)
          )
          WHERE cl.pbx_id = ?
-           AND (r.id IS NULL OR (r.source_type = 'import' AND r.parse_status = 'parsed'))
+           AND (r.id IS NULL OR (r.source_type IN ('import', 'tcp') AND r.parse_status = 'parsed'))
            AND substr(cl.started_at, 1, 10) IN (${dateParams.map(() => '?').join(',')})
          ORDER BY cl.id ASC`
       )
@@ -1012,7 +948,7 @@ export function importHistoricalSmdrContent(
   options?: HistoricalImportOptions
 ): { imported: number; quarantined: number; skippedDuplicateFile: boolean } {
   const checksum = crypto.createHash('sha256').update(content).digest('hex');
-  const rawSplit = content.split(/\r\n|[\r\n]/);
+  const rawSplit = content.replace(/^\uFEFF/, '').split(/\r\n|[\r\n]/);
   const cleanedLines = rawSplit.map(cleanTelnetAndLineEndings);
 
   const importYear =
@@ -1160,29 +1096,50 @@ export function importHistoricalSmdrContent(
   return txOut.summary;
 }
 
+const calendarDate = z.iso.date();
+
+function hasHistoricalContext(meta?: SpoolImportMeta): boolean {
+  if (!meta) return false;
+  const { importYear, importStartDate, importEndDate } = meta;
+  if (importStartDate != null || importEndDate != null) {
+    return importYear == null && typeof importStartDate === 'string' && typeof importEndDate === 'string' &&
+      calendarDate.safeParse(importStartDate).success && calendarDate.safeParse(importEndDate).success &&
+      importStartDate <= importEndDate;
+  }
+  if (importYear != null) return Number.isInteger(importYear) && importYear >= 2000 && importYear <= 2100;
+  // Explicit automatic year selection has no dates. A filename alone does
+  // not establish that an operator chose this mode.
+  return meta.hasImportContext === true;
+}
+
+function completeImportBatch(entries: UncommittedSpoolEntry[]): boolean {
+  const first = entries[0]?.meta;
+  if (entries.length === 1 && !first?.batchId && first?.batchIndex == null && first?.batchTotal == null) return true;
+  if (!first?.batchId || first.batchTotal !== entries.length) return false;
+  const indices = new Set<number>();
+  for (const { meta } of entries) {
+    const index = meta?.batchIndex;
+    if (!meta || typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= entries.length ||
+        meta.batchTotal !== entries.length || meta.contentFingerprint !== first.contentFingerprint ||
+        meta.resolvedDatesSignature !== first.resolvedDatesSignature || meta.sourceChecksum !== first.sourceChecksum ||
+        meta.importYear !== first.importYear || meta.importStartDate !== first.importStartDate ||
+        meta.importEndDate !== first.importEndDate || meta.hasImportContext !== first.hasImportContext) return false;
+    indices.add(index);
+  }
+  return indices.size === entries.length;
+}
+
 function replayMetaFromEntry(entry: UncommittedSpoolEntry): {
   receivedAt: Date;
   meta: IngestSourceMeta;
-  isMissingHistoricalContext: boolean;
 } {
   const tsMs = Date.parse(entry.ts);
   const receivedAt = Number.isFinite(tsMs) ? new Date(tsMs) : new Date();
   const m: SpoolImportMeta | undefined = entry.meta;
 
-  const isImport = entry.sourceType === 'import';
-  const hasExplicitContext = Boolean(
-    m?.hasImportContext ||
-      typeof m?.importYear === 'number' ||
-      m?.importStartDate ||
-      m?.importEndDate ||
-      m?.contentFingerprint ||
-      m?.sourceFile
-  );
-
-  if (isImport && !hasExplicitContext) {
+  if (entry.sourceType === 'import' && !hasHistoricalContext(m)) {
     return {
       receivedAt,
-      isMissingHistoricalContext: true,
       meta: {
         receivedAt,
         skipSpoolWrite: true,
@@ -1190,7 +1147,7 @@ function replayMetaFromEntry(entry: UncommittedSpoolEntry): {
         forceQuarantine: {
           errorCode: 'MISSING_IMPORT_METADATA',
           errorMessage:
-            'Historical import spool entry is missing preserved year/range/file context; held in quarantine for review instead of guessing receipt year.',
+            'Historical import metadata is missing. Select Override Year or Override Date Range before reprocessing.',
         },
       },
     };
@@ -1198,7 +1155,6 @@ function replayMetaFromEntry(entry: UncommittedSpoolEntry): {
 
   return {
     receivedAt,
-    isMissingHistoricalContext: false,
     meta: {
       receivedAt,
       skipSpoolWrite: true,
@@ -1219,39 +1175,6 @@ function replayMetaFromEntry(entry: UncommittedSpoolEntry): {
       ...(m?.forceQuarantine ? { forceQuarantine: m.forceQuarantine } : {}),
     },
   };
-}
-
-function hasParsedHistoricalBatch(
-  pbxId: number,
-  contentFingerprint: string | null | undefined,
-  resolvedDatesSignature: string | null | undefined,
-  excludeEntryIds: string[],
-  expectedRows = 1
-): boolean {
-  if (!contentFingerprint || !resolvedDatesSignature) return false;
-  const rows = db
-    .prepare(
-      `SELECT import_batch_id, spool_entry_id FROM raw_smdr_records
-       WHERE pbx_id = ?
-         AND source_type = 'import'
-         AND content_fingerprint = ?
-         AND resolved_dates_signature = ?
-         AND parse_status = 'parsed'`
-    )
-    .all(pbxId, contentFingerprint, resolvedDatesSignature) as Array<{ import_batch_id: string | null; spool_entry_id: string | null }>;
-  // A retry may only have posted part of the file (e.g. a locked month).
-  // Never acknowledge the whole batch based on one matching row.
-  const excluded = new Set(excludeEntryIds);
-  const posted = new Map<string, number>();
-  for (const row of rows) {
-    if (row.spool_entry_id && excluded.has(row.spool_entry_id)) continue;
-    if (expectedRows === 1) return true;
-    if (!row.import_batch_id) continue;
-    const count = (posted.get(row.import_batch_id) ?? 0) + 1;
-    if (count >= expectedRows) return true;
-    posted.set(row.import_batch_id, count);
-  }
-  return false;
 }
 
 export function replayUncommittedSpoolEntries(filterPbxId?: number): SpoolReplayResult {
@@ -1281,11 +1204,23 @@ function replayEntries(entries: UncommittedSpoolEntry[]): SpoolReplayResult {
   const workUnits: WorkUnit[] = [];
   const batchUnitMap = new Map<string, Extract<WorkUnit, { kind: 'batch' }>>();
 
+  const retired = db.prepare('SELECT 1 FROM retired_spool_entries WHERE pbx_id = ? AND spool_entry_id = ?');
   for (const entry of entries) {
-    const batchId = entry.sourceType === 'import' ? entry.meta?.batchId : null;
-    const batchTotal = entry.sourceType === 'import' ? entry.meta?.batchTotal : null;
-    if (batchId || (typeof batchTotal === 'number' && batchTotal > 1)) {
-      const effectiveBatchId = batchId ?? `single:${entry.entryId}`;
+    if (retired.get(entry.pbxId, entry.entryId)) {
+      const { pbxId, entryId, fileName } = entry;
+      try {
+        markSpoolEntryCommitted(pbxId, entryId);
+        acknowledged++;
+        results.push({ pbxId, entryId, fileName, status: 'acknowledged' });
+      } catch (err) {
+        failed++;
+        results.push({ pbxId, entryId, fileName, status: 'failed', error: String(err) });
+      }
+      continue;
+    }
+    // Standalone historical entries use the same overlap checks as whole files.
+    if (entry.sourceType === 'import') {
+      const effectiveBatchId = entry.meta?.batchId ?? `single:${entry.entryId}`;
       const key = `${entry.pbxId}:${effectiveBatchId}`;
       let unit = batchUnitMap.get(key);
       if (!unit) {
@@ -1304,32 +1239,6 @@ function replayEntries(entries: UncommittedSpoolEntry[]): SpoolReplayResult {
       const entry = unit.entry;
       try {
         const prepared = replayMetaFromEntry(entry);
-
-        if (
-          entry.sourceType === 'import' &&
-          !prepared.isMissingHistoricalContext &&
-          hasParsedHistoricalBatch(
-            entry.pbxId,
-            prepared.meta.contentFingerprint,
-            prepared.meta.resolvedDatesSignature,
-            [entry.entryId]
-          )
-        ) {
-          const existingBySpool = db
-            .prepare('SELECT id FROM raw_smdr_records WHERE pbx_id = ? AND spool_entry_id = ? LIMIT 1')
-            .get(entry.pbxId, entry.entryId);
-          if (!existingBySpool) {
-            markSpoolEntryCommitted(entry.pbxId, entry.entryId);
-            acknowledged++;
-            results.push({
-              pbxId: entry.pbxId,
-              entryId: entry.entryId,
-              fileName: entry.fileName,
-              status: 'acknowledged',
-            });
-            continue;
-          }
-        }
 
         const res = ingestRawSmdrLine(entry.pbxId, entry.raw, entry.sourceType, prepared.meta);
 
@@ -1407,56 +1316,8 @@ function replayEntries(entries: UncommittedSpoolEntry[]): SpoolReplayResult {
 
     if (uncommittedInDb.length === 0) continue;
 
-    // Check if the batch is complete across uncommitted entries (plus any sibling DB-committed rows from same batch)
-    const seenIndices = new Set<number>();
-    let batchMetaConsistent = typeof expectedTotal === 'number' && Number.isInteger(expectedTotal) && expectedTotal > 0;
-    for (const entry of batchEntries) {
-      const idx = entry.meta?.batchIndex;
-      const tot = entry.meta?.batchTotal;
-      if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0 || tot !== expectedTotal) {
-        batchMetaConsistent = false;
-        break;
-      }
-      seenIndices.add(idx);
-    }
-
-    let isBatchComplete = batchMetaConsistent && expectedTotal !== null && seenIndices.size === expectedTotal && batchEntries.length === expectedTotal;
-    if (isBatchComplete && expectedTotal !== null) {
-      for (let i = 0; i < expectedTotal; i++) {
-        if (!seenIndices.has(i)) {
-          isBatchComplete = false;
-          break;
-        }
-      }
-    }
-
-    const firstMeta = uncommittedInDb[0].meta;
-    const batchAlreadyParsedViaRetry =
-      isBatchComplete &&
-      hasParsedHistoricalBatch(
-        unit.pbxId,
-        firstMeta?.contentFingerprint,
-        firstMeta?.resolvedDatesSignature,
-        batchEntries.map((e) => e.entryId),
-        batchEntries.length
-      );
-
-    if (batchAlreadyParsedViaRetry) {
-      markSpoolEntriesCommitted(
-        unit.pbxId,
-        uncommittedInDb.map((e) => e.entryId)
-      );
-      for (const entry of uncommittedInDb) {
-        acknowledged++;
-        results.push({
-          pbxId: entry.pbxId,
-          entryId: entry.entryId,
-          fileName: entry.fileName,
-          status: 'acknowledged',
-        });
-      }
-      continue;
-    }
+    const isBatchComplete = completeImportBatch(batchEntries);
+    const firstMeta = batchEntries[0].meta;
 
     try {
       // Nested ingest transactions are savepoints. Acknowledge only after the
@@ -1465,12 +1326,12 @@ function replayEntries(entries: UncommittedSpoolEntry[]): SpoolReplayResult {
       const batchOutcomes = db.transaction(() => {
         const outcomes: Array<{
           entry: UncommittedSpoolEntry;
-          parseStatus: 'parsed' | 'quarantined';
+          parseStatus?: 'parsed' | 'quarantined';
           alreadyCommitted?: boolean;
         }> = [];
 
         if (!isBatchComplete) {
-          const incompleteMsg = `Historical import batch '${unit.batchId}' is incomplete (${seenIndices.size}/${expectedTotal ?? '?'} records available in spool); held in quarantine for review.`;
+          const incompleteMsg = `Historical import batch '${unit.batchId}' is incomplete or inconsistent (${batchEntries.length}/${expectedTotal ?? '?'} records available in spool); held in quarantine for review.`;
           for (const entry of uncommittedInDb) {
             const prepared = replayMetaFromEntry(entry);
             const res = ingestRawSmdrLine(entry.pbxId, entry.raw, entry.sourceType, {
@@ -1497,6 +1358,21 @@ function replayEntries(entries: UncommittedSpoolEntry[]): SpoolReplayResult {
           });
           return { ...meta, receivedAt, preParsed };
         });
+        // A successful retry can include review holds. Only acknowledge the
+        // entire original file if a complete matching batch has handled it.
+        if (!alreadyCommittedEntries.length && firstMeta?.contentFingerprint && firstMeta.resolvedDatesSignature &&
+            hasHistoricalContext(firstMeta) && hasHandledImportBatch({
+              pbxId: unit.pbxId,
+              contentFingerprint: firstMeta.contentFingerprint,
+              resolvedDatesSignature: firstMeta.resolvedDatesSignature,
+              preparedUnits: prepared,
+            })) {
+          for (const entry of uncommittedInDb) {
+            deferredSpoolCommits.push(entry.entryId);
+            outcomes.push({ entry, alreadyCommitted: true });
+          }
+          return outcomes;
+        }
         const holds = checkImportOverlaps(unit.pbxId, prepared, prepared[0].receivedAt);
         for (const [index, entry] of uncommittedInDb.entries()) {
           const res = ingestRawSmdrLine(entry.pbxId, entry.raw, entry.sourceType, {
@@ -1602,7 +1478,12 @@ export function reprocessQuarantinedRecords(
 
     if (!errRow) continue;
 
-    if (errRow.error_code === 'OVERLAP_DUPLICATE_REVIEW' && !acceptOverlapDuplicate) {
+    // Earlier versions stripped embedded blank lines from stored groups.
+    // Retrying those bytes cannot establish that the original wrap was valid.
+    if ((errRow.error_code === 'AMBIGUOUS_LINE_BREAK' &&
+         errRow.error_message.includes('embedded or blank line breaks')) ||
+        (errRow.error_code === 'MISSING_IMPORT_METADATA' && !hasExplicitYear && !hasExplicitRange) ||
+        (errRow.error_code === 'OVERLAP_DUPLICATE_REVIEW' && !acceptOverlapDuplicate)) {
       stillFailing++;
       continue;
     }
@@ -1645,8 +1526,8 @@ export function reprocessQuarantinedRecords(
 
     let parsed: ParsedSmdrResult;
     if (errRow.raw_text.includes('\n')) {
-      const splitLines = errRow.raw_text.split(/\r?\n/).filter((l) => l.length > 0);
-      const groupCheck = validateWrappedSmdrGroup(splitLines, false, profileToUse, referenceDate, parseOptions);
+      const splitLines = errRow.raw_text.split(/\r?\n/);
+      const groupCheck = validateWrappedSmdrGroup(splitLines, splitLines.includes(''), profileToUse, referenceDate, parseOptions);
       if (!groupCheck.ok) {
         db.transaction(() => {
           db.prepare('UPDATE raw_smdr_records SET detected_profile = ? WHERE id = ?').run(
@@ -1945,9 +1826,10 @@ export function reprocessQuarantinedRecords(
                    AND r.content_fingerprint = ?
                    AND COALESCE(r.source_checksum, '') = COALESCE(?, '')
                    AND r.received_at = ?
+                   AND r.import_batch_id IS ?
                  ORDER BY COALESCE(r.source_line, r.id) ASC, r.id ASC`
               )
-              .all(errRow.pbx_id, existingRawMeta.content_fingerprint, existingRawMeta.source_checksum, errRow.received_at) as Array<{
+              .all(errRow.pbx_id, existingRawMeta.content_fingerprint, existingRawMeta.source_checksum, errRow.received_at, errRow.import_batch_id) as Array<{
               id: number;
               parse_status: string;
               leg_started_at: string | null;
@@ -2545,8 +2427,14 @@ export function inspectBillingAndRecoveryDiscrepancies(): BillingAndRecoveryDisc
     }
   }
 
+  const incompleteBatches = new Set<string>();
+  for (const [key, siblings] of batchGroups) {
+    if (!completeImportBatch(siblings)) incompleteBatches.add(key);
+  }
+
   const committedCheck = db.prepare(
-    'SELECT id FROM raw_smdr_records WHERE pbx_id = ? AND spool_entry_id = ? LIMIT 1'
+    `SELECT 1 FROM raw_smdr_records WHERE pbx_id = @pbxId AND spool_entry_id = @entryId AND parse_status != 'pending'
+     UNION ALL SELECT 1 FROM retired_spool_entries WHERE pbx_id = @pbxId AND spool_entry_id = @entryId LIMIT 1`
   );
   const uncommittedSpoolFindings: BillingAndRecoveryDiscrepancyReport['uncommittedSpoolFindings'] = [];
 
@@ -2556,24 +2444,14 @@ export function inspectBillingAndRecoveryDiscrepancies(): BillingAndRecoveryDisc
       issue = 'UNVERIFIED_DATABASE';
     } else if (entry.invalidCaptureMetadata) {
       issue = 'INVALID_CAPTURE_METADATA';
-    } else if (committedCheck.get(entry.pbxId, entry.entryId)) {
+    } else if (committedCheck.get({ pbxId: entry.pbxId, entryId: entry.entryId })) {
       issue = 'ALREADY_COMMITTED_UNACKED';
-    } else if (
-      entry.sourceType === 'import' &&
-      !(
-        entry.meta?.hasImportContext ||
-        typeof entry.meta?.importYear === 'number' ||
-        entry.meta?.importStartDate ||
-        entry.meta?.importEndDate ||
-        entry.meta?.sourceFile
-      )
-    ) {
+    } else if (entry.sourceType === 'import' && !hasHistoricalContext(entry.meta)) {
       issue = 'MISSING_IMPORT_METADATA';
-    } else if (entry.sourceType === 'import' && entry.meta?.batchId && typeof entry.meta?.batchTotal === 'number') {
-      const siblings = batchGroups.get(`${entry.pbxId}:${entry.meta.batchId}`) ?? [];
-      if (siblings.length < entry.meta.batchTotal) {
-        issue = 'INCOMPLETE_BATCH';
-      }
+    } else if (entry.sourceType === 'import' && (entry.meta?.batchId
+      ? incompleteBatches.has(`${entry.pbxId}:${entry.meta.batchId}`)
+      : !completeImportBatch([entry]))) {
+      issue = 'INCOMPLETE_BATCH';
     }
 
     uncommittedSpoolFindings.push({

@@ -228,6 +228,14 @@ function initializeSchema(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_raw_smdr_pbx_source ON raw_smdr_records(pbx_id, source_type, id);
     CREATE INDEX IF NOT EXISTS idx_raw_smdr_pbx_checksum ON raw_smdr_records(pbx_id, source_checksum);
 
+    -- Retain just the capture identity while a replayable disk copy can
+    -- outlive its raw data. No phone numbers or record contents are kept here.
+    CREATE TABLE IF NOT EXISTS retired_spool_entries (
+      pbx_id INTEGER NOT NULL REFERENCES pbx_systems(id) ON DELETE CASCADE,
+      spool_entry_id TEXT NOT NULL,
+      PRIMARY KEY (pbx_id, spool_entry_id)
+    ) WITHOUT ROWID;
+
     CREATE TABLE IF NOT EXISTS smdr_parse_errors (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       raw_record_id INTEGER NOT NULL REFERENCES raw_smdr_records(id) ON DELETE CASCADE,
