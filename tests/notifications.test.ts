@@ -355,3 +355,14 @@ it('shows current delivery outcomes in schedule history and excludes payloads fr
   const log = await fetch(base + '/notifications/deliveries', { headers }).then(res => res.json());
   expect(log.items[0]).not.toHaveProperty('payload_json');
 });
+
+it('finishes the active send and leaves subsequent deliveries pending when a batch stops', async () => {
+  const first = queueMail('first@example.invalid');
+  const second = queueMail('second@example.invalid');
+  const controller = new AbortController();
+  setNotificationTransportsForTest({ smtp: async () => { controller.abort(); } });
+  expect(await processDueNotificationDeliveries(25, controller.signal)).toBe(1);
+  const status = db.prepare('SELECT status FROM notification_deliveries WHERE id = ?').pluck();
+  expect(status.get(first)).toBe('sent');
+  expect(status.get(second)).toBe('pending');
+});

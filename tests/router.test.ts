@@ -124,3 +124,13 @@ it('discards impossible dates, zero site and unsafe page or call identifiers', (
   expect(parseRouteHash('#/calls?site=0&from=2026-02-29&to=2026-14-02&page=9007199254740993&call=9007199254740999'))
     .toEqual({ module: 'calls', siteFilter: 'all', calls: undefined });
 });
+
+it('keeps the selected extension source and the dashboard System bucket after reload', () => {
+  for (const calls of [
+    { extensionNumber: '0012', extensionSource: 'recorded' as const, billingPeriodId: 7 },
+    { extensionNumber: '', pbxId: 4 },
+  ]) {
+    const link = formatRouteHash({ module: 'calls', siteFilter: 'all', calls });
+    expect(parseRouteHash(link)?.calls).toEqual(calls);
+  }
+});

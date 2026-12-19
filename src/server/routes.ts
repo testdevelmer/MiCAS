@@ -1130,19 +1130,27 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
       baseParams.push(employeeId);
     }
   }
+  if (req.query.extensionSource !== undefined &&
+      (req.query.extensionSource !== 'recorded' || req.query.extensionNumber === undefined)) {
+    res.status(400).json({ error: 'Invalid extension source.' });
+    return;
+  }
   if (req.query.extensionNumber !== undefined) {
     if (typeof req.query.extensionNumber !== 'string' || req.query.extensionNumber.length > 64) {
       res.status(400).json({ error: 'Invalid extensionNumber query parameter' });
       return;
     }
-    const cleanExtFilter = req.query.extensionNumber.trim();
-    if (cleanExtFilter === '' || cleanExtFilter === 'Unassigned') {
-      baseWhere.push("(lc.extension_number IS NULL OR TRIM(lc.extension_number) = '')");
+    const extension = req.query.extensionNumber.trim();
+    if (extension === 'Unassigned' || req.query.extensionSource === 'recorded') {
+      // Match the stored extension used for accounting, without inferring one from a party.
+      baseWhere.push("COALESCE(NULLIF(TRIM(lc.extension_number), ''), 'Unassigned') = ?");
+      baseParams.push(extension || 'Unassigned');
+    } else if (extension === '') {
+      // The dashboard's System bucket excludes numbers inferred from the calling/called party.
+      baseWhere.push(`${resolvedExtSql} IS NULL`);
     } else {
-      baseWhere.push(
-        "TRIM(COALESCE(NULLIF(TRIM(lc.extension_number), ''), CASE WHEN lc.direction = 'INBOUND' THEN lc.called_party ELSE lc.calling_party END, '')) = ?"
-      );
-      baseParams.push(cleanExtFilter);
+      baseWhere.push(`${callExtExpr} = ?`);
+      baseParams.push(extension);
     }
   }
   if (req.query.siteId !== undefined && req.query.siteId !== '') {
@@ -5164,6 +5172,11 @@ apiRouter.post('/accounting/adjustments', requireAuth, requireRole('Billing Admi
     res.status(400).json({ error: 'Invalid adjustment payload' });
     return;
   }
+  const centavos = phpToCentavos(parsed.data.amountPhp);
+  if (centavos === 0 || centavos / 100 !== parsed.data.amountPhp) {
+    res.status(400).json({ error: 'Enter a non-zero adjustment with at most two decimal places.' });
+    return;
+  }
   const period = db.prepare('SELECT status FROM billing_periods WHERE id = ?').get(parsed.data.billingPeriodId) as
     | { status: string }
     | undefined;
@@ -5188,7 +5201,7 @@ apiRouter.post('/accounting/adjustments', requireAuth, requireRole('Billing Admi
     .run(
       parsed.data.billingPeriodId,
       parsed.data.departmentId ?? null,
-      phpToCentavos(parsed.data.amountPhp),
+      centavos,
       parsed.data.reason,
       req.user!.username
     );
@@ -5446,6 +5459,10 @@ apiRouter.get('/accounting/volume-trends', requireAuth, (req, res) => {
   const baseWhere = ['(lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND lc.started_at >= ? AND lc.started_at <= ?))'];
   const baseParams: unknown[] = [periodRow.id, periodRow.start_date, `${periodRow.end_date}T23:59:59Z`];
 
+  if (['departmentId', 'extension', 'metric'].some(key => req.query[key] !== undefined && typeof req.query[key] !== 'string')) {
+    res.status(400).json({ error: 'Supply a single department, extension and metric.' });
+    return;
+  }
   const rawDeptParam = typeof req.query.departmentId === 'string' ? req.query.departmentId.trim() : '';
   if (deptScope.scoped) {
     if (!deptScope.departmentId) {
@@ -5493,6 +5510,8 @@ apiRouter.get('/accounting/volume-trends', requireAuth, (req, res) => {
 
   const baseWhereSql = baseWhere.join(' AND ');
   const extExpr = "COALESCE(NULLIF(TRIM(lc.extension_number), ''), 'Unassigned')";
+  // Internal transfer legs add talk time but do not extend the rated trunk leg.
+  const billedSeconds = "CASE WHEN lc.billing_status = 'RATED' THEN lc.billable_duration_sec ELSE 0 END";
   const hourExpr = "CASE WHEN length(lc.started_at) >= 13 THEN CAST(substr(lc.started_at, 12, 2) AS INTEGER) ELSE 0 END";
   const extOrderSql =
     activeMetric === 'minutes'
@@ -5511,15 +5530,18 @@ apiRouter.get('/accounting/volume-trends', requireAuth, (req, res) => {
   const extRows = db
     .prepare(
       `SELECT ${extExpr} as extension,
-              MAX(NULLIF(TRIM(COALESCE(emp.full_name, ext.label, '')), '')) as label,
-              COALESCE(MAX(dep.name), 'Unassigned') as departmentName,
+              CASE WHEN COUNT(DISTINCT COALESCE(lc.employee_id, -1)) > 1 THEN 'Multiple owners'
+                   WHEN COUNT(DISTINCT lc.pbx_id) > 1 AND MAX(lc.employee_id) IS NULL THEN 'Multiple controllers'
+                   ELSE MAX(NULLIF(TRIM(COALESCE(emp.full_name, ext.label, '')), '')) END as label,
+              CASE WHEN COUNT(DISTINCT COALESCE(lc.department_id, -1)) > 1 THEN 'Multiple departments'
+                   ELSE COALESCE(MAX(dep.name), 'Unassigned') END as departmentName,
               COUNT(lc.id) as totalCalls,
               COALESCE(SUM(CASE WHEN lc.billing_status = 'RATED' THEN 1 ELSE 0 END), 0) as billableCalls,
               COALESCE(SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answeredCalls,
               COALESCE(SUM(CASE WHEN lc.outcome != 'ANSWERED' THEN 1 ELSE 0 END), 0) as unansweredCalls,
               COALESCE(SUM(lc.total_duration_sec), 0) as totalDurationSec,
-              COALESCE(SUM(CASE WHEN lc.billing_status = 'RATED' THEN lc.total_duration_sec ELSE 0 END), 0) as billableDurationSec,
-              COALESCE(SUM(CASE WHEN lc.billing_status != 'RATED' THEN lc.total_duration_sec ELSE 0 END), 0) as nonBillableDurationSec,
+              COALESCE(SUM(${billedSeconds}), 0) as billableDurationSec,
+              COALESCE(SUM(lc.total_duration_sec - (${billedSeconds})), 0) as nonBillableDurationSec,
               COALESCE(SUM(lc.base_cost_centavos), 0) as baseCostCentavos,
               COALESCE(SUM(lc.subscriber_charge_centavos), 0) as subscriberChargeCentavos
        FROM logical_calls lc
@@ -5584,8 +5606,8 @@ apiRouter.get('/accounting/volume-trends', requireAuth, (req, res) => {
               COALESCE(SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answeredCalls,
               COALESCE(SUM(CASE WHEN lc.outcome != 'ANSWERED' THEN 1 ELSE 0 END), 0) as unansweredCalls,
               COALESCE(SUM(lc.total_duration_sec), 0) as totalDurationSec,
-              COALESCE(SUM(CASE WHEN lc.billing_status = 'RATED' THEN lc.total_duration_sec ELSE 0 END), 0) as billableDurationSec,
-              COALESCE(SUM(CASE WHEN lc.billing_status != 'RATED' THEN lc.total_duration_sec ELSE 0 END), 0) as nonBillableDurationSec,
+              COALESCE(SUM(${billedSeconds}), 0) as billableDurationSec,
+              COALESCE(SUM(lc.total_duration_sec - (${billedSeconds})), 0) as nonBillableDurationSec,
               COALESCE(SUM(lc.base_cost_centavos), 0) as baseCostCentavos,
               COALESCE(SUM(lc.subscriber_charge_centavos), 0) as subscriberChargeCentavos,
               COALESCE(SUM(CASE WHEN lc.billing_status = 'RATED' THEN lc.subscriber_charge_centavos ELSE 0 END), 0) as billableChargeCentavos,
@@ -5703,11 +5725,11 @@ apiRouter.get('/accounting/volume-trends', requireAuth, (req, res) => {
     b.answeredCalls = r.answeredCalls;
     b.unansweredCalls = r.unansweredCalls;
     b.totalDurationSec = r.totalDurationSec;
-    b.durationMinutes = Math.round((r.totalDurationSec / 60) * 10) / 10;
+    b.durationMinutes = r.totalDurationSec / 60;
     b.billableDurationSec = r.billableDurationSec;
     b.nonBillableDurationSec = r.nonBillableDurationSec;
-    b.billableDurationMinutes = Math.round((r.billableDurationSec / 60) * 10) / 10;
-    b.nonBillableDurationMinutes = Math.round((r.nonBillableDurationSec / 60) * 10) / 10;
+    b.billableDurationMinutes = r.billableDurationSec / 60;
+    b.nonBillableDurationMinutes = r.nonBillableDurationSec / 60;
     b.baseCostCentavos = r.baseCostCentavos;
     b.subscriberChargeCentavos = r.subscriberChargeCentavos;
     b.subscriberChargePhp = Math.round(r.subscriberChargeCentavos) / 100;
@@ -5734,7 +5756,7 @@ apiRouter.get('/accounting/volume-trends', requireAuth, (req, res) => {
     const b = hourlyBuckets[hour];
     for (const [key, tot] of hourlyRawExtTotals[hour]) {
       b[key] = tot.calls;
-      b[`${key}_min`] = Math.round((tot.durationSec / 60) * 10) / 10;
+      b[`${key}_min`] = tot.durationSec / 60;
       b[`${key}_php`] = Math.round(tot.chargeCentavos) / 100;
     }
   }
@@ -5797,14 +5819,14 @@ apiRouter.get('/accounting/volume-trends', requireAuth, (req, res) => {
       subscriberChargeCentavos,
       billableChargeCentavos,
       nonBillableChargeCentavos,
-      activeExtensions: extRows.length,
+      activeExtensions: activeExtension === null ? extRows.length : seriesSource.length,
       peakHour,
       peakHourCalls,
       peakHourValue:
         peakHour === null
           ? 0
           : activeMetric === 'minutes'
-            ? Math.round((peakHourValue / 60) * 10) / 10
+            ? peakHourValue / 60
             : activeMetric === 'charge'
               ? Math.round(peakHourValue) / 100
               : peakHourValue,
@@ -5813,7 +5835,7 @@ apiRouter.get('/accounting/volume-trends', requireAuth, (req, res) => {
       busiestExtensionValue: !busiest
         ? 0
         : activeMetric === 'minutes'
-          ? Math.round((busiest.totalDurationSec / 60) * 10) / 10
+          ? busiest.totalDurationSec / 60
           : activeMetric === 'charge'
             ? Math.round(busiest.subscriberChargeCentavos) / 100
             : busiest.totalCalls,
@@ -5822,7 +5844,7 @@ apiRouter.get('/accounting/volume-trends', requireAuth, (req, res) => {
     hourly: hourlyBuckets,
     extensions: extRows.slice(0, 15).map((e) => ({
       ...e,
-      durationMinutes: Math.round((e.totalDurationSec / 60) * 10) / 10,
+      durationMinutes: e.totalDurationSec / 60,
       subscriberChargePhp: Math.round(e.subscriberChargeCentavos) / 100,
       peakHour: peakHourByExt.get(e.extension) ?? null,
     })),
@@ -9499,7 +9521,7 @@ apiRouter.get('/admin/archives/:fileName', requireAuth, requireRole('System Admi
 const AUDIT_CATEGORY_FILTERS: Record<string, string> = {
   users: "al.entity_type IN ('users', 'user')",
   tariffs: "al.entity_type IN ('tariff_plans', 'digit_patterns', 'rate_versions')",
-  accounting: "al.entity_type IN ('billing_periods', 'billing_adjustments', 'logical_calls')",
+  accounting: "al.entity_type IN ('billing_periods', 'billing_adjustments', 'logical_calls', 'carrier_invoices', 'carrier_reconciliation_items')",
   pbx: "al.entity_type IN ('pbx_system', 'smdr_parse_errors', 'simulator')",
   organization:
     "al.entity_type IN ('enterprises', 'sites', 'trunk_groups', 'trunks', 'account_codes', 'area_codes', 'employees', 'departments', 'cost_centers', 'extensions')",
@@ -9528,7 +9550,7 @@ function parseAuditQueryFilters(req: Request, res: Response): {
 
   const rawCategory =
     typeof req.query.category === 'string' && req.query.category !== '' ? req.query.category.trim().toLowerCase() : 'all';
-  if (rawCategory !== 'all' && !AUDIT_CATEGORY_FILTERS[rawCategory]) {
+  if (rawCategory !== 'all' && !Object.hasOwn(AUDIT_CATEGORY_FILTERS, rawCategory)) {
     res.status(400).json({ error: 'Invalid category query parameter' });
     return null;
   }
@@ -9541,6 +9563,11 @@ function parseAuditQueryFilters(req: Request, res: Response): {
   const endDate = typeof req.query.endDate === 'string' ? req.query.endDate.trim() : '';
   if (endDate !== '' && !isValidIsoDate(endDate)) {
     res.status(400).json({ error: 'Invalid endDate query parameter (expected YYYY-MM-DD)' });
+    return null;
+  }
+
+  if (startDate && endDate && startDate > endDate) {
+    res.status(400).json({ error: 'Start date must be on or before end date.' });
     return null;
   }
 
@@ -9558,11 +9585,11 @@ function parseAuditQueryFilters(req: Request, res: Response): {
     contextWhere.push(AUDIT_CATEGORY_FILTERS[rawCategory]);
   }
   if (typeof req.query.search === 'string' && req.query.search.trim() !== '') {
-    const term = `%${req.query.search.trim()}%`;
-    contextWhere.push(
-      "(al.username LIKE ? OR COALESCE(u.full_name, '') LIKE ? OR al.action LIKE ? OR al.entity_type LIKE ? OR COALESCE(al.entity_id, '') LIKE ? OR al.details LIKE ?)"
-    );
-    contextParams.push(term, term, term, term, term, term);
+    // Audit text often contains underscores in action names or percentages in rate changes.
+    const term = `%${req.query.search.trim().replace(/[!%_]/g, '!$&')}%`;
+    const fields = ['al.username', 'u.full_name', 'al.action', 'al.entity_type', 'al.entity_id', 'al.details'];
+    contextWhere.push('(' + fields.map(field => `${field} LIKE ? ESCAPE '!'`).join(' OR ') + ')');
+    contextParams.push(...fields.map(() => term));
   }
 
   const where = [...contextWhere];

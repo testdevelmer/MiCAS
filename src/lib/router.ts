@@ -171,7 +171,10 @@ export function parseRouteHash(rawHash: string): RouteState | null {
     if (amount !== undefined) calls[key] = amount;
   }
   const ext = params.get('extensionNumber')?.trim();
-  if (ext) calls.extensionNumber = ext;
+  if (ext !== undefined) {
+    calls.extensionNumber = ext;
+    if (params.get('extensionSource') === 'recorded') calls.extensionSource = 'recorded';
+  }
   const trunk = params.get('trunkKey');
   if (trunk && /^(NONE|TG:[1-9]\d*|ID:.+)$/.test(trunk)) calls.trunkKey = trunk;
   const tab = params.get('tab');
@@ -284,6 +287,7 @@ export function formatRouteHash(state: RouteState): string {
     for (const key of [...ID_KEYS, ...MONEY_KEYS, 'extensionNumber', 'trunkKey'] as const) {
       if (c[key] !== undefined) params.set(key, String(c[key]));
     }
+    if (c.extensionNumber !== undefined && c.extensionSource) params.set('extensionSource', c.extensionSource);
     if (c.defaultDrawerTab) params.set('tab', c.defaultDrawerTab);
     if (c.exceptionType) params.set('exception', c.exceptionType);
     if (c.silenceFilter) params.set('silence', c.silenceFilter);

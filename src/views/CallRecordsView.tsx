@@ -191,9 +191,10 @@ export function CallRecordsView({
   const [periodLabel, setPeriodLabel] = useState<string>(initialFilters?.periodLabel || '');
   const [overrideSiteId, setOverrideSiteId] = useState<number | null>(initialFilters?.siteId ?? null);
   const [extensionScope, setExtensionScope] = useState<
-    Pick<CallFilterPreset, 'extensionNumber' | 'pbxId' | 'employeeId'> | null | undefined
+    Pick<CallFilterPreset, 'extensionNumber' | 'extensionSource' | 'pbxId' | 'employeeId'> | null | undefined
   >(initialFilters);
   const extensionNumber = extensionScope?.extensionNumber;
+  const extensionSource = extensionScope?.extensionSource;
   const pbxId = extensionScope?.pbxId;
   const employeeId = extensionScope?.employeeId;
   const [trunkKey, setTrunkKey] = useState<string>(initialFilters?.trunkKey || '');
@@ -312,7 +313,8 @@ export function CallRecordsView({
     if (overrideSiteId !== null) next.siteId = overrideSiteId;
     if (pbxId !== undefined) next.pbxId = pbxId;
     if (employeeId !== undefined) next.employeeId = employeeId;
-    if (extensionNumber) next.extensionNumber = extensionNumber;
+    if (extensionNumber !== undefined) next.extensionNumber = extensionNumber;
+    if (extensionSource) next.extensionSource = extensionSource;
     if (trunkKey) next.trunkKey = trunkKey;
     if (defaultDrawerTab) next.defaultDrawerTab = defaultDrawerTab;
     for (const [key, input] of [
@@ -344,7 +346,7 @@ export function CallRecordsView({
     pageSize,
     page,
     selectedCallId, unknownPage, zeroPage, unknownExceptionType, zeroSilenceFilter,
-    departmentId, billingPeriodId, overrideSiteId, pbxId, employeeId, extensionNumber, trunkKey, defaultDrawerTab,
+    departmentId, billingPeriodId, overrideSiteId, pbxId, employeeId, extensionNumber, extensionSource, trunkKey, defaultDrawerTab,
     minBaseCostPhp, maxBaseCostPhp, minSubtotalPhp, maxSubtotalPhp, minTotalWithTaxPhp, maxTotalWithTaxPhp,
   ]);
 
@@ -370,6 +372,7 @@ export function CallRecordsView({
     if (pbxId !== undefined) qs.set('pbxId', String(pbxId));
     if (employeeId !== undefined) qs.set('employeeId', String(employeeId));
     if (extensionNumber !== undefined) qs.set('extensionNumber', extensionNumber);
+    if (extensionSource) qs.set('extensionSource', extensionSource);
     if (departmentId !== null) qs.set('departmentId', String(departmentId));
     if (billingPeriodId !== null) qs.set('billingPeriodId', String(billingPeriodId));
     if (trunkKey) qs.set('trunkKey', trunkKey);
@@ -579,6 +582,7 @@ export function CallRecordsView({
     pbxId,
     employeeId,
     extensionNumber,
+    extensionSource,
     departmentId,
     billingPeriodId,
     trunkKey,
@@ -992,7 +996,7 @@ export function CallRecordsView({
             {scopeLabel && <span>{scopeLabel}</span>}
             {overrideSiteId && <span>Site #{overrideSiteId}</span>}
             {pbxId && <span>PBX #{pbxId}</span>}
-            {extensionNumber && <span>Extension {extensionNumber}</span>}
+            {extensionNumber !== undefined && <span>Extension {extensionNumber || 'System'}</span>}
             {employeeId && <span>{employeeId === 'unassigned' ? 'Unassigned employee' : `Employee #${employeeId}`}</span>}
             {departmentId !== null && (
               <span>

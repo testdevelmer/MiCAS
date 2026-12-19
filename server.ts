@@ -2,7 +2,8 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
-import { db, initSchema } from './src/server/db.ts';
+import { setTimeout as delay } from 'node:timers/promises';
+import { db, hasActiveDatabaseTasks, initSchema, isDatabaseRestoreInProgress } from './src/server/db.ts';
 import { startRetentionScheduler, stopRetentionScheduler } from './src/server/retention.ts';
 import { startReportScheduler, stopReportScheduler } from './src/server/report-scheduler.ts';
 import { startNotificationWorker, stopNotificationWorker } from './src/server/notifications.ts';
@@ -200,7 +201,10 @@ async function bootstrapServer() {
       process.exit(1);
     }, 10_000);
     forceTimer.unref();
-    httpServer.close(() => {
+    httpServer.close(async () => {
+      // HTTP connections can drain before a scheduled export or mail delivery
+      // records its result. The same shutdown deadline covers both.
+      while (hasActiveDatabaseTasks() || isDatabaseRestoreInProgress()) await delay(25);
       clearTimeout(forceTimer);
       try {
         db.pragma('wal_checkpoint(TRUNCATE)');

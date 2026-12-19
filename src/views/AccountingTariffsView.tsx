@@ -646,9 +646,11 @@ export function AccountingTariffsView({
     const now = new Date();
     return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
   });
-  const [adjDeptId, setAdjDeptId] = useState('');
-  const [adjAmountPhp, setAdjAmountPhp] = useState('');
-  const [adjReason, setAdjReason] = useState('');
+  const [adjustmentDrafts, setAdjustmentDrafts] = useState<Record<number, {
+    departmentId: string; amount: string; reason: string;
+  }>>({});
+  const [savingAdjustment, setSavingAdjustment] = useState(false);
+  const [trendsVersion, setTrendsVersion] = useState(0);
 
   function applyDraftRuleToSimulator(rule: DraftTariffRule) {
     setSimRuleKey(rule.draftKey);
@@ -718,6 +720,7 @@ export function AccountingTariffsView({
         apiFetch<{ departments: DepartmentOption[] }>('/api/v1/organization').catch(() => ({ departments: [] })),
       ]);
       setData(res);
+      setTrendsVersion(version => version + 1);
       setDepartments(orgRes.departments ?? []);
       const resolvedPlanId =
         (preferredPlanId && res.plans.some((p) => p.id === preferredPlanId) ? preferredPlanId : null) ??
@@ -996,27 +999,36 @@ export function AccountingTariffsView({
     }
   }
 
+  function updateAdjustment(field: 'departmentId' | 'amount' | 'reason', value: string) {
+    if (!currentPeriod) return;
+    const id = currentPeriod.id;
+    setAdjustmentDrafts(prev => ({ ...prev, [id]: { ...(prev[id] ?? adjustment), [field]: value } }));
+  }
+
   async function handleCreateAdjustment(e: FormEvent) {
     e.preventDefault();
-    if (!currentPeriod) return;
+    if (!currentPeriod || periodLocked || savingAdjustment) return;
+    const id = currentPeriod.id;
+    setSavingAdjustment(true);
     setNotice('');
     setErrorMsg('');
     try {
       await apiFetch('/api/v1/accounting/adjustments', {
         method: 'POST',
         body: JSON.stringify({
-          billingPeriodId: currentPeriod.id,
-          departmentId: adjDeptId ? Number(adjDeptId) : null,
-          amountPhp: Number(adjAmountPhp),
-          reason: adjReason,
+          billingPeriodId: id,
+          departmentId: adjustment.departmentId ? Number(adjustment.departmentId) : null,
+          amountPhp: Number(adjustment.amount),
+          reason: adjustment.reason,
         }),
       });
-      setAdjAmountPhp('');
-      setAdjReason('');
-      setNotice('Billing adjustment added to period.');
+      setAdjustmentDrafts(prev => ({ ...prev, [id]: { ...adjustment, amount: '', reason: '' } }));
+      setNotice(`Billing adjustment added to ${formatPeriodLabel(currentPeriod.period_code)}.`);
       await loadData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to add adjustment');
+    } finally {
+      setSavingAdjustment(false);
     }
   }
 
@@ -1302,6 +1314,7 @@ export function AccountingTariffsView({
     previewResult.callType === markupCallType && markupPct.trim() && previewResult.newMarkupPct === Number(markupPct)
     ? previewResult : null;
   const periodLocked = currentPeriod?.status === 'locked';
+  const adjustment = (currentPeriod && adjustmentDrafts[currentPeriod.id]) ?? { departmentId: '', amount: '', reason: '' };
   const periodAdjustments = chargeback?.adjustments ?? data.adjustments.filter((a) => !currentPeriod || a.period_code === currentPeriod.period_code);
   const statementRow =
     statementDeptId !== null && chargeback
@@ -1948,8 +1961,7 @@ export function AccountingTariffsView({
               <CallVolumeTrendsPanel
                 periodId={currentPeriod.id}
                 periodLabel={formatPeriodLabel(currentPeriod.period_code)}
-                periodStartDate={currentPeriod.start_date}
-                periodEndDate={currentPeriod.end_date}
+                refreshVersion={trendsVersion}
                 departments={departments}
                 userRole={userRole}
                 onNavigateCalls={onNavigateCalls}
@@ -2016,9 +2028,9 @@ export function AccountingTariffsView({
                       <label className="flex flex-col gap-1 min-w-[130px]">
                         <span className="text-[11px] text-slate-600 dark:text-slate-400">Department</span>
                         <select
-                          value={adjDeptId}
-                          disabled={periodLocked}
-                          onChange={(e) => setAdjDeptId(e.target.value)}
+                          value={adjustment.departmentId}
+                          disabled={periodLocked || savingAdjustment}
+                          onChange={(e) => updateAdjustment('departmentId', e.target.value)}
                           className="glass-input px-2.5 py-1.5 rounded-[11px] disabled:opacity-60"
                         >
                           <option value="">Enterprise-wide</option>
@@ -2035,12 +2047,14 @@ export function AccountingTariffsView({
                         </span>
                         <input
                           type="number"
+                          min={-1000000}
+                          max={1000000}
                           step="0.01"
                           required
-                          disabled={periodLocked}
+                          disabled={periodLocked || savingAdjustment}
                           placeholder="-50.00"
-                          value={adjAmountPhp}
-                          onChange={(e) => setAdjAmountPhp(e.target.value)}
+                          value={adjustment.amount}
+                          onChange={(e) => updateAdjustment('amount', e.target.value)}
                           className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
                         />
                       </label>
@@ -2050,19 +2064,20 @@ export function AccountingTariffsView({
                           type="text"
                           required
                           minLength={3}
-                          disabled={periodLocked}
+                          maxLength={200}
+                          disabled={periodLocked || savingAdjustment}
                           placeholder="Reason for the change"
-                          value={adjReason}
-                          onChange={(e) => setAdjReason(e.target.value)}
+                          value={adjustment.reason}
+                          onChange={(e) => updateAdjustment('reason', e.target.value)}
                           className="glass-input px-2.5 py-1.5 rounded-[11px] disabled:opacity-60"
                         />
                       </label>
                       <button
                         type="submit"
-                        disabled={periodLocked}
+                        disabled={periodLocked || savingAdjustment}
                         className="glass-btn-secondary px-3.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                       >
-                        Add
+                        {savingAdjustment ? 'Adding…' : 'Add'}
                       </button>
                     </form>
                   )}

@@ -903,7 +903,7 @@ async function deliver(deliveryId: number): Promise<NotificationDeliveryRow | nu
   }
 }
 
-export async function processDueNotificationDeliveries(limit = 25): Promise<number> {
+export async function processDueNotificationDeliveries(limit = 25, signal?: AbortSignal): Promise<number> {
   if (!db.open || isDatabaseRestoreInProgress()) return 0;
   const due = db
     .prepare(
@@ -919,7 +919,7 @@ export async function processDueNotificationDeliveries(limit = 25): Promise<numb
     WHERE id = ? AND status IN ('pending', 'retrying') AND next_attempt_at <= datetime('now')`);
   let processed = 0;
   for (const item of due) {
-    if (!db.open || isDatabaseRestoreInProgress()) break;
+    if (signal?.aborted || !db.open || isDatabaseRestoreInProgress()) break;
     if (inFlightDeliveries.has(item.id) || !stillDue.get(item.id)) continue;
     await processDeliveryById(item.id);
     processed++;
@@ -1045,19 +1045,19 @@ export function isSmtpEnabled(): boolean {
 }
 
 let workerTimer: ReturnType<typeof setInterval> | undefined;
-let workerBusy = false;
+let activeBatch: AbortController | undefined;
 
 export function startNotificationWorker(): void {
   if (workerTimer) return;
   const tick = async () => {
-    if (workerBusy || isDatabaseRestoreInProgress()) return;
-    workerBusy = true;
+    if (activeBatch || isDatabaseRestoreInProgress()) return;
+    activeBatch = new AbortController();
     try {
-      await processDueNotificationDeliveries();
+      await processDueNotificationDeliveries(25, activeBatch.signal);
     } catch (err) {
       console.error('[Notifications] Worker error:', err);
     } finally {
-      workerBusy = false;
+      activeBatch = undefined;
     }
   };
   workerTimer = setInterval(() => void tick(), 15_000);
@@ -1065,6 +1065,7 @@ export function startNotificationWorker(): void {
 }
 
 export function stopNotificationWorker(): void {
+  activeBatch?.abort();
   clearInterval(workerTimer);
   workerTimer = undefined;
 }

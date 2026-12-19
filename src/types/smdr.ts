@@ -55,6 +55,7 @@ export interface CallFilterPreset {
   pbxId?: number;
   employeeId?: number | 'unassigned';
   extensionNumber?: string;
+  extensionSource?: 'recorded';
   trunkKey?: string;
   trunkLabel?: string;
   afterHours?: boolean;

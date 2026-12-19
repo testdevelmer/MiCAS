@@ -115,8 +115,7 @@ type TrendStackMode = 'extension' | 'billing';
 export interface CallVolumeTrendsPanelProps {
   periodId: number;
   periodLabel: string;
-  periodStartDate: string;
-  periodEndDate: string;
+  refreshVersion: number;
   departments: DepartmentOption[];
   userRole?: UserRole;
   onNavigateCalls?: (preset: CallFilterPreset) => void;
@@ -151,8 +150,7 @@ function formatMetricTooltip(value: number, metric: TrendMetric): string {
 export function CallVolumeTrendsPanel({
   periodId,
   periodLabel,
-  periodStartDate,
-  periodEndDate,
+  refreshVersion,
   departments,
   userRole,
   onNavigateCalls,
@@ -166,49 +164,42 @@ export function CallVolumeTrendsPanel({
   const [departmentFilter, setDepartmentFilter] = useState<string>('');
   const [selectedExtension, setSelectedExtension] = useState<string | null>(null);
   const [hiddenSeriesKeys, setHiddenSeriesKeys] = useState<Record<string, boolean>>({});
-  const [data, setData] = useState<VolumeTrendsResponse | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [errorMsg, setErrorMsg] = useState<string>('');
+  const [retry, setRetry] = useState(0);
 
-  // Reset extension selection if billing period or department filter changes.
+  // Match results to a specific request, including refreshes after a re-rate.
+  const request = useMemo(() => {
+    const params = new URLSearchParams({ periodId: String(periodId), metric });
+    if (!isDeptScoped && departmentFilter) params.set('departmentId', departmentFilter);
+    if (selectedExtension) params.set('extension', selectedExtension);
+    return { url: `/api/v1/accounting/volume-trends?${params}`, refreshVersion, retry };
+  }, [periodId, metric, departmentFilter, selectedExtension, isDeptScoped, refreshVersion, retry]);
+  const [result, setResult] = useState<{
+    request: typeof request;
+    data?: VolumeTrendsResponse;
+    error?: string;
+  } | null>(null);
+  const loading = result?.request !== request;
+  const data = loading ? undefined : result?.data;
+  const errorMsg = loading ? undefined : result?.error;
+
   useEffect(() => {
     setSelectedExtension(null);
-    setHiddenSeriesKeys({});
-  }, [periodId, departmentFilter]);
+  }, [periodId]);
 
   useEffect(() => {
     const controller = new AbortController();
-    let active = true;
-
-    async function load() {
-      setLoading(true);
-      setErrorMsg('');
-      const params = new URLSearchParams({ periodId: String(periodId), metric });
-      if (!isDeptScoped && departmentFilter) {
-        params.set('departmentId', departmentFilter);
-      }
-      if (selectedExtension) {
-        params.set('extension', selectedExtension);
-      }
-      try {
-        const res = await apiFetch<VolumeTrendsResponse>(`/api/v1/accounting/volume-trends?${params.toString()}`, {
-          signal: controller.signal,
-        });
-        if (active) setData(res);
-      } catch (err) {
-        if (!active || (err instanceof DOMException && err.name === 'AbortError')) return;
-        setErrorMsg(err instanceof Error ? err.message : 'Unable to load call volume trends.');
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-
-    void load();
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [periodId, metric, departmentFilter, selectedExtension, isDeptScoped]);
+    // Series keys represent rank, so a different metric can put a new extension at the same key.
+    setHiddenSeriesKeys({});
+    apiFetch<VolumeTrendsResponse>(request.url, { signal: controller.signal })
+      .then(data => {
+        if (!controller.signal.aborted) setResult({ request, data });
+      })
+      .catch(err => {
+        if (controller.signal.aborted) return;
+        setResult({ request, error: err instanceof Error ? err.message : 'Unable to load call volume trends.' });
+      });
+    return () => controller.abort();
+  }, [request]);
 
   const metricKeySuffix = metric === 'minutes' ? '_min' : metric === 'charge' ? '_php' : '';
   const totalMetricField =
@@ -272,19 +263,16 @@ export function CallVolumeTrendsPanel({
   }
 
   function handleExtensionClick(ext: string) {
-    setHiddenSeriesKeys({});
     setSelectedExtension((prev) => (prev === ext ? null : ext));
   }
 
-  function handleDrillToCalls(extOverride?: string) {
-    if (!onNavigateCalls) return;
-    const ext = extOverride ?? selectedExtension ?? undefined;
+  function handleDrillToCalls() {
+    if (!onNavigateCalls || !hasCalls) return;
+    const ext = selectedExtension;
     onNavigateCalls({
       billingPeriodId: periodId,
       periodLabel,
-      startDate: periodStartDate,
-      endDate: periodEndDate,
-      ...(ext ? { extensionNumber: ext } : {}),
+      ...(ext ? { extensionNumber: ext, extensionSource: 'recorded' as const } : {}),
       ...(departmentFilter === 'unassigned'
         ? { departmentId: 'unassigned' }
         : departmentFilter
@@ -313,7 +301,7 @@ export function CallVolumeTrendsPanel({
   } as const;
 
   return (
-    <section className="glass-panel rounded-[18px] overflow-hidden">
+    <section aria-busy={loading} className="glass-panel rounded-[18px] overflow-hidden">
       {/* Header & Controls */}
       <div className="px-4 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
@@ -325,7 +313,7 @@ export function CallVolumeTrendsPanel({
             {summary && (
               <>
                 <span aria-hidden="true">·</span>
-                <span>{summary.totalCalls.toLocaleString()} calls</span>
+                <span>{summary.totalCalls.toLocaleString()} {summary.totalCalls === 1 ? 'call' : 'calls'}</span>
                 <span aria-hidden="true">·</span>
                 <span>
                   Peak {formatHourLabel(summary.peakHour)}
@@ -354,7 +342,10 @@ export function CallVolumeTrendsPanel({
             <select
               aria-label="Filter trends by department"
               value={departmentFilter}
-              onChange={(e) => setDepartmentFilter(e.target.value)}
+              onChange={(e) => {
+                setSelectedExtension(null);
+                setDepartmentFilter(e.target.value);
+              }}
               className="glass-input px-2.5 py-1.5 rounded-[10px] text-xs font-medium"
             >
               <option value="">All departments</option>
@@ -424,7 +415,7 @@ export function CallVolumeTrendsPanel({
           {canDrillCalls && (
             <button
               type="button"
-              onClick={() => handleDrillToCalls()}
+              onClick={handleDrillToCalls}
               className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
             >
               <span>View calls</span>
@@ -434,13 +425,14 @@ export function CallVolumeTrendsPanel({
         </div>
       </div>
 
-      {errorMsg && (
-        <div className="px-4 py-3 text-xs text-red-800 dark:text-red-200 border-b border-red-400/30 bg-red-500/10">
+      {errorMsg ? (
+        <div role="alert" className="flex items-center gap-3 px-4 py-3 text-xs text-red-800 dark:text-red-200 bg-red-500/10">
           {errorMsg}
+          <button type="button" className="glass-btn-secondary px-3 py-1" onClick={() => setRetry(n => n + 1)}>
+            Retry
+          </button>
         </div>
-      )}
-
-      {loading && !data ? (
+      ) : loading ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--glass-line)]">
           <div className="lg:col-span-7 p-4 h-[330px] animate-pulse bg-[var(--glass-hover)]/30" />
           <div className="lg:col-span-5 p-4 h-[330px] animate-pulse bg-[var(--glass-hover)]/20" />
@@ -464,7 +456,7 @@ export function CallVolumeTrendsPanel({
               </div>
             </div>
 
-            <div className={`h-[260px] w-full transition-opacity ${loading ? 'opacity-60' : 'opacity-100'}`}>
+            <div className="h-[260px] w-full">
               <ResponsiveContainer width="100%" height="100%">
                 {stackMode === 'extension' ? (
                   <BarChart data={data?.hourly ?? []} margin={{ top: 8, right: 8, left: 0, bottom: 2 }}>
@@ -675,7 +667,7 @@ export function CallVolumeTrendsPanel({
               </div>
             </div>
 
-            <div className={`h-[260px] w-full transition-opacity ${loading ? 'opacity-60' : 'opacity-100'}`}>
+            <div className="h-[260px] w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
                   data={topExtensionsChartData}

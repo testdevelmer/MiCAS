@@ -101,6 +101,10 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
       setSummaryLoaded(true);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
+      setItems([]);
+      setPage(1);
+      setTotal(0);
+      setSummaryLoaded(false);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load audit logs');
     } finally {
       if (seq === loadSeqRef.current) {
@@ -111,18 +115,23 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
 
   useEffect(() => {
     loadAuditLogs(1);
+    return () => { loadSeqRef.current++; };
   }, [scope, selectedUser, category, excludeLogins, startDate, endDate, debouncedSearch]);
 
+  const filtersPending = loading || search !== debouncedSearch;
   async function handleExportCsv() {
+    if (filtersPending || exporting || total === 0) return;
+    const exportSeq = loadSeqRef.current;
     setExporting(true);
     setErrorMsg('');
     try {
       const qs = buildFilterQuery();
       const stamp = new Date().toISOString().slice(0, 10);
       await apiDownload(`/api/v1/audit-logs/export?${qs}`, `smdr-audit-logs-${stamp}.csv`);
-      await loadAuditLogs(page);
+      // A download can finish after the operator changes filters or pages.
+      if (exportSeq === loadSeqRef.current) await loadAuditLogs(page);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to export audit logs');
+      if (exportSeq === loadSeqRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to export audit logs');
     } finally {
       setExporting(false);
     }
@@ -172,23 +181,23 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
           <button
             type="button"
             onClick={handleExportCsv}
-            disabled={exporting || total === 0}
+            disabled={exporting || filtersPending || total === 0}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>{exporting ? 'Exporting...' : 'Export CSV'}</span>
+            <span>{exporting ? 'Exporting...' : total > 5000 ? 'Export latest 5,000 (CSV)' : 'Export CSV'}</span>
           </button>
         </div>
       </div>
 
       {/* Summary Metrics Strip */}
-      {loading && !summaryLoaded ? (
+      {loading ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
           {[1, 2, 3, 4].map((n) => (
             <div key={n} className="glass-panel p-4 h-24 animate-pulse" />
           ))}
         </div>
-      ) : (
+      ) : summaryLoaded ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
           <button
             type="button"
@@ -219,10 +228,11 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             type="button"
             onClick={() => {
               setScope('all');
+              setSelectedUser('all');
               setExcludeLogins(true);
             }}
             className={`glass-panel p-4 text-left transition-all cursor-pointer ${
-              scope === 'all' && excludeLogins
+              scope === 'all' && selectedUser === 'all' && excludeLogins
                 ? 'ring-2 ring-[var(--dashboard-accent)]/70'
                 : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
             }`}
@@ -243,10 +253,11 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             type="button"
             onClick={() => {
               setScope('all');
+              setSelectedUser('all');
               setExcludeLogins(false);
             }}
             className={`glass-panel p-4 text-left transition-all cursor-pointer ${
-              scope === 'all' && !excludeLogins
+              scope === 'all' && selectedUser === 'all' && !excludeLogins
                 ? 'ring-2 ring-[var(--dashboard-accent)]/70'
                 : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
             }`}
@@ -276,7 +287,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             </div>
           </div>
         </div>
-      )}
+      ) : null}
 
       {/* Filter Bar */}
       <div className="glass-panel p-4 space-y-3">
@@ -418,7 +429,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
       </div>
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
           {errorMsg}
         </div>
       )}
@@ -436,7 +447,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
-              {loading && items.length === 0 ? (
+              {loading ? (
                 [1, 2, 3, 4, 5].map((n) => (
                   <tr key={n}>
                     <td colSpan={4} className="px-4 py-3">
@@ -447,7 +458,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
               ) : items.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
-                    <div>No audit events matched your active filters.</div>
+                    <div>{summaryLoaded ? 'No audit events matched your active filters.' : 'Audit results unavailable.'}</div>
                     {hasFilters && (
                       <button
                         type="button"
@@ -499,12 +510,14 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
 
         <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
           <span className="tabular-nums">
-            Showing {items.length} of {total.toLocaleString()} audit events · Page {page} of {totalPages}
+            {loading ? 'Loading audit events…' : summaryLoaded ? (
+              <>Showing {items.length} of {total.toLocaleString()} audit events · Page {page} of {totalPages}</>
+            ) : null}
           </span>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              disabled={page <= 1}
+              disabled={filtersPending || page <= 1}
               onClick={() => loadAuditLogs(page - 1)}
               className="glass-btn-secondary p-1.5 disabled:opacity-40"
               aria-label="Previous audit page"
@@ -513,7 +526,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             </button>
             <button
               type="button"
-              disabled={page >= totalPages}
+              disabled={filtersPending || page >= totalPages}
               onClick={() => loadAuditLogs(page + 1)}
               className="glass-btn-secondary p-1.5 disabled:opacity-40"
               aria-label="Next audit page"

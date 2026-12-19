@@ -23,6 +23,8 @@ db.prepare("INSERT INTO users(username,full_name,email,role,password_hash) VALUE
 db.exec(`
   UPDATE pbx_systems SET collection_enabled = 0;
   UPDATE report_schedules SET enabled = 0;
+  INSERT INTO billing_periods (period_code,start_date,end_date,status)
+    VALUES ('2026-10','2026-10-01','2026-10-31','open');
   DELETE FROM alert_events;
   INSERT INTO alert_events(pbx_id,logical_call_id,severity,title,details,acknowledged)
     VALUES (1,1,'warning','Older acknowledged','Check',1);
@@ -146,6 +148,51 @@ def check_ui(page, url, password):
     expect(chart).to_be_visible()
     expect(toggle).to_have_attribute("title", "Switch to light mode")
     resize(320)
+    resize(1440)
+
+    button("Call Accounting").click()
+    trends = page.get_by_role("heading", name="Call volume trends by hour & extension").locator("xpath=ancestor::section[1]")
+    view_calls = trends.get_by_role("button", name="View calls")
+    expect(view_calls).to_be_visible()
+    page.route("**/accounting/volume-trends?*", lambda route: route.fulfill(
+        status=503, json={"error": "Trends unavailable"}), times=1)
+    trends.get_by_role("button", name="Minutes").click()
+    expect(trends.get_by_role("alert")).to_contain_text("Trends unavailable")
+    expect(view_calls).to_have_count(0)
+    trends.get_by_role("button", name="Retry").click()
+    expect(view_calls).to_be_visible()
+    with page.expect_response(lambda r: "/accounting/volume-trends?" in r.url) as reload_trends:
+        button("Re-rate Open Period").click()
+    assert reload_trends.value.ok
+    expect(view_calls).to_be_visible()
+
+    # Keep unfinished adjustments with their original period.
+    amount = page.get_by_placeholder("-50.00")
+    amount.fill("-15.20")
+    page.get_by_role("tab", name="October 2026 (open)").click()
+    expect(amount).to_have_value("")
+    page.get_by_role("tab", name="December 2026 (open)").click()
+    expect(amount).to_have_value("-15.20")
+    page.get_by_placeholder("Reason for the change").fill("Smoke test credit")
+    amount.locator("xpath=ancestor::form").get_by_role("button", name="Add", exact=True).click()
+    expect(amount).to_have_value("")
+
+    button("Audit Logs").click()
+    page.get_by_label("Filter by module category").select_option("accounting")
+    expect(page.get_by_text("Smoke test credit", exact=True)).to_be_visible()
+    # A completed export must not restore the previous filter.
+    pending = []
+    page.route("**/audit-logs/export?*", lambda route: pending.append(route), times=1)
+    with page.expect_request("**/audit-logs/export?*"):
+        button("Export CSV").click()
+    page.get_by_label("Filter by module category").select_option("auth")
+    expect(page.get_by_text("LOGIN", exact=True).first).to_be_visible()
+    with page.expect_download() as audit:
+        pending[0].continue_()
+    assert "Smoke test credit" in audit.value.path().read_text(encoding="utf-8")
+    expect(button("Export CSV")).to_be_enabled()
+    expect(page.get_by_text("Smoke test credit", exact=True)).to_have_count(0)
+    expect(page.get_by_text("LOGIN", exact=True).first).to_be_visible()
     assert not errors, errors
 
 
@@ -156,6 +203,7 @@ def main():
         password = secrets.token_hex(16)
         env = {key: value for key, value in os.environ.items() if not key.startswith("SMDR_")}
         env.update(SMDR_DATA_DIR=directory, SMDR_SESSION_SECRET=secrets.token_hex(32),
+                   SMDR_SECRETS_KEY=secrets.token_hex(32),
                    SMDR_HTTP_HOST="127.0.0.1", PORT="0", SMDR_ENABLE_SIMULATOR="false",
                    DOTENV_CONFIG_PATH=os.devnull)
         subprocess.run([*NODE, "--input-type=module", "-e", SEED], cwd=ROOT,

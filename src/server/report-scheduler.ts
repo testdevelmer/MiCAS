@@ -252,7 +252,10 @@ export function startReportScheduler() {
         WHERE status IN ('running','exported') AND started_at < datetime('now','-30 minutes')`).run();
       const schedules = db.prepare(`SELECT s.id FROM report_schedules s
         JOIN report_schedule_settings c ON c.schedule_id = s.id WHERE s.enabled = 1 AND c.configured = 1`).all() as Array<{ id: number }>;
-      for (const { id } of schedules) await runReportSchedule(id);
+      for (const { id } of schedules) {
+        if (!timer) break;
+        await runReportSchedule(id);
+      }
     } catch (error) {
       console.error('Scheduled report check failed:', error);
     } finally {

@@ -412,3 +412,66 @@ it.each(['chronological', 'reverse'])('uses the call start tariff across midnigh
   expect(after.call.base_cost_centavos).toBe(before.call.base_cost_centavos);
   expect(after.timeline.chargeLegId).toBe(after.legs[1].id);
 });
+
+it('keeps internal transfer time out of billed minutes and preserves short calls in trend tooltips', async () => {
+  call('transfer');
+  db.exec("UPDATE logical_calls SET total_duration_sec = 61, billable_duration_sec = 37, extension_number = '2010'");
+  const trends = await request(`/accounting/volume-trends?periodId=${period}&metric=minutes`);
+  const statement = await request(`/accounting/chargeback?periodId=${period}`);
+  for (const row of [trends.summary, trends.hourly[8], trends.extensions[0]]) {
+    expect(row.billableDurationSec).toBe(statement.totals.durationSec);
+    expect(row.nonBillableDurationSec).toBe(24);
+    expect(row.totalDurationSec).toBe(61);
+  }
+  expect(trends.summary.peakHourValue * 60).toBeCloseTo(61);
+  expect(trends.hourly[8].ext_0_min * 60).toBeCloseTo(61);
+  db.exec('UPDATE logical_calls SET total_duration_sec = 2, billable_duration_sec = 2');
+  const short = await request(`/accounting/volume-trends?periodId=${period}&metric=minutes`);
+  expect(short.extensions[0].durationMinutes * 60).toBeCloseTo(2);
+  expect(short.hourly[8].billableDurationMinutes * 60).toBeCloseTo(2);
+});
+
+it('keeps recorded extensions separate from inferred parties in accounting drill-downs', async () => {
+  const recorded = call('recorded');
+  db.prepare("UPDATE logical_calls SET extension_number = '2010' WHERE id = ?").run(recorded);
+  call('fallback');
+  call('system');
+  db.exec("UPDATE logical_calls SET calling_party = 'T001' WHERE correlation_key = 'system'");
+  const trends = await request(`/accounting/volume-trends?periodId=${period}&extension=2010`);
+  const items = await request(`/calls?billingPeriodId=${period}&extensionNumber=2010&extensionSource=recorded`);
+  expect(items.total).toBe(trends.summary.totalCalls);
+  expect(items.items.map((r: { id: number }) => r.id)).toEqual([recorded]);
+  expect((await request('/calls?extensionNumber=2010')).total).toBe(2);
+  expect((await request('/calls?extensionNumber=Unassigned')).total).toBe(2);
+  expect((await request('/calls?extensionNumber=')).total).toBe(1);
+});
+
+it('rejects adjustments that are zero or contain fractional centavos while accepting credits', async () => {
+  const post = (amountPhp: number) => fetch(base + '/accounting/adjustments', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + admin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ billingPeriodId: period, departmentId: dept, amountPhp, reason: 'Test credit' }),
+  });
+  for (const amount of [0, -0.001, 5.125]) expect((await post(amount)).status).toBe(400);
+  expect((await post(-1.15)).status).toBe(201);
+  expect(db.prepare('SELECT amount_centavos FROM billing_adjustments').all()).toEqual([{ amount_centavos: -115 }]);
+});
+
+it('includes carrier reconciliation in accounting audit lists and CSV with literal search text', async () => {
+  const insert = db.prepare("INSERT INTO audit_logs (username, action, entity_type, details) VALUES ('operator', ?, ?, ?)");
+  insert.run('UPLOAD_CARRIER_INVOICE', 'carrier_invoices', 'Batch_3 20%');
+  insert.run('RESOLVE_RECONCILIATION_ITEM', 'carrier_reconciliation_items', 'Batch_3 20%');
+  insert.run('CREATE_ADJUSTMENT', 'billing_adjustments', 'BatchX3 200');
+  const query = '?category=accounting&search=' + encodeURIComponent('Batch_3 20%');
+  const results = await request('/audit-logs' + query);
+  expect(results.items.map((item: { action: string }) => item.action).sort())
+    .toEqual(['RESOLVE_RECONCILIATION_ITEM', 'UPLOAD_CARRIER_INVOICE']);
+  const headers = { Authorization: 'Bearer ' + admin };
+  const csv = await fetch(base + '/audit-logs/export' + query, { headers }).then(res => res.text());
+  expect(csv).toContain('RESOLVE_RECONCILIATION_ITEM');
+  expect(csv).toContain('UPLOAD_CARRIER_INVOICE');
+  expect(csv).not.toContain('BatchX3');
+  for (const path of ['/audit-logs', '/audit-logs/export']) {
+    const invalid = await fetch(base + path + '?startDate=2026-02-28&endDate=2026-02-01', { headers });
+    expect(invalid.status).toBe(400);
+  }
+});
