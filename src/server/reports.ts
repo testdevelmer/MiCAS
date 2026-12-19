@@ -8,6 +8,9 @@ import { getTrunkConcurrency } from './trunk-concurrency.ts';
 import { db, REPORTS_DIR, runDatabaseTask } from './db.ts';
 import { ACCENT_HEX_MAP, getUiThemeSettings } from './theme.ts';
 
+// Preserve the existing server-side export for report consumers.
+export { escapeCsvCell };
+
 export const REPORT_GROUP_OPTIONS = [
   { id: 'ext', label: 'Extension' },
   { id: 'emp', label: 'Employee' },
