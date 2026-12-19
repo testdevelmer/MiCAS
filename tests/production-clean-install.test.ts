@@ -31,6 +31,17 @@ afterAll(() => {
   fs.rmSync(cleanDataDir, { recursive: true, force: true });
 });
 
+it('keeps the npm lockfile aligned with the production and development dependencies', () => {
+  const manifest = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+  const { packages } = JSON.parse(fs.readFileSync('package-lock.json', 'utf8'));
+  for (const group of ['dependencies', 'devDependencies']) {
+    expect(packages[''][group]).toEqual(manifest[group]);
+    for (const name of Object.keys(manifest[group])) {
+      expect(packages['node_modules/' + name], name).toBeDefined();
+    }
+  }
+});
+
 describe('Brand-New Production Install Clean Seeding', () => {
   it('starts with empty Departments, Cost Centers, Employees, Extensions, Trunks, Account Codes, and Call records while retaining catalogs & full configurability', async () => {
     initSchema();
