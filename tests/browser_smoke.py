@@ -52,7 +52,10 @@ def check_ui(page, url, password):
 
     def resize(width):
         page.set_viewport_size({"width": width, "height": 850})
-        page.wait_for_function("document.documentElement.scrollWidth <= innerWidth")
+        # Wait for the dashboard's ResizeObserver and canvas redraw, without eval.
+        page.evaluate("""() => new Promise(resolve =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))""")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
 
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))

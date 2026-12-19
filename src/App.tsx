@@ -214,6 +214,7 @@ export default function App() {
   const [callsRouteQuery, setCallsRouteQuery] = useState<CallRouteQuery | null>(() => readInitialCallsRoute());
   const [callFilterPreset, setCallFilterPreset] = useState<CallFilterPreset | null>(callsRouteQuery);
   const [callsEntry, setCallsEntry] = useState(0);
+  const syncedHash = useRef(window.location.hash);
   const [quarantineSite, setQuarantineSite] = useState<{ id?: number; name?: string } | null>(null);
   const [simulatorPreset, setSimulatorPreset] = useState<{
     dialedNumber?: string;
@@ -283,6 +284,7 @@ export default function App() {
       window.sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
       window.sessionStorage.removeItem(SITE_FILTER_STORAGE_KEY);
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      syncedHash.current = '';
     } catch {
       // Ignore storage/history access errors
     }
@@ -316,6 +318,7 @@ export default function App() {
   useEffect(() => {
     if (!user) return;
     const handleHashChange = () => {
+      syncedHash.current = window.location.hash;
       const parsed = parseRouteHash(window.location.hash);
       if (!parsed) return;
       const guarded = guardRouteModule(parsed.module, user.role);
@@ -409,7 +412,11 @@ export default function App() {
     const nextHash = formatRouteHash({
       module: activeTab, siteFilter, calls: activeTab === 'calls' ? callsRouteQuery ?? undefined : undefined,
     });
+    // Back/Forward changes location before hashchange. A pending drawer close
+    // or filter update must not replace the history entry we just landed on.
+    if (window.location.hash !== syncedHash.current) return;
     if (window.location.hash !== nextHash) window.history.replaceState(null, '', nextHash);
+    syncedHash.current = window.location.hash;
   }, [user, activeTab, siteFilter, callsRouteQuery]);
 
   useEffect(() => {
@@ -479,6 +486,7 @@ export default function App() {
     if (guarded === 'calls') setCallsEntry(entry => entry + 1);
     const hash = formatRouteHash({ module: guarded, siteFilter: site, calls: query ?? undefined });
     if (window.location.hash !== hash) window.history.pushState(null, '', hash);
+    syncedHash.current = window.location.hash;
     setSiteFilter(site);
     setActiveTab(guarded);
   }

@@ -18,7 +18,7 @@ import {
   UserX,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
 import { PageHeader } from '../components/ui/PageHeader.tsx';
 import { SegmentedControl } from '../components/ui/SegmentedControl.tsx';
@@ -281,7 +281,7 @@ export function CallRecordsView({
     };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!onRouteQueryChange) return;
     const next: CallRouteQuery = {};
     if (viewMode !== 'calls') next.view = viewMode;

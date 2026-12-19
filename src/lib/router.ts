@@ -229,7 +229,7 @@ export function parseRouteHash(rawHash: string): RouteState | null {
   const limit = params.get('limit');
   if (limit && /^\d+$/.test(limit)) {
     const parsedLimit = Number(limit);
-    if (VALID_LIMITS.has(parsedLimit) && parsedLimit !== 25) {
+    if (VALID_LIMITS.has(parsedLimit)) {
       calls.limit = parsedLimit;
     }
   }
