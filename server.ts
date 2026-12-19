@@ -64,6 +64,15 @@ async function bootstrapServer() {
 
   // Security headers compatible with embedded iframes (never set X-Frame-Options)
   app.use((_req, res, next) => {
+    // Production uses local scripts and fonts. React and charts set inline styles.
+    // Keep embedding available, and leave Vite's development runtime unaffected.
+    if (production) {
+      res.setHeader('Content-Security-Policy', [
+        "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
+        "font-src 'self'", "img-src 'self' data: blob:", "object-src 'none'",
+        "base-uri 'none'", "form-action 'self'",
+      ].join('; '));
+    }
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
