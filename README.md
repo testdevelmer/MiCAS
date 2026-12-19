@@ -79,7 +79,7 @@ After `npm run build`, run `python3 tests/browser_smoke.py` with Python Playwrig
 
 ## Operations dashboard
 
-Use the global site filter and dashboard date controls to scope traffic, spending, and recent calls. Live mode refreshes the same backend view every 15 seconds. Select a recent call to open its stored details, or switch the main chart between Calls and Spend. Workspace appearance (**Glass**, **Console**, or **Solid** surface style, **Light** or **Dark** mode, **Burgundy** default accent or **Teal** / **Sky Blue** / **Indigo** / **Emerald** palettes, and glass blur/tint settings) is saved server-side under **Administration → Appearance** and applies to both the UI and PDF reports while preserving existing customized appearance settings.
+Use the global site filter and dashboard date controls to scope traffic, spending, and recent calls. Live mode refreshes the same backend view every 15 seconds. Select a recent call to open its stored details, or switch the main chart between Calls and Spend. The toolbar saves your light or dark preference in this browser. Without a saved preference, MiCAS uses your system setting, then the workspace default. Workspace appearance (**Glass**, **Console**, or **Solid** surface style, default **Light** or **Dark** mode, **Burgundy** default accent or **Teal** / **Sky Blue** / **Indigo** / **Emerald** palettes, and glass blur/tint settings) is saved server-side under **Administration → Appearance** and applies to both the UI and PDF reports while preserving existing customized appearance settings.
 
 ## Scheduled reports
 

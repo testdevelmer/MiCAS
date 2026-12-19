@@ -119,7 +119,32 @@ def check_ui(page, url, password):
     resize(1200)
     expect(page.locator("dialog")).to_be_hidden()
     assert page.evaluate("document.body.style.overflow") != "hidden"
-    button("Toggle color theme").click()
+
+    # The server starts in light mode. The toolbar choice belongs to this browser.
+    toggle = button("Toggle color theme")
+    expect(toggle).to_have_attribute("title", "Switch to dark mode")
+    toggle.click()
+    expect(toggle).to_have_attribute("title", "Switch to light mode")
+    button("Administration").click()
+    admin = page.get_by_role("heading", name="Administration & Operations")
+    expect(admin).to_be_visible()
+    expect(page.locator("html")).to_have_class(re.compile(r"\bdark\b"))
+    page.reload()
+    expect(admin).to_be_visible()
+    expect(toggle).to_have_attribute("title", "Switch to light mode")
+
+    # Saving a shared style must neither publish our private choice nor reset it.
+    page.get_by_role("tab", name="System & Appearance").click()
+    defaults = page.get_by_role("group", name="Default color mode")
+    expect(defaults.get_by_role("button", name="Light")).to_have_attribute("aria-pressed", "true")
+    with page.expect_response(lambda r: r.url.endswith("/system/theme") and r.request.method == "PUT") as save:
+        button("Solid").click()
+    assert save.value.json()["uiTheme"]["colorMode"] == "light"
+    expect(button("Save Theme to Server")).to_be_enabled()
+    expect(page.locator("html")).to_have_class(re.compile(r"\bdark\b"))
+    button("Dashboard").click()
+    expect(chart).to_be_visible()
+    expect(toggle).to_have_attribute("title", "Switch to light mode")
     resize(320)
     assert not errors, errors
 
@@ -145,7 +170,7 @@ def main():
             else:
                 raise RuntimeError("Local test server failed to start")
             browser = playwright.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))
-            page = browser.new_page(reduced_motion="reduce", viewport={"width": 1440, "height": 910})
+            page = browser.new_page(color_scheme="light", reduced_motion="reduce", viewport={"width": 1440, "height": 910})
             check_ui(page, url, password)
             browser.close()
             print("Browser smoke checks passed")

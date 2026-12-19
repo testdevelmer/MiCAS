@@ -140,7 +140,6 @@ const NAV_GROUPS: Array<{ label: string; items: NavModuleId[] }> = [
   { label: 'Manage', items: ['pbx', 'organization', 'audit', 'admin', 'help'] },
 ];
 
-const FALLBACK_UI_THEME: UiThemeSettings = DEFAULT_CLIENT_UI_THEME;
 const ACTIVE_TAB_STORAGE_KEY = 'smdr_active_tab';
 const SITE_FILTER_STORAGE_KEY = 'smdr_site_filter';
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'micas_sidebar_collapsed';
@@ -230,10 +229,10 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => readStoredSidebarCollapsed());
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
-  const [uiTheme, setUiTheme] = useState<UiThemeSettings>(() => ({
-    ...FALLBACK_UI_THEME,
-    colorMode: readStoredColorMode() ?? readSystemColorMode() ?? FALLBACK_UI_THEME.colorMode,
-  }));
+  // Administration edits the shared theme. Only the toolbar changes the browser preference.
+  const [workspaceTheme, setWorkspaceTheme] = useState(DEFAULT_CLIENT_UI_THEME);
+  const [localColorMode, setLocalColorMode] = useState(() => readStoredColorMode() ?? readSystemColorMode());
+  const colorMode = localColorMode ?? workspaceTheme.colorMode;
   const [transitionMode, setTransitionMode] = useState<AuthTransitionMode>('none');
   const [originRect, setOriginRect] = useState<TouchscreenRect | null>(null);
   const [skipLoginBoot, setSkipLoginBoot] = useState(false);
@@ -335,22 +334,9 @@ export default function App() {
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, [user]);
 
-  function updateThemeState(next: unknown, options?: { respectLocalColorMode?: boolean }) {
-    setUiTheme((prev) => {
-      const normalized = normalizeUiTheme(next, prev ?? FALLBACK_UI_THEME);
-      if (options?.respectLocalColorMode) {
-        const preferred = readStoredColorMode() ?? readSystemColorMode();
-        if (preferred) {
-          return { ...normalized, colorMode: preferred };
-        }
-      }
-      return normalized;
-    });
-  }
-
   useEffect(() => {
-    applyUiThemeToDocument(uiTheme);
-  }, [uiTheme]);
+    applyUiThemeToDocument({ ...workspaceTheme, colorMode });
+  }, [workspaceTheme, colorMode]);
 
   useEffect(() => {
     const enterpriseName = authStatus?.enterpriseName;
@@ -372,7 +358,7 @@ export default function App() {
       .then((res) => {
         setAuthStatus(res);
         if (res.uiTheme) {
-          updateThemeState(res.uiTheme, { respectLocalColorMode: true });
+          setWorkspaceTheme(prev => normalizeUiTheme(res.uiTheme, prev));
         }
       })
       .catch(() => setAuthStatus({ needsBootstrap: false, envPasscodeActive: false, enterpriseName: 'MiCAS' }));
@@ -496,10 +482,9 @@ export default function App() {
   }, []);
 
   function toggleColorMode() {
-    const current = uiTheme ?? FALLBACK_UI_THEME;
-    const nextColorMode: UiThemeSettings['colorMode'] = current.colorMode === 'dark' ? 'light' : 'dark';
+    const nextColorMode = colorMode === 'dark' ? 'light' : 'dark';
     writeStoredColorMode(nextColorMode);
-    setUiTheme({ ...current, colorMode: nextColorMode });
+    setLocalColorMode(nextColorMode);
   }
 
   function handleSignOut() {
@@ -584,7 +569,7 @@ export default function App() {
     return true;
   });
   const activeNav = visibleNavItems.find((n) => n.id === activeTab) ?? visibleNavItems[0];
-  const darkMode = uiTheme.colorMode === 'dark';
+  const darkMode = colorMode === 'dark';
 
   function renderSidebarContent(isMobileDrawer: boolean, currentUser: SessionUser) {
     const collapsed = !isMobileDrawer && sidebarCollapsed;
@@ -761,7 +746,7 @@ export default function App() {
               <DashboardView
                 siteFilter={siteFilter}
                 darkMode={darkMode}
-                accentHue={uiTheme.accentHue}
+                accentHue={workspaceTheme.accentHue}
                 userRole={user.role}
                 onNavigate={(t, preset) => navigateToModule(t as NavModuleId, preset)}
                 onAlertsChanged={refreshOpenAlerts}
@@ -849,9 +834,9 @@ export default function App() {
             {activeTab === 'audit' && <AuditLogsView currentUsername={user.username} />}
             {activeTab === 'admin' && (
               <AdminLinuxView
-                uiTheme={uiTheme ?? FALLBACK_UI_THEME}
+                uiTheme={workspaceTheme}
                 userRole={user.role}
-                onThemeChange={updateThemeState}
+                onThemeChange={setWorkspaceTheme}
                 onDatabaseRestored={handleDatabaseRestored}
                 onOpenAuditLogs={() => navigateToModule('audit')}
               />

@@ -1061,7 +1061,7 @@ export function AdminLinuxView({
                     Workspace appearance
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
-                    Workspace settings are shared. The accent color also applies to PDF exports.
+                    These settings are shared. Use the toolbar to switch light or dark mode for this browser. The accent color also applies to PDF exports.
                   </p>
                 </div>
               </div>
@@ -1105,8 +1105,8 @@ export function AdminLinuxView({
               </div>
 
               <div>
-                <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Color Mode</div>
-                <div className="glass-seg w-full" role="group" aria-label="Color Mode">
+                <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Default color mode</div>
+                <div className="glass-seg w-full" role="group" aria-label="Default color mode">
                   {(
                     [
                       ['light', 'Light'],
