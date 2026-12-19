@@ -8,6 +8,7 @@ import {
 } from '../components/charts/TelemetryCharts.tsx';
 import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import { getChartTheme, useDocumentTheme } from '../lib/chart-theme.ts';
+import { isDepartmentScopedRole } from '../lib/permissions.ts';
 import { formatEmployeeExtension } from '../lib/formatEmployeeExtension.ts';
 import type { CallFilterPreset, CallRecordRow, ReportScheduleRun, ReportSettings, SavedReport, UserRole } from '../types/smdr.ts';
 
@@ -1616,8 +1617,8 @@ export function ReportsAlertsView({
                     }}
                     className="glass-input px-2.5 py-1.5 rounded-[11px]"
                   >
-                    <option value="">All departments</option>
-                    {(!userRole || !['Department Manager', 'Employee'].includes(userRole)) && (
+                    <option value="">{isDepartmentScopedRole(userRole) ? 'Assigned department' : 'All departments'}</option>
+                    {!isDepartmentScopedRole(userRole) && (
                       <option value="unassigned">Unassigned</option>
                     )}
                     {departments.map((d) => (

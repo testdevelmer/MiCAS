@@ -241,7 +241,7 @@ const MODULE_GUIDE: Array<{
     tab: 'calls',
     title: 'Call Records',
     icon: PhoneCall,
-    roles: 'All signed-in roles (Department Manager & Employee scoped to own department)',
+    roles: 'All signed-in roles (Department Manager, Supervisor & Employee scoped to own department)',
     subTabs: ['All Calls', 'Unknown Extensions', 'Zero Usage'],
     description:
       'High-density correlated call log with Inbound/Outbound/Internal cards, independent Carrier Cost / Subscriber Subtotal / Total incl. Tax filters, Unknown Extensions & Zero Usage exception views (with site collection gap flags), and full rating calculation trace.',
@@ -418,11 +418,11 @@ const RBAC_ROWS: Array<{
   },
   {
     role: 'Supervisor',
-    scope: 'Enterprise-wide',
-    callsReports: 'All sites · Preview & export',
-    accountingTariffs: 'Read-only',
-    pbxOrg: 'Read-only',
-    auditAdmin: 'Acknowledge alerts · No Admin/Audit access',
+    scope: 'Assigned Department only',
+    callsReports: 'Own department calls, previews & exports',
+    accountingTariffs: 'View own department chargebacks',
+    pbxOrg: 'Read-only directory & numbering',
+    auditAdmin: 'Acknowledge own-dept alerts only · No Admin/Audit access',
   },
   {
     role: 'Auditor',
@@ -1293,7 +1293,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
               <div className="glass-subsurface rounded-[14px] p-3.5 text-xs text-slate-600 dark:text-slate-400 space-y-1.5">
                 <div>
                   <span className="font-semibold text-slate-900 dark:text-slate-100">Fail-Closed Department Scoping: </span>
-                  Accounts with the <span className="font-medium">Department Manager</span> or <span className="font-medium">Employee</span> role require an assigned Department. If unassigned, queries fail closed (0 call records and 403 on individual call/report artifacts) to prevent cross-department data exposure.
+                  Accounts with the <span className="font-medium">Department Manager</span>, <span className="font-medium">Supervisor</span> or <span className="font-medium">Employee</span> role require an assigned Department. If unassigned, queries fail closed (0 call records and 403 on individual call/report artifacts) to prevent cross-department data exposure.
                 </div>
                 <div>
                   <span className="font-semibold text-slate-900 dark:text-slate-100">Self-Service Password Change &amp; Admin Reset: </span>

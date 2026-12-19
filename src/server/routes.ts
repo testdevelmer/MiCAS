@@ -1663,6 +1663,8 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
 
   const periodEndTs = `${periodEnd}T23:59:59Z`;
 
+  const deptFilter = deptScope.scoped ? 'AND lc.department_id = ?' : '';
+  const deptParams = deptScope.scoped ? [deptScope.departmentId] : [];
   // Site & PBX collection-gap assessment over [periodStart, periodEnd]
   const siteWhere = siteId ? 'WHERE s.id = ?' : '';
   const siteList = db
@@ -1672,7 +1674,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
   const pbxStats = db
     .prepare(
       `SELECT p.id, p.site_id, p.name, p.status, p.collection_enabled, p.last_record_at, p.records_received, p.error_count,
-              (SELECT COUNT(*) FROM logical_calls lc WHERE lc.pbx_id = p.id AND lc.started_at >= ? AND lc.started_at <= ?) as calls_in_period,
+              (SELECT COUNT(*) FROM logical_calls lc WHERE lc.pbx_id = p.id AND lc.started_at >= ? AND lc.started_at <= ? ${deptFilter}) as calls_in_period,
               (SELECT COUNT(*) FROM smdr_parse_errors spe WHERE spe.pbx_id = p.id AND spe.resolved = 0) as unresolved_parse_errors,
               (SELECT COUNT(*) FROM pbx_connection_events ev WHERE ev.pbx_id = p.id AND ev.event_type IN ('error', 'disconnected') AND ev.occurred_at >= ? AND ev.occurred_at <= ?) as gap_events_in_period
        FROM pbx_systems p
@@ -1682,6 +1684,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     .all(
       periodStart,
       periodEndTs,
+      ...deptParams,
       periodStart,
       periodEndTs,
       ...(siteId ? [siteId] : [])
@@ -1823,10 +1826,10 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
                WHERE lc.pbx_id = ext.pbx_id
                  AND ${callExtExpr} = TRIM(ext.extension_number)
                  AND lc.started_at >= ?
-                 AND lc.started_at <= ?) as callsInPeriod,
+                 AND lc.started_at <= ? ${deptFilter}) as callsInPeriod,
               (SELECT MAX(lc.started_at) FROM logical_calls lc
                WHERE lc.pbx_id = ext.pbx_id
-                 AND ${callExtExpr} = TRIM(ext.extension_number)) as lastCallAt
+                 AND ${callExtExpr} = TRIM(ext.extension_number) ${deptFilter}) as lastCallAt
        FROM extensions ext
        JOIN pbx_systems p ON p.id = ext.pbx_id
        JOIN sites s ON s.id = p.site_id
@@ -1836,7 +1839,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
        WHERE ${invWhereSql}
        ORDER BY ext.id ASC, ea.effective_from DESC`
     )
-    .all(periodStart, periodEndTs, ...invParams) as Array<{
+    .all(periodStart, periodEndTs, ...deptParams, ...deptParams, ...invParams) as Array<{
     extensionId: number;
     pbxId: number;
     pbxName: string;
@@ -2440,7 +2443,9 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
 });
 
 // PBX Systems & Collector Management
-apiRouter.get('/pbx', requireAuth, (_req, res) => {
+apiRouter.get('/pbx', requireAuth, (req, res) => {
+  const scope = getDepartmentScope(req.user);
+  const deptParams = scope.scoped ? [scope.departmentId] : [];
   const controllers = db
     .prepare(
       `SELECT p.*, s.name as site_name, s.home_area_code as site_home_area_code,
@@ -2468,9 +2473,10 @@ apiRouter.get('/pbx', requireAuth, (_req, res) => {
     .prepare(
       `SELECT pbx_id, substr(started_at, 1, 10) as day, CAST(substr(started_at, 12, 2) AS INTEGER) as hr, COUNT(*) as cnt
        FROM logical_calls
+       ${scope.scoped ? 'WHERE department_id = ?' : ''}
        GROUP BY pbx_id, day, hr`
     )
-    .all() as Array<{ pbx_id: number; day: string; hr: number; cnt: number }>;
+    .all(...deptParams) as Array<{ pbx_id: number; day: string; hr: number; cnt: number }>;
 
   const errorEventsByHour = db
     .prepare(
@@ -2491,8 +2497,8 @@ apiRouter.get('/pbx', requireAuth, (_req, res) => {
   }
 
   const latestDayRow = db
-    .prepare('SELECT MAX(substr(started_at, 1, 10)) as latest FROM logical_calls')
-    .get() as { latest: string | null } | undefined;
+    .prepare(`SELECT MAX(substr(started_at, 1, 10)) as latest FROM logical_calls ${scope.scoped ? 'WHERE department_id = ?' : ''}`)
+    .get(...deptParams) as { latest: string | null } | undefined;
   const anchorDate = latestDayRow?.latest && isValidIsoDate(latestDayRow.latest)
     ? new Date(`${latestDayRow.latest}T00:00:00Z`)
     : new Date();
@@ -3326,7 +3332,9 @@ apiRouter.get(
 );
 
 // Carrier-Neutral Tariff Plans, Outbound Rules & Billing Periods
-apiRouter.get('/tariffs', requireAuth, (_req, res) => {
+apiRouter.get('/tariffs', requireAuth, (req, res) => {
+  const scope = getDepartmentScope(req.user);
+  const deptParams = scope.scoped ? [scope.departmentId] : [];
   const plans = db.prepare('SELECT * FROM tariff_plans ORDER BY is_default DESC, id ASC').all();
   const versions = db.prepare('SELECT * FROM rate_versions ORDER BY effective_from DESC, id DESC').all();
   const patterns = db.prepare('SELECT * FROM digit_patterns ORDER BY call_type, priority DESC, id ASC').all();
@@ -3337,9 +3345,10 @@ apiRouter.get('/tariffs', requireAuth, (_req, res) => {
        FROM billing_adjustments ba
        JOIN billing_periods bp ON bp.id = ba.billing_period_id
        LEFT JOIN departments d ON d.id = ba.department_id
+       ${scope.scoped ? 'WHERE ba.department_id = ?' : ''}
        ORDER BY ba.id DESC`
     )
-    .all();
+    .all(...deptParams);
   const areaCodes = db.prepare('SELECT * FROM area_codes ORDER BY area_code ASC').all();
   const pbxDefaults =
     (db
@@ -3355,9 +3364,10 @@ apiRouter.get('/tariffs', requireAuth, (_req, res) => {
        WHERE lc.direction = 'OUTBOUND'
          AND lc.billing_status = 'RATED'
          AND COALESCE(bp.status, 'open') = 'open'
+         ${scope.scoped ? 'AND lc.department_id = ?' : ''}
        GROUP BY lc.destination_type`
     )
-    .all() as Array<{ destination_type: string; count: number }>;
+    .all(...deptParams) as Array<{ destination_type: string; count: number }>;
   const ratedCallCounts: Record<string, number> = {};
   for (const r of countRows) {
     ratedCallCounts[r.destination_type] = r.count;
@@ -4816,7 +4826,9 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
 });
 
 // Enterprise & Organization Management
-apiRouter.get('/organization', requireAuth, (_req, res) => {
+apiRouter.get('/organization', requireAuth, (req, res) => {
+  const scope = getDepartmentScope(req.user);
+  const deptParams = scope.scoped ? [scope.departmentId] : [];
   const enterprise = db.prepare('SELECT * FROM enterprises LIMIT 1').get();
   const sites = db.prepare('SELECT * FROM sites').all();
   const departments = db
@@ -4824,17 +4836,19 @@ apiRouter.get('/organization', requireAuth, (_req, res) => {
       `SELECT d.*, s.name as site_name,
               (SELECT cc.code FROM cost_centers cc WHERE cc.department_id = d.id LIMIT 1) as cost_center_code
        FROM departments d
-       LEFT JOIN sites s ON s.id = d.site_id`
+       LEFT JOIN sites s ON s.id = d.site_id
+       ${scope.scoped ? 'WHERE d.id = ?' : ''}`
     )
-    .all();
+    .all(...deptParams);
   const costCenters = db
     .prepare(
       `SELECT cc.*, d.name as department_name
        FROM cost_centers cc
        LEFT JOIN departments d ON d.id = cc.department_id
+       ${scope.scoped ? 'WHERE cc.department_id = ?' : ''}
        ORDER BY cc.code ASC`
     )
-    .all();
+    .all(...deptParams);
   const employees = db
     .prepare(
       `SELECT e.*, d.name as department_name, cc.code as cost_center_code, s.name as site_name,
@@ -4846,23 +4860,26 @@ apiRouter.get('/organization', requireAuth, (_req, res) => {
        LEFT JOIN departments d ON d.id = e.department_id
        LEFT JOIN cost_centers cc ON cc.id = e.cost_center_id
        LEFT JOIN sites s ON s.id = e.site_id
+       ${scope.scoped ? 'WHERE e.department_id = ?' : ''}
        ORDER BY e.full_name ASC, e.id ASC`
     )
-    .all();
+    .all(...deptParams);
+  // Extension history can identify previous owners in other departments.
   const extensions = db
     .prepare(
       `SELECT ext.*, p.name as pbx_name, s.name as site_name, emp.full_name as assigned_employee, ea.employee_id as assigned_employee_id, ea.effective_from,
-              (SELECT COUNT(*) FROM extension_assignments hist WHERE hist.extension_id = ext.id AND hist.effective_to IS NOT NULL) as history_count,
+              ${scope.scoped ? '0 as history_count, NULL as previous_employee, NULL' : `(SELECT COUNT(*) FROM extension_assignments hist WHERE hist.extension_id = ext.id AND hist.effective_to IS NOT NULL) as history_count,
               (SELECT e2.full_name FROM extension_assignments hist JOIN employees e2 ON e2.id = hist.employee_id WHERE hist.extension_id = ext.id AND hist.effective_to IS NOT NULL ORDER BY hist.effective_to DESC, hist.id DESC LIMIT 1) as previous_employee,
-              (SELECT hist.effective_to FROM extension_assignments hist WHERE hist.extension_id = ext.id AND hist.effective_to IS NOT NULL ORDER BY hist.effective_to DESC, hist.id DESC LIMIT 1) as previous_effective_to
+              (SELECT hist.effective_to FROM extension_assignments hist WHERE hist.extension_id = ext.id AND hist.effective_to IS NOT NULL ORDER BY hist.effective_to DESC, hist.id DESC LIMIT 1)`} as previous_effective_to
        FROM extensions ext
        JOIN pbx_systems p ON p.id = ext.pbx_id
        JOIN sites s ON s.id = p.site_id
        LEFT JOIN extension_assignments ea ON ea.extension_id = ext.id AND ea.effective_to IS NULL
        LEFT JOIN employees emp ON emp.id = ea.employee_id
+       ${scope.scoped ? 'WHERE emp.department_id = ?' : ''}
        ORDER BY p.id, ext.extension_number`
     )
-    .all();
+    .all(...deptParams);
   const trunkGroups = db
     .prepare(
       `SELECT tg.*, p.name as pbx_name, tp.name as tariff_plan_name,
@@ -4885,7 +4902,7 @@ apiRouter.get('/organization', requireAuth, (_req, res) => {
        ORDER BY t.pbx_id ASC, t.trunk_identifier ASC`
     )
     .all();
-  const unmappedTrunks = db
+  const unmappedTrunks = scope.scoped ? [] : db
     .prepare(
       `SELECT src.pbx_id, p.name as pbx_name, src.trunk_identifier,
               COUNT(DISTINCT src.call_ref) as call_count, MAX(src.started_at) as last_seen_at
@@ -4914,10 +4931,11 @@ apiRouter.get('/organization', requireAuth, (_req, res) => {
       `SELECT ac.*, cc.code as cost_center_code, cc.name as cost_center_name
        FROM account_codes ac
        LEFT JOIN cost_centers cc ON cc.id = ac.cost_center_id
+       ${scope.scoped ? 'WHERE cc.department_id = ?' : ''}
        ORDER BY ac.code ASC`
     )
-    .all();
-  const unmappedAccountCodes = db
+    .all(...deptParams);
+  const unmappedAccountCodes = scope.scoped ? [] : db
     .prepare(
       `SELECT src.code, COUNT(DISTINCT src.call_ref) as call_count, MAX(src.started_at) as last_seen_at
        FROM (
@@ -6845,6 +6863,18 @@ apiRouter.delete('/reports/saved/:id', requireAuth, (req, res) => {
   res.status(result.changes ? 200 : 404).json(result.changes ? { ok: true } : { error: 'Saved report not found.' });
 });
 
+// The unassigned filter takes precedence in SQL. Older jobs may also
+// carry a department ID, which alone cannot prove the file is scoped.
+function isDepartmentReport(filtersJson: string, departmentId: number | null): boolean {
+  if (!departmentId) return false;
+  try {
+    const filters = JSON.parse(filtersJson);
+    return filters?.departmentId === departmentId && !filters.departmentUnassigned;
+  } catch {
+    return false;
+  }
+}
+
 apiRouter.get('/reports/catalog', requireAuth, (req, res) => {
   const allJobs = db.prepare('SELECT * FROM report_jobs ORDER BY id DESC LIMIT 60').all() as Array<{
     id: number;
@@ -6853,15 +6883,7 @@ apiRouter.get('/reports/catalog', requireAuth, (req, res) => {
   }>;
   const deptScope = getDepartmentScope(req.user);
   const jobs = deptScope.scoped
-    ? allJobs.filter((j) => {
-        if (!deptScope.departmentId) return false;
-        try {
-          const parsedFilters = JSON.parse(j.filters_json) as { departmentId?: number };
-          return parsedFilters.departmentId === deptScope.departmentId;
-        } catch {
-          return false;
-        }
-      })
+    ? allJobs.filter((job) => isDepartmentReport(job.filters_json, deptScope.departmentId))
     : allJobs.slice(0, 30);
   const schedules = ['Super Administrator', 'System Administrator', 'Billing Administrator'].includes(req.user!.role)
     ? db.prepare(`SELECT s.*, c.schedule_id IS NOT NULL AS configured
@@ -7092,7 +7114,7 @@ apiRouter.post('/reports/generate', requireAuth, asyncHandler(async (req, res) =
     (parsed.data.departmentId === 'unassigned' || Boolean(parsed.data.departmentUnassigned));
   const scopedDepartmentId = deptScope.scoped
     ? (deptScope.departmentId ?? -1)
-    : typeof parsed.data.departmentId === 'number'
+    : !wantsUnassigned && typeof parsed.data.departmentId === 'number'
       ? parsed.data.departmentId
       : undefined;
   const result = await writeReportExportFile({
@@ -7261,18 +7283,9 @@ apiRouter.get('/reports/:id/download', requireAuth, (req, res) => {
     return;
   }
   const deptScope = getDepartmentScope(req.user);
-  if (deptScope.scoped) {
-    let jobDeptId: number | null = null;
-    try {
-      const parsedFilters = JSON.parse(job.filters_json) as { departmentId?: number };
-      jobDeptId = typeof parsedFilters.departmentId === 'number' ? parsedFilters.departmentId : null;
-    } catch {
-      jobDeptId = null;
-    }
-    if (!deptScope.departmentId || jobDeptId !== deptScope.departmentId) {
-      res.status(403).json({ error: 'Insufficient permissions for this report artifact.' });
-      return;
-    }
+  if (deptScope.scoped && !isDepartmentReport(job.filters_json, deptScope.departmentId)) {
+    res.status(403).json({ error: 'Insufficient permissions for this report artifact.' });
+    return;
   }
   const safePath = path.resolve(REPORTS_DIR, path.basename(job.file_name));
   if (!safePath.startsWith(REPORTS_DIR + path.sep) || !fs.existsSync(safePath)) {
@@ -7727,7 +7740,7 @@ apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), 
     res.status(409).json({ error: `Username "${d.username}" already exists.` });
     return;
   }
-  if ((d.role === 'Department Manager' || d.role === 'Employee') && !d.departmentId) {
+  if (isDepartmentScopedRole(d.role) && !d.departmentId) {
     res.status(400).json({ error: `Please assign a department for ${d.role} accounts.` });
     return;
   }
@@ -7744,6 +7757,38 @@ apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), 
     .run(d.username, d.fullName, d.email, d.role, d.departmentId ?? null, hashPassword(d.password));
   logAudit(req.user!.username, 'CREATE_USER', 'users', Number(info.lastInsertRowid), `Created ${d.username} with role ${d.role}`);
   res.status(201).json({ id: Number(info.lastInsertRowid) });
+});
+
+apiRouter.patch('/admin/users/:id/department', requireAuth, requireRole('Super Administrator'), (req, res) => {
+  const id = parsePositiveInt(req.params.id);
+  const parsed = z.object({ departmentId: z.number().int().positive() }).safeParse(req.body);
+  if (!id || !parsed.success) {
+    res.status(400).json({ error: 'A valid operator and department are required.' });
+    return;
+  }
+  const target = db.prepare('SELECT username, role, department_id FROM users WHERE id = ?').get(id) as
+    { username: string; role: UserRole; department_id: number | null } | undefined;
+  if (!target) {
+    res.status(404).json({ error: 'Operator account not found.' });
+    return;
+  }
+  if (!isDepartmentScopedRole(target.role)) {
+    res.status(400).json({ error: 'This role has enterprise-wide access.' });
+    return;
+  }
+  const { departmentId } = parsed.data;
+  if (!db.prepare('SELECT id FROM departments WHERE id = ?').get(departmentId)) {
+    res.status(404).json({ error: 'Selected department not found.' });
+    return;
+  }
+  if (target.department_id !== departmentId) {
+    db.transaction(() => {
+      db.prepare('UPDATE users SET department_id = ?, token_version = token_version + 1 WHERE id = ?').run(departmentId, id);
+      logAudit(req.user!.username, 'ASSIGN_USER_DEPARTMENT', 'users', id,
+        `${target.username} department changed from ${target.department_id ?? 'unassigned'} to ${departmentId}`);
+    })();
+  }
+  res.json({ departmentId });
 });
 
 apiRouter.patch('/admin/users/:id/toggle', requireAuth, requireRole('Super Administrator'), (req, res) => {

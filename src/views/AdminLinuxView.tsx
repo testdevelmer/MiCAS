@@ -19,6 +19,7 @@ import {
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiDownload, apiFetch, formatTimestamp, setAuthToken } from '../lib/api.ts';
 import { MIVB_SMDR_GOLDEN_RULES } from '../lib/mivbGuidelines.ts';
+import { isDepartmentScopedRole } from '../lib/permissions.ts';
 import { normalizeUiTheme } from '../lib/theme.ts';
 import type { UiThemeSettings, UserRole } from '../types/smdr.ts';
 
@@ -136,7 +137,7 @@ const RBAC_MATRIX: Array<{ role: string; calls: string; billing: string; pbx: st
   { role: 'System Administrator', calls: 'All Sites', billing: 'Re-rate & Rules', pbx: 'Full Write', admin: 'System & Backups' },
   { role: 'Billing Administrator', calls: 'All Sites', billing: 'Full Write', pbx: 'Assign Tariffs', admin: 'No' },
   { role: 'Department Manager', calls: 'Own Dept', billing: 'Dept Chargeback', pbx: 'Read', admin: 'No' },
-  { role: 'Supervisor', calls: 'All Sites', billing: 'Read + Ack Alerts', pbx: 'Read', admin: 'No' },
+  { role: 'Supervisor', calls: 'Own Dept', billing: 'Read + Ack Alerts', pbx: 'Read', admin: 'No' },
   { role: 'Auditor', calls: 'All Sites', billing: 'Read Only', pbx: 'Read Only', admin: 'Read Audit/Doctor' },
   { role: 'Report Viewer', calls: 'Read Only', billing: 'Reports Only', pbx: 'Read Only', admin: 'No' },
   { role: 'Employee', calls: 'Own Dept', billing: 'Read Only', pbx: 'Read Only', admin: 'No' },
@@ -384,7 +385,7 @@ export function AdminLinuxView({
     e.preventDefault();
     setNotice('');
     setErrorMsg('');
-    const requiresDepartment = role === 'Department Manager' || role === 'Employee';
+    const requiresDepartment = isDepartmentScopedRole(role);
     try {
       await apiFetch('/api/v1/admin/users', {
         method: 'POST',
@@ -401,10 +402,27 @@ export function AdminLinuxView({
       setFullName('');
       setEmail('');
       setPassword('');
+      setDepartmentId('');
       setNotice('Operator account created.');
       loadOverview();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create operator account');
+    }
+  }
+
+  async function assignDepartment(event: FormEvent<HTMLFormElement>, id: number) {
+    event.preventDefault();
+    const departmentId = Number(new FormData(event.currentTarget).get('department'));
+    setNotice('');
+    setErrorMsg('');
+    try {
+      await apiFetch(`/api/v1/admin/users/${id}/department`, {
+        method: 'PATCH', body: JSON.stringify({ departmentId }),
+      });
+      setNotice('Department saved. Operators whose department changed must sign in again.');
+      await loadOverview();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to assign department.');
     }
   }
 
@@ -669,7 +687,24 @@ export function AdminLinuxView({
                     <tr key={u.id} className="hover:bg-[var(--glass-hover)]">
                       <td className="px-4 py-2 font-mono font-semibold">{u.username}</td>
                       <td className="px-4 py-2">{u.full_name}</td>
-                      <td className="px-4 py-2">{u.role}</td>
+                      <td className="px-4 py-2">
+                        {u.role}
+                        {isDepartmentScopedRole(u.role) && (isSuperAdmin ? (
+                          <form key={u.department_id ?? 'unassigned'} onSubmit={(e) => assignDepartment(e, u.id)}
+                            className="mt-1 flex items-center gap-2">
+                            <select required name="department" defaultValue={u.department_id ?? ''}
+                              aria-label={`Department for ${u.username}`} className="glass-input rounded-lg px-2 py-1 max-w-44">
+                              <option value="">Assign department</option>
+                              {data.departments?.map((dept) => (
+                                <option key={dept.id} value={dept.id}>{dept.name}</option>
+                              ))}
+                            </select>
+                            <button type="submit" className="text-[var(--dashboard-accent)] hover:underline">Save</button>
+                          </form>
+                        ) : (
+                          <div>{data.departments?.find((d) => d.id === u.department_id)?.name ?? 'Unassigned'}</div>
+                        ))}
+                      </td>
                       <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400 tabular-nums">
                         {formatTimestamp(u.last_login_at)}
                       </td>
@@ -826,7 +861,7 @@ export function AdminLinuxView({
                 />
                 <select
                   value={role}
-                  onChange={(e) => setRole(e.target.value as UserRole)}
+                  onChange={(e) => { setRole(e.target.value as UserRole); setDepartmentId(''); }}
                   className="glass-input px-2.5 py-1.5 rounded-[11px]"
                 >
                   <option value="Super Administrator">Super Administrator</option>
@@ -838,7 +873,7 @@ export function AdminLinuxView({
                   <option value="Report Viewer">Report Viewer</option>
                   <option value="Employee">Employee</option>
                 </select>
-                {(role === 'Department Manager' || role === 'Employee') && (
+                {isDepartmentScopedRole(role) && (
                   <select
                     required
                     value={departmentId}

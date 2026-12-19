@@ -101,6 +101,10 @@ After installation, open the MiCAS HTTPS address and complete the setup wizard.
 - **Run manual DB backup:** `sudo systemctl start smdr-insight-backup.service`
 - **Check application readiness:** `curl --fail http://127.0.0.1:3000/api/v1/health`
 
+### Department access after an upgrade
+
+Supervisors, Department Managers and Employees need an assigned department. A Super Administrator can set it in **Administration → Operator Accounts & Roles**. Unassigned operators see no department calls, reports or alerts. Changing an assignment ends the operator’s current sessions. Auditors and Report Viewers retain enterprise-wide read access.
+
 ### Recovering interrupted SMDR captures
 
 At startup MiCAS checks pending disk captures before reconnecting to PBX controllers. It recovers entries associated with the current database and checks for existing records before posting. Incomplete imports, interrupted TCP fragments and potential duplicate charges go to **SMDR Inspector → Quarantine** for review.

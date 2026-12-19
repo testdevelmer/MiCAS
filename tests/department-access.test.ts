@@ -1,0 +1,132 @@
+import express from 'express';
+import fs from 'node:fs';
+import http from 'node:http';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+
+const dir = vi.hoisted(() => {
+  process.env.SMDR_DATA_DIR = `/tmp/micas-department-${process.pid}-${Date.now()}`;
+  return process.env.SMDR_DATA_DIR;
+});
+import { signToken, type UserRole } from '../src/server/auth.ts';
+import { db, initSchema } from '../src/server/db.ts';
+import { apiRouter } from '../src/server/routes.ts';
+import { seedInitialData } from '../src/server/seed.ts';
+
+let server: http.Server;
+let base: string;
+
+function user(role: UserRole, departmentId: number | null = null) {
+  const username = role + (departmentId ?? '');
+  const email = 'operator@example.test';
+  const id = Number(db.prepare('INSERT INTO users (username, full_name, email, role, password_hash, department_id) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(username, role, email, role, '', departmentId).lastInsertRowid);
+  const token = () => signToken({ id, username, fullName: role, role, departmentId, email });
+  const bearer = token();
+  const request = (url: string, body?: object, method = body ? 'POST' : 'GET') =>
+    fetch(base + url, { method, headers: { Authorization: 'Bearer ' + bearer, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  return { id, token, request, async json(url: string, body?: object) {
+    const response = await request(url, body);
+    expect(response.status, url).toBe(200);
+    return response.json();
+  } };
+}
+
+let admin: ReturnType<typeof user>, supervisor: ReturnType<typeof user>, unassigned: ReturnType<typeof user>;
+let own: number, other: number, ownCall: number, otherCall: number, otherAlert: number, period: number;
+const filters = { startDate: '2026-04-01', endDate: '2026-04-30', reportType: 'detailed_calls' };
+
+beforeAll(async () => {
+  initSchema();
+  seedInitialData({ cleanProduction: true });
+  const app = express();
+  app.use(express.json());
+  app.use('/api/v1', apiRouter);
+  server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v1`;
+  const pbx = db.prepare('SELECT id, site_id FROM pbx_systems LIMIT 1').get() as { id: number; site_id: number };
+  period = Number(db.prepare("INSERT INTO billing_periods (period_code, start_date, end_date) VALUES ('2026-04','2026-04-01','2026-04-30')").run().lastInsertRowid);
+  function fixture(name: string) {
+    const dept = Number(db.prepare('INSERT INTO departments (name, site_id) VALUES (?, ?)').run(name, pbx.site_id).lastInsertRowid);
+    const call = Number(db.prepare(`INSERT INTO logical_calls (correlation_key, pbx_id, site_id, department_id,
+      started_at, ended_at, total_duration_sec, direction, destination_type, outcome, billing_status, calling_party, called_party, billing_period_id)
+      VALUES (?, ?, ?, ?, '2026-04-12T10:00:00Z', '2026-04-12T10:01:00Z', 60, 'OUTBOUND', 'IDD', 'ANSWERED', 'RATED', '2001', '12345', ?)`)
+      .run(name, pbx.id, pbx.site_id, dept, period).lastInsertRowid);
+    const alert = Number(db.prepare("INSERT INTO alert_events (pbx_id, logical_call_id, severity, title, details) VALUES (?, ?, 'warning', ?, ?)")
+      .run(pbx.id, call, name, name).lastInsertRowid);
+    db.prepare("INSERT INTO billing_adjustments (billing_period_id, department_id, amount_centavos, reason, created_by) VALUES (?, ?, -500, ?, 'admin')")
+      .run(period, dept, name);
+    return [dept, call, alert];
+  }
+  [own, ownCall] = fixture('Own');
+  [other, otherCall, otherAlert] = fixture('Other');
+  admin = user('Super Administrator');
+  supervisor = user('Supervisor', own);
+  unassigned = user('Supervisor');
+});
+
+afterAll(async () => {
+  if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+  db.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+it('limits calls, chargebacks, directory, PBX coverage and tariff adjustments to the assigned department', async () => {
+  const op = supervisor;
+  expect((await op.json('/calls')).items.map((r: { id: number }) => r.id)).toEqual([ownCall]);
+  expect((await op.request('/calls/' + otherCall)).status).toBe(403);
+  expect((await op.request('/smdr/errors')).status).toBe(403);
+  const charges = await op.json('/accounting/chargeback?periodId=' + period);
+  expect(charges.rows).toMatchObject([{ departmentId: own, totalCalls: 1 }]);
+  expect(charges.adjustments).toMatchObject([{ department_id: own }]);
+  expect((await op.json('/organization')).departments).toMatchObject([{ id: own }]);
+  const tariffs = await op.json('/tariffs');
+  expect(tariffs.adjustments).toMatchObject([{ department_id: own }]);
+  expect(tariffs.ratedCallCounts.IDD).toBe(1);
+  const days = Object.values((await op.json('/pbx')).coverage).flat() as Array<{ hours: Array<{ count: number }> }>;
+  expect(days.flatMap((d) => d.hours).reduce((n, h) => n + h.count, 0)).toBe(1);
+});
+
+it('keeps reports scoped even with a conflicting filter or a direct download link', async () => {
+  const scoped = { ...filters, departmentId: other };
+  expect((await supervisor.json('/reports/preview', scoped)).totalCalls).toBe(1);
+  const result = await supervisor.json('/reports/generate', { ...scoped, format: 'csv' });
+  expect(result.rowCount).toBe(1);
+  expect((await supervisor.request('/reports/' + result.jobId + '/download')).status).toBe(200);
+  const foreign = await admin.json('/reports/generate', { ...scoped, format: 'csv' });
+  expect((await supervisor.request('/reports/' + foreign.jobId + '/download')).status).toBe(403);
+  db.prepare('UPDATE report_jobs SET filters_json = ? WHERE id = ?')
+    .run(JSON.stringify({ departmentId: own, departmentUnassigned: true }), foreign.jobId);
+  expect((await supervisor.request('/reports/' + foreign.jobId + '/download')).status).toBe(403);
+  expect((await supervisor.json('/reports/catalog')).jobs).toMatchObject([{ id: result.jobId }]);
+});
+
+it('only permits acknowledgement of alerts in the assigned department', async () => {
+  expect((await supervisor.json('/alerts')).events).toMatchObject([{ logical_call_id: ownCall }]);
+  expect((await supervisor.request('/alerts/' + otherAlert + '/acknowledge', {})).status).toBe(403);
+  expect(await supervisor.json('/alerts/acknowledge-all', {})).toMatchObject({ updated: 1 });
+  expect(db.prepare('SELECT acknowledged FROM alert_events WHERE id = ?').pluck().get(otherAlert)).toBe(0);
+});
+
+it.each(['Auditor', 'Report Viewer'] as const)('retains enterprise read access for %s', async (role) => {
+  const op = user(role);
+  expect((await op.json('/calls')).total).toBe(2);
+  expect((await op.json('/reports/preview', filters)).totalCalls).toBe(2);
+  expect((await op.json('/alerts')).events).toHaveLength(2);
+  expect((await op.request('/alerts/acknowledge-all', {})).status).toBe(403);
+});
+
+it('requires a department at creation and lets only a Super Administrator assign legacy accounts', async () => {
+  expect((await admin.request('/admin/users', { username: 'newuser', fullName: 'Test User', email: 'new@example.test',
+    role: 'Supervisor', password: 'TestOnly123!' })).status).toBe(400);
+  expect((await unassigned.json('/calls')).total).toBe(0);
+  expect((await unassigned.json('/reports/preview', filters)).totalCalls).toBe(0);
+  expect((await unassigned.json('/alerts')).events).toEqual([]);
+  const url = '/admin/users/' + unassigned.id + '/department';
+  expect((await supervisor.request(url, { departmentId: other }, 'PATCH')).status).toBe(403);
+  expect((await admin.request(url, { departmentId: 999999 }, 'PATCH')).status).toBe(404);
+  expect((await admin.request(url, { departmentId: other }, 'PATCH')).status).toBe(200);
+  expect((await unassigned.request('/calls')).status).toBe(401);
+  const fresh = await fetch(base + '/calls', { headers: { Authorization: 'Bearer ' + unassigned.token() } });
+  expect((await fresh.json()).items).toMatchObject([{ id: otherCall }]);
+});
