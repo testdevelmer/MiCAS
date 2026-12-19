@@ -1,5 +1,5 @@
 import { escapeCsvCell } from '../lib/csv.ts';
-import { percentageCentavos, phpToCentavos } from '../lib/money.ts';
+import { phpToCentavos } from '../lib/money.ts';
 import crypto from 'crypto';
 import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import fs from 'fs';
@@ -3906,6 +3906,7 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, (req, res) => {
     enabled: p.enabled,
   }));
 
+  const scope = getDepartmentScope(req.user);
   const laterPublishedVersions = db
     .prepare(
       `SELECT effective_from, effective_to
@@ -3925,9 +3926,10 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, (req, res) => {
        WHERE COALESCE(bp.status, 'open') = 'open'
          AND lc.direction = 'OUTBOUND'
          AND lc.billing_status = 'RATED'
-         AND substr(lc.started_at, 1, 10) >= ?`
+         AND substr(lc.started_at, 1, 10) >= ?
+         ${scope.scoped ? 'AND lc.department_id = ?' : ''}`
     )
-    .all(effectiveFrom) as Array<{
+    .all(effectiveFrom, ...(scope.scoped ? [scope.departmentId] : [])) as Array<{
     id: number;
     pbx_id: number;
     started_at: string;
@@ -4411,7 +4413,7 @@ apiRouter.get('/accounting/chargeback', requireAuth, (req, res) => {
       `SELECT d.id as departmentId,
               d.name as departmentName,
               d.division as division,
-              MAX(cc.code) as costCenterCode,
+              cc.code as costCenterCode,
               COUNT(lc.id) as totalCalls,
               SUM(CASE WHEN lc.billing_status = 'RATED' THEN 1 ELSE 0 END) as billableCalls,
               COALESCE(SUM(CASE WHEN lc.billing_status = 'RATED' THEN lc.billable_duration_sec ELSE 0 END), 0) as durationSec,
@@ -4428,16 +4430,24 @@ apiRouter.get('/accounting/chargeback', requireAuth, (req, res) => {
                 FROM billing_adjustments ba
                 WHERE ba.billing_period_id = ? AND ba.department_id = d.id
               ), 0) as adjustmentCentavos
-       FROM departments d
-       LEFT JOIN cost_centers cc ON cc.department_id = d.id
-       LEFT JOIN logical_calls lc ON lc.department_id = d.id
+       FROM (
+         SELECT id, name, division FROM departments
+         UNION ALL SELECT NULL, 'Unassigned', 'No department'
+       ) d
+       -- Join at most one label per department so each call contributes once.
+       LEFT JOIN (
+         SELECT department_id, CASE WHEN COUNT(*) = 1 THEN MIN(code) ELSE 'Multiple' END as code
+         FROM cost_centers GROUP BY department_id
+       ) cc ON cc.department_id = d.id
+       LEFT JOIN logical_calls lc ON lc.department_id IS d.id
          AND (lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND lc.started_at >= ? AND lc.started_at <= ?))
        ${deptWhere}
        GROUP BY d.id
+       HAVING d.id IS NOT NULL OR COUNT(lc.id) > 0
        ORDER BY subscriberChargeCentavos DESC, d.name ASC`
     )
     .all(periodRow.id, periodRow.id, periodRow.start_date, `${periodRow.end_date}T23:59:59Z`, ...deptParams) as Array<{
-    departmentId: number;
+    departmentId: number | null;
     departmentName: string;
     division: string;
     costCenterCode: string | null;
@@ -4470,15 +4480,14 @@ apiRouter.get('/accounting/chargeback', requireAuth, (req, res) => {
               COALESCE(SUM(lc.subscriber_charge_centavos), 0) as subscriberChargeCentavos,
               COALESCE(SUM(lc.tax_centavos), 0) as taxCentavos
        FROM logical_calls lc
-       WHERE lc.department_id IS NOT NULL
-         AND lc.billing_status = 'RATED'
+       WHERE lc.billing_status = 'RATED'
          AND (lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND lc.started_at >= ? AND lc.started_at <= ?))
          ${catSqlWhere}
        GROUP BY lc.department_id, lc.destination_type
        ORDER BY subscriberChargeCentavos DESC, calls DESC`
     )
     .all(periodRow.id, periodRow.start_date, `${periodRow.end_date}T23:59:59Z`, ...deptParams) as Array<{
-    departmentId: number;
+    departmentId: number | null;
     callType: string;
     calls: number;
     durationSec: number;
@@ -4487,7 +4496,7 @@ apiRouter.get('/accounting/chargeback', requireAuth, (req, res) => {
     taxCentavos: number;
   }>;
 
-  const categoriesByDept = new Map<number, typeof catRows>();
+  const categoriesByDept = new Map<number | null, typeof catRows>();
   for (const cr of catRows) {
     const list = categoriesByDept.get(cr.departmentId) ?? [];
     list.push(cr);
@@ -4513,6 +4522,7 @@ apiRouter.get('/accounting/chargeback', requireAuth, (req, res) => {
 
   const mapped = rows.map((r) => ({
     ...r,
+    departmentId: r.departmentId ?? 'unassigned',
     totalDueCentavos: r.subscriberChargeCentavos + r.taxCentavos + r.adjustmentCentavos,
     categories: categoriesByDept.get(r.departmentId) ?? [],
   }));
@@ -4557,6 +4567,65 @@ apiRouter.get('/accounting/chargeback', requireAuth, (req, res) => {
   });
 });
 
+type MarkupCall = {
+  id: number;
+  pbx_id: number;
+  started_at: string;
+  direction: string;
+  destination_type: string;
+  outcome: string;
+  billable_duration_sec: number;
+  normalized_number: string | null;
+  trunk_identifier: string | null;
+  trunk_group_id: number | null;
+  subscriber_charge_centavos: number;
+  tax_centavos: number;
+  locked: number;
+};
+
+function markupCalls(
+  callType: string,
+  period: { id: number; start_date: string; end_date: string } | undefined,
+  scope: ReturnType<typeof getDepartmentScope>
+) {
+  return db.prepare(`
+    SELECT lc.id, lc.pbx_id, lc.started_at, lc.direction, lc.destination_type, lc.outcome,
+           lc.billable_duration_sec, lc.normalized_number, lc.trunk_identifier, lc.trunk_group_id,
+           lc.subscriber_charge_centavos, lc.tax_centavos,
+           EXISTS (
+             SELECT 1 FROM billing_periods bp WHERE bp.status = 'locked'
+               AND (bp.id = lc.billing_period_id OR substr(lc.started_at, 1, 10) BETWEEN bp.start_date AND bp.end_date)
+           ) AS locked
+    FROM logical_calls lc
+    WHERE lc.billing_status = 'RATED' AND lc.destination_type = ?
+      ${period ? 'AND (lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND lc.started_at >= ? AND lc.started_at <= ?))' : 'AND NOT locked'}
+      ${scope.scoped ? 'AND lc.department_id = ?' : ''}
+  `).all(callType, ...(period ? [period.id, period.start_date, `${period.end_date}T23:59:59Z`] : []),
+    ...(scope.scoped ? [scope.departmentId] : [])) as MarkupCall[];
+}
+
+type MarkupTariff = ReturnType<typeof resolveEffectiveTariffForCall>;
+
+function markupTariff(c: MarkupCall, syncTrunkGroup: boolean) {
+  return resolveEffectiveTariffForCall({
+    callId: c.id, pbxId: c.pbx_id, trunkIdentifier: c.trunk_identifier,
+    trunkGroupId: c.trunk_group_id, callStartedAt: c.started_at,
+  }, { syncTrunkGroup });
+}
+
+function rateMarkupCall(c: MarkupCall, ctx: MarkupTariff) {
+  return rateClassifiedCall({
+    direction: c.direction,
+    destinationType: c.destination_type,
+    outcome: c.outcome,
+    durationSec: c.billable_duration_sec,
+    normalizedDigits: c.normalized_number ?? '',
+    patterns: ctx.patterns,
+    localCallsFree: ctx.localCallsFree,
+    noEffectiveTariffReason: ctx.noEffectiveTariffReason,
+  });
+}
+
 apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
   const schema = z.object({
     periodId: z.number().int().positive().optional(),
@@ -4583,60 +4652,21 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
     return;
   }
 
-  const activePattern = db
-    .prepare(
-      `SELECT dp.subscriber_markup_pct, dp.tax_percent
-       FROM digit_patterns dp
-       JOIN rate_versions rv ON rv.id = dp.rate_version_id AND rv.is_active = 1 AND COALESCE(rv.status, 'published') = 'published'
-       JOIN tariff_plans tp ON tp.id = rv.tariff_plan_id
-       WHERE dp.call_type = ? AND dp.enabled = 1
-       ORDER BY tp.is_default DESC, dp.priority DESC, dp.id ASC
-       LIMIT 1`
-    )
-    .get(callType) as { subscriber_markup_pct: number; tax_percent: number } | undefined;
-
-  const deptScope = getDepartmentScope(req.user);
-  const deptWhere = deptScope.scoped
-    ? deptScope.departmentId
-      ? 'AND lc.department_id = ?'
-      : 'AND 1 = 0'
-    : '';
-  const deptParams = deptScope.scoped && deptScope.departmentId ? [deptScope.departmentId] : [];
-
-  const calls = db
-    .prepare(
-      `SELECT lc.id, lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.tax_centavos,
-              COALESCE(dp.fixed_fee_centavos, 0) as fixed_fee_centavos,
-              COALESCE(dp.tax_percent, tp.tax_percent, ?) as tax_percent
-       FROM logical_calls lc
-       LEFT JOIN (
-         SELECT cc1.logical_call_id, cc1.digit_pattern_id, cc1.tariff_plan_id
-         FROM call_charges cc1
-         WHERE cc1.id = (SELECT MAX(cc2.id) FROM call_charges cc2 WHERE cc2.logical_call_id = cc1.logical_call_id)
-       ) cc ON cc.logical_call_id = lc.id
-       LEFT JOIN digit_patterns dp ON dp.id = cc.digit_pattern_id
-       LEFT JOIN tariff_plans tp ON tp.id = cc.tariff_plan_id
-       WHERE lc.billing_status = 'RATED'
-         AND lc.destination_type = ?
-         AND (lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND lc.started_at >= ? AND lc.started_at <= ?))
-         ${deptWhere}`
-    )
-    .all(
-      activePattern?.tax_percent ?? 12,
-      callType,
-      periodRow.id,
-      periodRow.start_date,
-      `${periodRow.end_date}T23:59:59Z`,
-      ...deptParams
-    ) as Array<{
-    id: number;
-    base_cost_centavos: number;
-    subscriber_charge_centavos: number;
-    tax_centavos: number;
-    fixed_fee_centavos: number;
-    tax_percent: number;
-  }>;
-
+  // Apply changes only active, published versions. Historical versions can
+  // still be effective for individual calls and must keep their original markup.
+  const activePatterns = db.prepare(`
+    SELECT dp.id, dp.subscriber_markup_pct
+    FROM digit_patterns dp
+    JOIN rate_versions rv ON rv.id = dp.rate_version_id AND rv.is_active = 1 AND COALESCE(rv.status, 'published') = 'published'
+    JOIN tariff_plans tp ON tp.id = rv.tariff_plan_id
+    WHERE dp.call_type = ? AND dp.enabled = 1
+    ORDER BY tp.is_default DESC, dp.priority DESC, dp.id ASC
+  `).all(callType) as Array<{ id: number; subscriber_markup_pct: number }>;
+  const proposedIds = new Set(activePatterns.map((p) => p.id));
+  const calls = markupCalls(callType, periodRow, getDepartmentScope(req.user));
+  // Plan resolution depends on the controller, trunk and call date. Reuse it
+  // within one preview only, without syncing mappings or writing any charges.
+  const tariffs = new Map<string, MarkupTariff>();
   let currentSubtotalCentavos = 0;
   let currentTaxCentavos = 0;
   let projectedSubtotalCentavos = 0;
@@ -4645,10 +4675,22 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
   for (const c of calls) {
     currentSubtotalCentavos += c.subscriber_charge_centavos;
     currentTaxCentavos += c.tax_centavos;
-    const nextSub = c.base_cost_centavos + percentageCentavos(c.base_cost_centavos, newMarkupPct) + c.fixed_fee_centavos;
-    const nextTax = percentageCentavos(nextSub, c.tax_percent);
-    projectedSubtotalCentavos += nextSub;
-    projectedTaxCentavos += nextTax;
+    const key = JSON.stringify([c.pbx_id, c.trunk_identifier, c.trunk_group_id, c.started_at.slice(0, 10)]);
+    let ctx = tariffs.get(key);
+    if (!ctx) {
+      ctx = markupTariff(c, false);
+      ctx.patterns = ctx.patterns.map((rule) => proposedIds.has(rule.id)
+        ? { ...rule, subscriberMarkupPct: newMarkupPct } : rule);
+      tariffs.set(key, ctx);
+    }
+    if (c.locked || (!ctx.tariffPlanId && !ctx.isPrivateTieTrunk)) {
+      projectedSubtotalCentavos += c.subscriber_charge_centavos;
+      projectedTaxCentavos += c.tax_centavos;
+    } else if (!ctx.isPrivateTieTrunk) {
+      const trace = rateMarkupCall(c, ctx);
+      projectedSubtotalCentavos += trace.subscriberChargeCentavos;
+      projectedTaxCentavos += trace.taxCentavos;
+    }
   }
 
   const currentTotalCentavos = currentSubtotalCentavos + currentTaxCentavos;
@@ -4660,7 +4702,8 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
     periodStatus: periodRow.status,
     callType,
     callCount: calls.length,
-    currentMarkupPct: activePattern?.subscriber_markup_pct ?? 15,
+    currentMarkupPct: activePatterns[0]?.subscriber_markup_pct ?? 15,
+    rulesToChange: activePatterns.filter((p) => p.subscriber_markup_pct !== newMarkupPct).length,
     newMarkupPct,
     currentSubtotalCentavos,
     currentTaxCentavos,
@@ -4703,51 +4746,7 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
     }
   }
 
-  const callsSql = periodRow
-    ? `SELECT lc.id, lc.pbx_id, lc.started_at, lc.direction, lc.destination_type, lc.outcome, lc.billable_duration_sec,
-              lc.normalized_number, lc.trunk_identifier, lc.trunk_group_id
-       FROM logical_calls lc
-       LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
-       WHERE COALESCE(bp.status, 'open') = 'open'
-         AND NOT EXISTS (
-           SELECT 1 FROM billing_periods bp_lock
-           WHERE bp_lock.status = 'locked'
-             AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
-             AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
-         )
-         AND lc.billing_status = 'RATED'
-         AND lc.destination_type = ?
-         AND (lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND lc.started_at >= ? AND lc.started_at <= ?))`
-    : `SELECT lc.id, lc.pbx_id, lc.started_at, lc.direction, lc.destination_type, lc.outcome, lc.billable_duration_sec,
-              lc.normalized_number, lc.trunk_identifier, lc.trunk_group_id
-       FROM logical_calls lc
-       LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
-       WHERE COALESCE(bp.status, 'open') = 'open'
-         AND NOT EXISTS (
-           SELECT 1 FROM billing_periods bp_lock
-           WHERE bp_lock.status = 'locked'
-             AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
-             AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
-         )
-         AND lc.billing_status = 'RATED'
-         AND lc.destination_type = ?`;
-
-  const calls = (
-    periodRow
-      ? db.prepare(callsSql).all(callType, periodRow.id, periodRow.start_date, `${periodRow.end_date}T23:59:59Z`)
-      : db.prepare(callsSql).all(callType)
-  ) as Array<{
-    id: number;
-    pbx_id: number;
-    started_at: string;
-    direction: string;
-    destination_type: string;
-    outcome: string;
-    billable_duration_sec: number;
-    normalized_number: string | null;
-    trunk_identifier: string | null;
-    trunk_group_id: number | null;
-  }>;
+  const calls = markupCalls(callType, periodRow, getDepartmentScope(req.user));
 
   let patternsUpdated = 0;
   let rerated = 0;
@@ -4756,42 +4755,25 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
       .prepare(
         `UPDATE digit_patterns
          SET subscriber_markup_pct = ?
-         WHERE call_type = ?
+         WHERE call_type = ? AND enabled = 1 AND subscriber_markup_pct != ?
            AND rate_version_id IN (
              SELECT id FROM rate_versions
              WHERE is_active = 1 AND COALESCE(status, 'published') = 'published'
            )`
       )
-      .run(newMarkupPct, callType);
+      .run(newMarkupPct, callType, newMarkupPct);
     patternsUpdated = upd.changes;
 
     for (const c of calls) {
-      const tariffCtx = resolveEffectiveTariffForCall(
-        {
-          callId: c.id,
-          pbxId: c.pbx_id,
-          trunkIdentifier: c.trunk_identifier,
-          trunkGroupId: c.trunk_group_id,
-          callStartedAt: c.started_at,
-        },
-        { syncTrunkGroup: true }
-      );
+      if (c.locked) continue;
+      const tariffCtx = markupTariff(c, true);
       if (tariffCtx.isPrivateTieTrunk) {
         if (enforcePrivateTieTrunkFree(c.id, c.billable_duration_sec)) rerated++;
         continue;
       }
       if (!tariffCtx.tariffPlanId) continue;
 
-      const trace = rateClassifiedCall({
-        direction: c.direction,
-        destinationType: c.destination_type,
-        outcome: c.outcome,
-        durationSec: c.billable_duration_sec,
-        normalizedDigits: c.normalized_number ?? '',
-        patterns: tariffCtx.patterns,
-        localCallsFree: tariffCtx.localCallsFree,
-        noEffectiveTariffReason: tariffCtx.noEffectiveTariffReason,
-      });
+      const trace = rateMarkupCall(c, tariffCtx);
 
       db.prepare(
         'UPDATE logical_calls SET billing_status = ?, base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ? WHERE id = ?'
@@ -5096,6 +5078,37 @@ apiRouter.put('/organization/sites/:id', requireAuth, requireRole('System Admini
   res.json({ ok: true, syncedControllers });
 });
 
+// A directory deletion can clear billing references even for calls recorded
+// at a different site. Check both period assignments and historical dates.
+function blocksLockedDeletion(
+  res: Response,
+  kind: 'site' | 'employee' | 'department' | 'cost_center' | 'trunk_group',
+  id: number
+): boolean {
+  const siteDepartments = 'SELECT id FROM departments WHERE site_id = @id';
+  const siteEmployees = `SELECT id FROM employees WHERE site_id = @id OR department_id IN (${siteDepartments})`;
+  const siteReferences = `department_id IN (${siteDepartments}) OR employee_id IN (${siteEmployees})`;
+  const callFilter = kind === 'site'
+    ? `${siteReferences} OR cost_center_id IN (SELECT id FROM cost_centers WHERE department_id IN (${siteDepartments}))`
+    : `${kind}_id = @id`;
+  const adjustmentFilter = kind === 'site' ? siteReferences
+    : kind === 'department' || kind === 'employee' ? `${kind}_id = @id` : '0';
+  const locked = db.prepare(`
+    SELECT bp.period_code FROM logical_calls lc
+    JOIN billing_periods bp ON bp.status = 'locked'
+      AND (bp.id = lc.billing_period_id OR substr(lc.started_at, 1, 10) BETWEEN bp.start_date AND bp.end_date)
+    WHERE ${callFilter}
+    UNION ALL
+    SELECT bp.period_code FROM billing_adjustments ba
+    JOIN billing_periods bp ON bp.id = ba.billing_period_id AND bp.status = 'locked'
+    WHERE ${adjustmentFilter}
+    LIMIT 1
+  `).pluck().get({ id });
+  if (!locked) return false;
+  res.status(409).json({ error: `Cannot delete this ${kind.replace('_', ' ')} because it is referenced by locked billing period ${locked}.` });
+  return true;
+}
+
 apiRouter.delete('/organization/sites/:id', requireAuth, requireRole('System Administrator'), (req, res) => {
   const id = parsePositiveInt(req.params.id);
   if (!id) {
@@ -5117,6 +5130,7 @@ apiRouter.delete('/organization/sites/:id', requireAuth, requireRole('System Adm
     res.status(409).json({ error: 'Remove or reassign PBX controllers and call history on this site before deleting it.' });
     return;
   }
+  if (blocksLockedDeletion(res, 'site', id)) return;
   db.transaction(() => {
     db.prepare('UPDATE users SET department_id = NULL WHERE department_id IN (SELECT id FROM departments WHERE site_id = ?)').run(id);
     db.prepare(
@@ -5131,11 +5145,14 @@ apiRouter.delete('/organization/sites/:id', requireAuth, requireRole('System Adm
           OR department_id IN (SELECT id FROM departments WHERE site_id = ?)
           OR cost_center_id IN (SELECT id FROM cost_centers WHERE department_id IN (SELECT id FROM departments WHERE site_id = ?))`
     ).run(id, id, id, id, id, id, id, id);
-    db.prepare(
-      `DELETE FROM billing_adjustments
-       WHERE department_id IN (SELECT id FROM departments WHERE site_id = ?)
-          OR employee_id IN (SELECT id FROM employees WHERE site_id = ? OR department_id IN (SELECT id FROM departments WHERE site_id = ?))`
-    ).run(id, id, id);
+    // Preserve open credits and debits as unallocated when their owner is removed.
+    db.prepare(`UPDATE billing_adjustments SET department_id = NULL
+      WHERE department_id IN (SELECT id FROM departments WHERE site_id = ?)`).run(id);
+    db.prepare(`UPDATE billing_adjustments SET employee_id = NULL
+      WHERE employee_id IN (SELECT id FROM employees WHERE site_id = ? OR department_id IN (SELECT id FROM departments WHERE site_id = ?))`).run(id, id);
+    db.prepare(`UPDATE employees SET cost_center_id = NULL WHERE cost_center_id IN (
+      SELECT id FROM cost_centers WHERE department_id IN (SELECT id FROM departments WHERE site_id = ?)
+    )`).run(id);
     db.prepare(
       'DELETE FROM extension_assignments WHERE employee_id IN (SELECT id FROM employees WHERE site_id = ? OR department_id IN (SELECT id FROM departments WHERE site_id = ?))'
     ).run(id, id);
@@ -5326,6 +5343,7 @@ apiRouter.delete('/organization/trunk-groups/:id', requireAuth, requireRole('Sys
     res.status(404).json({ error: 'Trunk group not found.' });
     return;
   }
+  if (blocksLockedDeletion(res, 'trunk_group', id)) return;
   db.transaction(() => {
     db.prepare('UPDATE logical_calls SET trunk_group_id = NULL WHERE trunk_group_id = ?').run(id);
     db.prepare('UPDATE trunks SET trunk_group_id = NULL WHERE trunk_group_id = ?').run(id);
@@ -6145,6 +6163,7 @@ apiRouter.delete('/organization/employees/:id', requireAuth, requireRole('System
     res.status(404).json({ error: 'Employee not found.' });
     return;
   }
+  if (blocksLockedDeletion(res, 'employee', id)) return;
   db.transaction(() => {
     const affectedExtensions = db
       .prepare(
@@ -6299,6 +6318,7 @@ apiRouter.delete('/organization/departments/:id', requireAuth, requireRole('Syst
     res.status(404).json({ error: 'Department not found.' });
     return;
   }
+  if (blocksLockedDeletion(res, 'department', id)) return;
   db.transaction(() => {
     db.prepare('UPDATE users SET department_id = NULL WHERE department_id = ?').run(id);
     db.prepare('UPDATE employees SET department_id = NULL WHERE department_id = ?').run(id);
@@ -6390,6 +6410,7 @@ apiRouter.delete('/organization/cost-centers/:id', requireAuth, requireRole('Sys
     res.status(404).json({ error: 'Cost center not found.' });
     return;
   }
+  if (blocksLockedDeletion(res, 'cost_center', id)) return;
   db.transaction(() => {
     db.prepare('UPDATE account_codes SET cost_center_id = NULL WHERE cost_center_id = ?').run(id);
     db.prepare('UPDATE employees SET cost_center_id = NULL WHERE cost_center_id = ?').run(id);

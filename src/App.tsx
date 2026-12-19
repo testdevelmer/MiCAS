@@ -640,7 +640,11 @@ export default function App() {
               <AccountingTariffsView
                 mode="accounting"
                 userRole={user.role}
-                onNavigateCalls={(preset) => navigateToModule('calls', preset)}
+                onNavigateCalls={(preset) => {
+                  // Accounting statements span all sites, including shared departments.
+                  setSiteFilter('all');
+                  navigateToModule('calls', preset);
+                }}
               />
             )}
             {activeTab === 'tariffs' && (

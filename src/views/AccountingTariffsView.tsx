@@ -137,7 +137,7 @@ interface ChargebackCategoryRow {
 }
 
 interface ChargebackRow {
-  departmentId: number;
+  departmentId: number | 'unassigned';
   departmentName: string;
   division: string;
   costCenterCode: string | null;
@@ -180,7 +180,7 @@ interface MarkupPreviewResponse {
   periodStatus: string;
   callType: 'LOCAL' | 'NDD' | 'MOBILE' | 'IDD';
   callCount: number;
-  currentMarkupPct: number;
+  rulesToChange: number;
   newMarkupPct: number;
   currentSubtotalCentavos: number;
   currentTaxCentavos: number;
@@ -589,13 +589,13 @@ export function AccountingTariffsView({
   const [selectedPeriodId, setSelectedPeriodId] = useState<number | null>(null);
   const [confirmLockId, setConfirmLockId] = useState<number | null>(null);
   const [showOpenMonthForm, setShowOpenMonthForm] = useState(false);
-  const [chargeback, setChargeback] = useState<ChargebackResponse | null>(null);
-  const [statementDeptId, setStatementDeptId] = useState<number | null>(null);
+  const [chargebackResult, setChargeback] = useState<ChargebackResponse | null>(null);
+  const [statementDeptId, setStatementDeptId] = useState<ChargebackRow['departmentId'] | null>(null);
 
   // Markup change preview state (for Call Accounting page)
   const [markupCallType, setMarkupCallType] = useState<'LOCAL' | 'NDD' | 'MOBILE' | 'IDD'>('MOBILE');
   const [markupPct, setMarkupPct] = useState('20');
-  const [markupPreview, setMarkupPreview] = useState<MarkupPreviewResponse | null>(null);
+  const [previewResult, setMarkupPreview] = useState<MarkupPreviewResponse | null>(null);
   const [applyingMarkup, setApplyingMarkup] = useState(false);
 
   // Costing simulator sub-tab state
@@ -684,15 +684,17 @@ export function AccountingTariffsView({
     return match ? match.subscriber_markup_pct : 15;
   }
 
-  async function loadChargeback(periodId: number | null, signal?: { cancelled: boolean }) {
+  async function loadChargeback(periodId: number, signal: { cancelled: boolean }) {
     try {
-      const q = periodId ? `?periodId=${periodId}` : '';
-      const res = await apiFetch<ChargebackResponse>(`/api/v1/accounting/chargeback${q}`);
-      if (!signal?.cancelled) {
+      const res = await apiFetch<ChargebackResponse>(`/api/v1/accounting/chargeback?periodId=${periodId}`);
+      if (!signal.cancelled) {
         setChargeback(res);
       }
-    } catch {
-      // Leave chargeback silent if transient
+    } catch (err) {
+      if (!signal.cancelled) {
+        setChargeback(null);
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to load chargebacks.');
+      }
     }
   }
 
@@ -730,7 +732,8 @@ export function AccountingTariffsView({
   }, []);
 
   useEffect(() => {
-    if (mode !== 'accounting' || !data) return;
+    setChargeback(null);
+    if (mode !== 'accounting' || !data || !selectedPeriodId) return;
     const signal = { cancelled: false };
     loadChargeback(selectedPeriodId, signal);
     return () => {
@@ -746,7 +749,8 @@ export function AccountingTariffsView({
 
   // Live backend preview for Markup Change Preview (Call Accounting)
   useEffect(() => {
-    if (mode !== 'accounting' || !data) return;
+    setMarkupPreview(null);
+    if (mode !== 'accounting' || !data || !selectedPeriodId || !markupPct.trim()) return;
     const pctNum = Number(markupPct);
     if (!Number.isFinite(pctNum) || pctNum < 0 || pctNum > 300) return;
     let cancelled = false;
@@ -762,7 +766,9 @@ export function AccountingTariffsView({
         .then((res) => {
           if (!cancelled) setMarkupPreview(res);
         })
-        .catch(() => {});
+        .catch((err) => {
+          if (!cancelled) setErrorMsg(err instanceof Error ? err.message : 'Unable to preview markup.');
+        });
     }, 150);
     return () => {
       cancelled = true;
@@ -980,14 +986,13 @@ export function AccountingTariffsView({
       setAdjReason('');
       setNotice('Billing adjustment added to period.');
       await loadData();
-      await loadChargeback(currentPeriod.id);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to add adjustment');
     }
   }
 
   async function handleApplyMarkup() {
-    if (!currentPeriod || currentPeriod.status === 'locked') return;
+    if (!currentPeriod || currentPeriod.status === 'locked' || !markupPreview?.rulesToChange) return;
     const pctNum = Number(markupPct);
     if (!Number.isFinite(pctNum) || pctNum < 0 || pctNum > 300) {
       setErrorMsg('Markup percentage must be between 0 and 300.');
@@ -1015,7 +1020,6 @@ export function AccountingTariffsView({
         `Applied ${res.newMarkupPct}% markup to ${CALL_TYPE_LABELS[res.callType] || res.callType}: updated ${res.patternsUpdated} tariff rule(s) and re-rated ${res.rerated} open-period call(s).`
       );
       await loadData();
-      await loadChargeback(currentPeriod.id);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to apply markup');
     } finally {
@@ -1227,7 +1231,7 @@ export function AccountingTariffsView({
         <span>{errorMsg}</span>
         <button
           type="button"
-          onClick={() => loadData()}
+          onClick={() => { setErrorMsg(''); void loadData(); }}
           className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
         >
           Retry
@@ -1263,6 +1267,11 @@ export function AccountingTariffsView({
     return `${a.area_code} ${a.area_name} ${a.region}`.toLowerCase().includes(q);
   });
 
+  // Never show the last response under a different month or proposal.
+  const chargeback = chargebackResult?.period?.id === currentPeriod?.id ? chargebackResult : null;
+  const markupPreview = previewResult && previewResult.periodId === currentPeriod?.id &&
+    previewResult.callType === markupCallType && markupPct.trim() && previewResult.newMarkupPct === Number(markupPct)
+    ? previewResult : null;
   const periodLocked = currentPeriod?.status === 'locked';
   const periodAdjustments = chargeback?.adjustments ?? data.adjustments.filter((a) => !currentPeriod || a.period_code === currentPeriod.period_code);
   const statementRow =
@@ -1521,7 +1530,7 @@ export function AccountingTariffsView({
                       {!chargeback || chargeback.rows.length === 0 ? (
                         <tr>
                           <td colSpan={10} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
-                            No department chargeback activity recorded for this billing period.
+                            {chargeback ? 'No department chargeback activity recorded for this billing period.' : 'Chargeback data unavailable.'}
                           </td>
                         </tr>
                       ) : (
@@ -1662,7 +1671,7 @@ export function AccountingTariffsView({
                         </tr>
                       )}
                     </tbody>
-                    {chargeback?.totals && chargeback.rows.length > 0 && (
+                    {chargeback?.totals && (
                       <tfoot className="glass-subsurface border-t border-[var(--glass-line-2)] font-semibold text-slate-900 dark:text-slate-100">
                         <tr>
                           <td className="px-4 py-2.5">Total</td>
@@ -2058,13 +2067,13 @@ export function AccountingTariffsView({
                         <div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">Billed now</div>
                           <div className="text-lg font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                            {markupPreview ? formatPhp(markupPreview.currentTotalCentavos) : '₱0.00'}
+                            {markupPreview ? formatPhp(markupPreview.currentTotalCentavos) : '—'}
                           </div>
                         </div>
                         <div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">With new markup</div>
                           <div className="text-lg font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                            {markupPreview ? formatPhp(markupPreview.projectedTotalCentavos) : '₱0.00'}
+                            {markupPreview ? formatPhp(markupPreview.projectedTotalCentavos) : '—'}
                           </div>
                         </div>
                         <div>
@@ -2080,16 +2089,20 @@ export function AccountingTariffsView({
                           >
                             {markupPreview
                               ? `${markupPreview.deltaTotalCentavos > 0 ? '+' : markupPreview.deltaTotalCentavos < 0 ? '-' : ''}${formatPhp(Math.abs(markupPreview.deltaTotalCentavos))}`
-                              : '₱0.00'}
+                              : '—'}
                           </div>
                         </div>
                       </div>
 
                       <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                        {markupPreview ? markupPreview.callCount : 0} billed {CALL_TYPE_LABELS[markupCallType]} call(s) in{' '}
-                        {formatPeriodLabel(currentPeriod.period_code)}. Applying updates the active{' '}
-                        {CALL_TYPE_LABELS[markupCallType]} tariff rule markup, re-rates open calls, and writes an audit
-                        entry. Locked periods are untouched.
+                        {markupPreview && <>
+                          {markupPreview.callCount} billed {CALL_TYPE_LABELS[markupCallType]} call(s) in{' '}
+                          {formatPeriodLabel(currentPeriod.period_code)}.{' '}
+                          {periodLocked ? 'Locked calls keep their existing rates.' : canManageTariffs && <>
+                            Applying this markup updates {markupPreview.rulesToChange} active rule(s) across all plans
+                            and re-rates open calls in this period.
+                          </>}
+                        </>}
                       </p>
                     </div>
 
@@ -2102,7 +2115,7 @@ export function AccountingTariffsView({
                             periodLocked ||
                             applyingMarkup ||
                             !markupPreview ||
-                            Number(markupPct) === markupPreview.currentMarkupPct
+                            markupPreview.rulesToChange === 0
                           }
                           className="glass-btn-secondary px-3.5 py-2 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                         >
