@@ -2,7 +2,7 @@ import { ReportSummaryCharts } from '../components/charts/ReportSummaryCharts.ts
 import type { ReportDatasetResult as ReportPreviewData, ReportDrillFilter, ReportViewMode, ReconciliationTotals } from '../server/reports.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
 import { PeriodComparison } from '../components/PeriodComparison.tsx';
-import { Check, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Plus, RefreshCw, X } from 'lucide-react';
+import { Check, ChevronDown, Columns3, Copy, Download, ExternalLink, FileSpreadsheet, FileText, GitCompareArrows, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { type FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
 import { Modal } from '../components/ui/Modal.tsx';
@@ -214,6 +214,7 @@ export function ReportsAlertsView({
   const [activeSavedReport, setActiveSavedReport] = useState<number | null>(null);
   const [savedSite, setSavedSite] = useState<{ id?: number; global: string } | null>(null);
   const [chosenColumns, setChosenColumns] = useState<string[] | null>(null);
+  const [columnsOpen, setColumnsOpen] = useState(false);
   const [comparePeriods, setComparePeriods] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [copiedCsv, setCopiedCsv] = useState(false);
@@ -296,6 +297,8 @@ export function ReportsAlertsView({
   const refreshPreview = () => setPreviewVersion(version => version + 1);
   const availableColumns = rawPreview?.columns ?? [];
   const selectColumns = invalidColumns ? undefined : chosenColumns ?? undefined;
+  const hasColumns = !invalidColumns && availableColumns.length > 0;
+  const visibleColumns = selectColumns ?? availableColumns;
   const indices = selectColumns?.map((column) => availableColumns.indexOf(column));
   const preview = invalidColumns ? undefined : rawPreview && indices && selectColumns ? {
     ...rawPreview, columns: selectColumns,
@@ -1414,8 +1417,70 @@ export function ReportsAlertsView({
 
         {/* Right Stack: Active Report Runner + Scheduled Reports + Export Archive */}
         <div className="space-y-5 min-w-0">
-          <section className="glass-panel space-y-3 rounded-[18px] p-4 text-xs">
-            <h2 className="text-sm font-semibold">Saved reports</h2>
+          <section aria-labelledby="saved-reports-title" className="@container glass-panel flex flex-col gap-3 rounded-[18px] p-4 text-xs">
+            <div className="grid grid-cols-1 items-center gap-3 @min-[540px]:grid-cols-[1fr_auto] @min-[1050px]:grid-cols-[auto_minmax(0,1fr)_auto]">
+              <h2 id="saved-reports-title" className="text-sm font-semibold">Saved reports</h2>
+              <form onSubmit={saveCurrentReport}
+                className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-2 @min-[540px]:col-span-2 @min-[540px]:row-start-2 @min-[540px]:grid-cols-[1fr_1fr_auto] @min-[1050px]:col-span-1 @min-[1050px]:row-start-auto">
+                <div className="col-span-2 flex min-w-0 gap-2 @min-[540px]:col-span-1">
+                  <select aria-label="Open saved report" className="glass-input min-w-0 flex-1 p-2 h-9" value={activeSavedReport ?? ''}
+                    onChange={(event) => {
+                      const report = availableReports.find((item) => item.id === Number(event.target.value));
+                      if (report) applySavedReport(report);
+                      else setActiveSavedReport(null);
+                    }}>
+                    <option value="">Open saved report…</option>
+                    {availableReports.map((report) => <option key={report.id} value={report.id}>{report.name}</option>)}
+                  </select>
+                  {activeSavedReport && (
+                    <button type="button" aria-label="Remove saved report" title="Remove saved report"
+                      className="glass-btn-secondary grid size-9 shrink-0 place-items-center"
+                      onClick={() => void removeSavedReport(activeSavedReport)}>
+                      <Trash2 className="size-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+                <input aria-label="Saved report name" placeholder="Report name" required maxLength={100}
+                  className="glass-input min-w-0 p-2 h-9" value={savedName} onChange={(event) => setSavedName(event.target.value)} />
+                <button className="glass-btn-secondary px-3 h-9 font-medium disabled:opacity-50" type="submit" disabled={!preview}>Save current report</button>
+              </form>
+              <div className="flex flex-wrap items-center gap-2 @min-[1050px]:border-l @min-[1050px]:border-[var(--glass-line)] @min-[1050px]:pl-3">
+                {hasColumns && (
+                  <button type="button" aria-label={`Report columns, ${visibleColumns.length} of ${availableColumns.length} selected`} aria-expanded={columnsOpen} aria-controls="report-column-options"
+                    className="glass-btn-secondary inline-flex flex-auto justify-center items-center gap-1.5 px-3 h-9 font-medium aria-expanded:ring-1 ring-[var(--dashboard-accent)]"
+                    onClick={() => setColumnsOpen(!columnsOpen)}>
+                    <Columns3 className="hidden size-3.5 @min-[310px]:block" aria-hidden="true" />
+                    <span className="hidden @min-[420px]:inline">Report columns</span>
+                    <span className="@min-[420px]:hidden">Columns</span>
+                    <span className="tabular-nums text-muted">{visibleColumns.length}/{availableColumns.length}</span>
+                    <ChevronDown className={`size-3.5 ${columnsOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+                  </button>
+                )}
+                <button type="button" aria-pressed={comparePeriods} aria-label="Compare with previous period"
+                  className="glass-btn-secondary inline-flex flex-auto justify-center items-center gap-1.5 px-3 h-9 font-medium aria-pressed:ring-1 ring-[var(--dashboard-accent)]"
+                  onClick={() => setComparePeriods(!comparePeriods)}>
+                  <GitCompareArrows className="hidden size-3.5 @min-[310px]:block" aria-hidden="true" />
+                  <span className="hidden @min-[420px]:inline">Compare with previous period</span>
+                  <span className="@min-[420px]:hidden">Compare periods</span>
+                </button>
+              </div>
+            </div>
+            {hasColumns && (
+              <div id="report-column-options" role="group" aria-label="Report columns" hidden={!columnsOpen}>
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,175px),1fr))] gap-x-4 gap-y-1 border-t border-[var(--glass-line)] pt-3">
+                  {availableColumns.map((column) => (
+                    <label key={column} className="flex items-center gap-2 py-1 [overflow-wrap:anywhere]">
+                      <input type="checkbox" checked={visibleColumns.includes(column)}
+                        disabled={visibleColumns.length === 1 && visibleColumns.includes(column)}
+                        onChange={(event) => setChosenColumns(event.target.checked
+                          ? availableColumns.filter((item) => item === column || visibleColumns.includes(item))
+                          : visibleColumns.filter((item) => item !== column))} />
+                      {column}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
             {savedReports.filter(report => report.unavailable).map(report => (
               <div key={report.id} className="flex flex-wrap items-center gap-2">
                 <span className="break-all">Unable to read the settings for “{report.name}”. Recreate this report to use it.</span>
@@ -1424,26 +1489,6 @@ export function ReportsAlertsView({
                   onClick={() => void removeSavedReport(report.id)}>Remove</button>
               </div>
             ))}
-            <div className="flex flex-wrap gap-2">
-              <select aria-label="Open saved report" className="glass-input p-2 max-w-full" value={activeSavedReport ?? ''}
-                onChange={(event) => {
-                  const report = availableReports.find((item) => item.id === Number(event.target.value));
-                  if (report) applySavedReport(report);
-                  else setActiveSavedReport(null);
-                }}>
-                <option value="">Open saved report…</option>
-                {availableReports.map((report) => <option key={report.id} value={report.id}>{report.name}</option>)}
-              </select>
-              {activeSavedReport && (
-                <button type="button" className="glass-btn-secondary px-2"
-                  onClick={() => void removeSavedReport(activeSavedReport)}>Remove saved report</button>
-              )}
-              <form onSubmit={saveCurrentReport} className="flex flex-wrap gap-2">
-                <input aria-label="Saved report name" placeholder="Report name" required maxLength={100}
-                  className="glass-input p-2" value={savedName} onChange={(event) => setSavedName(event.target.value)} />
-                <button className="glass-btn-secondary px-3 py-1" type="submit" disabled={!preview}>Save current report</button>
-              </form>
-            </div>
             {trunkFilter && (
               <button type="button" className="glass-btn-secondary px-2 py-1" onClick={() => setTrunkFilter('')}>
                 Trunk {trunkFilter} · Clear trunk filter
@@ -1456,26 +1501,6 @@ export function ReportsAlertsView({
                 Saved scope · {currentSiteLabel} · Use global site filter
               </button>
             )}
-            {!invalidColumns && availableColumns.length > 0 && (
-              <details>
-                <summary className="cursor-pointer font-medium">Report columns</summary>
-                <div className="mt-2 flex flex-wrap gap-3">
-                  {availableColumns.map((column) => {
-                    const selected = selectColumns ?? availableColumns;
-                    return <label key={column} className="flex items-center gap-1">
-                      <input type="checkbox" checked={selected.includes(column)}
-                        disabled={selected.length === 1 && selected.includes(column)}
-                        onChange={(event) => setChosenColumns(event.target.checked
-                          ? availableColumns.filter((item) => item === column || selected.includes(item))
-                          : selected.filter((item) => item !== column))} />
-                      {column}
-                    </label>;
-                  })}
-                </div>
-              </details>
-            )}
-            <button type="button" aria-pressed={comparePeriods} className="glass-btn-secondary rounded-xl px-3 py-2"
-              onClick={() => setComparePeriods(!comparePeriods)}>Compare with previous period</button>
           </section>
 
           {comparePeriods && preview && <PeriodComparison filters={filters} reportType={selectedReport} refreshKey={previewVersion} />}

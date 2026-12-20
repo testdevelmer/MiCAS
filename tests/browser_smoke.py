@@ -283,6 +283,24 @@ def check_ui(page, url, password):
 
     # A failed preview must never leave previous rows or downloads active.
     button("Reports").click()
+    resize(1920)
+    toolbar = page.get_by_role("region", name="Saved reports", exact=True)
+    columns = toolbar.get_by_role("button", name=re.compile("^Report columns"))
+    expect(columns).to_be_visible()
+    controls = [toolbar.get_by_label("Open saved report"), toolbar.get_by_label("Saved report name"),
+                button("Save current report"), columns, button("Compare with previous period")]
+    assert len({round(control.bounding_box()["y"]) for control in controls}) == 1
+    columns.click()
+    options = toolbar.get_by_role("group", name="Report columns")
+    expect(options).to_be_visible()
+    field = options.get_by_role("checkbox").first
+    field.uncheck()
+    expect(field).not_to_be_checked()
+    field.check()
+    columns.click()
+    expect(options).to_be_hidden()
+    resize(320)
+    assert toolbar.evaluate("card => card.scrollWidth <= card.clientWidth")
     resize(390)
     picker = page.get_by_role("combobox", name="Report catalog")
     charts = page.get_by_role("region", name="Report summary charts")
@@ -454,8 +472,24 @@ def check_ui(page, url, password):
     resize(320)
     resize(1440)
     button("Tariff Plans").click()
-    page.get_by_role("group", name="Call classification").get_by_text("IDD", exact=True).click()
+    classification = page.get_by_role("group", name="Call classification")
+    editor = page.locator("section").filter(has=classification)
+    prices = page.locator("section").filter(has_text="Save tariff changes")
+
+    def check_tariff_pair():
+        left, right = editor.bounding_box(), prices.bounding_box()
+        assert left["x"] + left["width"] < right["x"]
+        assert (left["y"], left["height"]) == (right["y"], right["height"])
+        assert editor.locator("div").first.bounding_box()["height"] == prices.locator("div").first.bounding_box()["height"]
+
+    for category in ("Local", "NDD", "Mobile", "IDD"):
+        classification.get_by_text(category, exact=True).click()
+        check_tariff_pair()
     page.get_by_text("Add country profile", exact=True).click()
+    check_tariff_pair()
+    resize(390)
+    assert prices.bounding_box()["y"] >= editor.bounding_box()["y"] + editor.bounding_box()["height"]
+    resize(1440)
     page.get_by_placeholder("United Kingdom", exact=True).fill("United Kingdom")
     page.get_by_placeholder("+44", exact=True).fill("+44")
     button("Add to draft").click()
