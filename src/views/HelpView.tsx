@@ -263,6 +263,7 @@ const MODULE_GUIDE: Array<{
       'Create monthly Billing Periods (YYYY-MM) and Lock closed months so historical rates and call charges cannot be altered retroactively.',
       'Upload carrier invoice CSVs with custom column mapping to match against SMDR base cost (before markup & tax), review discrepancies, bulk resolve items, export CSV, and check lock-period warnings.',
       'Click any department’s Billable Calls, Total Due, Calls button, or Statement category row (Local, NDD, Mobile, IDD) to open the exact matching calls with tariff version, matched rule, and charge calculation.',
+      'Manage departments and cost centers under Organization → Structure & Sites (System Administrator). The Chargeback by department table is a read-only live summary; post credits or charges under Adjustments (Billing Administrator) to modify a period’s billed total.',
       'Preview markup percentage changes per call category before applying updates to open-period calls.',
     ],
   },
@@ -1181,6 +1182,15 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                       Dialed MiVB Account Codes link calls case-insensitively to projects, client matters, and Cost Centers (<span className="font-medium text-slate-800 dark:text-slate-200">Billable</span> vs <span className="font-medium text-slate-800 dark:text-slate-200">Non-Billable</span>). Billing Administrators can also post positive or negative manual Adjustments with an audit reason.
                     </p>
                   </div>
+                </div>
+
+                <div className="glass-subsurface rounded-[14px] p-3.5 text-xs space-y-1.5">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    Chargeback by Department (Read-Only Summary)
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                    The <span className="font-medium text-slate-800 dark:text-slate-200">Chargeback by department</span> table is a live-calculated summary built from your configured departments, rated calls, and approved adjustments — rows cannot be edited or deleted directly inside Call Accounting. To edit or remove departments and cost centers, go to <span className="font-medium text-slate-800 dark:text-slate-200">Organization &rarr; Structure &amp; Sites</span> (System Administrator). To change a department’s billed amount for an open period, post a credit or charge under <span className="font-medium text-slate-800 dark:text-slate-200">Adjustments</span> (Billing Administrator).
+                  </p>
                 </div>
 
                 <div className="glass-subsurface rounded-[14px] p-3.5 text-xs space-y-1.5">

@@ -6,7 +6,7 @@ import path from 'path';
 import PDFDocument from 'pdfkit';
 import { getTrunkConcurrency } from './trunk-concurrency.ts';
 import { db, REPORTS_DIR, runDatabaseTask } from './db.ts';
-import { ACCENT_HEX_MAP, getUiThemeSettings } from './theme.ts';
+import { ACCENT_HEX_MAP, MITEL_SURFACE_PALETTE, getUiThemeSettings } from './theme.ts';
 
 // Preserve the existing server-side export for report consumers.
 export { escapeCsvCell };
@@ -1133,11 +1133,12 @@ async function createReportExport(params: {
         cursorX += w;
       }
 
+      const surface = theme.surfacePalette?.light ?? MITEL_SURFACE_PALETTE.light;
       doc.font('Helvetica-Bold').fontSize(14).fillColor(accentHex).text(`${companyName} — ${dataset.title}`, margin, margin);
       doc
         .font('Helvetica')
         .fontSize(8.5)
-        .fillColor('#475569')
+        .fillColor(surface.mutedInk)
         .text(
           `Generated: ${new Date().toISOString()} · By: ${params.generatedBy} · Grouped by: ${dataset.groupBy} · Calls: ${dataset.totalCalls}`
         );
@@ -1150,9 +1151,9 @@ async function createReportExport(params: {
 
       const drawHeaderRow = (yPos: number): number => {
         doc.save();
-        doc.rect(margin, yPos, usableWidth, headerHeight).fill('#f1f5f9');
+        doc.rect(margin, yPos, usableWidth, headerHeight).fill(surface.surface);
         doc.restore();
-        doc.font('Helvetica-Bold').fontSize(fontSize).fillColor('#0f172a');
+        doc.font('Helvetica-Bold').fontSize(fontSize).fillColor(surface.ink);
         dataset.columns.forEach((col, i) => {
           doc.text(col, colOffsets[i] + 3, yPos + 5, {
             width: Math.max(20, colWidths[i] - 6),
@@ -1164,7 +1165,7 @@ async function createReportExport(params: {
         doc
           .moveTo(margin, yPos + headerHeight)
           .lineTo(margin + usableWidth, yPos + headerHeight)
-          .strokeColor('#cbd5e1')
+          .strokeColor(surface.border)
           .lineWidth(0.6)
           .stroke();
         return yPos + headerHeight + 3;
@@ -1172,7 +1173,7 @@ async function createReportExport(params: {
 
       let y = drawHeaderRow(doc.y);
       if (dataset.rows.length === 0) {
-        doc.font('Helvetica').fontSize(9).fillColor('#64748b').text('No matching call records for the selected filters.', margin, y + 6);
+        doc.font('Helvetica').fontSize(9).fillColor(surface.mutedInk).text('No matching call records for the selected filters.', margin, y + 6);
       } else {
         dataset.rows.forEach((row, rowIdx) => {
           if (y + rowHeight > bottomLimit) {
@@ -1181,7 +1182,7 @@ async function createReportExport(params: {
           }
           if (rowIdx % 2 === 1) {
             doc.save();
-            doc.rect(margin, y - 1, usableWidth, rowHeight).fill('#f8fafc');
+            doc.rect(margin, y - 1, usableWidth, rowHeight).fill(surface.base);
             doc.restore();
           }
           doc.font('Helvetica').fontSize(fontSize).fillColor('#334155');
@@ -1204,11 +1205,11 @@ async function createReportExport(params: {
           doc
             .moveTo(margin, y)
             .lineTo(margin + usableWidth, y)
-            .strokeColor('#94a3b8')
+            .strokeColor(surface.footerBorder)
             .lineWidth(0.7)
             .stroke();
           y += 3;
-          doc.font('Helvetica-Bold').fontSize(fontSize).fillColor('#0f172a');
+          doc.font('Helvetica-Bold').fontSize(fontSize).fillColor(surface.ink);
           dataset.footer.slice(0, colCount).forEach((cell, i) => {
             doc.text(pdfSafeText(cell), colOffsets[i] + 3, y + 2, {
               width: Math.max(20, colWidths[i] - 6),

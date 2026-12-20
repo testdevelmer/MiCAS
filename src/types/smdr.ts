@@ -24,6 +24,26 @@ export interface UiThemeSettings {
   glassTintPct: number;
   accentHue: 'burgundy' | 'teal' | 'sky' | 'indigo' | 'emerald';
   phoneSoundEnabled: boolean;
+  surfaceTheme?: 'mitel';
+  surfacePalette?: {
+    name: 'mitel';
+    light: {
+      base: string;
+      surface: string;
+      border: string;
+      ink: string;
+      mutedInk: string;
+      footerBorder: string;
+    };
+    dark: {
+      base: string;
+      surface: string;
+      border: string;
+      navyAccent: string;
+      glowBlue: string;
+      glowSky: string;
+    };
+  };
   updatedAt: string | null;
 }
 

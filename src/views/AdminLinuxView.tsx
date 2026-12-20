@@ -1068,7 +1068,7 @@ export function AdminLinuxView({
                     Workspace appearance
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
-                    These settings are shared. Use the toolbar to switch light or dark mode for this browser. The accent color also applies to PDF exports.
+                    These settings are shared. Use the toolbar to switch light or dark mode for this browser. The accent color and Mitel surface palette also apply to PDF exports.
                   </p>
                 </div>
               </div>

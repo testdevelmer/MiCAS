@@ -2822,7 +2822,17 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
       expect(sameOriginRes.status).toBe(200);
 
       const appearance = await fetch(`${baseUrl}/system/theme`).then((response) => response.json());
-      expect(appearance).toMatchObject({ designStyle: 'console', colorMode: 'dark', phoneSoundEnabled: false });
+      expect(appearance).toMatchObject({
+        designStyle: 'console',
+        colorMode: 'dark',
+        phoneSoundEnabled: false,
+        surfaceTheme: 'mitel',
+        surfacePalette: {
+          name: 'mitel',
+          light: { base: '#f4f7fa' },
+          dark: { base: '#030a24' },
+        },
+      });
 
       // 5. Logout rejects cross-origin CSRF, and on valid same-origin clears cookie + logs LOGOUT
       const evilLogoutRes = await fetch(`${baseUrl}/auth/logout`, {

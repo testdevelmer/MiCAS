@@ -4,6 +4,46 @@ export type UiDesignStyle = 'console' | 'glass' | 'solid';
 export type UiColorMode = 'light' | 'dark';
 export type UiAccentHue = 'burgundy' | 'teal' | 'sky' | 'indigo' | 'emerald';
 
+export interface UiSurfacePalette {
+  name: 'mitel';
+  light: {
+    base: string;
+    surface: string;
+    border: string;
+    ink: string;
+    mutedInk: string;
+    footerBorder: string;
+  };
+  dark: {
+    base: string;
+    surface: string;
+    border: string;
+    navyAccent: string;
+    glowBlue: string;
+    glowSky: string;
+  };
+}
+
+export const MITEL_SURFACE_PALETTE: UiSurfacePalette = {
+  name: 'mitel',
+  light: {
+    base: '#f4f7fa',
+    surface: '#eaf1f8',
+    border: '#c8d6e5',
+    ink: '#0a1733',
+    mutedInk: '#445873',
+    footerBorder: '#7b93b0',
+  },
+  dark: {
+    base: '#030a24',
+    surface: '#0d1c3d',
+    border: '#162b54',
+    navyAccent: '#15325f',
+    glowBlue: '#159fda',
+    glowSky: '#00a1f4',
+  },
+};
+
 export interface UiThemeSettings {
   designStyle: UiDesignStyle;
   colorMode: UiColorMode;
@@ -11,6 +51,8 @@ export interface UiThemeSettings {
   glassTintPct: number;
   accentHue: UiAccentHue;
   phoneSoundEnabled: boolean;
+  surfaceTheme: 'mitel';
+  surfacePalette: UiSurfacePalette;
   updatedAt: string | null;
 }
 
@@ -21,6 +63,8 @@ export const DEFAULT_UI_THEME: UiThemeSettings = {
   glassTintPct: 78,
   accentHue: 'burgundy',
   phoneSoundEnabled: true,
+  surfaceTheme: 'mitel',
+  surfacePalette: MITEL_SURFACE_PALETTE,
   updatedAt: null,
 };
 
@@ -75,13 +119,17 @@ export function getUiThemeSettings(): UiThemeSettings {
     glassTintPct,
     accentHue,
     phoneSoundEnabled,
+    surfaceTheme: 'mitel',
+    surfacePalette: MITEL_SURFACE_PALETTE,
     updatedAt: latestUpdated,
   };
 }
 
-export function saveUiThemeSettings(partial: Partial<Omit<UiThemeSettings, 'updatedAt'>>): UiThemeSettings {
+export function saveUiThemeSettings(
+  partial: Partial<Omit<UiThemeSettings, 'updatedAt' | 'surfaceTheme' | 'surfacePalette'>>
+): UiThemeSettings {
   const current = getUiThemeSettings();
-  const next: Omit<UiThemeSettings, 'updatedAt'> = {
+  const next: Omit<UiThemeSettings, 'updatedAt' | 'surfaceTheme' | 'surfacePalette'> = {
     designStyle: partial.designStyle ?? current.designStyle,
     colorMode: partial.colorMode ?? current.colorMode,
     glassBlurPx: partial.glassBlurPx !== undefined ? Math.min(32, Math.max(8, Math.round(partial.glassBlurPx))) : current.glassBlurPx,
