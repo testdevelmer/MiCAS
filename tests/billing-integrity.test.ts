@@ -475,3 +475,78 @@ it('includes carrier reconciliation in accounting audit lists and CSV with liter
     expect(invalid.status).toBe(400);
   }
 });
+
+it.each(['period', 'date'])('keeps locked call attribution consistent after a backdated assignment (%s lock)', async (lock) => {
+  const id = call('history');
+  const newer = db.prepare("INSERT INTO departments (site_id,name) VALUES (?, 'Engineering')").run(site).lastInsertRowid;
+  const employee = db.prepare('INSERT INTO employees (employee_code,full_name,department_id,site_id) VALUES (?,?,?,?)');
+  const oldId = employee.run('A', 'Original Owner', dept, site).lastInsertRowid;
+  const newId = employee.run('B', 'Later Owner', newer, site).lastInsertRowid;
+  db.prepare('UPDATE logical_calls SET employee_id=?, billing_period_id=? WHERE id=?')
+    .run(oldId, lock === 'date' ? null : period, id);
+  db.exec("UPDATE billing_periods SET status='locked'");
+  if (lock === 'period') db.exec("UPDATE logical_calls SET started_at='2026-01-31T23:55:00Z'");
+  const response = await fetch(base + '/organization/extensions/resolve', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + admin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pbxId: pbx, extensionNumber: '2010', effectiveFrom: '2026-01-01', owner: { employeeId: newId } }),
+  });
+  expect(response.status).toBe(201);
+  expect((await response.json()).syncedCalls).toBe(0);
+  const original = { employee_name: 'Original Owner', department_name: 'Sales', calling_employee_name: 'Original Owner' };
+  expect((await request('/calls', undefined, supervisor)).items).toMatchObject([original]);
+  expect((await request('/calls/' + id)).call).toMatchObject(original);
+  expect((await request('/calls?employeeId=' + oldId)).total).toBe(1);
+  expect((await request('/calls?searchField=emp&search=Later')).total).toBe(0);
+  const report = await request('/reports/preview', { reportType: 'detailed_calls' });
+  expect(JSON.stringify(report.rows)).toContain('Original Owner');
+  expect((await request('/dashboard/summary?startDate=2026-01-01&endDate=2026-02-28')).topExtensions)
+    .toMatchObject([{ employeeId: oldId, employeeName: 'Original Owner' }]);
+});
+
+it('moves account mappings on rename, restores employee defaults, and leaves overrides and locks alone', async () => {
+  const center = db.prepare('INSERT INTO cost_centers (code, name) VALUES (?, ?)');
+  const inherited = center.run('EMP', 'Employee').lastInsertRowid;
+  const project = center.run('PROJ', 'Project').lastInsertRowid;
+  const custom = center.run('OTHER', 'Other').lastInsertRowid;
+  const owner = db.prepare("INSERT INTO employees (employee_code,full_name,cost_center_id) VALUES ('E1','Example',?)")
+    .run(inherited).lastInsertRowid;
+  const ids = ['old','new','custom','lock'].map(key => call(key));
+  const tag = db.prepare("UPDATE logical_calls SET employee_id=?, account_code=?, cost_center_id=? WHERE id=?");
+  ids.forEach((id, i) => tag.run(owner, i === 1 ? ' new ' : 'OLD', i === 2 ? custom : inherited, id));
+  const centers = () => db.prepare('SELECT cost_center_id FROM logical_calls ORDER BY id').pluck().all();
+  const send = (path: string, method: string, code?: string, costCenterId?: number | bigint | null) =>
+    fetch(base + '/organization/account-codes' + path, {
+      method, headers: { Authorization: 'Bearer ' + admin, 'Content-Type': 'application/json' },
+      body: code ? JSON.stringify({ code, description: 'Project', costCenterId }) : undefined,
+    });
+  const created = await send('', 'POST', 'OLD', project);
+  expect(created.status).toBe(201);
+  const path = '/' + (await created.json()).id;
+  expect(centers()).toEqual([project, inherited, custom, project]);
+  db.prepare("UPDATE logical_calls SET started_at='2025-12-01T00:00:00Z', billing_period_id=NULL WHERE id=?").run(ids[3]);
+  db.exec("INSERT INTO billing_periods(period_code,start_date,end_date,status) VALUES ('2025-12','2025-12-01','2025-12-31','locked')");
+  expect((await send(path, 'PUT', 'NEW', project)).status).toBe(200);
+  expect(centers()).toEqual([inherited, project, custom, project]);
+  expect((await send(path, 'PUT', 'NEW', null)).status).toBe(200);
+  expect(centers()).toEqual([inherited, inherited, custom, project]);
+  expect((await send(path, 'PUT', 'new', project)).status).toBe(200);
+  expect(centers()).toEqual([inherited, project, custom, project]);
+  expect((await send(path, 'DELETE')).status).toBe(200);
+  expect(centers()).toEqual([inherited, inherited, custom, project]);
+});
+
+it.each(['plan', 'version'])('protects recorded charges linked by %s when deleting a tariff plan', async (link) => {
+  const plan = db.prepare("INSERT INTO tariff_plans(name) VALUES ('Past plan')").run().lastInsertRowid;
+  const version = db.prepare("INSERT INTO rate_versions(tariff_plan_id,version_name,effective_from) VALUES (?, 'Past rates', '2026-01-01')").run(plan).lastInsertRowid;
+  const charge = db.prepare("INSERT INTO call_charges(logical_call_id,tariff_plan_id,rate_version_id,trace_json) VALUES (?,?,?,'{}')")
+    .run(call('past'), link === 'plan' ? plan : null, link === 'version' ? version : null).lastInsertRowid;
+  const remove = () => fetch(base + '/tariffs/plans/' + plan, {
+    method: 'DELETE', headers: { Authorization: 'Bearer ' + admin },
+  });
+  expect((await remove()).status).toBe(409);
+  expect(db.prepare('SELECT tariff_plan_id,rate_version_id FROM call_charges WHERE id=?').get(charge))
+    .toEqual({ tariff_plan_id: link === 'plan' ? plan : null, rate_version_id: link === 'version' ? version : null });
+  db.prepare('DELETE FROM call_charges WHERE id=?').run(charge);
+  expect((await remove()).status).toBe(200);
+  expect(db.prepare('SELECT id FROM rate_versions WHERE id=?').get(version)).toBeUndefined();
+});

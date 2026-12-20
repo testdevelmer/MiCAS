@@ -1,3 +1,4 @@
+import { callAttributionSql, callIsOpenSql, callExtExpr, effectiveEmpIdSql, effectiveEmpNameSql, resolvedExtSql } from './call-attribution.ts';
 import { parseDelimitedRows } from './delimited.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
 import { phpToCentavos } from '../lib/money.ts';
@@ -863,26 +864,8 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
       `WITH resolved_calls AS (
          SELECT lc.pbx_id,
                 p.name as pbx_name,
-                NULLIF(
-                  CASE
-                    WHEN UPPER(TRIM(COALESCE(NULLIF(TRIM(lc.extension_number), ''), CASE WHEN lc.direction = 'INBOUND' THEN lc.called_party ELSE lc.calling_party END, ''))) IN ('SYSTEM', 'UNKNOWN')
-                      OR TRIM(COALESCE(NULLIF(TRIM(lc.extension_number), ''), CASE WHEN lc.direction = 'INBOUND' THEN lc.called_party ELSE lc.calling_party END, '')) GLOB '[TtXxCc][0-9]*'
-                    THEN ''
-                    ELSE TRIM(COALESCE(NULLIF(TRIM(lc.extension_number), ''), CASE WHEN lc.direction = 'INBOUND' THEN lc.called_party ELSE lc.calling_party END, ''))
-                  END,
-                  ''
-                ) as extension,
-                COALESCE(
-                  (SELECT ea_eff.employee_id
-                   FROM extensions ext_eff
-                   JOIN extension_assignments ea_eff ON ea_eff.extension_id = ext_eff.id
-                   WHERE ext_eff.pbx_id = lc.pbx_id
-                     AND TRIM(ext_eff.extension_number) = TRIM(COALESCE(NULLIF(TRIM(lc.extension_number), ''), CASE WHEN lc.direction = 'INBOUND' THEN lc.called_party ELSE lc.calling_party END, ''))
-                     AND ea_eff.effective_from <= substr(lc.started_at, 1, 10)
-                     AND (ea_eff.effective_to IS NULL OR ea_eff.effective_to >= substr(lc.started_at, 1, 10))
-                   ORDER BY ea_eff.effective_from DESC, ea_eff.id DESC LIMIT 1),
-                  lc.employee_id
-                ) as effective_employee_id,
+                ${resolvedExtSql} as extension,
+                ${effectiveEmpIdSql} as effective_employee_id,
                 lc.total_duration_sec,
                 lc.subscriber_charge_centavos
          FROM logical_calls lc
@@ -1099,17 +1082,6 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     baseWhere.push('lc.pbx_id = ?');
     baseParams.push(pbxId);
   }
-  const callExtExpr =
-    "TRIM(COALESCE(NULLIF(TRIM(lc.extension_number), ''), CASE WHEN lc.direction = 'INBOUND' THEN lc.called_party ELSE lc.calling_party END, ''))";
-  const resolvedExtSql =
-    `CASE WHEN UPPER(${callExtExpr}) IN ('SYSTEM', 'UNKNOWN') OR ${callExtExpr} GLOB '[TtXxCc][0-9]*' THEN NULL ELSE NULLIF(${callExtExpr}, '') END`;
-  const effectiveEmpIdSql =
-    `COALESCE((SELECT ea_eff.employee_id FROM extensions ext_eff JOIN extension_assignments ea_eff ON ea_eff.extension_id = ext_eff.id WHERE ext_eff.pbx_id = lc.pbx_id AND TRIM(ext_eff.extension_number) = ${callExtExpr} AND ea_eff.effective_from <= substr(lc.started_at, 1, 10) AND (ea_eff.effective_to IS NULL OR ea_eff.effective_to >= substr(lc.started_at, 1, 10)) ORDER BY ea_eff.effective_from DESC, ea_eff.id DESC LIMIT 1), lc.employee_id)`;
-  const effectiveEmpNameSql =
-    `COALESCE((SELECT e_eff.full_name FROM extensions ext_eff JOIN extension_assignments ea_eff ON ea_eff.extension_id = ext_eff.id JOIN employees e_eff ON e_eff.id = ea_eff.employee_id WHERE ext_eff.pbx_id = lc.pbx_id AND TRIM(ext_eff.extension_number) = ${callExtExpr} AND ea_eff.effective_from <= substr(lc.started_at, 1, 10) AND (ea_eff.effective_to IS NULL OR ea_eff.effective_to >= substr(lc.started_at, 1, 10)) ORDER BY ea_eff.effective_from DESC, ea_eff.id DESC LIMIT 1), emp.full_name)`;
-  const effectiveDeptNameSql =
-    `COALESCE((SELECT d_eff.name FROM extensions ext_eff JOIN extension_assignments ea_eff ON ea_eff.extension_id = ext_eff.id JOIN employees e_eff ON e_eff.id = ea_eff.employee_id JOIN departments d_eff ON d_eff.id = e_eff.department_id WHERE ext_eff.pbx_id = lc.pbx_id AND TRIM(ext_eff.extension_number) = ${callExtExpr} AND ea_eff.effective_from <= substr(lc.started_at, 1, 10) AND (ea_eff.effective_to IS NULL OR ea_eff.effective_to >= substr(lc.started_at, 1, 10)) ORDER BY ea_eff.effective_from DESC, ea_eff.id DESC LIMIT 1), d.name)`;
-
   if (req.query.employeeId !== undefined) {
     if (req.query.employeeId === 'unassigned') {
       baseWhere.push(`${effectiveEmpIdSql} IS NULL`);
@@ -1390,33 +1362,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   const items = db
     .prepare(
       `SELECT lc.*, p.name as pbx_name, s.name as site_name,
-              ${resolvedExtSql} as resolved_extension,
-              ${effectiveEmpNameSql} as employee_name,
-              ${effectiveDeptNameSql} as department_name,
-              COALESCE(
-                (SELECT e_cp.full_name
-                 FROM extensions ext_cp
-                 JOIN extension_assignments ea_cp ON ea_cp.extension_id = ext_cp.id
-                 JOIN employees e_cp ON e_cp.id = ea_cp.employee_id
-                 WHERE ext_cp.pbx_id = lc.pbx_id
-                   AND TRIM(ext_cp.extension_number) = TRIM(lc.calling_party)
-                   AND ea_cp.effective_from <= substr(lc.started_at, 1, 10)
-                   AND (ea_cp.effective_to IS NULL OR ea_cp.effective_to >= substr(lc.started_at, 1, 10))
-                 ORDER BY ea_cp.effective_from DESC, ea_cp.id DESC LIMIT 1),
-                CASE WHEN lc.direction != 'INBOUND' AND TRIM(lc.calling_party) = ${callExtExpr} THEN emp.full_name ELSE NULL END
-              ) as calling_employee_name,
-              COALESCE(
-                (SELECT e_cd.full_name
-                 FROM extensions ext_cd
-                 JOIN extension_assignments ea_cd ON ea_cd.extension_id = ext_cd.id
-                 JOIN employees e_cd ON e_cd.id = ea_cd.employee_id
-                 WHERE ext_cd.pbx_id = lc.pbx_id
-                   AND TRIM(ext_cd.extension_number) = TRIM(lc.called_party)
-                   AND ea_cd.effective_from <= substr(lc.started_at, 1, 10)
-                   AND (ea_cd.effective_to IS NULL OR ea_cd.effective_to >= substr(lc.started_at, 1, 10))
-                 ORDER BY ea_cd.effective_from DESC, ea_cd.id DESC LIMIT 1),
-                CASE WHEN lc.direction = 'INBOUND' AND TRIM(lc.called_party) = ${callExtExpr} THEN emp.full_name ELSE NULL END
-              ) as called_employee_name,
+              ${callAttributionSql},
               tg.name as trunk_group_name, tg.group_code as trunk_group_code,
               ac.description as account_code_description, ac.billable as account_code_billable,
               (SELECT tp.name FROM call_charges ch LEFT JOIN tariff_plans tp ON tp.id = ch.tariff_plan_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as tariff_plan_name,
@@ -1549,9 +1495,6 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     res.json({ view, items, page, total, limit });
     return;
   }
-
-  const callExtExpr =
-    "TRIM(COALESCE(NULLIF(TRIM(lc.extension_number), ''), CASE WHEN lc.direction = 'INBOUND' THEN lc.called_party ELSE lc.calling_party END, ''))";
 
   if (view === 'unknown_extensions') {
     const exceptionType = typeof req.query.exceptionType === 'string' ? req.query.exceptionType : 'ALL';
@@ -2026,63 +1969,10 @@ apiRouter.get('/calls/:id', requireAuth, (req, res) => {
     res.status(400).json({ error: 'Invalid call record ID.' });
     return;
   }
-  const callExtExpr =
-    "TRIM(COALESCE(NULLIF(TRIM(lc.extension_number), ''), CASE WHEN lc.direction = 'INBOUND' THEN lc.called_party ELSE lc.calling_party END, ''))";
-  const resolvedExtSql =
-    `CASE WHEN UPPER(${callExtExpr}) IN ('SYSTEM', 'UNKNOWN') OR ${callExtExpr} GLOB '[TtXxCc][0-9]*' THEN NULL ELSE NULLIF(${callExtExpr}, '') END`;
   const call = db
     .prepare(
       `SELECT lc.*, p.name as pbx_name, p.parser_profile, s.name as site_name,
-              ${resolvedExtSql} as resolved_extension,
-              COALESCE(
-                (SELECT e_eff.full_name
-                 FROM extensions ext_eff
-                 JOIN extension_assignments ea_eff ON ea_eff.extension_id = ext_eff.id
-                 JOIN employees e_eff ON e_eff.id = ea_eff.employee_id
-                 WHERE ext_eff.pbx_id = lc.pbx_id
-                   AND TRIM(ext_eff.extension_number) = ${callExtExpr}
-                   AND ea_eff.effective_from <= substr(lc.started_at, 1, 10)
-                   AND (ea_eff.effective_to IS NULL OR ea_eff.effective_to >= substr(lc.started_at, 1, 10))
-                 ORDER BY ea_eff.effective_from DESC, ea_eff.id DESC LIMIT 1),
-                emp.full_name
-              ) as employee_name,
-              COALESCE(
-                (SELECT d_eff.name
-                 FROM extensions ext_eff
-                 JOIN extension_assignments ea_eff ON ea_eff.extension_id = ext_eff.id
-                 JOIN employees e_eff ON e_eff.id = ea_eff.employee_id
-                 JOIN departments d_eff ON d_eff.id = e_eff.department_id
-                 WHERE ext_eff.pbx_id = lc.pbx_id
-                   AND TRIM(ext_eff.extension_number) = ${callExtExpr}
-                   AND ea_eff.effective_from <= substr(lc.started_at, 1, 10)
-                   AND (ea_eff.effective_to IS NULL OR ea_eff.effective_to >= substr(lc.started_at, 1, 10))
-                 ORDER BY ea_eff.effective_from DESC, ea_eff.id DESC LIMIT 1),
-                d.name
-              ) as department_name,
-              COALESCE(
-                (SELECT e_cp.full_name
-                 FROM extensions ext_cp
-                 JOIN extension_assignments ea_cp ON ea_cp.extension_id = ext_cp.id
-                 JOIN employees e_cp ON e_cp.id = ea_cp.employee_id
-                 WHERE ext_cp.pbx_id = lc.pbx_id
-                   AND TRIM(ext_cp.extension_number) = TRIM(lc.calling_party)
-                   AND ea_cp.effective_from <= substr(lc.started_at, 1, 10)
-                   AND (ea_cp.effective_to IS NULL OR ea_cp.effective_to >= substr(lc.started_at, 1, 10))
-                 ORDER BY ea_cp.effective_from DESC, ea_cp.id DESC LIMIT 1),
-                CASE WHEN lc.direction != 'INBOUND' AND TRIM(lc.calling_party) = ${callExtExpr} THEN emp.full_name ELSE NULL END
-              ) as calling_employee_name,
-              COALESCE(
-                (SELECT e_cd.full_name
-                 FROM extensions ext_cd
-                 JOIN extension_assignments ea_cd ON ea_cd.extension_id = ext_cd.id
-                 JOIN employees e_cd ON e_cd.id = ea_cd.employee_id
-                 WHERE ext_cd.pbx_id = lc.pbx_id
-                   AND TRIM(ext_cd.extension_number) = TRIM(lc.called_party)
-                   AND ea_cd.effective_from <= substr(lc.started_at, 1, 10)
-                   AND (ea_cd.effective_to IS NULL OR ea_cd.effective_to >= substr(lc.started_at, 1, 10))
-                 ORDER BY ea_cd.effective_from DESC, ea_cd.id DESC LIMIT 1),
-                CASE WHEN lc.direction = 'INBOUND' AND TRIM(lc.called_party) = ${callExtExpr} THEN emp.full_name ELSE NULL END
-              ) as called_employee_name,
+              ${callAttributionSql},
               cc.code as cost_center_code,
               tg.name as trunk_group_name, tg.group_code as trunk_group_code,
               ac.description as account_code_description, ac.billable as account_code_billable
@@ -3642,12 +3532,27 @@ apiRouter.delete('/tariffs/plans/:id', requireAuth, requireRole('Billing Adminis
     res.status(409).json({ error: 'Cannot delete the default tariff plan. Set another plan as default first.' });
     return;
   }
-  db.transaction(() => {
+  // Deleting a plan cascades to all versions and patterns. Preserve the
+  // rating trail even for older charges that only reference one of the three.
+  const deleted = db.transaction(() => {
+    const used = db.prepare(`
+      SELECT 1 FROM call_charges
+      WHERE tariff_plan_id = @id
+         OR rate_version_id IN (SELECT id FROM rate_versions WHERE tariff_plan_id = @id)
+         OR digit_pattern_id IN (SELECT dp.id FROM digit_patterns dp
+             JOIN rate_versions rv ON rv.id = dp.rate_version_id WHERE rv.tariff_plan_id = @id)
+      LIMIT 1
+    `).get({ id });
+    if (used) return false;
     db.prepare('UPDATE pbx_systems SET default_tariff_plan_id = NULL WHERE default_tariff_plan_id = ?').run(id);
     db.prepare('UPDATE trunk_groups SET tariff_plan_id = NULL WHERE tariff_plan_id = ?').run(id);
-    db.prepare('UPDATE call_charges SET tariff_plan_id = NULL WHERE tariff_plan_id = ?').run(id);
     db.prepare('DELETE FROM tariff_plans WHERE id = ?').run(id);
+    return true;
   })();
+  if (!deleted) {
+    res.status(409).json({ error: 'Recorded call charges use this plan. Keep it for billing history and assign a different plan for future calls.' });
+    return;
+  }
   logAudit(req.user!.username, 'DELETE_TARIFF_PLAN', 'tariff_plans', id, `Deleted tariff plan ${plan.name}`);
   res.json({ deleted: true });
 });
@@ -5596,7 +5501,7 @@ apiRouter.get('/accounting/volume-trends', requireAuth, (req, res) => {
       `SELECT ${extExpr} as extension,
               CASE WHEN COUNT(DISTINCT COALESCE(lc.employee_id, -1)) > 1 THEN 'Multiple owners'
                    WHEN COUNT(DISTINCT lc.pbx_id) > 1 AND MAX(lc.employee_id) IS NULL THEN 'Multiple controllers'
-                   ELSE MAX(NULLIF(TRIM(COALESCE(emp.full_name, ext.label, '')), '')) END as label,
+                   ELSE MAX(NULLIF(TRIM(COALESCE(emp.full_name, CASE WHEN ${callIsOpenSql} THEN ext.label END, '')), '')) END as label,
               CASE WHEN COUNT(DISTINCT COALESCE(lc.department_id, -1)) > 1 THEN 'Multiple departments'
                    ELSE COALESCE(MAX(dep.name), 'Unassigned') END as departmentName,
               COUNT(lc.id) as totalCalls,
@@ -6893,6 +6798,22 @@ const accountCodeMutationSchema = z.object({
   billable: z.boolean().default(true),
 });
 
+// An account mapping overrides the employee default. Releasing the mapping
+// restores that default, without disturbing separately assigned cost centers.
+function syncAccountCenter(code: string, previous: number | null, next: number | null): number {
+  if (previous === null && next === null) return 0;
+  const inherited = '(SELECT e.cost_center_id FROM employees e WHERE e.id = lc.employee_id)';
+  return db.prepare(`
+    UPDATE logical_calls AS lc
+    SET cost_center_id = COALESCE(@next, ${inherited})
+    WHERE LOWER(TRIM(lc.account_code)) = LOWER(TRIM(@code))
+      AND (lc.cost_center_id = @previous OR
+           (@next IS NOT NULL AND (lc.cost_center_id IS NULL OR lc.cost_center_id = ${inherited})))
+      AND lc.cost_center_id IS NOT COALESCE(@next, ${inherited})
+      AND ${callIsOpenSql}
+  `).run({ code, previous, next }).changes;
+}
+
 apiRouter.post('/organization/account-codes', requireAuth, requireRole('System Administrator', 'Billing Administrator'), (req, res) => {
   const parsed = accountCodeMutationSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
@@ -6906,7 +6827,7 @@ apiRouter.post('/organization/account-codes', requireAuth, requireRole('System A
     res.status(404).json({ error: 'Selected cost center not found.' });
     return;
   }
-  if (db.prepare('SELECT id FROM account_codes WHERE LOWER(code) = LOWER(?)').get(cleanCode)) {
+  if (db.prepare('SELECT id FROM account_codes WHERE LOWER(TRIM(code)) = LOWER(?)').get(cleanCode)) {
     res.status(409).json({ error: `Account code "${cleanCode}" already exists.` });
     return;
   }
@@ -6917,30 +6838,7 @@ apiRouter.post('/organization/account-codes', requireAuth, requireRole('System A
       .prepare('INSERT INTO account_codes (code, description, cost_center_id, billable) VALUES (?, ?, ?, ?)')
       .run(cleanCode, d.description, costCenterId, d.billable ? 1 : 0);
     newId = Number(info.lastInsertRowid);
-    if (costCenterId !== null) {
-      const syncInfo = db
-        .prepare(
-          `UPDATE logical_calls
-           SET cost_center_id = ?
-           WHERE LOWER(TRIM(COALESCE(account_code, ''))) = LOWER(?)
-             AND (cost_center_id IS NULL OR cost_center_id = (
-               SELECT e.cost_center_id FROM employees e WHERE e.id = logical_calls.employee_id
-             ))
-             AND id IN (
-               SELECT lc.id FROM logical_calls lc
-               LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
-               WHERE COALESCE(bp.status, 'open') = 'open'
-                 AND NOT EXISTS (
-                   SELECT 1 FROM billing_periods bp_lock
-                   WHERE bp_lock.status = 'locked'
-                     AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
-                     AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
-                 )
-             )`
-        )
-        .run(costCenterId, cleanCode);
-      syncedCalls = syncInfo.changes;
-    }
+    syncedCalls = syncAccountCenter(cleanCode, null, costCenterId);
   })();
   logAudit(
     req.user!.username,
@@ -6977,7 +6875,7 @@ apiRouter.put('/organization/account-codes/:id', requireAuth, requireRole('Syste
     res.status(404).json({ error: 'Selected cost center not found.' });
     return;
   }
-  if (db.prepare('SELECT id FROM account_codes WHERE LOWER(code) = LOWER(?) AND id != ?').get(cleanCode, id)) {
+  if (db.prepare('SELECT id FROM account_codes WHERE LOWER(TRIM(code)) = LOWER(?) AND id != ?').get(cleanCode, id)) {
     res.status(409).json({ error: `Account code "${cleanCode}" is already assigned to another entry.` });
     return;
   }
@@ -6990,49 +6888,9 @@ apiRouter.put('/organization/account-codes/:id', requireAuth, requireRole('Syste
       d.billable ? 1 : 0,
       id
     );
-    if (costCenterId !== null) {
-      const syncInfo = db
-        .prepare(
-          `UPDATE logical_calls
-           SET cost_center_id = ?
-           WHERE (LOWER(TRIM(COALESCE(account_code, ''))) = LOWER(?) OR LOWER(TRIM(COALESCE(account_code, ''))) = LOWER(?))
-             AND (cost_center_id IS NULL OR cost_center_id = ?)
-             AND id IN (
-               SELECT lc.id FROM logical_calls lc
-               LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
-               WHERE COALESCE(bp.status, 'open') = 'open'
-                 AND NOT EXISTS (
-                   SELECT 1 FROM billing_periods bp_lock
-                   WHERE bp_lock.status = 'locked'
-                     AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
-                     AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
-                 )
-             )`
-        )
-        .run(costCenterId, cleanCode, existing.code, existing.cost_center_id ?? -1);
-      syncedCalls = syncInfo.changes;
-    } else if (existing.cost_center_id !== null) {
-      const syncInfo = db
-        .prepare(
-          `UPDATE logical_calls
-           SET cost_center_id = NULL
-           WHERE (LOWER(TRIM(COALESCE(account_code, ''))) = LOWER(?) OR LOWER(TRIM(COALESCE(account_code, ''))) = LOWER(?))
-             AND cost_center_id = ?
-             AND id IN (
-               SELECT lc.id FROM logical_calls lc
-               LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
-               WHERE COALESCE(bp.status, 'open') = 'open'
-                 AND NOT EXISTS (
-                   SELECT 1 FROM billing_periods bp_lock
-                   WHERE bp_lock.status = 'locked'
-                     AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
-                     AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
-                 )
-             )`
-        )
-        .run(cleanCode, existing.code, existing.cost_center_id);
-      syncedCalls = syncInfo.changes;
-    }
+    const renamed = cleanCode.toLowerCase() !== existing.code.trim().toLowerCase();
+    if (renamed) syncedCalls += syncAccountCenter(existing.code, existing.cost_center_id, null);
+    syncedCalls += syncAccountCenter(cleanCode, renamed ? null : existing.cost_center_id, costCenterId);
   })();
   logAudit(
     req.user!.username,
@@ -7050,22 +6908,25 @@ apiRouter.delete('/organization/account-codes/:id', requireAuth, requireRole('Sy
     res.status(400).json({ error: 'Invalid account code ID.' });
     return;
   }
-  const existing = db.prepare('SELECT id, code, description FROM account_codes WHERE id = ?').get(id) as
-    | { id: number; code: string; description: string }
+  const existing = db.prepare('SELECT id, code, description, cost_center_id FROM account_codes WHERE id = ?').get(id) as
+    | { id: number; code: string; description: string; cost_center_id: number | null }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Account code not found.' });
     return;
   }
-  db.prepare('DELETE FROM account_codes WHERE id = ?').run(id);
+  const syncedCalls = db.transaction(() => {
+    db.prepare('DELETE FROM account_codes WHERE id = ?').run(id);
+    return syncAccountCenter(existing.code, existing.cost_center_id, null);
+  })();
   logAudit(
     req.user!.username,
     'DELETE_ACCOUNT_CODE',
     'account_codes',
     id,
-    `Deleted account code ${existing.code} (${existing.description})`
+    `Deleted account code ${existing.code} (${existing.description}), synced ${syncedCalls} open calls`
   );
-  res.json({ deleted: true });
+  res.json({ deleted: true, syncedCalls });
 });
 
 apiRouter.post('/organization/area-codes', requireAuth, requireRole('System Administrator', 'Billing Administrator'), (req, res) => {

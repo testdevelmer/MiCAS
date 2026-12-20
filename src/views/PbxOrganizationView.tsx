@@ -281,6 +281,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   const [savingEmployee, setSavingEmployee] = useState(false);
   const [employeeQuery, setEmployeeQuery] = useState('');
   const [extensionQuery, setExtensionQuery] = useState('');
+  const trunkGroupRef = useRef<HTMLSelectElement>(null);
+  const accountCenterRef = useRef<HTMLSelectElement>(null);
   const employeeCodeRef = useRef<HTMLInputElement>(null);
   const extensionNumberRef = useRef<HTMLInputElement>(null);
   const [bulkSite, setBulkSite] = useState('');
@@ -493,11 +495,9 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       }
       if (!trunkForm.pbxId && p.controllers.length > 0) {
         const defaultPbxId = p.controllers[0].id;
-        const firstTgForPbx = o.trunkGroups.find((tg) => tg.pbx_id === defaultPbxId);
         setTrunkForm((prev) => ({
           ...prev,
           pbxId: String(defaultPbxId),
-          trunkGroupId: prev.trunkGroupId || (firstTgForPbx ? String(firstTgForPbx.id) : ''),
         }));
       }
     } catch (err) {
@@ -1251,17 +1251,17 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   function resetTrunkForm() {
     const defaultPbxId = pbxData?.controllers[0] ? String(pbxData.controllers[0].id) : '';
-    const firstTg = orgData?.trunkGroups.find((tg) => String(tg.pbx_id) === defaultPbxId);
     setEditingTrunkId(null);
     setTrunkForm({
       pbxId: defaultPbxId,
-      trunkGroupId: firstTg ? String(firstTg.id) : '',
+      trunkGroupId: '',
       trunkIdentifier: '',
       description: '',
     });
   }
 
   function startEditTrunk(t: NonNullable<OrgData['trunks']>[number]) {
+    trunkGroupRef.current?.focus();
     setEditingTrunkId(t.id);
     setConfirmDeleteTrunkId(null);
     setTrunkForm({
@@ -1273,11 +1273,11 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }
 
   function prefillUnmappedTrunk(u: NonNullable<OrgData['unmappedTrunks']>[number]) {
-    const firstTg = orgData?.trunkGroups.find((tg) => tg.pbx_id === u.pbx_id);
+    trunkGroupRef.current?.focus();
     setEditingTrunkId(null);
     setTrunkForm({
       pbxId: String(u.pbx_id),
-      trunkGroupId: firstTg ? String(firstTg.id) : '',
+      trunkGroupId: '',
       trunkIdentifier: u.trunk_identifier,
       description: `SIP Trunk ${u.trunk_identifier}`,
     });
@@ -1389,6 +1389,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }
 
   function startEditAccountCode(ac: NonNullable<OrgData['accountCodes']>[number]) {
+    accountCenterRef.current?.focus();
     setEditingAccountCodeId(ac.id);
     setConfirmDeleteAcId(null);
     setAcForm({
@@ -1400,12 +1401,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }
 
   function prefillUnmappedAccountCode(u: NonNullable<OrgData['unmappedAccountCodes']>[number]) {
-    const firstCc = orgData?.costCenters?.[0];
+    accountCenterRef.current?.focus();
     setEditingAccountCodeId(null);
     setAcForm({
       code: u.code,
       description: `Account ${u.code}`,
-      costCenterId: firstCc ? String(firstCc.id) : '',
+      costCenterId: '',
       billable: true,
     });
   }
@@ -1483,10 +1484,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     setErrorMsg('');
     setNotice('');
     try {
-      await apiFetch(`/api/v1/organization/account-codes/${id}`, { method: 'DELETE' });
+      const { syncedCalls } = await apiFetch<{ syncedCalls: number }>(`/api/v1/organization/account-codes/${id}`, { method: 'DELETE' });
       setConfirmDeleteAcId(null);
       if (editingAccountCodeId === id) resetAccountCodeForm();
-      setNotice(`Removed account code ${code}. Historical call records retain their dialed code text.`);
+      setNotice(`Removed account code ${code}. Updated ${syncedCalls} open calls. Recorded codes are unchanged.`);
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete account code');
@@ -4143,7 +4144,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                             className="glass-btn-secondary px-2 py-0.5 rounded-[9px] font-mono text-[11px] text-amber-800 dark:text-amber-200 disabled:opacity-70"
                             title={`Map ${u.trunk_identifier} (${u.call_count} call(s) on ${u.pbx_name})`}
                           >
-                            + Map {u.trunk_identifier} ({u.call_count})
+                            + Map {u.trunk_identifier} · {u.pbx_name} ({u.call_count})
                           </button>
                         ))}
                       </div>
@@ -4278,14 +4279,14 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                         <select
                           required
+                          aria-label="Trunk PBX"
                           value={trunkForm.pbxId}
                           onChange={(e) => {
                             const nextPbxId = e.target.value;
-                            const firstTg = orgData.trunkGroups.find((tg) => String(tg.pbx_id) === nextPbxId);
                             setTrunkForm({
                               ...trunkForm,
                               pbxId: nextPbxId,
-                              trunkGroupId: firstTg ? String(firstTg.id) : '',
+                              trunkGroupId: '',
                             });
                           }}
                           className="glass-input sm:col-span-3 px-2.5 py-1.5 rounded-[11px]"
@@ -4308,6 +4309,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                           className="glass-input sm:col-span-2 px-2.5 py-1.5 rounded-[11px] font-mono uppercase"
                         />
                         <select
+                          ref={trunkGroupRef} aria-label="Trunk group"
                           value={trunkForm.trunkGroupId}
                           onChange={(e) => setTrunkForm({ ...trunkForm, trunkGroupId: e.target.value })}
                           className="glass-input sm:col-span-3 px-2.5 py-1.5 rounded-[11px]"
@@ -4525,6 +4527,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                           className="glass-input sm:col-span-5 px-2.5 py-1.5 rounded-[11px]"
                         />
                         <select
+                          ref={accountCenterRef} aria-label="Account cost center"
                           value={acForm.costCenterId}
                           onChange={(e) => setAcForm({ ...acForm, costCenterId: e.target.value })}
                           className="glass-input sm:col-span-4 px-2.5 py-1.5 rounded-[11px]"

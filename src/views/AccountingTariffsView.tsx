@@ -1,4 +1,5 @@
-import { percentageCentavos, phpToCentavos } from '../lib/money.ts';
+import { calculateChargeFromRule } from '../lib/charge.ts';
+import { phpToCentavos } from '../lib/money.ts';
 import {
   Check,
   ExternalLink,
@@ -9,7 +10,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiFetch, formatPhp } from '../lib/api.ts';
 import type { CallFilterPreset, UserRole } from '../types/smdr.ts';
 import {
@@ -360,61 +361,36 @@ function serializeDraftForCompare(rules: DraftTariffRule[]): string {
   );
 }
 
-function computeDraftRuleSample(rule: DraftTariffRule, durationSec: number, localFree: boolean) {
-  if ((localFree && rule.call_type === 'LOCAL') || rule.call_type === 'TOLL_FREE') {
-    return {
-      baseCostCentavos: 0,
-      markupTotalCentavos: 0,
-      subscriberChargeCentavos: 0,
-      taxCentavos: 0,
-      totalCentavos: 0,
-    };
-  }
-  if (durationSec <= 0 || (rule.min_duration_sec > 0 && durationSec < rule.min_duration_sec)) {
-    return {
-      baseCostCentavos: 0,
-      markupTotalCentavos: 0,
-      subscriberChargeCentavos: 0,
-      taxCentavos: 0,
-      totalCentavos: 0,
-    };
-  }
-  const initInt = Math.max(1, rule.initial_interval_sec || 60);
-  const nextInt = Math.max(1, rule.subsequent_interval_sec || 60);
-  const rem = Math.max(0, durationSec - initInt);
-  let subCost = 0;
-  if (rem > 0) {
-    if (rule.rounding_mode === 'ceil') {
-      subCost = Math.ceil(rem / nextInt) * rule.subsequent_charge_centavos;
-    } else {
-      subCost = Math.round((rem * rule.subsequent_charge_centavos) / nextInt);
-    }
-  }
-  let baseCost = rule.connection_fee_centavos + rule.initial_charge_centavos + subCost;
-  if (rule.minimum_charge_centavos > 0 && baseCost < rule.minimum_charge_centavos) {
-    baseCost = rule.minimum_charge_centavos;
-  }
-  const withPct = baseCost + percentageCentavos(baseCost, rule.subscriber_markup_pct);
-  const markupOnly = withPct - baseCost + rule.fixed_fee_centavos;
-  const subscriberCharge = withPct + rule.fixed_fee_centavos;
-  const taxCentavos = percentageCentavos(subscriberCharge, rule.tax_percent);
-  return {
-    baseCostCentavos: baseCost,
-    markupTotalCentavos: markupOnly,
-    subscriberChargeCentavos: subscriberCharge,
-    taxCentavos,
-    totalCentavos: subscriberCharge + taxCentavos,
-  };
+function freeReason(rule: DraftTariffRule | undefined, localFree: boolean) {
+  if (rule?.call_type === 'LOCAL' && localFree) return 'Local calls are included in this plan.';
+  if (rule?.call_type === 'TOLL_FREE') return 'Toll-free calls have no charge.';
+  return null;
 }
 
-function computePerMinuteCostCentavos(rule: DraftTariffRule, localFree: boolean): number {
-  if ((localFree && rule.call_type === 'LOCAL') || rule.call_type === 'TOLL_FREE') return 0;
-  const intSec = Math.max(1, rule.subsequent_interval_sec || 60);
-  if (rule.subsequent_charge_centavos > 0) {
-    return Math.round((rule.subsequent_charge_centavos * 60) / intSec);
+function computeDraftRuleSample(rule: DraftTariffRule, durationSec: number, localFree: boolean) {
+  if (freeReason(rule, localFree)) {
+    return { baseCostCentavos: 0, markupTotalCentavos: 0, taxCentavos: 0, totalCentavos: 0 };
   }
-  const initSec = Math.max(1, rule.initial_interval_sec || 60);
-  return Math.round((rule.initial_charge_centavos * 60) / initSec);
+  const price = calculateChargeFromRule({
+    durationSec,
+    initialChargeCentavos: rule.initial_charge_centavos,
+    initialIntervalSec: rule.initial_interval_sec,
+    subsequentChargeCentavos: rule.subsequent_charge_centavos,
+    subsequentIntervalSec: rule.subsequent_interval_sec,
+    connectionFeeCentavos: rule.connection_fee_centavos,
+    minimumChargeCentavos: rule.minimum_charge_centavos,
+    minDurationSec: rule.min_duration_sec,
+    subscriberMarkupPct: rule.subscriber_markup_pct,
+    fixedFeeCentavos: rule.fixed_fee_centavos,
+    roundingMode: rule.rounding_mode,
+    taxPercent: rule.tax_percent,
+  });
+  return {
+    baseCostCentavos: price.baseCostCentavos,
+    markupTotalCentavos: price.markupAmountCentavos + price.fixedFeeCentavos,
+    taxCentavos: price.taxCentavos,
+    totalCentavos: price.subscriberChargeCentavos + price.taxCentavos,
+  };
 }
 
 function formatDurationCompact(sec: number) {
@@ -502,8 +478,9 @@ function CentavosInput({
       onFocus={() => setFocused(true)}
       onBlur={() => {
         setFocused(false);
-        const parsed = parseFloat(text);
-        const clamped = Number.isFinite(parsed) && parsed >= 0 ? phpToCentavos(parsed) : 0;
+        const parsed = text === '' ? 0 : parseFloat(text);
+        const clamped = Number.isSafeInteger(Math.round(parsed * 100)) && parsed >= 0
+          ? phpToCentavos(parsed) : centavos;
         onChangeCentavos(clamped);
         setText((clamped / 100).toFixed(2));
       }}
@@ -512,7 +489,7 @@ function CentavosInput({
         setText(nextText);
         if (nextText === '' || nextText === '.') return;
         const parsed = parseFloat(nextText);
-        if (Number.isFinite(parsed) && parsed >= 0) {
+        if (Number.isSafeInteger(Math.round(parsed * 100)) && parsed >= 0) {
           onChangeCentavos(phpToCentavos(parsed));
         }
       }}
@@ -559,6 +536,7 @@ export function AccountingTariffsView({
     userRole === 'Auditor';
   const [data, setData] = useState<TariffData | null>(null);
   const [departments, setDepartments] = useState<DepartmentOption[]>([]);
+  const [confirmDeletePlan, setConfirmDeletePlan] = useState(false);
   const [selectedPlanId, setSelectedPlanId] = useState<number | null>(null);
   const [notice, setNotice] = useState('');
   const [rerating, setRerating] = useState(false);
@@ -573,6 +551,15 @@ export function AccountingTariffsView({
   const [versionEffectiveTo, setVersionEffectiveTo] = useState('');
   const [versionNote, setVersionNote] = useState('');
   const [savingVersion, setSavingVersion] = useState(false);
+  const planDrafts = useRef(new Map<number, {
+    patterns: DraftTariffRule[];
+    key: string;
+    versionId: number | null;
+    from: string;
+    to: string;
+    note: string;
+  }>());
+  const [impactError, setImpactError] = useState('');
   const [tarImpact, setTarImpact] = useState<{
     closedPeriod: boolean;
     lockedUntil: string | null;
@@ -584,7 +571,11 @@ export function AccountingTariffsView({
   // Dialing classifier tab state
   const [clsHomeArea, setClsHomeArea] = useState('');
   const [clsInputMode, setClsInputMode] = useState<'user' | 'smdr'>('user');
-  const [clsDialedNumber, setClsDialedNumber] = useState('90321234567');
+  const accessCode = data?.pbxDefaults?.trunk_access_code ?? '9';
+  const [clsInput, setClsDialedNumber] = useState<string | null>(null);
+  const clsDialedNumber = clsInput ?? accessCode + '0321234567';
+  const [clsRetry, setClsRetry] = useState(0);
+  const [clsError, setClsError] = useState('');
   const [clsResult, setClsResult] = useState<{
     destinationType: string;
     normalizedDigits: string;
@@ -624,14 +615,7 @@ export function AccountingTariffsView({
   const [simFixedFee, setSimFixedFee] = useState('0.00');
   const [simRounding, setSimRounding] = useState<'ceil' | 'proportional'>('ceil');
   const [simVat, setSimVat] = useState(true);
-  const [simResult, setSimResult] = useState<{
-    baseCostCentavos: number;
-    subscriberChargeCentavos: number;
-    taxCentavos: number;
-    subsequentUnitsDisplay: string;
-    subsequentCostCentavos: number;
-    traceSteps?: Array<[string, string]>;
-  } | null>(null);
+  const [simFreeBelow, setSimFreeBelow] = useState('0');
 
   // New Tariff Plan form state
   const [showNewPlanForm, setShowNewPlanForm] = useState(false);
@@ -664,11 +648,13 @@ export function AccountingTariffsView({
     setSimFixedFee((rule.fixed_fee_centavos / 100).toFixed(2));
     setSimRounding(rule.rounding_mode);
     setSimVat(rule.tax_percent > 0);
+    setSimFreeBelow(String(rule.min_duration_sec));
   }
 
   function hydrateDraftFromVersion(res: TariffData, planId: number | null, versionId?: number) {
     const targetPlan = res.plans.find((p) => p.id === planId) ?? res.plans[0];
     if (!targetPlan) return;
+    setSimRuleKey('');
     const planVersions = res.versions.filter((v) => v.tariff_plan_id === targetPlan.id);
     const chosenVer =
       (versionId ? planVersions.find((v) => v.id === versionId) : undefined) ??
@@ -716,7 +702,32 @@ export function AccountingTariffsView({
     }
   }
 
-  async function loadData(preferredPlanId?: number | null) {
+  // Keep unfinished edits scoped to this plan while navigating the tariff editor.
+  function switchPlan(res: TariffData, id: number | null) {
+    if (selectedPlanId && res.plans.some(plan => plan.id === selectedPlanId)) {
+      planDrafts.current.set(selectedPlanId, {
+        patterns: draftPatterns, key: selectedDraftKey, versionId: baseVersionId,
+        from: versionEffectiveFrom, to: versionEffectiveTo, note: versionNote,
+      });
+    }
+    const draft = id ? planDrafts.current.get(id) : undefined;
+    setConfirmDeletePlan(false);
+    setSelectedPlanId(id);
+    setVersionEffectiveFrom(draft?.from ?? new Date().toISOString().slice(0, 10));
+    setVersionEffectiveTo(draft?.to ?? '');
+    setVersionNote(draft?.note ?? '');
+    if (draft && id) {
+      planDrafts.current.delete(id);
+      setDraftPatterns(draft.patterns);
+      setSelectedDraftKey(draft.key);
+      setBaseVersionId(draft.versionId);
+      setSimRuleKey('');
+    } else {
+      hydrateDraftFromVersion(res, id);
+    }
+  }
+
+  async function loadData(preferredPlanId?: number | null, reloadVersion = false) {
     try {
       const [res, orgRes] = await Promise.all([
         apiFetch<TariffData>('/api/v1/tariffs'),
@@ -731,8 +742,11 @@ export function AccountingTariffsView({
         res.plans.find((p) => p.is_default)?.id ??
         res.plans[0]?.id ??
         null;
-      setSelectedPlanId(resolvedPlanId);
-      hydrateDraftFromVersion(res, resolvedPlanId);
+      if (resolvedPlanId !== selectedPlanId) {
+        switchPlan(res, resolvedPlanId);
+      } else if (reloadVersion) {
+        hydrateDraftFromVersion(res, resolvedPlanId);
+      }
 
       setClsHomeArea((prev) => prev || res.pbxDefaults?.home_area_code || '02');
 
@@ -798,12 +812,18 @@ export function AccountingTariffsView({
   // Live tariff version impact preview
   useEffect(() => {
     setTarImpact(null);
+    setImpactError('');
     if (mode !== 'tariffs' || tariffTab !== 'rates' || !selectedPlanId || draftPatterns.length === 0) return;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(versionEffectiveFrom.trim())) {
       return;
     }
     const cleanTo = versionEffectiveTo.trim();
     if (cleanTo && !/^\d{4}-\d{2}-\d{2}$/.test(cleanTo)) {
+      setImpactError('Enter an end date as YYYY-MM-DD or leave it blank.');
+      return;
+    }
+    if (cleanTo && cleanTo < versionEffectiveFrom.trim()) {
+      setImpactError('The end date must be on or after the start date.');
       return;
     }
     let cancelled = false;
@@ -841,38 +861,42 @@ export function AccountingTariffsView({
         }),
       })
         .then((impact) => { if (!cancelled) setTarImpact(impact); })
-        .catch(() => { if (!cancelled) setTarImpact(null); });
+        .catch(err => {
+          if (!cancelled) setImpactError(err instanceof Error ? err.message : 'Price impact unavailable.');
+        });
     }, 150);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [mode, tariffTab, selectedPlanId, versionEffectiveFrom, versionEffectiveTo, draftPatterns]);
+  }, [mode, tariffTab, selectedPlanId, versionEffectiveFrom, versionEffectiveTo, draftPatterns, data?.plans]);
 
-  // Live dialing classifier evaluation & batch test suite on Dialing Classifier tab
+  // Cancel pending requests when the input, PBX or active tab changes.
   useEffect(() => {
-    if (mode !== 'tariffs' || tariffTab !== 'cls') return;
-    const timer = setTimeout(() => {
-      apiFetch<{
-        destinationType: string;
-        normalizedDigits: string;
-        matchedAreaCode: string | null;
-        matchedAreaName: string | null;
-        reason: string;
-      }>('/api/v1/classification/test', {
-        method: 'POST',
-        body: JSON.stringify({
-          homeAreaCode: clsHomeArea || '02',
-          trunkAccessCode: data?.pbxDefaults?.trunk_access_code || '9',
-          digitInputMode: clsInputMode,
-          dialedNumber: clsDialedNumber,
-        }),
-      })
-        .then(setClsResult)
-        .catch(() => {});
+    setClsResult(null);
+    setClsError('');
+    if (mode !== 'tariffs' || tariffTab !== 'cls' || !clsDialedNumber.trim()) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const result = await apiFetch<NonNullable<typeof clsResult>>('/api/v1/classification/test', {
+          method: 'POST',
+          signal: controller.signal,
+          body: JSON.stringify({
+            homeAreaCode: clsHomeArea || '02', trunkAccessCode: accessCode,
+            digitInputMode: clsInputMode, dialedNumber: clsDialedNumber,
+          }),
+        });
+        if (!controller.signal.aborted) setClsResult(result);
+      } catch (err) {
+        if (!controller.signal.aborted) setClsError(err instanceof Error ? err.message : 'Classification unavailable.');
+      }
     }, 100);
-    return () => clearTimeout(timer);
-  }, [mode, tariffTab, clsHomeArea, clsInputMode, clsDialedNumber, data?.pbxDefaults?.trunk_access_code]);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [mode, tariffTab, clsHomeArea, clsInputMode, clsDialedNumber, accessCode, clsRetry, data?.areaCodes]);
 
   // Hydrate costing simulator if preset is provided
   useEffect(() => {
@@ -881,7 +905,7 @@ export function AccountingTariffsView({
       setSimDuration(simulatorPreset.durationSec);
     }
     if (simulatorPreset.tariffPlanId) {
-      setSelectedPlanId(simulatorPreset.tariffPlanId);
+      if (selectedPlanId !== simulatorPreset.tariffPlanId) switchPlan(data, simulatorPreset.tariffPlanId);
       const rv = data.versions.find((v) => v.tariff_plan_id === simulatorPreset.tariffPlanId && v.is_active);
       const candidates = rv ? data.patterns.filter((p) => p.rate_version_id === rv.id && p.enabled) : [];
       const chosen = candidates[0];
@@ -892,57 +916,6 @@ export function AccountingTariffsView({
     setTariffTab('sim');
     onClearSimulatorPreset?.();
   }, [simulatorPreset, data]);
-
-  const activePlanTaxPercent =
-    data?.plans.find((p) => p.id === selectedPlanId)?.tax_percent ?? data?.plans[0]?.tax_percent ?? 12;
-
-  // Live costing simulator preview on Costing Simulator tab
-  useEffect(() => {
-    if (mode !== 'tariffs' || tariffTab !== 'sim') return;
-    const timer = setTimeout(() => {
-      apiFetch<{
-        baseCostCentavos: number;
-        subscriberChargeCentavos: number;
-        taxCentavos: number;
-        subsequentUnitsDisplay: string;
-        subsequentCostCentavos: number;
-        traceSteps?: Array<[string, string]>;
-      }>('/api/v1/rating/preview', {
-        method: 'POST',
-        body: JSON.stringify({
-          durationSec: simDuration,
-          connectionFeePhp: Number(simConnFee) || 0,
-          minimumChargePhp: Number(simMinCharge) || 0,
-          initialChargePhp: Number(simInitCharge) || 0,
-          initialIntervalSec: Math.max(1, Number(simInitInt) || 60),
-          subsequentChargePhp: Number(simNextCharge) || 0,
-          subsequentIntervalSec: Math.max(1, Number(simNextInt) || 60),
-          subscriberMarkupPct: Number(simMarkup) || 0,
-          fixedFeePhp: Number(simFixedFee) || 0,
-          roundingMode: simRounding,
-          taxPercent: simVat ? activePlanTaxPercent : 0,
-        }),
-      })
-        .then(setSimResult)
-        .catch(() => {});
-    }, 80);
-    return () => clearTimeout(timer);
-  }, [
-    mode,
-    tariffTab,
-    simDuration,
-    simConnFee,
-    simMinCharge,
-    simInitCharge,
-    simInitInt,
-    simNextCharge,
-    simNextInt,
-    simMarkup,
-    simFixedFee,
-    simRounding,
-    simVat,
-    activePlanTaxPercent,
-  ]);
 
   async function handleRerate(period: BillingPeriod) {
     if (rerating || period.status !== 'open') return;
@@ -1135,6 +1108,7 @@ export function AccountingTariffsView({
   }
 
   async function handleDeletePlan(plan: TariffPlan) {
+    setConfirmDeletePlan(false);
     setNotice('');
     setErrorMsg('');
     try {
@@ -1207,7 +1181,7 @@ export function AccountingTariffsView({
           ? `${res.versionName} saved as draft (not active for call rating until published).`
           : `${res.versionName} ${res.replaced ? 'updated' : 'saved'}, effective ${effFrom}${effTo ? `..${effTo}` : ''}. ${res.rerated} open-period call(s) evaluated.`
       );
-      await loadData(selectedPlan.id);
+      await loadData(selectedPlan.id, true);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save tariff version');
     } finally {
@@ -1226,7 +1200,7 @@ export function AccountingTariffsView({
         { method: 'POST', body: JSON.stringify({}) }
       );
       setNotice(`Published ${version.version_name} (eff. ${version.effective_from}). ${res.rerated} open-period call(s) evaluated.`);
-      await loadData(selectedPlan.id);
+      await loadData(selectedPlan.id, true);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to publish draft version');
     } finally {
@@ -1287,6 +1261,32 @@ export function AccountingTariffsView({
   if (!data) return <div className="text-xs text-slate-600 dark:text-slate-400">Loading billing and tariff configuration...</div>;
 
   const selectedPlan = data.plans.find((p) => p.id === selectedPlanId) ?? data.plans[0] ?? null;
+  // Use the same centavo arithmetic as live rating. There is no request that
+  // can return a previous simulation after the operator edits the fields.
+  const simRule = draftPatterns.find((rule) => rule.draftKey === simRuleKey);
+  const simTax = simRule?.tax_percent ?? selectedPlan?.tax_percent ?? 12;
+  const simFreeReason = freeReason(simRule, Boolean(selectedPlan?.local_calls_free));
+  const validSimulator = [simConnFee, simMinCharge, simInitCharge, simNextCharge, simFixedFee, simMarkup]
+    .every(value => value.trim() && Number.isSafeInteger(Math.round(Number(value) * 100)) && Number(value) >= 0)
+    && Number(simMarkup) <= 300 && [simInitInt, simNextInt].every(value => Number.isInteger(Number(value)) && Number(value) >= 1)
+    && simFreeBelow.trim() && Number.isInteger(Number(simFreeBelow)) && Number(simFreeBelow) >= 0;
+  const simResult = tariffTab !== 'sim' ? null : simFreeReason ? {
+    baseCostCentavos: 0, subscriberChargeCentavos: 0, taxCentavos: 0,
+    traceSteps: [[simFreeReason, formatPhp(0)]],
+  } : validSimulator ? calculateChargeFromRule({
+    durationSec: simDuration,
+    connectionFeeCentavos: phpToCentavos(Number(simConnFee)),
+    minimumChargeCentavos: phpToCentavos(Number(simMinCharge)),
+    initialChargeCentavos: phpToCentavos(Number(simInitCharge)),
+    initialIntervalSec: Number(simInitInt),
+    subsequentChargeCentavos: phpToCentavos(Number(simNextCharge)),
+    subsequentIntervalSec: Number(simNextInt),
+    minDurationSec: Number(simFreeBelow),
+    subscriberMarkupPct: Number(simMarkup),
+    fixedFeeCentavos: phpToCentavos(Number(simFixedFee)),
+    roundingMode: simRounding,
+    taxPercent: simVat ? simTax : 0,
+  }) : null;
   const planVersions = selectedPlan ? data.versions.filter((v) => v.tariff_plan_id === selectedPlan.id) : [];
   const activeVersion = selectedPlan
     ? planVersions.find((v) => v.is_active && v.status !== 'draft') ?? null
@@ -1426,9 +1426,9 @@ export function AccountingTariffsView({
                   aria-label="Tariff plan"
                   value={selectedPlan?.id ? String(selectedPlan.id) : ''}
                   onChange={(e) => {
-                    const pid = Number(e.target.value);
-                    setSelectedPlanId(pid);
-                    hydrateDraftFromVersion(data, pid);
+                    setNotice('');
+                    setErrorMsg('');
+                    switchPlan(data, Number(e.target.value));
                   }}
                   className="glass-input px-3 py-1.5 text-xs rounded-[11px] font-medium"
                 >
@@ -2254,7 +2254,7 @@ export function AccountingTariffsView({
                   type="button"
                   role="tab"
                   aria-selected={tariffTab === tabId}
-                  onClick={() => setTariffTab(tabId)}
+                  onClick={() => { setConfirmDeletePlan(false); setTariffTab(tabId); }}
                   className="glass-seg-btn text-slate-700 dark:text-slate-300"
                 >
                   {label}
@@ -2297,14 +2297,28 @@ export function AccountingTariffsView({
                     >
                       Set Default
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeletePlan(selectedPlan)}
-                      className="glass-btn-secondary p-1.5 text-slate-500 hover:text-red-600 rounded-[11px]"
-                      title="Delete tariff plan"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {confirmDeletePlan ? (
+                      <div role="group" aria-label="Confirm tariff plan deletion" className="flex flex-wrap items-center gap-2 max-w-full">
+                        <span className="break-words min-w-0">Delete {selectedPlan.name}, its versions and PBX and trunk assignments?</span>
+                        <button type="button" className="glass-btn-secondary px-3 py-2" onClick={() => setConfirmDeletePlan(false)}>
+                          Cancel
+                        </button>
+                        <button type="button" className="glass-btn-secondary px-3 py-2 text-red-700 dark:text-red-300"
+                          onClick={() => handleDeletePlan(selectedPlan)}>
+                          Delete plan
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeletePlan(true)}
+                        className="glass-btn-secondary p-1.5 text-slate-500 hover:text-red-600 rounded-[11px]"
+                        aria-label="Delete tariff plan"
+                        title="Delete tariff plan"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </>
                 )}
               </div>
@@ -2391,7 +2405,7 @@ export function AccountingTariffsView({
                       Tariff by call classification
                     </h2>
                     <p className="text-xs text-slate-600 dark:text-slate-400">
-                      The dialing classifier gives each outbound call one classification. Select a row to edit it.
+                      Prices show a 60-second call with each rule’s fees and VAT. Select a row to edit it.
                     </p>
                   </div>
                   {selectedPlan && canManageTariffs && !iddDefault && draftPatterns.length < 100 && (
@@ -2402,7 +2416,7 @@ export function AccountingTariffsView({
                   )}
                   {selectedPlan && (
                     <span className="text-xs text-slate-600 dark:text-slate-400">
-                      {selectedPlan.name} · VAT {selectedPlan.tax_percent}%
+                      {selectedPlan.name} · Default VAT {selectedPlan.tax_percent}%
                     </span>
                   )}
                 </div>
@@ -2413,9 +2427,9 @@ export function AccountingTariffsView({
                       <tr>
                         <th className="text-left px-4 py-2.5 font-medium">Call classification</th>
                         <th className="text-left px-3 py-2.5 font-medium">Matches</th>
-                        <th className="text-right px-3 py-2.5 font-medium">Provider cost per minute</th>
+                        <th className="text-right px-3 py-2.5 font-medium">Cost for 60s</th>
                         <th className="text-right px-3 py-2.5 font-medium">Markup</th>
-                        <th className="text-right px-3 py-2.5 font-medium">Billed per minute</th>
+                        <th className="text-right px-3 py-2.5 font-medium">Billed for 60s incl. VAT</th>
                         <th className="text-right px-4 py-2.5 font-medium">Billed calls in range</th>
                       </tr>
                     </thead>
@@ -2430,11 +2444,7 @@ export function AccountingTariffsView({
                         draftPatterns.filter((r) => r.call_type !== 'IDD' || r === iddOverview).map((r) => {
                           const isSelected = r.call_type === 'IDD' ? selectedDraftRule?.call_type === 'IDD' : selectedDraftRule === r;
                           const localFree = r.call_type === 'LOCAL' && selectedPlan?.local_calls_free === 1;
-                          const pm = computePerMinuteCostCentavos(r, Boolean(localFree));
-                          const bm =
-                            localFree || r.call_type === 'TOLL_FREE'
-                              ? 0
-                              : pm + percentageCentavos(pm, r.subscriber_markup_pct) + r.fixed_fee_centavos;
+                          const sample = computeDraftRuleSample(r, 60, localFree);
                           const callCount = data.ratedCallCounts?.[r.call_type] ?? 0;
                           return (
                             <tr
@@ -2463,13 +2473,13 @@ export function AccountingTariffsView({
                                   ({r.pattern})
                                 </span>
                               </td>
-                              <td className="px-3 py-2.5 text-right font-mono tabular-nums">{formatPhp(pm)}</td>
+                              <td className="px-3 py-2.5 text-right font-mono tabular-nums">{formatPhp(sample.baseCostCentavos)}</td>
                               <td className="px-3 py-2.5 text-right font-mono tabular-nums">
                                 {r.subscriber_markup_pct}%
                                 {r.fixed_fee_centavos > 0 ? ` + ${formatPhp(r.fixed_fee_centavos)}` : ''}
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
-                                {formatPhp(bm)}
+                                {formatPhp(sample.totalCentavos)}
                               </td>
                               <td className="px-4 py-2.5 text-right font-mono tabular-nums">
                                 {callCount.toLocaleString()}
@@ -2761,7 +2771,8 @@ export function AccountingTariffsView({
                       </div>
 
                       <div className="glass-notice px-3 py-2.5 rounded-[12px] text-xs text-slate-700 dark:text-slate-300">
-                        Billed price = provider cost + markup percentage + fixed fee (plus {selectedDraftRule.tax_percent}% VAT), rounded once per call in whole centavos.
+                        {freeReason(selectedDraftRule, Boolean(selectedPlan?.local_calls_free)) ??
+                          `Billed price includes provider cost, markup, the fixed fee and ${selectedDraftRule.tax_percent}% VAT. Markup and VAT are rounded to whole centavos.`}
                       </div>
                     </div>
                   </section>
@@ -2901,8 +2912,10 @@ export function AccountingTariffsView({
                         <div className="text-xs text-slate-600 dark:text-slate-400">
                           {!/^\d{4}-\d{2}-\d{2}$/.test(versionEffectiveFrom.trim()) ? (
                             <span>Enter a date as YYYY-MM-DD to see its effect.</span>
+                          ) : impactError ? (
+                            <span role="alert" className="text-red-700 dark:text-red-300">{impactError}</span>
                           ) : !tarImpact ? (
-                            <span>Price impact unavailable. Check the effective dates and rate details.</span>
+                            <span role="status">Checking price impact…</span>
                           ) : tarImpact.closedPeriod ? (
                             <span className="text-red-700 dark:text-red-400 font-medium">
                               Closed period · Billing periods through {tarImpact.lockedUntil} are final.
@@ -3130,7 +3143,7 @@ export function AccountingTariffsView({
                           onChange={(e) => setClsInputMode(e.target.value as 'user' | 'smdr')}
                           className="glass-input px-2.5 py-1.5 rounded-[11px]"
                         >
-                          <option value="user">User-dialed (needs access code 9)</option>
+                          <option value="user">User-dialed {accessCode && `(access code ${accessCode})`}</option>
                           <option value="smdr">SMDR trunk digits (access code removed)</option>
                         </select>
                       </label>
@@ -3151,18 +3164,18 @@ export function AccountingTariffsView({
                     <div className="flex flex-wrap items-center gap-2">
                       {(
                         [
-                          ['Manila local', '982446888', null],
-                          ['Cebu NDD', '90321234567', null],
-                          ['Mobile', '909989448018', null],
-                          ['IDD', '90012121234567', null],
-                          ['Invalid in Manila', '91234567', '02'],
+                          ['Manila local', '82446888', null],
+                          ['Cebu NDD', '0321234567', null],
+                          ['Mobile', '09989448018', null],
+                          ['IDD', '0012121234567', null],
+                          ['Invalid in Manila', '1234567', '02'],
                         ] as Array<[string, string, string | null]>
                       ).map(([label, digits, forceHome]) => (
                         <button
                           key={label}
                           type="button"
                           onClick={() => {
-                            setClsDialedNumber(digits);
+                            setClsDialedNumber(accessCode + digits);
                             setClsInputMode('user');
                             if (forceHome) setClsHomeArea(forceHome);
                           }}
@@ -3173,6 +3186,14 @@ export function AccountingTariffsView({
                       ))}
                     </div>
 
+                    {clsError ? (
+                      <div role="alert" className="flex items-center justify-between gap-2 text-red-700 dark:text-red-300">
+                        <span>{clsError}</span>
+                        <button type="button" className="glass-btn-secondary px-3 py-2" onClick={() => setClsRetry(n => n + 1)}>Retry</button>
+                      </div>
+                    ) : !clsResult && (
+                      <p role="status" className="text-muted">{clsDialedNumber.trim() ? 'Checking number…' : 'Enter a number to classify.'}</p>
+                    )}
                     {clsResult && (
                       <div className="glass-subsurface border rounded-[14px] p-4 space-y-2.5">
                         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -3340,7 +3361,8 @@ export function AccountingTariffsView({
                   <label className="flex flex-col gap-1">
                     <span className="text-[11px] text-slate-600 dark:text-slate-400">Start from a tariff</span>
                     <select
-                      value={simRuleKey}
+                      aria-label="Start from a tariff"
+                      value={simRule?.draftKey ?? ''}
                       onChange={(e) => {
                         const val = e.target.value;
                         setSimRuleKey(val);
@@ -3377,140 +3399,151 @@ export function AccountingTariffsView({
                     />
                   </div>
 
-                  <div>
-                    <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-2">
-                      Provider cost
-                    </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <label className="flex flex-col gap-1">
-                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Initial charge (PHP)</span>
-                        <input
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          value={simInitCharge}
-                          onChange={(e) => setSimInitCharge(e.target.value)}
-                          className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
-                        />
-                      </label>
-                      <label className="flex flex-col gap-1">
-                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Initial interval (s)</span>
-                        <input
-                          type="number"
-                          min={1}
-                          step={1}
-                          value={simInitInt}
-                          onChange={(e) => setSimInitInt(e.target.value)}
-                          className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
-                        />
-                      </label>
-                      <label className="flex flex-col gap-1">
-                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Then per interval (PHP)</span>
-                        <input
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          value={simNextCharge}
-                          onChange={(e) => setSimNextCharge(e.target.value)}
-                          className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
-                        />
-                      </label>
-                      <label className="flex flex-col gap-1">
-                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Interval length (s)</span>
-                        <input
-                          type="number"
-                          min={1}
-                          step={1}
-                          value={simNextInt}
-                          onChange={(e) => setSimNextInt(e.target.value)}
-                          className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
-                        />
-                      </label>
-                      <label className="flex flex-col gap-1">
-                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Connection fee (PHP)</span>
-                        <input
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          value={simConnFee}
-                          onChange={(e) => setSimConnFee(e.target.value)}
-                          className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
-                        />
-                      </label>
-                      <label className="flex flex-col gap-1">
-                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Minimum charge (PHP)</span>
-                        <input
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          value={simMinCharge}
-                          onChange={(e) => setSimMinCharge(e.target.value)}
-                          className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
-                        />
-                      </label>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="glass-seg" role="radiogroup" aria-label="Rounding mode">
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={simRounding === 'ceil'}
-                        aria-pressed={simRounding === 'ceil'}
-                        onClick={() => setSimRounding('ceil')}
-                        className="glass-seg-btn text-slate-700 dark:text-slate-300"
-                      >
-                        Round up to interval
-                      </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={simRounding === 'proportional'}
-                        aria-pressed={simRounding === 'proportional'}
-                        onClick={() => setSimRounding('proportional')}
-                        className="glass-seg-btn text-slate-700 dark:text-slate-300"
-                      >
-                        Proportional
-                      </button>
+                  {simFreeReason && (
+                    <p className="glass-notice rounded-xl p-3">{simFreeReason} Choose Custom to test other prices.</p>
+                  )}
+                  <fieldset disabled={Boolean(simFreeReason)} className="min-w-0 space-y-4 disabled:opacity-60">
+                    <div>
+                      <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-2">
+                        Provider cost
+                      </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <label className="flex flex-col gap-1">
+                          <span className="text-[11px] text-slate-600 dark:text-slate-400">Initial charge (PHP)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={simInitCharge}
+                            onChange={(e) => setSimInitCharge(e.target.value)}
+                            className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1">
+                          <span className="text-[11px] text-slate-600 dark:text-slate-400">Initial interval (s)</span>
+                          <input
+                            type="number"
+                            min={1}
+                            step={1}
+                            value={simInitInt}
+                            onChange={(e) => setSimInitInt(e.target.value)}
+                            className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1">
+                          <span className="text-[11px] text-slate-600 dark:text-slate-400">Then per interval (PHP)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={simNextCharge}
+                            onChange={(e) => setSimNextCharge(e.target.value)}
+                            className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1">
+                          <span className="text-[11px] text-slate-600 dark:text-slate-400">Interval length (s)</span>
+                          <input
+                            type="number"
+                            min={1}
+                            step={1}
+                            value={simNextInt}
+                            onChange={(e) => setSimNextInt(e.target.value)}
+                            className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1">
+                          <span className="text-[11px] text-slate-600 dark:text-slate-400">Connection fee (PHP)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={simConnFee}
+                            onChange={(e) => setSimConnFee(e.target.value)}
+                            className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1">
+                          <span className="text-[11px] text-slate-600 dark:text-slate-400">Minimum charge (PHP)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={simMinCharge}
+                            onChange={(e) => setSimMinCharge(e.target.value)}
+                            className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1">
+                          <span className="text-[11px] text-muted">Free below (s)</span>
+                          <input type="number" min={0} step={1} value={simFreeBelow}
+                            onChange={(e) => setSimFreeBelow(e.target.value)}
+                            className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums" />
+                        </label>
+                      </div>
                     </div>
 
-                    <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300">
-                      <input type="checkbox" checked={simVat} onChange={(e) => setSimVat(e.target.checked)} />
-                      <span>Include {selectedPlan?.tax_percent ?? 12}% VAT</span>
-                    </label>
-                  </div>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="glass-seg" role="radiogroup" aria-label="Rounding mode">
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={simRounding === 'ceil'}
+                          aria-pressed={simRounding === 'ceil'}
+                          onClick={() => setSimRounding('ceil')}
+                          className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                        >
+                          Round up to interval
+                        </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={simRounding === 'proportional'}
+                          aria-pressed={simRounding === 'proportional'}
+                          onClick={() => setSimRounding('proportional')}
+                          className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                        >
+                          Proportional
+                        </button>
+                      </div>
 
-                  <div>
-                    <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-2">
-                      Company markup
-                    </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <label className="flex flex-col gap-1">
-                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Markup (%)</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={300}
-                          step="0.5"
-                          value={simMarkup}
-                          onChange={(e) => setSimMarkup(e.target.value)}
-                          className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
-                        />
-                      </label>
-                      <label className="flex flex-col gap-1">
-                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Fixed fee per call (PHP)</span>
-                        <input
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          value={simFixedFee}
-                          onChange={(e) => setSimFixedFee(e.target.value)}
-                          className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
-                        />
+                      <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300">
+                        <input type="checkbox" disabled={simTax === 0} checked={simVat && simTax > 0} onChange={(e) => setSimVat(e.target.checked)} />
+                        <span>Include {simTax}% VAT</span>
                       </label>
                     </div>
-                  </div>
+
+                    <div>
+                      <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-2">
+                        Company markup
+                      </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <label className="flex flex-col gap-1">
+                          <span className="text-[11px] text-slate-600 dark:text-slate-400">Markup (%)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={300}
+                            step="0.5"
+                            value={simMarkup}
+                            onChange={(e) => setSimMarkup(e.target.value)}
+                            className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1">
+                          <span className="text-[11px] text-slate-600 dark:text-slate-400">Fixed fee per call (PHP)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={simFixedFee}
+                            onChange={(e) => setSimFixedFee(e.target.value)}
+                            className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  </fieldset>
                 </div>
               </section>
 
@@ -3520,6 +3553,11 @@ export function AccountingTariffsView({
                 </div>
 
                 <div className="p-4 space-y-4 text-xs flex-1">
+                  {!simResult && (
+                    <p role="alert" className="text-red-700 dark:text-red-300">
+                      Enter nonnegative charges, a markup from 0 to 300%, and whole seconds. Intervals must be at least one second.
+                    </p>
+                  )}
                   {simResult && (
                     <>
                       <div className="glass-subsurface border rounded-[14px] p-4 flex flex-wrap items-center gap-6">

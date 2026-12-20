@@ -208,10 +208,13 @@ export function CallVolumeTrendsPanel({
   const seriesColors = useMemo(() => {
     const map: Record<string, string> = {};
     (data?.topSeries ?? []).forEach((s, idx) => {
-      map[s.key] = s.key === 'ext_other' ? chartTheme.muted : chartTheme.series[idx % chartTheme.series.length];
+      const rank = data?.extensions.findIndex(ext => ext.extension === s.extension) ?? -1;
+      map[s.key] = s.key === 'ext_other'
+        ? chartTheme.series[chartTheme.series.length - 1]
+        : chartTheme.series[(rank < 0 ? idx : rank) % chartTheme.series.length];
     });
     return map;
-  }, [data?.topSeries, chartTheme]);
+  }, [data?.extensions, data?.topSeries, chartTheme]);
 
   const topExtensionsChartData = useMemo(() => {
     const list = (data?.extensions ?? []).slice(0, 10);
@@ -253,6 +256,7 @@ export function CallVolumeTrendsPanel({
     });
   }, [data?.hourly, metric]);
 
+  const visibleSeries = data?.topSeries.filter(s => !hiddenSeriesKeys[s.key]).length;
   const hasFilters = Boolean(selectedExtension || (!isDeptScoped && departmentFilter));
   const summary = data?.summary;
   const hasCalls = Boolean(summary && summary.totalCalls > 0);
@@ -301,7 +305,7 @@ export function CallVolumeTrendsPanel({
   } as const;
 
   return (
-    <section aria-busy={loading} className="glass-panel rounded-[18px] overflow-hidden">
+    <section aria-busy={loading} className="@container glass-panel rounded-[18px] overflow-hidden">
       {/* Header & Controls */}
       <div className="px-4 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
@@ -337,7 +341,7 @@ export function CallVolumeTrendsPanel({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs min-w-0 max-w-full">
           {!isDeptScoped && departments.length > 0 && (
             <select
               aria-label="Filter trends by department"
@@ -346,7 +350,7 @@ export function CallVolumeTrendsPanel({
                 setSelectedExtension(null);
                 setDepartmentFilter(e.target.value);
               }}
-              className="glass-input px-2.5 py-1.5 rounded-[10px] text-xs font-medium"
+              className="glass-input max-w-full px-2.5 py-1.5 rounded-[10px] text-xs font-medium"
             >
               <option value="">All departments</option>
               {departments.map((d) => (
@@ -357,6 +361,27 @@ export function CallVolumeTrendsPanel({
               <option value="unassigned">Unassigned</option>
             </select>
           )}
+
+          <select
+            aria-label="Filter trends by extension"
+            value={selectedExtension ?? ''}
+            onChange={event => setSelectedExtension(event.target.value || null)}
+            className="glass-input max-w-full w-48 px-2.5 py-1.5 rounded-[10px] text-xs font-medium"
+          >
+            <option value="">All extensions</option>
+            {selectedExtension && !topExtensionsChartData.some(ext => ext.extension === selectedExtension) && (
+              <option value={selectedExtension}>{selectedExtension}</option>
+            )}
+            {topExtensionsChartData.length > 0 && (
+              <optgroup label="Top extensions">
+                {topExtensionsChartData.map(ext => (
+                  <option value={ext.extension} key={ext.extension}>
+                    {ext.shortLabel} · {formatMetricTooltip(ext.metricValue, metric)}{ext.label ? ' · ' + ext.label : ''}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
 
           <div className="glass-seg" role="group" aria-label="Hourly chart breakdown">
             <button
@@ -433,18 +458,18 @@ export function CallVolumeTrendsPanel({
           </button>
         </div>
       ) : loading ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--glass-line)]">
-          <div className="lg:col-span-7 p-4 h-[330px] animate-pulse bg-[var(--glass-hover)]/30" />
-          <div className="lg:col-span-5 p-4 h-[330px] animate-pulse bg-[var(--glass-hover)]/20" />
+        <div className="grid grid-cols-1 @min-[840px]:grid-cols-12 divide-y @min-[840px]:divide-y-0 @min-[840px]:divide-x divide-[var(--glass-line)]">
+          <div className="@min-[840px]:col-span-7 p-4 h-[330px] animate-pulse bg-[var(--glass-hover)]/30" />
+          <div className="@min-[840px]:col-span-5 p-4 h-[330px] animate-pulse bg-[var(--glass-hover)]/20" />
         </div>
       ) : !hasCalls ? (
         <div className="px-4 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
           No call records found for the selected period and filters. Call volume trends by hour and extension will appear here once calls are captured.
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--glass-line)]">
+        <div className="grid grid-cols-1 @min-[840px]:grid-cols-12 divide-y @min-[840px]:divide-y-0 @min-[840px]:divide-x divide-[var(--glass-line)]">
           {/* Hourly Trend Chart */}
-          <div className="lg:col-span-7 p-4 flex flex-col gap-3 min-w-0">
+          <div className="@min-[840px]:col-span-7 p-4 flex flex-col gap-3 min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="font-medium text-slate-800 dark:text-slate-200">
                 Hourly volume ({stackMode === 'extension' ? 'stacked by top extensions' : 'billable vs. non-billable'})
@@ -632,6 +657,7 @@ export function CallVolumeTrendsPanel({
                       key={s.key}
                       type="button"
                       aria-pressed={!isHidden}
+                      disabled={!isHidden && visibleSeries === 1}
                       onClick={() => toggleSeriesVisibility(s.key)}
                       className={`inline-flex items-center gap-1.5 whitespace-nowrap transition-opacity ${
                         isHidden ? 'opacity-40 line-through' : 'opacity-100'
@@ -659,7 +685,7 @@ export function CallVolumeTrendsPanel({
           </div>
 
           {/* Extension Volume Bar Chart */}
-          <div className="lg:col-span-5 p-4 flex flex-col gap-3 min-w-0">
+          <div className="@min-[840px]:col-span-5 p-4 flex flex-col gap-3 min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="font-medium text-slate-800 dark:text-slate-200">
                 Top extensions
@@ -743,9 +769,7 @@ export function CallVolumeTrendsPanel({
                     {topExtensionsChartData.map((entry, idx) => {
                       const isSelected = selectedExtension === entry.extension;
                       const dimmed = selectedExtension !== null && !isSelected;
-                      const color = isSelected
-                        ? chartTheme.accent
-                        : chartTheme.series[idx % chartTheme.series.length];
+                      const color = chartTheme.series[idx % chartTheme.series.length];
                       return (
                         <Cell
                           key={entry.extension}
