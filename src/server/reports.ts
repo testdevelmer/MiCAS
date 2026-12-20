@@ -155,6 +155,9 @@ export interface ReportDatasetResult {
   rows: Array<Array<string | number>>;
   footer: Array<string | number> | null;
   reconciliation: ReportReconciliationData;
+  // Numeric preview data kept independent of table formatting and column selection.
+  summaryGroups?: Array<ReconciliationTotals & { label: string }>;
+  summaryPeaks?: Array<{ label: string; calls: number; channels: number; capacity: number | null }>;
 }
 
 function formatPhp(centavos: number): string {
@@ -796,6 +799,9 @@ function buildUnprojectedReportDataset(reportType: string, filters: ReportFilter
     return {
       reportType, viewMode, title, priority, tierLabel, groupBy: effectiveGroupBy,
       totalCalls: reconciliation.totals.calls,
+      summaryPeaks: detailLimit < 0 ? undefined : trunks.map(t => ({
+        label: t.trunk, calls: t.peakCalls, channels: t.peakChannels, capacity: t.capacity,
+      })),
       columns: ['Controller / trunk', 'Peak simultaneous calls', 'Peak occupied channels', 'Channel capacity',
         'Time at ≥80% capacity', 'Busy interval start', 'Busy interval end', 'Calls in interval', 'Channels in interval'],
       rows: trunks.flatMap((trunk) => trunk.busiest.map((interval) => [
@@ -1018,6 +1024,12 @@ function buildUnprojectedReportDataset(reportType: string, filters: ReportFilter
     tierLabel,
     groupBy: effectiveGroupBy,
     totalCalls: totals.calls,
+    summaryGroups: detailLimit < 0 ? undefined : groupedRows.map(r => ({
+      label: r.group_key, calls: r.total_calls, answeredCalls: r.answered_calls,
+      durationSec: r.total_sec ?? 0, baseCostCentavos: r.base_c ?? 0,
+      subscriberChargeCentavos: r.sub_c ?? 0, taxCentavos: r.tax_c ?? 0,
+      totalWithTaxCentavos: (r.sub_c ?? 0) + (r.tax_c ?? 0),
+    })),
     columns: [
       groupMeta.label,
       'Calls',

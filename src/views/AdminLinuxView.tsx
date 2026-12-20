@@ -131,6 +131,7 @@ const ACCENT_OPTIONS: Array<{ id: UiThemeSettings['accentHue']; label: string; s
   { id: 'sky', label: 'Sky Blue', swatch: '#0369a1' },
   { id: 'indigo', label: 'Indigo', swatch: '#4338ca' },
   { id: 'emerald', label: 'Emerald', swatch: '#047857' },
+  { id: 'wooden', label: 'Wooden', swatch: '#804521' },
 ];
 
 const RBAC_MATRIX: Array<{ role: string; calls: string; billing: string; pbx: string; admin: string }> = [
@@ -1159,13 +1160,14 @@ export function AdminLinuxView({
 
               <div className="md:col-span-2 lg:col-span-3">
                 <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Accent Palette (UI &amp; Reports)</div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2">
                   {ACCENT_OPTIONS.map((opt) => {
                     const selected = uiTheme.accentHue === opt.id;
                     return (
                       <button
                         key={opt.id}
                         type="button"
+                        aria-pressed={selected}
                         disabled={isAuditor || themeSaving}
                         onClick={() => persistTheme({ ...uiTheme, accentHue: opt.id }, true)}
                         style={
@@ -1182,7 +1184,7 @@ export function AdminLinuxView({
                             : 'glass-subsurface text-slate-700 dark:text-slate-300 hover:brightness-105'
                         }`}
                       >
-                        <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: opt.swatch }} />
+                        <span data-swatch={opt.id} className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: opt.swatch }} />
                         <span>{opt.label}</span>
                       </button>
                     );

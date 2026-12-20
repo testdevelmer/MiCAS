@@ -1,4 +1,5 @@
 import { parseDelimitedRows } from './delimited.ts';
+import { UI_ACCENT_HUES } from '../types/smdr.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
 import { phpToCentavos } from '../lib/money.ts';
 import crypto from 'crypto';
@@ -304,7 +305,7 @@ apiRouter.put('/system/theme', requireAuth, requireRole('System Administrator'),
     colorMode: z.enum(['light', 'dark']).optional(),
     glassBlurPx: z.number().int().min(8).max(32).optional(),
     glassTintPct: z.number().int().min(45).max(92).optional(),
-    accentHue: z.enum(['burgundy', 'teal', 'sky', 'indigo', 'emerald']).optional(),
+    accentHue: z.enum(UI_ACCENT_HUES).optional(),
     phoneSoundEnabled: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body);

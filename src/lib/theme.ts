@@ -1,4 +1,4 @@
-import type { UiThemeSettings } from '../types/smdr.ts';
+import { isUiAccentHue, type UiThemeSettings } from '../types/smdr.ts';
 
 const ACCENT_PALETTE: Record<
   UiThemeSettings['accentHue'],
@@ -72,6 +72,20 @@ const ACCENT_PALETTE: Record<
     canvasGlow3: 'rgba(67, 56, 202, 0.11)',
     canvasGlow1Dark: 'rgba(67, 56, 202, 0.30)',
     canvasGlow2Dark: 'rgba(126, 34, 206, 0.22)',
+  },
+  wooden: {
+    bright: '#f2b980',
+    primary: '#804521',
+    hover: '#613319',
+    gradientEnd: '#99572d',
+    soft: 'rgba(128, 69, 33, 0.11)',
+    softDark: 'rgba(242, 185, 128, 0.15)',
+    border: 'rgba(128, 69, 33, 0.30)',
+    canvasGlow1: 'rgba(185, 117, 61, 0.19)',
+    canvasGlow2: 'rgba(208, 158, 98, 0.14)',
+    canvasGlow3: 'rgba(123, 74, 41, 0.10)',
+    canvasGlow1Dark: 'rgba(139, 74, 36, 0.30)',
+    canvasGlow2Dark: 'rgba(174, 118, 66, 0.16)',
   },
   emerald: {
     bright: '#66e8a6',
@@ -153,7 +167,7 @@ export function normalizeUiTheme(input: unknown, fallback: UiThemeSettings = DEF
         ? Math.min(92, Math.max(45, Math.round(candidate.glassTintPct)))
         : fallback.glassTintPct,
     accentHue:
-      candidate.accentHue && candidate.accentHue in ACCENT_PALETTE
+      isUiAccentHue(candidate.accentHue)
         ? candidate.accentHue
         : fallback.accentHue,
     phoneSoundEnabled:

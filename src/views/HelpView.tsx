@@ -318,6 +318,7 @@ const MODULE_GUIDE: Array<{
       '25-report enterprise reporting catalog with Usage View (volume & talk time by site, trunk, and destination), Cost View (carrier cost, internal charge, and VAT), and shared 1-to-1 call reconciliation drill-down.',
     keyActions: [
       'Switch any report—including Department Accounting Summary and Outbound Call Detail—between Summary, Usage View (telecom), and Cost View (finance).',
+      'In Summary, change the chart metric, expand a bar for details, or move the slider to inspect a day or hour. Select a ring segment or its legend entry to open the matching calls.',
       'Click any Site, Trunk / Route, Destination, or combined breakdown row in either Usage or Cost view to drill into the exact same underlying call records.',
       'Save filtered reports and columns, compare periods, configure scheduled exports (Direct SMTP or sendmail fallback + webhooks), and review the notification delivery log.',
     ],
@@ -374,7 +375,7 @@ const MODULE_GUIDE: Array<{
       'Operator RBAC management, admin password resets, workspace appearance & login phone sound defaults, SQLite & runtime health diagnostics, database backups, automated data retention & archival, and MiVB go-live checklists.',
     keyActions: [
       'Create operator accounts across 8 roles, reset operator passwords (revoking older sessions immediately), and activate/deactivate access safely.',
-      'Configure workspace defaults under System & Appearance (surface style, default Light/Dark mode, default login phone sound On/Muted, accent palette, and glass blur/tint). Individual browsers override color mode and phone audio locally from the login phone status bar or workspace toolbar.',
+      'Configure workspace defaults under System & Appearance (surface style, default Light/Dark mode, default login phone sound On/Muted, accent palette including Wooden, and glass blur/tint). Individual browsers override color mode and phone audio locally from the login phone status bar or workspace toolbar.',
       'Configure Automated Data Retention & Archival to preview impact, archive historical records to .json.gz bundles, and prune excess .db backups while protecting open billing periods.',
       'Use System Doctor to verify SQLite integrity, writable directories, Node.js 26 LTS runtime status, and configured session/encryption secrets, and track go-live steps in Commissioning.',
     ],

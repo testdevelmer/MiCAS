@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { getAccentHex } from './theme.ts';
-import type { UiThemeSettings } from '../types/smdr.ts';
+import { isUiAccentHue, type UiThemeSettings } from '../types/smdr.ts';
 
 export interface ChartThemeTokens {
   dark: boolean;
@@ -112,11 +112,7 @@ function readDocumentTheme(): { dark: boolean; accentHue: UiThemeSettings['accen
   const root = document.documentElement;
   const dark = root.classList.contains('dark');
   const hue = root.dataset.accentHue;
-  const accentHue: UiThemeSettings['accentHue'] =
-    hue === 'teal' || hue === 'sky' || hue === 'indigo' || hue === 'emerald' || hue === 'burgundy'
-      ? hue
-      : 'burgundy';
-  return { dark, accentHue };
+  return { dark, accentHue: isUiAccentHue(hue) ? hue : 'burgundy' };
 }
 
 export function useDocumentTheme(): { dark: boolean; accentHue: UiThemeSettings['accentHue'] } {

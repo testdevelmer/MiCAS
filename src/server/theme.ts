@@ -1,8 +1,9 @@
+import { isUiAccentHue, type UiAccentHue } from '../types/smdr.ts';
 import { db } from './db.ts';
 
 export type UiDesignStyle = 'console' | 'glass' | 'solid';
 export type UiColorMode = 'light' | 'dark';
-export type UiAccentHue = 'burgundy' | 'teal' | 'sky' | 'indigo' | 'emerald';
+export type { UiAccentHue };
 
 export interface UiSurfacePalette {
   name: 'mitel';
@@ -73,6 +74,7 @@ export const ACCENT_HEX_MAP: Record<UiAccentHue, { primary: string; hover: strin
   teal: { primary: '#0f766e', hover: '#115e59', softLight: '#ccfbf1', softDark: '#134e4a' },
   sky: { primary: '#0369a1', hover: '#075985', softLight: '#e0f2fe', softDark: '#0c4a6e' },
   indigo: { primary: '#4338ca', hover: '#3730a3', softLight: '#e0e7ff', softDark: '#312e81' },
+  wooden: { primary: '#804521', hover: '#613319', softLight: '#f5e2cc', softDark: '#46291e' },
   emerald: { primary: '#047857', hover: '#065f46', softLight: '#d1fae5', softDark: '#064e3b' },
 };
 
@@ -99,10 +101,7 @@ export function getUiThemeSettings(): UiThemeSettings {
   const rawTint = Number(map.get('ui_glass_tint')?.value);
   const glassTintPct = Number.isFinite(rawTint) ? Math.min(92, Math.max(45, Math.round(rawTint))) : DEFAULT_UI_THEME.glassTintPct;
   const hueVal = map.get('ui_accent_hue')?.value;
-  const accentHue: UiAccentHue =
-    hueVal === 'teal' || hueVal === 'sky' || hueVal === 'indigo' || hueVal === 'emerald' || hueVal === 'burgundy'
-      ? hueVal
-      : DEFAULT_UI_THEME.accentHue;
+  const accentHue = isUiAccentHue(hueVal) ? hueVal : DEFAULT_UI_THEME.accentHue;
 
   const rawPhoneSound = map.get('ui_phone_sound_enabled')?.value;
   const phoneSoundEnabled =

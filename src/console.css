@@ -1471,3 +1471,36 @@
 .dark .dash-segment button[aria-pressed='true'] {
   color: var(--workspace-accent, var(--dashboard-accent, #fb7185));
 }
+
+@layer components {
+  /* Keep the grain off data surfaces and use the plain accent in charts. */
+  :root[data-accent-hue='wooden'] {
+    --bg-glow-1: var(--canvas-glow-1);
+    --bg-glow-2: var(--canvas-glow-2);
+    --bg-glow-3: var(--canvas-glow-3);
+    --bg-glow-4: transparent;
+  }
+
+  [data-swatch='wooden'],
+  :root[data-accent-hue='wooden'] :is(.app-nav-item[aria-current='page'], .glass-btn-primary) {
+    color: white;
+    background-image: url('/wood-grain.svg'), linear-gradient(115deg, #9c5e32, #804521 56%, #67361e);
+    border-color: #67361e;
+  }
+
+  :root[data-accent-hue='wooden'] .app-rail .app-brand {
+    border-top-left-radius: inherit;
+    border-top-right-radius: inherit;
+  }
+
+  :root[data-accent-hue='wooden'] :is(.app-brand, .app-topbar) {
+    background-image: linear-gradient(#fff6e9af, #f8e4caaa), url('/wood-grain.svg');
+    background-color: #e3bb8e;
+  }
+
+  :root.dark[data-accent-hue='wooden'] :is(.app-brand, .app-topbar) {
+    background-image: linear-gradient(#371d1190, #28160eb0), url('/wood-grain.svg');
+    background-color: #724329;
+    --workspace-muted: #e8ccb3;
+  }
+}

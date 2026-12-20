@@ -104,6 +104,16 @@ describe('Report workflows', () => {
       for (const { id: reportType } of REPORT_CATALOG) {
         const filters = { reportType, search: 'needle', startDate: '2026-09-01', endDate: '2026-09-01' };
         const preview = await (await post('/reports/preview', { ...filters, viewMode: 'usage' })).json();
+        const summary = buildReportDataset(reportType, filters);
+        expect(summary.reconciliation.totals.calls, reportType).toBe(preview.totalCalls);
+        if (reportType === 'trunk_concurrency') {
+          expect(summary.summaryPeaks).toEqual([]); // No SMDR legs in this fixture.
+        } else {
+          const series = summary.groupBy === 'call' ? summary.reconciliation.byTrunk : summary.summaryGroups!;
+          for (const field of ['calls', 'answeredCalls', 'durationSec', 'baseCostCentavos', 'totalWithTaxCentavos'] as const) {
+            expect(series.reduce((sum, row) => sum + row[field], 0), reportType).toBe(preview.reconciliation.totals[field]);
+          }
+        }
         const drill = await (await post('/reports/drilldown', { ...filters, page: 900 })).json();
         const calls = await fetch(base + '/calls?' + new URLSearchParams(filters), { headers }).then(res => res.json());
         expect(drill.page).toBe(1);
@@ -136,6 +146,12 @@ describe('Report workflows', () => {
     const answered = capture({ date: '09/10', dialed_digits: '09175550123', call_identifier: 'A3210123' });
     const unanswered = capture({ date: '09/08', completion_status: 'U', duration: '00:00:00' });
     capture({ date: '09/07', completion_status: 'B', duration: '00:00:00' });
+    const daily = buildReportDataset('daily_usage', { ...filters, groupBy: 'day' });
+    expect(daily.columns).toEqual(['Calls']);
+    expect(daily.summaryGroups?.map(row => [row.label, row.calls, row.answeredCalls])).toEqual([
+      ['2026-09-08', 1, 0], ['2026-09-10', 1, 1],
+    ]);
+    expect(buildReportDataset('daily_usage', { ...filters, groupBy: 'day' }, { fullExport: true }).summaryGroups).toBeUndefined();
     const compare = await post('/reports/compare', { filters }).then((res) => res.json());
     expect(compare.current.totals).toMatchObject({ calls: 2, unanswered: 1 });
     expect(compare.current.totals.carrierCost).toBeGreaterThan(0);
@@ -241,7 +257,10 @@ describe('Report workflows', () => {
       SELECT ?, ?, 'large-export-' || i, '2026-08-01T08:30:00Z', '2026-08-01T08:31:00Z',
         '1000', '2000', 'INTERNAL', 'PRIVATE', 'ANSWERED', 'FREE' FROM seq`).run(pbx.id, pbx.site_id);
     const filters = { startDate: '2026-08-01', endDate: '2026-08-01', columns: ['Extension'] };
-    expect(buildReportDataset('detailed_calls', filters).rows).toHaveLength(500);
+    const detail = buildReportDataset('detailed_calls', filters);
+    expect(detail.rows).toHaveLength(500);
+    expect(detail.reconciliation.byTrunk[0].calls).toBe(501);
+    expect(detail.reconciliation.byDestination[0].calls).toBe(501);
     const result = await writeReportExportFile({ reportType: 'detailed_calls', format: 'csv', filters, generatedBy: 'test' });
     expect(result.rowCount).toBe(501);
     expect(fs.readFileSync(path.join(REPORTS_DIR, result.fileName), 'utf8').split('\n')).toHaveLength(502);
@@ -309,6 +328,7 @@ describe('Report workflows', () => {
       startDate: '2026-09-11', endDate: '2026-09-11', trunkKey: `TG:${group}`,
     });
     expect(result.rows[0].slice(1, 5)).toEqual([2, 2, 2, '00:00:10']);
+    expect(result.summaryPeaks).toEqual([{ label: result.rows[0][0], calls: 2, channels: 2, capacity: 2 }]);
   });
   it('retains parsed legs after raw expiration and removes them when their parent call expires', async () => {
     const retained = capture({ date: '09/04', call_identifier: 'A3210554' });

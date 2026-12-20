@@ -17,12 +17,19 @@ export interface SessionUser {
   departmentId: number | null;
 }
 
+export const UI_ACCENT_HUES = ['burgundy', 'teal', 'sky', 'indigo', 'emerald', 'wooden'] as const;
+export type UiAccentHue = (typeof UI_ACCENT_HUES)[number];
+
+export function isUiAccentHue(value: unknown): value is UiAccentHue {
+  return UI_ACCENT_HUES.some(hue => hue === value);
+}
+
 export interface UiThemeSettings {
   designStyle: 'console' | 'glass' | 'solid';
   colorMode: 'light' | 'dark';
   glassBlurPx: number;
   glassTintPct: number;
-  accentHue: 'burgundy' | 'teal' | 'sky' | 'indigo' | 'emerald';
+  accentHue: UiAccentHue;
   phoneSoundEnabled: boolean;
   surfaceTheme?: 'mitel';
   surfacePalette?: {

@@ -1,3 +1,5 @@
+import { ReportSummaryCharts } from '../components/charts/ReportSummaryCharts.tsx';
+import type { ReportDatasetResult as ReportPreviewData, ReportDrillFilter, ReportViewMode, ReconciliationTotals } from '../server/reports.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
 import { PeriodComparison } from '../components/PeriodComparison.tsx';
 import { Check, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Plus, RefreshCw, X } from 'lucide-react';
@@ -41,75 +43,6 @@ interface ReportDepartmentOption {
   id: number;
   name: string;
   division: string;
-}
-
-type ReportViewMode = 'standard' | 'usage' | 'cost';
-
-interface ReportDrillFilter {
-  reportType: string;
-  startDate?: string;
-  endDate?: string;
-  siteId?: number;
-  departmentId?: number;
-  departmentUnassigned?: boolean;
-  direction?: string;
-  destinationType?: string;
-  trunkKey?: string;
-  trunkGroupId?: number;
-  trunkIdentifier?: string;
-  search?: string;
-}
-
-interface ReconciliationTotals {
-  calls: number;
-  answeredCalls: number;
-  durationSec: number;
-  baseCostCentavos: number;
-  subscriberChargeCentavos: number;
-  taxCentavos: number;
-  totalWithTaxCentavos: number;
-}
-
-interface ReconciliationBreakdownRow {
-  dimension: 'site' | 'trunk' | 'destination' | 'combined';
-  label: string;
-  subLabel?: string;
-  siteId?: number | null;
-  siteName?: string | null;
-  trunkKey?: string | null;
-  trunkLabel?: string | null;
-  destinationType?: string | null;
-  destinationLabel?: string | null;
-  calls: number;
-  answeredCalls: number;
-  durationSec: number;
-  baseCostCentavos: number;
-  subscriberChargeCentavos: number;
-  taxCentavos: number;
-  totalWithTaxCentavos: number;
-  drillFilter: ReportDrillFilter;
-}
-
-interface ReportReconciliationData {
-  totals: ReconciliationTotals;
-  bySite: ReconciliationBreakdownRow[];
-  byTrunk: ReconciliationBreakdownRow[];
-  byDestination: ReconciliationBreakdownRow[];
-  combined: ReconciliationBreakdownRow[];
-}
-
-interface ReportPreviewData {
-  reportType?: string;
-  viewMode?: ReportViewMode;
-  title: string;
-  priority?: 'P0' | 'P1' | 'P2';
-  tierLabel?: 'Core' | 'Standard' | 'Advanced';
-  groupBy: string;
-  totalCalls: number;
-  columns: string[];
-  rows: Array<Array<string | number>>;
-  footer: Array<string | number> | null;
-  reconciliation?: ReportReconciliationData;
 }
 
 interface ReportJob {
@@ -1451,7 +1384,7 @@ export function ReportsAlertsView({
                     className="px-2 py-0.5 rounded-[6px] text-[11px] font-medium shrink-0"
                     style={{
                       backgroundColor: 'var(--accent-soft)',
-                      color: 'var(--accent-primary)',
+                      color: 'var(--dashboard-accent)',
                     }}
                   >
                     {tier}
@@ -1767,6 +1700,16 @@ export function ReportsAlertsView({
                   </button>
                 )}
               </div>
+
+              {viewMode === 'standard' && preview && rawPreview && (
+                <ReportSummaryCharts
+                  report={rawPreview}
+                  financial={currentDef?.category === 'Financial'}
+                  dark={docTheme.dark}
+                  accentHue={docTheme.accentHue}
+                  onDrill={openReconciliationDrilldown}
+                />
+              )}
 
               {/* Usage View vs Cost View Reconciliation Panels */}
               {(viewMode === 'usage' || viewMode === 'cost') && preview?.reconciliation ? (
@@ -2552,7 +2495,7 @@ export function ReportsAlertsView({
               {drillTitle}
             </h3>
             <p className="text-xs text-muted mt-0.5">
-              Underlying call records shared by Usage View and Cost View for telecom and finance reconciliation.
+              These calls match the selected breakdown and report filters.
             </p>
           </div>
               <div className="flex items-center gap-2 shrink-0">
