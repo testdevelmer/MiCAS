@@ -11,7 +11,7 @@ import {
   SegmentedDonutBreakdown,
 } from '../components/charts/TelemetryCharts.tsx';
 import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
-import { getChartTheme, useDocumentTheme } from '../lib/chart-theme.ts';
+import { destinationColor, getChartTheme, useDocumentTheme } from '../lib/chart-theme.ts';
 import { isDepartmentScopedRole } from '../lib/permissions.ts';
 import { formatEmployeeExtension } from '../lib/formatEmployeeExtension.ts';
 import type { CallFilterPreset, CallRecordRow, ReportScheduleRun, ReportSettings, SavedReport, UserRole } from '../types/smdr.ts';
@@ -1777,7 +1777,7 @@ export function ReportsAlertsView({
                               label: row.label,
                               value: val,
                               formattedValue: viewMode === 'usage' ? row.calls.toLocaleString() : formatPhp(val),
-                              color: chartTheme.series[idx % chartTheme.series.length],
+                              color: destinationColor(chartTheme, row.destinationType),
                             };
                           })}
                           totalDisplay={

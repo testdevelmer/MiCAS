@@ -36,7 +36,7 @@ let supervisorA: ReturnType<typeof makeUser>;
 
 beforeAll(async () => {
   initSchema();
-  seedInitialData({ cleanProduction: true });
+  seedInitialData();
   const app = express();
   app.use(express.json());
   app.use('/api/v1', apiRouter);

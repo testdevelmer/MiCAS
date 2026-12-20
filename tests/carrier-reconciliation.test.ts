@@ -109,7 +109,7 @@ function makeCsvForm(
 
 beforeAll(async () => {
   initSchema();
-  seedInitialData({ cleanProduction: true });
+  seedInitialData();
   siteId = Number(db.prepare('SELECT id FROM sites').pluck().get());
   pbxId = Number(db.prepare('SELECT id FROM pbx_systems').pluck().get());
   deptId = Number(db.prepare("INSERT INTO departments (site_id, name) VALUES (?, 'Finance')").run(siteId).lastInsertRowid);

@@ -37,7 +37,7 @@ const filters = { startDate: '2026-04-01', endDate: '2026-04-30', reportType: 'd
 
 beforeAll(async () => {
   initSchema();
-  seedInitialData({ cleanProduction: true });
+  seedInitialData();
   const app = express();
   app.use(express.json());
   app.use('/api/v1', apiRouter);

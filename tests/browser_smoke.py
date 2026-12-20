@@ -14,10 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 NODE = ["node", "--import", "tsx"]
 SEED = """
 import { db, initSchema } from './src/server/db.ts';
-import { seedInitialData } from './src/server/seed.ts';
+import { seedTestData } from './tests/seed-test-data.ts';
 import { hashPassword } from './src/server/auth.ts';
 initSchema();
-seedInitialData({ cleanProduction: false });
+seedTestData();
 db.prepare("INSERT INTO users(username,full_name,email,role,password_hash) VALUES ('demo','Demo','demo@example.invalid','Super Administrator',?)")
   .run(hashPassword(process.env.TEST_PASSWORD));
 db.exec(`
@@ -86,6 +86,14 @@ def check_ui(page, url, password):
                 Math.abs((legend.left + legend.right) - (ring.left + ring.right)) < 2;
         }"""), width
     resize(1440)
+    topbar = page.locator(".app-topbar")
+    rail = page.locator(".app-rail")
+    inset = rail.bounding_box()["y"]
+    assert topbar.bounding_box()["y"] == inset
+    page.evaluate("window.scrollTo(0, 520)")
+    page.wait_for_function("window.scrollY > 400")
+    assert topbar.bounding_box()["y"] == rail.bounding_box()["y"] == inset
+    page.evaluate("window.scrollTo(0, 0)")
     row = direction.locator(".dash-donut-row").first
     row.focus()
     expect(row).to_have_attribute("data-highlighted", "true")
@@ -204,6 +212,20 @@ def check_ui(page, url, password):
     expect(root).to_have_attribute("data-accent-hue", "indigo")
     expect(root).to_have_css("--glass-tint", "0.92")
     expect(button("Burgundy")).to_have_attribute("aria-pressed", "true")
+    button("Preview workspace defaults").click()
+    expect(root).to_have_attribute("data-accent-hue", "burgundy")
+    expect(root).to_have_css("--glass-tint", "0.78")
+    appearance.get_by_role("button", name="Cancel").click()
+    expect(root).to_have_attribute("data-accent-hue", "indigo")
+    expect(root).to_have_css("--glass-tint", "0.92")
+    blur = page.get_by_label("Backdrop blur")
+    blur.press("Home")
+    with page.expect_response(lambda r: r.url.endswith("/system/theme") and r.request.method == "PUT"
+                              and r.request.post_data_json.get("glassBlurPx") == 9) as changed:
+        page.keyboard.press("ArrowRight")
+    assert changed.value.json()["uiTheme"]["glassBlurPx"] == 9
+    expect(blur).to_be_focused()
+    expect(root).to_have_css("--glass-blur", "9px")
     palette.click()
     appearance.get_by_role("button", name="Restore workspace defaults").click()
     expect(root).to_have_attribute("data-accent-hue", "burgundy")
@@ -238,6 +260,16 @@ def check_ui(page, url, password):
     button("Dashboard").click()
     expect(chart).to_be_visible()
     expect(toggle).to_have_attribute("title", "Switch to light mode")
+    expect(root).to_have_css("--glass-blur", "9px")
+    destination = page.locator(".dash-destination")
+    def category_colors():
+        return destination.locator(".dash-donut-row").evaluate_all("""rows => Object.fromEntries(
+            rows.map(row => [row.querySelector('.dash-donut-row-label').innerText, row.querySelector('i').style.backgroundColor])
+        )""")
+    spending = category_colors()
+    assert spending["Mobile"] != spending["Domestic LD"]
+    destination.get_by_role("button", name="Calls").click()
+    assert category_colors() == spending
     resize(320)
     resize(1440)
 

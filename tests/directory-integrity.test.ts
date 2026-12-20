@@ -22,7 +22,7 @@ let token: string;
 
 beforeAll(async () => {
   initSchema();
-  seedInitialData({ cleanProduction: true });
+  seedInitialData();
   const controller = db.prepare('SELECT id, site_id FROM pbx_systems LIMIT 1').get() as { id: number; site_id: number };
   siteId = controller.site_id;
   pbxId = controller.id;

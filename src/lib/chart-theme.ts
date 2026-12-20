@@ -19,8 +19,6 @@ export interface ChartThemeTokens {
   warnSoft: string;
   danger: string;
   dangerSoft: string;
-  info: string;
-  indigo: string;
   series: string[];
   tooltip: {
     backgroundColor: string;
@@ -50,6 +48,33 @@ export function rgbaFromHex(hex: string, alpha: number): string {
   return `rgba(${hexToRgbTuple(hex)}, ${alpha})`;
 }
 
+// Light and dark counterparts, ordered per accent to keep the leading series far apart.
+const seriesColors = {
+  blue: ['#2261cc', '#60a5fa'], red: ['#cf273e', '#ff6476'],
+  gold: ['#b77904', '#facc15'], violet: ['#7634c9', '#c084fc'],
+  teal: ['#087f83', '#2dd4bf'], orange: ['#d94c08', '#fb923c'],
+  pink: ['#bf268f', '#f472ce'], green: ['#528315', '#a3e635'],
+  slate: ['#536177', '#94a3b8'], cyan: ['#009cc6', '#67e8f9'],
+  plum: ['#762966', '#9778db'], mint: ['#059669', '#45ce82'],
+} as const;
+
+const seriesOrder: Record<UiThemeSettings['accentHue'], (keyof typeof seriesColors)[]> = {
+  burgundy: ['cyan', 'gold', 'violet', 'slate', 'mint', 'orange', 'blue', 'pink', 'green'],
+  teal: ['pink', 'gold', 'blue', 'green', 'plum', 'red', 'violet', 'mint', 'slate'],
+  sky: ['red', 'green', 'plum', 'gold', 'pink', 'teal', 'cyan', 'violet', 'slate'],
+  indigo: ['green', 'red', 'cyan', 'gold', 'pink', 'plum', 'slate', 'teal', 'violet'],
+  emerald: ['pink', 'blue', 'orange', 'plum', 'cyan', 'gold', 'slate', 'green', 'violet'],
+  wooden: ['blue', 'pink', 'mint', 'cyan', 'plum', 'red', 'slate', 'gold', 'violet'],
+};
+
+// Category identity, not current rank, determines the legend and slice color in every report.
+const destinations = ['MOBILE', 'NDD', 'IDD', 'LOCAL', 'PRIVATE_NETWORK', 'TOLL_FREE', 'SPECIAL_SERVICE', 'INVALID', 'UNKNOWN'];
+
+export function destinationColor(theme: ChartThemeTokens, type?: string | null): string {
+  const index = destinations.indexOf(type ?? 'UNKNOWN');
+  return theme.series[index < 0 ? destinations.length : index];
+}
+
 export function getChartTheme(
   dark: boolean,
   accentHue: UiThemeSettings['accentHue'] = 'burgundy'
@@ -57,16 +82,9 @@ export function getChartTheme(
   const accent = getAccentHex(accentHue, dark);
   const accentRgb = hexToRgbTuple(accent);
 
-  const cyan = dark ? '#2dd4bf' : '#0d9488';
-  const indigo = dark ? '#818cf8' : '#4f46e5';
   const emerald = dark ? '#34d399' : '#059669';
   const amber = dark ? '#fbbf24' : '#d97706';
-  const sky = dark ? '#38bdf8' : '#0284c7';
-  const rose = dark ? '#f472b6' : '#db2777';
-
-  // Ensure the primary hue isn't duplicated too closely in the series palette
-  const candidates = [accent, cyan, indigo, amber, emerald, sky, rose];
-  const series = candidates.filter((c, i) => candidates.findIndex((x) => x.toLowerCase() === c.toLowerCase()) === i);
+  const series = [accent, ...seriesOrder[accentHue].map(name => seriesColors[name][dark ? 1 : 0])];
 
   return {
     dark,
@@ -85,8 +103,6 @@ export function getChartTheme(
     warnSoft: dark ? 'rgba(251, 191, 36, 0.16)' : 'rgba(217, 119, 6, 0.12)',
     danger: dark ? '#fb7185' : '#e11d48',
     dangerSoft: dark ? 'rgba(251, 113, 133, 0.16)' : 'rgba(225, 29, 72, 0.12)',
-    info: cyan,
-    indigo,
     series,
     tooltip: {
       backgroundColor: dark ? 'rgba(15, 12, 18, 0.94)' : 'rgba(255, 255, 255, 0.97)',

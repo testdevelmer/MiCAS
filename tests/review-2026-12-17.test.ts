@@ -13,7 +13,7 @@ const isolatedDir = vi.hoisted(() => {
 import { hashPassword, signToken } from '../src/server/auth.ts';
 import { db, initSchema, SPOOL_DIR } from '../src/server/db.ts';
 import { apiRouter } from '../src/server/routes.ts';
-import { seedInitialData } from '../src/server/seed.ts';
+import { seedTestData } from './seed-test-data.ts';
 import {
   dismissQuarantinedOverlapRecords,
   importHistoricalSmdrContent,
@@ -25,7 +25,7 @@ import { encodeFixedWidthRecord } from '../src/server/smdr/profiles.ts';
 
 function ensureInitialized() {
   initSchema();
-  seedInitialData();
+  seedTestData();
 }
 
 function resetOperationalDataForCleanRun() {

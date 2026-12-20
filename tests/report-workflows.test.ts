@@ -28,7 +28,7 @@ let pbx: { id: number; site_id: number };
 
 beforeAll(async () => {
   initSchema();
-  seedInitialData({ cleanProduction: true });
+  seedInitialData();
   pbx = db.prepare('SELECT id, site_id FROM pbx_systems').get() as typeof pbx;
   const id = Number(db.prepare(`INSERT INTO users (username, full_name, email, role, password_hash)
     VALUES ('report-test', 'Report Test', 'report-test@example.invalid', 'Super Administrator', '')`).run().lastInsertRowid);

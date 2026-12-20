@@ -51,8 +51,7 @@ async function bootstrapServer() {
   }, 60_000);
   walCheckpointTimer.unref();
 
-  const simulatorEnabled = process.env.SMDR_ENABLE_SIMULATOR;
-  if (simulatorEnabled === 'true' || (!production && simulatorEnabled !== 'false')) {
+  if (process.env.SMDR_ENABLE_SIMULATOR === 'true') {
     await startSmdrSimulator();
   }
   smdrCollector.startAll();

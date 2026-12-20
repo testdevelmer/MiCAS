@@ -35,7 +35,7 @@ function pending() { return listUncommittedSpoolEntries(1); }
 
 beforeEach(() => {
   initSchema();
-  seedInitialData({ cleanProduction: true });
+  seedInitialData();
   db.exec(`DROP TRIGGER IF EXISTS abort_second;
     DELETE FROM alert_events; DELETE FROM call_charges; DELETE FROM call_legs;
     DELETE FROM logical_calls; DELETE FROM raw_smdr_records; DELETE FROM billing_periods;

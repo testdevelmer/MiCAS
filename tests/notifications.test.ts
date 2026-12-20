@@ -46,7 +46,7 @@ function makeOperator(role: UserRole, username: string, departmentId: number | n
 
 beforeAll(async () => {
   initSchema();
-  seedInitialData({ cleanProduction: true });
+  seedInitialData();
   const siteId = Number(db.prepare('SELECT id FROM sites').pluck().get());
   pbxId = Number(db.prepare('SELECT id FROM pbx_systems').pluck().get());
   const deptId = Number(db.prepare("INSERT INTO departments (site_id, name) VALUES (?, 'Ops')").run(siteId).lastInsertRowid);

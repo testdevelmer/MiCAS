@@ -1,13 +1,9 @@
 import { db } from './db.ts';
 import { DEFAULT_PH_AREA_CODES } from './smdr/classifier.ts';
-import { ingestRawSmdrLine } from './smdr/collector.ts';
-import { encodeFixedWidthRecord, RECOMMENDED_MIVB_SMDR_OPTIONS, SMDR_PROFILES } from './smdr/profiles.ts';
-import { SIMULATOR_PORT } from './smdr/simulator.ts';
+import { SMDR_PROFILES, RECOMMENDED_MIVB_SMDR_OPTIONS } from './smdr/profiles.ts';
 
-export function seedInitialData(options?: { cleanProduction?: boolean }): void {
-  const isProductionClean =
-    options?.cleanProduction ?? (process.env.NODE_ENV === 'production' || process.env.SMDR_CLEAN_INSTALL === 'true');
-
+// Startup always initializes an empty organization, regardless of the launch environment.
+export function seedInitialData(): void {
   // Always sync parser_profiles catalog
   const upsertProfile = db.prepare(
     `INSERT OR REPLACE INTO parser_profiles (code, name, record_length, description, config_requirements, fields_json)
@@ -41,13 +37,13 @@ export function seedInitialData(options?: { cleanProduction?: boolean }): void {
   db.transaction(() => {
     const entRes = db
       .prepare('INSERT INTO enterprises (name, currency, timezone, commissioned) VALUES (?, ?, ?, ?)')
-      .run(isProductionClean ? '' : 'Nexus Metro Holdings Corp.', 'PHP', 'Asia/Manila', isProductionClean ? 0 : 1);
+      .run('', 'PHP', 'Asia/Manila', 0);
     const enterpriseId = Number(entRes.lastInsertRowid);
 
     const siteManilaId = Number(
       db
         .prepare("INSERT INTO sites (enterprise_id, name, site_code, home_area_code, timezone) VALUES (?, ?, 'MNL-HQ', '02', 'Asia/Manila')")
-        .run(enterpriseId, isProductionClean ? '' : 'Manila HQ').lastInsertRowid
+        .run(enterpriseId, '').lastInsertRowid
     );
 
     // Carrier-Neutral Tariff Plans & Outbound Rules
@@ -96,125 +92,33 @@ export function seedInitialData(options?: { cleanProduction?: boolean }): void {
 
     // Primary HQ PBX Controller
     const smdrOpts = JSON.stringify(RECOMMENDED_MIVB_SMDR_OPTIONS);
-    const pbxHqId = Number(
-      db
-        .prepare(
-          `INSERT INTO pbx_systems (
-            site_id, name, ip_address, smdr_port, system_id, software_version, parser_profile,
-            connection_mode, collection_enabled, home_area_code, trunk_access_code, digit_input_mode,
-            default_tariff_plan_id, status, smdr_options_json
-          ) VALUES (?, ?, ?, ?, '001', '10.6', 'auto', 'tcp_client', ?, '02', '9', 'smdr', ?, 'disconnected', ?)`
-        )
-        .run(
-          siteManilaId,
-          isProductionClean ? 'MiVB-HQ Primary' : 'MiVB-HQ (Live Simulator)',
-          isProductionClean ? '192.168.10.10' : '127.0.0.1',
-          isProductionClean ? 1752 : SIMULATOR_PORT,
-          isProductionClean ? 0 : 1,
-          standardPlanId,
-          smdrOpts
-        ).lastInsertRowid
-    );
-
-    if (!isProductionClean) {
-      const deptIT = Number(
-        db.prepare("INSERT INTO departments (site_id, name, division, manager_name) VALUES (?, 'IT Infrastructure', 'Technology', 'Marco Villanueva')").run(siteManilaId).lastInsertRowid
+    db
+      .prepare(
+        `INSERT INTO pbx_systems (
+          site_id, name, ip_address, smdr_port, system_id, software_version, parser_profile,
+          connection_mode, collection_enabled, home_area_code, trunk_access_code, digit_input_mode,
+          default_tariff_plan_id, status, smdr_options_json
+        ) VALUES (?, ?, ?, ?, '001', '10.6', 'auto', 'tcp_client', ?, '02', '9', 'smdr', ?, 'disconnected', ?)`
+      )
+      .run(
+        siteManilaId,
+        'MiVB-HQ Primary',
+        '192.168.10.10',
+        1752,
+        0,
+        standardPlanId,
+        smdrOpts
       );
-      const deptSales = Number(
-        db.prepare("INSERT INTO departments (site_id, name, division, manager_name) VALUES (?, 'Enterprise Sales', 'Commercial', 'Clarissa Mendoza')").run(siteManilaId).lastInsertRowid
-      );
-      const deptFinance = Number(
-        db.prepare("INSERT INTO departments (site_id, name, division, manager_name) VALUES (?, 'Finance & Accounting', 'Corporate', 'Rafael Santos')").run(siteManilaId).lastInsertRowid
-      );
-
-      const ccIT = Number(db.prepare("INSERT INTO cost_centers (code, name, department_id) VALUES ('CC-100-IT', 'IT & Network Ops', ?)").run(deptIT).lastInsertRowid);
-      const ccSales = Number(db.prepare("INSERT INTO cost_centers (code, name, department_id) VALUES ('CC-200-SLS', 'Enterprise Sales', ?)").run(deptSales).lastInsertRowid);
-      const ccFin = Number(db.prepare("INSERT INTO cost_centers (code, name, department_id) VALUES ('CC-300-FIN', 'Corporate Finance', ?)").run(deptFinance).lastInsertRowid);
-
-      // Trunk Groups & Trunks (Carrier-Neutral)
-      const tgPrimary = Number(
-        db
-          .prepare(
-            "INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type, tariff_plan_id, sip_host, pilot_did, channel_count, transport, notes) VALUES (?, 'TG1', 'Primary Public SIP Trunk', 'public', ?, '10.20.1.10:5060', '0288102000', 30, 'UDP', 'Primary outbound & inbound SIP SBC route')"
-          )
-          .run(pbxHqId, standardPlanId).lastInsertRowid
-      );
-      const tgSecondary = Number(
-        db
-          .prepare(
-            "INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type, tariff_plan_id, sip_host, pilot_did, channel_count, transport, notes) VALUES (?, 'TG2', 'Secondary Public Breakout', 'public', ?, '10.20.2.10:5061', '0288103000', 15, 'TLS', 'Mobile & secondary overflow SIP trunk')"
-          )
-          .run(pbxHqId, regionalPlanId).lastInsertRowid
-      );
-      const tgTie = Number(
-        db
-          .prepare(
-            "INSERT INTO trunk_groups (pbx_id, group_code, name, trunk_type, tariff_plan_id, sip_host, pilot_did, channel_count, transport, notes) VALUES (?, 'TG9', 'Inter-Office SIP Tie Trunk', 'private', NULL, '10.30.0.5:5060', '', 16, 'TCP', 'Private inter-PBX internal SIP tie trunk')"
-          )
-          .run(pbxHqId).lastInsertRowid
-      );
-
-      db.prepare("INSERT INTO trunks (pbx_id, trunk_group_id, trunk_identifier, description) VALUES (?, ?, 'T001', 'Public SIP Channel 1')").run(pbxHqId, tgPrimary);
-      db.prepare("INSERT INTO trunks (pbx_id, trunk_group_id, trunk_identifier, description) VALUES (?, ?, 'T002', 'Public SIP Channel 2')").run(pbxHqId, tgPrimary);
-      db.prepare("INSERT INTO trunks (pbx_id, trunk_group_id, trunk_identifier, description) VALUES (?, ?, 'T003', 'Secondary Public PRI')").run(pbxHqId, tgSecondary);
-      db.prepare("INSERT INTO trunks (pbx_id, trunk_group_id, trunk_identifier, description) VALUES (?, ?, 'X010', 'Inter-PBX Tie Trunk')").run(pbxHqId, tgTie);
-
-      // Employees & Extensions
-      const employeesData = [
-        { code: 'EMP-101', name: 'Andrea Bautista', email: 'andrea.bautista@nexusmetro.ph', dept: deptSales, cc: ccSales, site: siteManilaId, pbx: pbxHqId, ext: '2001' },
-        { code: 'EMP-102', name: 'Marco Villanueva', email: 'marco.v@nexusmetro.ph', dept: deptIT, cc: ccIT, site: siteManilaId, pbx: pbxHqId, ext: '2002' },
-        { code: 'EMP-103', name: 'Clarissa Mendoza', email: 'clarissa.m@nexusmetro.ph', dept: deptSales, cc: ccSales, site: siteManilaId, pbx: pbxHqId, ext: '2003' },
-        { code: 'EMP-104', name: 'Rafael Santos', email: 'rafael.s@nexusmetro.ph', dept: deptFinance, cc: ccFin, site: siteManilaId, pbx: pbxHqId, ext: '2004' },
-        { code: 'EMP-105', name: 'Gabriel Lim', email: 'gabriel.l@nexusmetro.ph', dept: deptSales, cc: ccSales, site: siteManilaId, pbx: pbxHqId, ext: '2005' },
-        { code: 'EMP-106', name: 'Patricia Navarro', email: 'patricia.n@nexusmetro.ph', dept: deptIT, cc: ccIT, site: siteManilaId, pbx: pbxHqId, ext: '2006' },
-      ];
-
-      for (const e of employeesData) {
-        const empId = Number(
-          db
-            .prepare('INSERT INTO employees (employee_code, full_name, email, department_id, cost_center_id, site_id) VALUES (?, ?, ?, ?, ?, ?)')
-            .run(e.code, e.name, e.email, e.dept, e.cc, e.site).lastInsertRowid
-        );
-        const extId = Number(
-          db
-            .prepare("INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, ?, ?, 'station')")
-            .run(e.pbx, e.ext, e.name).lastInsertRowid
-        );
-        db.prepare("INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, '2026-01-01')").run(extId, empId);
-      }
-
-      // Account Codes
-      db.prepare("INSERT INTO account_codes (code, description, cost_center_id, billable) VALUES ('1001', 'Client Advisory Engagement', ?, 1)").run(ccSales);
-      db.prepare("INSERT INTO account_codes (code, description, cost_center_id, billable) VALUES ('2001', 'Cloud Migration Project', ?, 1)").run(ccIT);
-      db.prepare("INSERT INTO account_codes (code, description, cost_center_id, billable) VALUES ('3001', 'Audit & Tax Compliance', ?, 1)").run(ccFin);
-
-      // Report Schedules
-      db.prepare("INSERT INTO report_schedules (name, report_type, frequency, format, recipients, enabled) VALUES ('Daily Executive Call Accounting', 'department_summary', 'daily', 'pdf', 'finance@nexusmetro.ph', 1)").run();
-      db.prepare("INSERT INTO report_schedules (name, report_type, frequency, format, recipients, enabled) VALUES ('Weekly Toll Fraud & Unrated Audit', 'unrated_calls', 'weekly', 'xlsx', 'it-voice@nexusmetro.ph', 1)").run();
-    }
-
-    // Philippine NTC Area Codes (synced above)
-    const insertArea = db.prepare(
-      "INSERT OR IGNORE INTO area_codes (country, country_code, area_code, area_name, region, subscriber_length, verified, source_reference, status) VALUES ('Philippines', ?, ?, ?, ?, ?, 1, 'NTC Numbering Plan', ?)"
-    );
-    for (const a of DEFAULT_PH_AREA_CODES) {
-      insertArea.run(a.countryCode, a.areaCode, a.areaName, a.region ?? a.areaName, a.subscriberLength, a.status);
-    }
 
     // Billing Periods
     const now = new Date();
     const currentCode = now.toISOString().slice(0, 7);
     const lastDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
-    if (isProductionClean) {
-      db.prepare("INSERT OR IGNORE INTO billing_periods (period_code, start_date, end_date, status) VALUES (?, ?, ?, 'open')").run(
-        currentCode,
-        `${currentCode}-01`,
-        `${currentCode}-${String(lastDay).padStart(2, '0')}`
-      );
-    } else {
-      db.prepare("INSERT INTO billing_periods (period_code, start_date, end_date, status, locked_at, locked_by) VALUES ('2026-11', '2026-11-01', '2026-11-30', 'locked', '2026-12-01T08:00:00Z', 'system')").run();
-      db.prepare("INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES ('2026-12', '2026-12-01', '2026-12-31', 'open')").run();
-    }
+    db.prepare("INSERT OR IGNORE INTO billing_periods (period_code, start_date, end_date, status) VALUES (?, ?, ?, 'open')").run(
+      currentCode,
+      `${currentCode}-01`,
+      `${currentCode}-${String(lastDay).padStart(2, '0')}`
+    );
 
     // Alert Rules
     db.prepare("INSERT OR IGNORE INTO alert_rules (name, rule_type, threshold_value, severity, enabled, description) VALUES ('High-cost call', 'high_cost_centavos', 15000, 'warning', 1, 'Outbound or billed calls costing at least this amount.')").run();
@@ -232,111 +136,4 @@ export function seedInitialData(options?: { cleanProduction?: boolean }): void {
     db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_accent_hue', 'burgundy')").run();
     db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_phone_sound_enabled', '1')").run();
   })();
-
-  if (isProductionClean) return;
-
-  // Seed authentic fixed-width SMDR records through the real ingestion pipeline (never mocked summary rows!)
-  const seedCalls: Array<{ pbxId: number; raw: string }> = [
-    // Manila HQ Level 2 (207 chars) calls across Local, NDD, Mobile, IDD, Inbound, Internal, Transfer
-    {
-      pbxId: 1,
-      raw: encodeFixedWidthRecord('level2_207', {
-        date: '12/05', start_time: '08:42:11', duration: '00:03:25', calling_party: '2001',
-        time_to_answer: '0004', called_party: 'T003', completion_status: 'A', dialed_digits: '09989448018',
-        account_code: '1001', system_id: '001', ani: '0288102001', call_identifier: 'M0000101', call_sequence_id: '1', network_oli: '0001',
-      }),
-    },
-    {
-      pbxId: 1,
-      raw: encodeFixedWidthRecord('level2_207', {
-        date: '12/05', start_time: '09:15:22', duration: '00:06:18', calling_party: '2003',
-        time_to_answer: '0003', called_party: 'T001', completion_status: 'A', dialed_digits: '0321234567',
-        account_code: '1001', system_id: '001', ani: '0288102003', call_identifier: 'M0000102', call_sequence_id: '1', network_oli: '0001',
-      }),
-    },
-    {
-      pbxId: 1,
-      raw: encodeFixedWidthRecord('level2_207', {
-        date: '12/05', start_time: '09:44:05', duration: '00:02:10', calling_party: '2004',
-        time_to_answer: '0002', called_party: 'T002', completion_status: 'A', dialed_digits: '0284226888',
-        account_code: '3001', system_id: '001', ani: '0288102004', call_identifier: 'M0000103', call_sequence_id: '1', network_oli: '0001',
-      }),
-    },
-    {
-      pbxId: 1,
-      raw: encodeFixedWidthRecord('level2_207', {
-        long_call_flag: '%', date: '12/05', start_time: '10:12:40', duration: '00:11:30', calling_party: '2005',
-        time_to_answer: '0005', called_party: 'T001', completion_status: 'A', dialed_digits: '0012121234567',
-        account_code: '1001', system_id: '001', ani: '0288102005', call_identifier: 'M0000104', call_sequence_id: '1', network_oli: '0001',
-      }),
-    },
-    {
-      pbxId: 1,
-      raw: encodeFixedWidthRecord('level2_207', {
-        date: '12/05', start_time: '10:35:00', duration: '00:00:34', calling_party: 'T001',
-        time_to_answer: '0003', called_party: '2001', completion_status: 'A', transfer_flag: 'T', third_party: '2003',
-        system_id: '001', ani: '09171234567', dnis: '88102000', call_identifier: 'M0000105', call_sequence_id: '1', associated_call_id: 'M0000105',
-      }),
-    },
-    {
-      pbxId: 1,
-      raw: encodeFixedWidthRecord('level2_207', {
-        date: '12/05', start_time: '10:35:34', duration: '00:04:48', calling_party: '2001',
-        time_to_answer: '0002', called_party: '2003', completion_status: 'A', transfer_flag: 'T', third_party: 'T001',
-        system_id: '001', ani: '09171234567', dnis: '88102000', call_identifier: 'M0000106', call_sequence_id: '2', associated_call_id: 'M0000105',
-      }),
-    },
-    {
-      pbxId: 1,
-      raw: encodeFixedWidthRecord('level2_207', {
-        date: '12/05', start_time: '11:02:19', duration: '00:01:45', calling_party: '2002',
-        time_to_answer: '0001', called_party: '2006', completion_status: 'A',
-        system_id: '001', call_identifier: 'M0000107', call_sequence_id: '1',
-      }),
-    },
-    {
-      pbxId: 1,
-      raw: encodeFixedWidthRecord('level2_207', {
-        date: '12/05', start_time: '11:25:09', duration: '00:00:00', calling_party: '2006',
-        time_to_answer: '****', called_party: 'T001', completion_status: 'U', dialed_digits: '09178889900',
-        system_id: '001', call_identifier: 'M0000108', call_sequence_id: '1',
-      }),
-    },
-    {
-      pbxId: 1,
-      raw: encodeFixedWidthRecord('level2_207', {
-        date: '12/05', start_time: '13:10:42', duration: '00:05:12', calling_party: '2003',
-        time_to_answer: '0004', called_party: 'T003', completion_status: 'A', dialed_digits: '09175559921',
-        account_code: '1001', system_id: '001', ani: '0288102003', call_identifier: 'M0000109', call_sequence_id: '1',
-      }),
-    },
-    {
-      pbxId: 1,
-      raw: encodeFixedWidthRecord('level2_207', {
-        date: '12/05', start_time: '14:18:30', duration: '00:03:05', calling_party: '2002',
-        time_to_answer: '0002', called_party: 'X010', completion_status: 'A', dialed_digits: '2008',
-        account_code: '2001', system_id: '001', call_identifier: 'M0000110', call_sequence_id: '1',
-      }),
-    },
-    {
-      pbxId: 1,
-      raw: encodeFixedWidthRecord('level2_207', {
-        date: '12/05', start_time: '15:05:14', duration: '00:04:19', calling_party: '2004',
-        time_to_answer: '0003', called_party: 'T001', completion_status: 'A', dialed_digits: '09991234',
-        system_id: '001', call_identifier: 'M0000111', call_sequence_id: '1',
-      }),
-    },
-    // Quarantined sample record (unknown 74-char custom/truncated output for SMDR Inspector troubleshooting demo)
-    {
-      pbxId: 1,
-      raw: ' 12/05 16:02:00 00:01:12 2001 0003 T001 A 09175550100   TRUNCATED_TEST_74',
-    },
-  ];
-
-  for (const item of seedCalls) {
-    ingestRawSmdrLine(item.pbxId, item.raw, 'import', {
-      sourceFile: 'initial_mivb_capture.smdr',
-      sourceChecksum: `seed_${item.pbxId}`,
-    });
-  }
 }

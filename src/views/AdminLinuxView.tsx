@@ -22,7 +22,7 @@ import { MIVB_SMDR_GOLDEN_RULES } from '../lib/mivbGuidelines.ts';
 import { isDepartmentScopedRole } from '../lib/permissions.ts';
 import { AccentPicker, GlassControls } from '../components/WorkspaceAppearance.tsx';
 import { normalizeUiTheme } from '../lib/theme.ts';
-import type { UiThemeSettings, UserRole } from '../types/smdr.ts';
+import type { UiThemeSettings, UserAppearance, UserRole } from '../types/smdr.ts';
 
 interface DataRetentionPolicy {
   enabled: boolean;
@@ -153,7 +153,15 @@ const ACCEPTANCE_ITEMS: Array<{ id: string; label: string }> = [
   { id: 'acc_systemd', label: 'Systemd service & firewall allowlist documented for on-prem cutover' },
 ];
 
+const preferenceLabels: Record<keyof UserAppearance, string> = {
+  accentHue: 'accent', colorMode: 'color mode', glassBlurPx: 'blur', glassTintPct: 'opacity',
+};
+
+type DefaultChanges = UserAppearance & { phoneSoundEnabled?: boolean };
+
 interface AdminLinuxViewProps {
+  preferences: UserAppearance;
+  onPreviewDefaults: () => void;
   uiTheme: UiThemeSettings;
   userRole?: UserRole;
   onThemeChange: (next: UiThemeSettings) => void;
@@ -162,6 +170,7 @@ interface AdminLinuxViewProps {
 }
 
 export function AdminLinuxView({
+  preferences, onPreviewDefaults,
   uiTheme,
   userRole,
   onThemeChange,
@@ -181,6 +190,11 @@ export function AdminLinuxView({
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [themeSaving, setThemeSaving] = useState(false);
+  const [themeStatus, setThemeStatus] = useState('');
+  const lastSavedTheme = useRef(uiTheme);
+  const themeRevision = useRef(0);
+  const themeWrites = useRef(Promise.resolve());
+  const overrides = (Object.keys(preferences) as (keyof UserAppearance)[]).map(key => preferenceLabels[key]);
 
   // Storage estimator
   const [dailyRecords, setDailyRecords] = useState(20000);
@@ -224,6 +238,7 @@ export function AdminLinuxView({
   const [guidelineSearch, setGuidelineSearch] = useState('');
 
   async function loadOverview() {
+    const revision = themeRevision.current;
     try {
       const [res, comm, ret] = await Promise.all([
         apiFetch<AdminOverview>('/api/v1/admin/overview'),
@@ -250,8 +265,9 @@ export function AdminLinuxView({
       if (res.departments && res.departments.length > 0) {
         setDepartmentId((prev) => prev || String(res.departments![0].id));
       }
-      if (res.uiTheme) {
-        onThemeChange(normalizeUiTheme(res.uiTheme, uiTheme));
+      if (res.uiTheme && revision === themeRevision.current && !themeSaving) {
+        lastSavedTheme.current = normalizeUiTheme(res.uiTheme, uiTheme);
+        onThemeChange(lastSavedTheme.current);
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load administration panel');
@@ -281,37 +297,30 @@ export function AdminLinuxView({
     }
   }, [subTab]);
 
-  async function persistTheme(next: UiThemeSettings, notifyUser = true) {
-    const previousTheme = uiTheme;
+  // Keep the controls responsive while writing changes in input order. A slow response
+  // must not roll back a newer edit or cause the focused slider to lose keyboard input.
+  function persistTheme(changes: DefaultChanges) {
+    const revision = ++themeRevision.current;
     setThemeSaving(true);
-    setErrorMsg('');
-    onThemeChange(next);
-    try {
-      const res = await apiFetch<{ uiTheme?: UiThemeSettings } | UiThemeSettings>('/api/v1/system/theme', {
-        method: 'PUT',
-        body: JSON.stringify({
-          designStyle: next.designStyle,
-          colorMode: next.colorMode,
-          glassBlurPx: next.glassBlurPx,
-          glassTintPct: next.glassTintPct,
-          accentHue: next.accentHue,
-          phoneSoundEnabled: next.phoneSoundEnabled,
-        }),
-      });
-      const savedTheme = normalizeUiTheme(res, next);
-      onThemeChange(savedTheme);
-      if (notifyUser) {
-        setNotice(
-          `Saved backend UI appearance (${savedTheme.designStyle}, ${savedTheme.colorMode}, ${savedTheme.glassBlurPx}px blur, ${savedTheme.accentHue} accent, phone sound ${savedTheme.phoneSoundEnabled ? 'on' : 'muted'}).`
-        );
+    setThemeStatus('');
+    onThemeChange({ ...uiTheme, ...changes });
+    themeWrites.current = themeWrites.current.then(async () => {
+      try {
+        const result = await apiFetch<{ uiTheme: UiThemeSettings }>('/api/v1/system/theme', {
+          method: 'PUT', body: JSON.stringify(changes),
+        });
+        lastSavedTheme.current = normalizeUiTheme(result.uiTheme);
+        if (themeRevision.current === revision) setThemeStatus('Workspace defaults saved.');
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to save workspace defaults.');
+        if (themeRevision.current === revision) setThemeStatus('Could not save. Previous defaults restored.');
+      } finally {
+        if (themeRevision.current === revision) {
+          onThemeChange(lastSavedTheme.current);
+          setThemeSaving(false);
+        }
       }
-      await loadOverview();
-    } catch (err) {
-      onThemeChange(data?.uiTheme ? normalizeUiTheme(data.uiTheme, previousTheme) : previousTheme);
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to persist theme settings');
-    } finally {
-      setThemeSaving(false);
-    }
+    });
   }
 
   async function handleBackup() {
@@ -1061,7 +1070,7 @@ export function AdminLinuxView({
                     Workspace appearance defaults
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
-                    These Glass settings apply to everyone unless they choose personal preferences from the palette in the top bar. Login phone sound is a shared default.
+                    Changes save automatically for accounts following the shared defaults. The sign-in phone also remembers preferences in each browser.
                   </p>
                 </div>
               </div>
@@ -1070,7 +1079,11 @@ export function AdminLinuxView({
                 <button
                   type="button"
                   disabled={themeSaving}
-                  onClick={() => persistTheme(uiTheme, true)}
+                  onClick={() => persistTheme({
+                    colorMode: uiTheme.colorMode, accentHue: uiTheme.accentHue,
+                    glassBlurPx: uiTheme.glassBlurPx, glassTintPct: uiTheme.glassTintPct,
+                    phoneSoundEnabled: uiTheme.phoneSoundEnabled,
+                  })}
                   className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
                 >
                   <Check className="w-3.5 h-3.5" />
@@ -1078,6 +1091,17 @@ export function AdminLinuxView({
                 </button>
               )}
             </div>
+
+            {overrides.length > 0 && (
+              <div className="glass-notice flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs">
+                <span>Your personal settings override the shared {overrides.join(', ')}.</span>
+                <button type="button" disabled={themeSaving} onClick={onPreviewDefaults}
+                  className="glass-btn-secondary rounded-lg px-3 py-1.5 font-medium">
+                  Preview workspace defaults
+                </button>
+              </div>
+            )}
+            <p role="status" className="text-xs app-muted">{themeSaving ? 'Saving workspace defaults…' : themeStatus}</p>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
               <div>
@@ -1093,8 +1117,8 @@ export function AdminLinuxView({
                       key={id}
                       type="button"
                       aria-pressed={uiTheme.colorMode === id}
-                      disabled={isAuditor || themeSaving}
-                      onClick={() => persistTheme({ ...uiTheme, colorMode: id }, true)}
+                      disabled={isAuditor}
+                      onClick={() => persistTheme({ colorMode: id })}
                       className="glass-seg-btn flex-1 text-slate-700 dark:text-slate-300 disabled:opacity-60"
                     >
                       {label}
@@ -1116,8 +1140,8 @@ export function AdminLinuxView({
                       key={label}
                       type="button"
                       aria-pressed={uiTheme.phoneSoundEnabled === enabled}
-                      disabled={isAuditor || themeSaving}
-                      onClick={() => persistTheme({ ...uiTheme, phoneSoundEnabled: enabled }, true)}
+                      disabled={isAuditor}
+                      onClick={() => persistTheme({ phoneSoundEnabled: enabled })}
                       className="glass-seg-btn flex-1 text-slate-700 dark:text-slate-300 disabled:opacity-60"
                     >
                       {label}
@@ -1128,13 +1152,13 @@ export function AdminLinuxView({
 
               <div className="md:col-span-2">
                 <div className="app-muted mb-1.5 font-medium">Default accent palette</div>
-                <AccentPicker value={uiTheme.accentHue} disabled={isAuditor || themeSaving}
-                  onChange={accentHue => persistTheme({ ...uiTheme, accentHue })} />
+                <AccentPicker value={uiTheme.accentHue} disabled={isAuditor}
+                  onChange={accentHue => persistTheme({ accentHue })} />
               </div>
             </div>
-            <GlassControls theme={uiTheme} disabled={isAuditor || themeSaving}
+            <GlassControls theme={uiTheme} disabled={isAuditor}
               onChange={patch => onThemeChange({ ...uiTheme, ...patch })}
-              onCommit={patch => persistTheme({ ...uiTheme, ...patch }, false)} />
+              onCommit={persistTheme} />
           </div>
         </div>
       )}

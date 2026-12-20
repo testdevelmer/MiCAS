@@ -45,10 +45,14 @@ it('keeps the npm lockfile aligned with the production and development dependenc
 describe('Brand-New Production Install Clean Seeding', () => {
   it('starts with empty Departments, Cost Centers, Employees, Extensions, Trunks, Account Codes, and Call records while retaining catalogs & full configurability', async () => {
     initSchema();
-    seedInitialData({ cleanProduction: true });
+    seedInitialData();
 
     const countOf = (table: string) => (db.prepare(`SELECT COUNT(*) as c FROM ${table}`).get() as { c: number }).c;
 
+    expect(countOf('users')).toBe(0);
+    expect(db.prepare('SELECT name FROM enterprises').get()).toEqual({ name: '' });
+    expect(db.prepare('SELECT name FROM sites').get()).toEqual({ name: '' });
+    expect(db.prepare('SELECT collection_enabled FROM pbx_systems').get()).toEqual({ collection_enabled: 0 });
     // Organization & operational directory tables start empty
     expect(countOf('departments')).toBe(0);
     expect(countOf('cost_centers')).toBe(0);
@@ -130,7 +134,6 @@ describe('Brand-New Production Install Clean Seeding', () => {
         pbxHomeAreaCode: '02',
         pbxIpAddress: '10.10.10.20',
         pbxSmdrPort: 1752,
-        clearSampleCalls: true,
       };
 
       expect((await postJson('/auth/login', {
@@ -247,6 +250,11 @@ describe('Brand-New Production Install Clean Seeding', () => {
       });
       expect(trunkRes.status).toBe(201);
 
+      // Restarting a commissioned installation must not clear or repopulate its directory.
+      initSchema();
+      seedInitialData();
+      expect(countOf('report_schedules')).toBe(0);
+      expect(db.prepare('SELECT name FROM enterprises').get()).toEqual({ name: 'Production Corp' });
       const orgAfter = (await (await fetch(`${baseUrl}/organization`, { headers })).json()) as {
         departments: Array<{ id: number }>;
         costCenters: Array<{ id: number }>;
@@ -343,7 +351,7 @@ describe('Brand-New Production Install Clean Seeding', () => {
 
   it('rolls back an interrupted historical import so the entire file can be retried', () => {
     initSchema();
-    seedInitialData({ cleanProduction: true });
+    seedInitialData();
     const pbx = db.prepare('SELECT id FROM pbx_systems ORDER BY id LIMIT 1').get() as { id: number };
     const fileName = 'interrupted.log';
     const content = 'INVALID_FIRST_RECORD\nINVALID_SECOND_RECORD';

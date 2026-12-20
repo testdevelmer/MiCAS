@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ChevronDown, ExternalLink } from 'lucide-react';
 import { formatDuration, formatPhp } from '../../lib/api.ts';
-import { getChartTheme } from '../../lib/chart-theme.ts';
+import { destinationColor, getChartTheme } from '../../lib/chart-theme.ts';
 import type { ReportDatasetResult, ReportDrillFilter, ReconciliationTotals } from '../../server/reports.ts';
 import type { UiAccentHue } from '../../types/smdr.ts';
 import { EChartPanel } from '../EChartPanel.tsx';
@@ -204,7 +204,8 @@ export function ReportSummaryCharts({ report, financial, dark, accentHue, onDril
               ariaLabel={bySite ? 'Summary call share by site' : 'Summary call share by destination'}
               totalLabel="Calls" totalDisplay={count(reconciliation.totals.calls)}
               items={slices.map((row, i) => ({
-                id: String(i), label: row.label, value: row.calls, color: theme.series[i % theme.series.length],
+                id: String(i), label: row.label, value: row.calls,
+                color: bySite ? theme.series[i % theme.series.length] : destinationColor(theme, row.destinationType),
               }))}
               onSelect={({ id }) => {
                 const row = slices[Number(id)];

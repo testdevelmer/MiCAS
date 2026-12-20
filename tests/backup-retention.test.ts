@@ -15,7 +15,7 @@ import { seedInitialData } from '../src/server/seed.ts';
 
 beforeAll(() => {
   initSchema();
-  seedInitialData({ cleanProduction: true });
+  seedInitialData();
 });
 
 afterAll(() => {

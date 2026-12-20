@@ -28,7 +28,7 @@ import {
   verifyToken,
   type UserRole,
 } from './auth.ts';
-import { ARCHIVES_DIR, BACKUPS_DIR, createDatabaseBackup, refreshSpoolScope, db, DB_PATH, runDatabaseTask, hasActiveDatabaseTasks, IMPORTS_DIR, REPORTS_DIR, restoreDatabaseFromBackupFile, isDatabaseRestoreInProgress, SPOOL_DIR, validateBackupDatabaseFile } from './db.ts';
+import { ARCHIVES_DIR, BACKUPS_DIR, createDatabaseBackup, db, DB_PATH, runDatabaseTask, hasActiveDatabaseTasks, IMPORTS_DIR, REPORTS_DIR, restoreDatabaseFromBackupFile, isDatabaseRestoreInProgress, SPOOL_DIR, validateBackupDatabaseFile } from './db.ts';
 import {
   getDataRetentionPolicy,
   listArchiveFiles,
@@ -325,7 +325,6 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
     res.status(409).json({ error: 'Administrator account already configured.' });
     return;
   }
-  const production = process.env.NODE_ENV === 'production';
   const schema = z.object({
     username: z.string().trim().min(3).max(40),
     fullName: z.string().trim().min(2).max(80),
@@ -337,7 +336,6 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
     pbxName: z.string().trim().min(2).max(80).optional(),
     pbxIpAddress: z.string().trim().min(3).max(120).optional(),
     pbxSmdrPort: z.number().int().min(1).max(65535).optional(),
-    clearSampleCalls: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -356,9 +354,7 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
     pbxName,
     pbxIpAddress,
     pbxSmdrPort,
-    clearSampleCalls: clearSamplesRequested,
   } = parsed.data;
-  const clearSampleCalls = !production && clearSamplesRequested;
   const passwordHash = hashPassword(password);
 
   let createdUserId = 0;
@@ -424,29 +420,6 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
           shouldReconnectPbx = true;
         }
       }
-
-      if (clearSampleCalls) {
-        db.prepare("UPDATE system_settings SET value = ? WHERE key = 'spool_scope'").run(crypto.randomUUID());
-        db.prepare('DELETE FROM alert_events').run();
-        db.prepare('DELETE FROM call_charges').run();
-        db.prepare('DELETE FROM call_legs').run();
-        db.prepare('DELETE FROM logical_calls').run();
-        db.prepare('DELETE FROM smdr_parse_errors').run();
-        db.prepare('DELETE FROM raw_smdr_records').run();
-        db.prepare('DELETE FROM pbx_connection_events').run();
-        db.prepare('DELETE FROM billing_adjustments').run();
-        db.prepare('DELETE FROM extension_assignments').run();
-        db.prepare('DELETE FROM extensions').run();
-        db.prepare('DELETE FROM employees').run();
-        db.prepare('DELETE FROM account_codes').run();
-        db.prepare('DELETE FROM trunks').run();
-        db.prepare('DELETE FROM trunk_groups').run();
-        db.prepare('DELETE FROM cost_centers').run();
-        db.prepare('UPDATE users SET department_id = NULL').run();
-        db.prepare('DELETE FROM departments').run();
-        db.prepare('DELETE FROM report_schedules').run();
-        db.prepare('UPDATE pbx_systems SET records_received = 0, error_count = 0, last_record_at = NULL').run();
-      }
     })();
   } catch (err) {
     if (err instanceof BootstrapAlreadyConfiguredError) {
@@ -456,7 +429,6 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
     throw err;
   }
 
-  if (clearSampleCalls) refreshSpoolScope();
   if (shouldReconnectPbx && updatedPbxId !== null) {
     smdrCollector.connectController(updatedPbxId);
   }
@@ -479,7 +451,6 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
     pbxLocation ? `Location=${pbxLocation.trim()}` : null,
     pbxHomeAreaCode ? `Area=${pbxHomeAreaCode}` : null,
     pbxIpAddress ? `MiVB_IP=${pbxIpAddress.trim()}${pbxSmdrPort ? `:${pbxSmdrPort}` : ''}` : null,
-    clearSampleCalls ? 'Sample demo calls cleared for production.' : null,
   ].filter(Boolean);
   logAudit(user.username, 'ADMIN_BOOTSTRAP', 'user', user.id, detailParts.join(' '));
   const token = signToken(user);

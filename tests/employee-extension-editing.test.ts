@@ -41,7 +41,7 @@ async function startTestServer(): Promise<{ server: http.Server; baseUrl: string
 describe('Employee & Extension Editing and Call Records Attribution', () => {
   it('supports editing/deleting Employees & Extensions, attributes calls as Employee + Extension, and tracks unassociated extensions in Unknown Extensions', async () => {
     initSchema();
-    seedInitialData({ cleanProduction: true });
+    seedInitialData();
 
     const site = db.prepare('SELECT id FROM sites ORDER BY id LIMIT 1').get() as { id: number };
     const pbx = db.prepare('SELECT id FROM pbx_systems ORDER BY id LIMIT 1').get() as { id: number };

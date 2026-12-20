@@ -34,7 +34,7 @@ import { encodeFixedWidthRecord } from '../src/server/smdr/profiles.ts';
 
 function ensureInitialized() {
   initSchema();
-  seedInitialData({ cleanProduction: true });
+  seedInitialData();
 }
 
 function resetOperationalTables() {

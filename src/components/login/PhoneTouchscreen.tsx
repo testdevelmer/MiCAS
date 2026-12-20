@@ -295,7 +295,6 @@ interface PhoneTouchscreenProps {
     pbxHomeAreaCode: string;
     pbxIpAddress: string;
     pbxSmdrPort: number;
-    clearSampleCalls: boolean;
   }) => Promise<void>;
 }
 function readRememberedUsername(): {
@@ -371,7 +370,6 @@ export function PhoneTouchscreen({
   const [areaCodeTouched, setAreaCodeTouched] = React.useState(false);
   const [pbxIpAddress, setPbxIpAddress] = React.useState(defaultPbxIpAddress || '192.168.10.10');
   const [pbxSmdrPort, setPbxSmdrPort] = React.useState(String(defaultPbxSmdrPort || 1752));
-  const [clearSampleCalls, setClearSampleCalls] = React.useState(false);
   const [password, setPassword] = React.useState('');
   const [confirmPassword, setConfirmPassword] = React.useState('');
   const [showPassword, setShowPassword] = React.useState(false);
@@ -428,7 +426,6 @@ export function PhoneTouchscreen({
           pbxHomeAreaCode,
           pbxIpAddress,
           pbxSmdrPort: Number(pbxSmdrPort) || 1752,
-          clearSampleCalls,
         });
       } else {
         persistRememberedUsername(username, rememberUsername);
@@ -832,19 +829,6 @@ export function PhoneTouchscreen({
                         <p className="text-[11px] text-slate-600 dark:text-slate-400">
                           {'MiVoice Business controllers typically stream SMDR on TCP port 1752.'}
                         </p>
-                        <label className="flex items-start gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer select-none pt-0.5">
-                          <input
-                            type="checkbox"
-                            checked={clearSampleCalls}
-                            onChange={(e) => setClearSampleCalls(e.target.checked)}
-                            className="mt-0.5 rounded accent-[var(--accent-primary)]"
-                          />
-                          <span>
-                            {
-                              'Start clean for production (clear sample calls, demo departments, employees, extensions, and trunks while keeping tariff plans & area codes)'
-                            }
-                          </span>
-                        </label>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div>

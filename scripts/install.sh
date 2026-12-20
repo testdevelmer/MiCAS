@@ -277,10 +277,10 @@ main() {
   chmod 755 "${STAGED_APP_DIR}"
   if [[ -e "${SRC_DIR}/.git" ]]; then
     git -c safe.directory="${SRC_DIR}" -C "${SRC_DIR}" archive HEAD |
-      tar --no-same-owner -C "${STAGED_APP_DIR}" -xf -
+      tar --exclude='tests' --no-same-owner -C "${STAGED_APP_DIR}" -xf -
   else
     tar --exclude='./docs/internal' --exclude='node_modules' --exclude='dist' --exclude='data' --exclude='.env*' \
-      -C "${SRC_DIR}" -cf - . | tar --no-same-owner -C "${STAGED_APP_DIR}" -xf -
+      -C "${SRC_DIR}" -cf - . | tar --exclude='tests' --no-same-owner -C "${STAGED_APP_DIR}" -xf -
   fi
 
   # ----------------------------------------------------------------------------

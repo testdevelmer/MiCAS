@@ -19,7 +19,7 @@ import {
   type SparkPoint,
 } from '../components/charts/TelemetryCharts.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
-import { getChartTheme, rgbaFromHex } from '../lib/chart-theme.ts';
+import { destinationColor, getChartTheme, rgbaFromHex } from '../lib/chart-theme.ts';
 import { getDashboardTrend, type DashboardTrendData } from '../lib/dashboard-trends.ts';
 import { formatEmployeeExtension } from '../lib/formatEmployeeExtension.ts';
 import type { CallFilterPreset, UiThemeSettings, UserRole } from '../types/smdr.ts';
@@ -277,7 +277,7 @@ export function DashboardView({
 
   const chartTheme = useMemo(() => getChartTheme(darkMode, accentHue), [darkMode, accentHue]);
   const directionColors = useMemo(
-    () => [chartTheme.accent, chartTheme.indigo, chartTheme.info, chartTheme.muted],
+    () => chartTheme.series.slice(0, 4),
     [chartTheme]
   );
 
@@ -296,6 +296,7 @@ export function DashboardView({
   }, [series, dimension]);
 
   // 1. Primary Time-Series Histogram + Rolling Avg / Carrier Cost Overlay
+  const rollingColor = chartTheme.series[4];
   const primaryComboOption = useMemo(() => {
     const labels = series.map((point) => point.label);
     const totalCallsPerBucket = series.map((row) => row.calls);
@@ -322,14 +323,14 @@ export function DashboardView({
               { name: 'Outbound', value: row.outbound.toLocaleString(), color: directionColors[0] },
               { name: 'Inbound', value: row.inbound.toLocaleString(), color: directionColors[1] },
               { name: 'Internal', value: row.internal.toLocaleString(), color: directionColors[2] },
-              { name: '3-pt rolling avg', value: String(rollingAvg[idx] ?? 0), color: chartTheme.good },
+              { name: '3-pt rolling avg', value: String(rollingAvg[idx] ?? 0), color: rollingColor },
             ]);
           }
           const margin = row.charge - row.baseCostCentavos;
           return formatChartTooltipHtml(chartTheme, row.label, [
             { name: 'Internal charges', value: formatPhp(row.charge), color: chartTheme.accent },
-            { name: 'Carrier cost', value: formatPhp(row.baseCostCentavos), color: chartTheme.indigo },
-            { name: 'Billing margin', value: formatPhp(margin), color: chartTheme.good },
+            { name: 'Carrier cost', value: formatPhp(row.baseCostCentavos), color: chartTheme.series[1] },
+            { name: 'Billing margin', value: formatPhp(margin), color: chartTheme.series[2] },
           ]);
         },
       },
@@ -384,8 +385,8 @@ export function DashboardView({
               symbol: 'circle',
               symbolSize: 6,
               z: 5,
-              itemStyle: { color: chartTheme.good },
-              lineStyle: { width: 2, type: 'dashed', color: chartTheme.good },
+              itemStyle: { color: rollingColor },
+              lineStyle: { width: 2, type: 'dashed', color: rollingColor },
               data: rollingAvg,
             },
           ]
@@ -417,8 +418,8 @@ export function DashboardView({
               showSymbol: series.filter((row) => row.baseCostCentavos !== 0).length <= 3,
               symbol: 'circle',
               symbolSize: 6,
-              itemStyle: { color: chartTheme.indigo },
-              lineStyle: { width: 2.2, type: 'dashed', color: chartTheme.indigo },
+              itemStyle: { color: chartTheme.series[1] },
+              lineStyle: { width: 2.2, type: 'dashed', color: chartTheme.series[1] },
               areaStyle: {
                 color: {
                   type: 'linear',
@@ -427,8 +428,8 @@ export function DashboardView({
                   x2: 0,
                   y2: 1,
                   colorStops: [
-                    { offset: 0, color: rgbaFromHex(chartTheme.indigo, darkMode ? 0.22 : 0.14) },
-                    { offset: 1, color: rgbaFromHex(chartTheme.indigo, 0.01) },
+                    { offset: 0, color: rgbaFromHex(chartTheme.series[1], darkMode ? 0.22 : 0.14) },
+                    { offset: 1, color: rgbaFromHex(chartTheme.series[1], 0.01) },
                   ],
                 },
               },
@@ -436,7 +437,7 @@ export function DashboardView({
             },
           ],
     };
-  }, [series, dimension, chartTheme, directionColors, darkMode, formatBucketLabel]);
+  }, [series, dimension, chartTheme, directionColors, rollingColor, darkMode, formatBucketLabel]);
 
   // 2. Dual Segmented Donuts Data
   const directionDonutItems = useMemo<DonutSliceItem[]>(() => {
@@ -471,14 +472,14 @@ export function DashboardView({
         ? b.subscriberChargeCentavos - a.subscriberChargeCentavos
         : b.count - a.count
     );
-    return rows.map((row, idx) => {
+    return rows.map((row) => {
       const value = destMetric === 'spend' ? row.subscriberChargeCentavos : row.count;
       return {
         id: row.name,
         label: destinationLabels[row.name] ?? row.name,
         value,
         formattedValue: destMetric === 'spend' ? formatPhp(value) : value.toLocaleString(),
-        color: chartTheme.series[idx % chartTheme.series.length],
+        color: destinationColor(chartTheme, row.name),
       };
     });
   }, [data, destMetric, chartTheme]);
@@ -653,7 +654,7 @@ export function DashboardView({
     if (progressionMode === 'trunks' && data) {
       const topTrunks = data.trunkGroups.slice(0, 6);
       return {
-        color: [chartTheme.accent, chartTheme.info],
+        color: [chartTheme.accent, chartTheme.series[2]],
         tooltip: {
           ...chartTheme.tooltip,
           trigger: 'axis',
@@ -665,8 +666,8 @@ export function DashboardView({
             if (!tg) return '';
             return formatChartTooltipHtml(chartTheme, `${tg.name} (${tg.groupCode})`, [
               { name: 'Calls', value: tg.calls.toLocaleString(), color: chartTheme.accent },
-              { name: 'Talk time', value: formatDuration(tg.durationSec), color: chartTheme.info },
-              { name: 'Carrier cost', value: formatPhp(tg.baseCostCentavos), color: chartTheme.good },
+              { name: 'Talk time', value: formatDuration(tg.durationSec), color: chartTheme.series[2] },
+              { name: 'Carrier cost', value: formatPhp(tg.baseCostCentavos), color: chartTheme.series[1] },
             ]);
           },
         },
@@ -731,7 +732,7 @@ export function DashboardView({
           if (!b) return '';
           return formatChartTooltipHtml(chartTheme, b.label, [
             { name: 'Calls', value: b.calls.toLocaleString(), color: chartTheme.accent },
-            { name: 'Internal charge', value: formatPhp(b.charge), color: chartTheme.indigo },
+            { name: 'Internal charge', value: formatPhp(b.charge), color: chartTheme.series[1] },
             {
               name: 'Step change',
               value: b.pctDelta === null ? 'Baseline' : `${b.pctDelta > 0 ? '+' : ''}${b.pctDelta}%`,
@@ -790,7 +791,7 @@ export function DashboardView({
           },
           data: progressionBuckets.map((b, idx) => {
             const isLast = idx === progressionBuckets.length - 1;
-            const baseColor = isLast ? chartTheme.accent : chartTheme.indigo;
+            const baseColor = isLast ? chartTheme.accent : chartTheme.series[1];
             return {
               value: b.calls,
               itemStyle: {
@@ -899,7 +900,7 @@ export function DashboardView({
               label="Internal charges"
               value={formatPhp(data.kpis.subscriberChargeCentavos)}
               detail={`${formatPhp(data.kpis.taxCentavos)} VAT recorded`}
-              color={chartTheme.indigo}
+              color={chartTheme.series[1]}
               dark={darkMode}
               icon={<Wallet size={15} />}
               sparkPoints={sparkWindow.map((row) => ({ label: formatBucketLabel(row.label), value: row.charge }))}
@@ -909,7 +910,7 @@ export function DashboardView({
               label="Carrier cost"
               value={formatPhp(data.kpis.baseCostCentavos)}
               detail={`${formatPhp(billingMarginCentavos)} billing margin`}
-              color={chartTheme.info}
+              color={chartTheme.series[2]}
               dark={darkMode}
               icon={<CircleDollarSign size={15} />}
               sparkPoints={sparkWindow.map((row) => ({ label: formatBucketLabel(row.label), value: row.baseCostCentavos }))}
@@ -972,11 +973,11 @@ export function DashboardView({
                 {(dimension === 'traffic'
                   ? [
                       ...directionDonutItems.map((d) => ({ id: d.id, label: d.label, color: d.color, dashed: false })),
-                      { id: 'rolling', label: 'Rolling avg', color: chartTheme.good, dashed: true },
+                      { id: 'rolling', label: 'Rolling avg', color: rollingColor, dashed: true },
                     ]
                   : [
                       { id: 'charges', label: 'Internal charges', color: chartTheme.accent, dashed: false },
-                      { id: 'carrier', label: 'Carrier cost', color: chartTheme.indigo, dashed: true },
+                      { id: 'carrier', label: 'Carrier cost', color: chartTheme.series[1], dashed: true },
                     ]
                 ).map(({ id, label, color, dashed }) => (
                   <span key={id}>
@@ -1093,7 +1094,7 @@ export function DashboardView({
                 <div className="dash-triad-item">
                   <div>
                     <div className="dash-triad-item-label">Avg talk time</div>
-                    <div className="dash-triad-item-val" style={{ color: chartTheme.indigo }}>
+                    <div className="dash-triad-item-val" style={{ color: chartTheme.series[1] }}>
                       {formatDuration(avgDurationSec)}
                     </div>
                     <div className="dash-triad-item-sub">
@@ -1106,7 +1107,7 @@ export function DashboardView({
                         label: formatBucketLabel(pt.label),
                         value: pt.calls ? Math.round(pt.totalDurationSec / pt.calls) : 0,
                       }))}
-                      color={chartTheme.indigo}
+                      color={chartTheme.series[1]}
                       dark={darkMode}
                       height={58}
                       formatValue={formatDuration}

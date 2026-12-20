@@ -65,13 +65,14 @@ export function GlassControls({ theme, disabled, onChange, onCommit }: {
   );
 }
 
-export function WorkspaceAppearance({ theme, preferences, onPreview, onDefaults }: {
+export function WorkspaceAppearance({ theme, preferences, original, setOriginal, onPreview, onDefaults }: {
   theme: UiThemeSettings;
   preferences: UserAppearance;
+  original: UserAppearance | null;
+  setOriginal: (previous: UserAppearance | null) => void;
   onPreview: (next: UserAppearance) => void;
   onDefaults: (next: UiThemeSettings) => void;
 }) {
-  const [original, setOriginal] = useState<UserAppearance | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const request = useRef<AbortController | null>(null);
@@ -138,7 +139,9 @@ export function WorkspaceAppearance({ theme, preferences, onPreview, onDefaults 
             <X size={18} aria-hidden="true" />
           </button>
         </div>
-        <p className="app-muted leading-relaxed">Changes apply only to your account.</p>
+        <p className="app-muted leading-relaxed">{!Object.keys(preferences).length && original && Object.keys(original).length > 0
+          ? 'Previewing shared defaults. Save changes to follow them on your account.'
+          : 'Changes apply only to your account.'}</p>
         <fieldset disabled={saving} className="mt-4 grid gap-4 min-w-0">
           <div className="glass-seg w-full" role="group" aria-label="Color mode">
             {(['light', 'dark'] as const).map(mode => (

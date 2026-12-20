@@ -728,7 +728,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                 </h3>
                 <ol className="space-y-2 text-xs text-slate-700 dark:text-slate-300 list-decimal list-inside">
                   <li>
-                    <span className="font-semibold text-slate-900 dark:text-slate-100">First-Run Setup:</span> Claim the initial Super Administrator account, set Company Name, MiVB Site Location, NTC Home Area Code (e.g., <span className="font-mono">02</span> NCR or <span className="font-mono">032</span> Cebu), controller IP/port, and optionally clear sample data for a clean cutover.
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">First-Run Setup:</span> Claim the initial Super Administrator account, set Company Name, MiVB Site Location, NTC Home Area Code (e.g., <span className="font-mono">02</span> NCR or <span className="font-mono">032</span> Cebu), and controller IP/port. New databases start with an empty directory, no calls and no scheduled report recipients.
                   </li>
                   <li>
                     <span className="font-semibold text-slate-900 dark:text-slate-100">MiVB Options &amp; TCP Probe:</span> Enable MiVB SMDR Port, Real Time Reporting, Extended Level 1 &amp; 2, 24-Hr Time, and Standardized Call IDs. Verify reachability with <span className="font-medium">Test TCP</span> in PBX Systems.
@@ -1403,7 +1403,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     Choose <strong>Workspace appearance</strong> in the top bar to preview a color mode, accent, blur and opacity. Save changes to use them on any device with your account. Choose <strong>Restore workspace defaults</strong> and save to follow the shared settings again. The sun or moon button saves your personal color mode immediately.
                   </p>
                   <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                    Under <strong>Administration &rarr; System &amp; Appearance</strong>, administrators set defaults for the Glass workspace and login phone sound. The sign-in phone’s color and sound controls apply only to that browser.
+                    Under <strong>Administration &rarr; System &amp; Appearance</strong>, administrators set defaults for the Glass workspace and login phone sound. If your account has personal settings, choose <strong>Preview workspace defaults</strong> to review the shared appearance. Save to follow the defaults, or cancel to keep your preferences. The sign-in phone’s color and sound controls apply only to that browser.
                   </p>
                 </div>
 

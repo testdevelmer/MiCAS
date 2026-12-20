@@ -30,7 +30,7 @@ const testToday = new Date('2026-04-01T12:00:00Z');
 beforeAll(async () => {
   vi.setSystemTime(testToday);
   initSchema();
-  seedInitialData({ cleanProduction: true });
+  seedInitialData();
   site = Number(db.prepare('SELECT id FROM sites').pluck().get());
   pbx = Number(db.prepare('SELECT id FROM pbx_systems').pluck().get());
   dept = Number(db.prepare("INSERT INTO departments (site_id,name) VALUES (?, 'Sales')").run(site).lastInsertRowid);

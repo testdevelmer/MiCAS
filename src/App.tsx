@@ -232,6 +232,7 @@ export default function App() {
   const [workspaceTheme, setWorkspaceTheme] = useState(DEFAULT_CLIENT_UI_THEME);
   const [localColorMode, setLocalColorMode] = useState(() => readStoredColorMode());
   const [preferences, setPreferences] = useState<UserAppearance>({});
+  const [appearanceOriginal, setAppearanceOriginal] = useState<UserAppearance | null>(null);
   const loginMode = localColorMode ?? (authStatus?.uiTheme ? workspaceTheme.colorMode : (readSystemColorMode() ?? workspaceTheme.colorMode));
   const activeTheme = useMemo(() => user
     ? normalizeUiTheme(preferences, workspaceTheme)
@@ -292,6 +293,7 @@ export default function App() {
     }
 
     setPreferences({});
+    setAppearanceOriginal(null);
     setUser(null);
     setOriginRect(null);
     setSkipLoginBoot(true);
@@ -708,7 +710,7 @@ export default function App() {
         </Drawer>
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="app-topbar sticky top-0 z-20">
+          <header className="app-topbar sticky z-20">
             <div className="flex min-w-0 items-center gap-3">
               <button type="button" onClick={() => setMobileNavOpen(true)} className="app-icon-button md:hidden"
                 aria-label="Open navigation menu" aria-expanded={mobileNavOpen}>
@@ -742,6 +744,7 @@ export default function App() {
                 {openAlertsCount > 0 && <span aria-hidden="true" className="app-alert-dot" />}
               </button>
               <WorkspaceAppearance key={user.id} theme={activeTheme} preferences={preferences}
+                original={appearanceOriginal} setOriginal={setAppearanceOriginal}
                 onPreview={setPreferences} onDefaults={setWorkspaceTheme} />
             </div>
           </header>
@@ -843,6 +846,11 @@ export default function App() {
             {activeTab === 'admin' && (
               <AdminLinuxView
                 uiTheme={workspaceTheme}
+                preferences={appearanceOriginal ?? preferences}
+                onPreviewDefaults={() => {
+                  setAppearanceOriginal(preferences);
+                  setPreferences({});
+                }}
                 userRole={user.role}
                 onThemeChange={setWorkspaceTheme}
                 onDatabaseRestored={handleDatabaseRestored}

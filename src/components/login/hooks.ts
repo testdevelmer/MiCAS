@@ -272,7 +272,6 @@ export function useAuthenticationState({
       pbxHomeAreaCode: string;
       pbxIpAddress: string;
       pbxSmdrPort: number;
-      clearSampleCalls: boolean;
     }) => {
       if (inFlightRef.current) return;
       inFlightRef.current = true;

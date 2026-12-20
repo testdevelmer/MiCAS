@@ -22,7 +22,7 @@ import {
 import { ARCHIVES_DIR, BACKUPS_DIR, db, initSchema, openVerifiedDatabase, REPORTS_DIR } from '../src/server/db.ts';
 import { buildReportDataset, escapeCsvCell, writeReportExportFile } from '../src/server/reports.ts';
 import { apiRouter, isSafeRegexPattern, isValidIsoDate, parsePositiveInt } from '../src/server/routes.ts';
-import { seedInitialData } from '../src/server/seed.ts';
+import { seedTestData } from './seed-test-data.ts';
 import { processAndCorrelateParsedLeg } from '../src/server/smdr/correlator.ts';
 import { reprocessQuarantinedRecords, smdrCollector } from '../src/server/smdr/collector.ts';
 import { parseSmdrRecord } from '../src/server/smdr/parser.ts';
@@ -152,7 +152,7 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
 
   it('isolates SMDR call correlation per PBX controller and triggers alerts on transfer-leg promotion', () => {
     initSchema();
-    seedInitialData();
+    seedTestData();
 
     const site = db.prepare('SELECT id FROM sites ORDER BY id LIMIT 1').get() as { id: number };
     const pbx2Id = Number(
@@ -255,7 +255,7 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
 
   it('enforces fail-closed RBAC scoping, pagination validation, and 0% VAT tariff operations over HTTP', async () => {
     initSchema();
-    seedInitialData();
+    seedTestData();
     const app = express();
     app.use(express.json());
     app.use('/api/v1', apiRouter);
@@ -1211,7 +1211,7 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
 
   it('detects unmapped SMDR account codes from captured calls, syncs cost center assignments, and supports Super Admin + Dept/Cost Center/Ext CRUD', async () => {
     initSchema();
-    seedInitialData();
+    seedTestData();
 
     const app = express();
     app.use(express.json());
@@ -1505,7 +1505,7 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
 
   it('preserves dialed_digits, account_code, and cost_center on transfer upgrade, unlinks cleared dept cost centers, and exports WinAnsi-safe PDFs', async () => {
     initSchema();
-    seedInitialData();
+    seedTestData();
 
     const uniqueSuffix = String(Date.now()).slice(-6);
     const existingSys = db
@@ -2216,7 +2216,7 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
 describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, Free Transfer Correlation)', () => {
   it('scopes dashboard summary controllers, quarantine, and alerts by siteId and department RBAC', async () => {
     initSchema();
-    seedInitialData();
+    seedTestData();
 
     const app = express();
     app.use(express.json());
@@ -2478,7 +2478,7 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
 
   it('links historical calls when creating/locking a billing period and blocks re-rating inside locked dates', async () => {
     initSchema();
-    seedInitialData();
+    seedTestData();
 
     const app = express();
     app.use(express.json());
@@ -2587,7 +2587,7 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
 
   it('upgrades INTERNAL setup legs to OUTBOUND FREE/LOCAL metadata when bridged onto a free external leg', () => {
     initSchema();
-    seedInitialData();
+    seedTestData();
 
     const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
     const siteRow = db.prepare('SELECT id FROM sites ORDER BY id ASC LIMIT 1').get() as { id: number };
@@ -2698,7 +2698,7 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
 
   it('persists authenticated sessions across reloads via HttpOnly cookies with iframe/CSRF safeguards and clears them on logout', async () => {
     initSchema();
-    seedInitialData();
+    seedTestData();
 
     const app = express();
     app.set('trust proxy', 1);
@@ -2870,7 +2870,7 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
 
   it('supports self-service password change and Super Admin password reset with immediate token_version revocation', async () => {
     initSchema();
-    seedInitialData();
+    seedTestData();
 
     const app = express();
     app.use(express.json());
@@ -3043,7 +3043,7 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
 
   it('previews, executes, and archives automated data retention safely while protecting open billing periods', async () => {
     initSchema();
-    seedInitialData();
+    seedTestData();
 
     const app = express();
     app.use(express.json());
@@ -3320,7 +3320,7 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
 
   it('supports Unknown Extensions, Zero Usage with collection gaps, independent finance filters, department drill-through, and Usage vs Cost report reconciliation', async () => {
     initSchema();
-    seedInitialData();
+    seedTestData();
 
     const app = express();
     app.use(express.json());
@@ -3784,7 +3784,7 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
 
   it('supports unassigned department export/zero-usage filtering and NOT_ANSWERED call outcome drill-through', async () => {
     initSchema();
-    seedInitialData();
+    seedTestData();
 
     const suffix = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
     const app = express();
@@ -3968,7 +3968,7 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
 describe('Deep Dive Audit Fixes', () => {
   it('syncs call_charges for private tie-trunks, keeps decimal tariff rates, includes fixed_fee in markup-preview, and hardens report/backup/quarantine paths', async () => {
     initSchema();
-    seedInitialData();
+    seedTestData();
 
     const suffix = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
     const app = express();
@@ -4396,7 +4396,7 @@ describe('Login Security Hardening (Status Redaction, Timing Mitigation, Per-IP 
 
   it('redacts PBX network details from /auth/status when bootstrapped, verifies dummy hashes on unknown/inactive users, and rate-limits proxied IPs with Retry-After', async () => {
     initSchema();
-    seedInitialData();
+    seedTestData();
 
     const app = express();
     app.set('trust proxy', 'loopback');
