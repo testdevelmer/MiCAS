@@ -98,6 +98,10 @@ it('keeps reports scoped even with a conflicting filter or a direct download lin
   db.prepare('UPDATE report_jobs SET filters_json = ? WHERE id = ?')
     .run(JSON.stringify({ departmentId: own, departmentUnassigned: true }), foreign.jobId);
   expect((await supervisor.request('/reports/' + foreign.jobId + '/download')).status).toBe(403);
+  db.prepare(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < 65)
+    INSERT INTO report_jobs (report_type, format, filters_json, generated_by)
+    SELECT 'detailed_calls', 'csv', ?, 'other' FROM seq`).run(JSON.stringify({ departmentId: other }));
+  expect((await supervisor.json('/calls?reportType=detailed_calls')).total).toBe(1);
   expect((await supervisor.json('/reports/catalog')).jobs).toMatchObject([{ id: result.jobId }]);
 });
 

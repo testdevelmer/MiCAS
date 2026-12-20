@@ -56,6 +56,7 @@ export interface CallFilterPreset {
   employeeId?: number | 'unassigned';
   extensionNumber?: string;
   extensionSource?: 'recorded';
+  reportType?: string;
   trunkKey?: string;
   trunkLabel?: string;
   afterHours?: boolean;
@@ -182,6 +183,8 @@ export interface CallDirectionSummary {
   OUTBOUND: CallDirectionBucket;
   INBOUND: CallDirectionBucket;
   INTERNAL: CallDirectionBucket;
+  TRANSIT: CallDirectionBucket;
+  UNKNOWN: CallDirectionBucket;
 }
 
 export interface AuditLogEntry {
@@ -282,6 +285,7 @@ export interface ReportSettings {
 }
 
 export interface SavedReport {
+  unavailable?: boolean;
   id: number;
   name: string;
   reportType: string;

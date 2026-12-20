@@ -19,6 +19,12 @@ describe('hash router', () => {
     });
   });
 
+  it('retains the report template and less common traffic filters on reload', () => {
+    const calls = { reportType: 'trunk_group_usage', direction: 'TRANSIT', destinationType: 'SPECIAL_SERVICE', trunkKey: 'TG:4' };
+    const hash = formatRouteHash({ module: 'calls', siteFilter: 'all', calls });
+    expect(parseRouteHash(hash)?.calls).toEqual(calls);
+  });
+
   it('round-trips call records query params', () => {
     const hash = formatRouteHash({
       module: 'calls',

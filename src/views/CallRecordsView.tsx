@@ -87,6 +87,8 @@ const EMPTY_DIRECTION_SUMMARY: CallDirectionSummary = {
   OUTBOUND: { ...EMPTY_BUCKET },
   INBOUND: { ...EMPTY_BUCKET },
   INTERNAL: { ...EMPTY_BUCKET },
+  TRANSIT: { ...EMPTY_BUCKET },
+  UNKNOWN: { ...EMPTY_BUCKET },
 };
 
 const EMPTY_UNKNOWN_SUMMARY = {
@@ -197,6 +199,7 @@ export function CallRecordsView({
   const extensionSource = extensionScope?.extensionSource;
   const pbxId = extensionScope?.pbxId;
   const employeeId = extensionScope?.employeeId;
+  const [reportType, setReportType] = useState(initialFilters?.reportType || '');
   const [trunkKey, setTrunkKey] = useState<string>(initialFilters?.trunkKey || '');
   const [trunkLabel, setTrunkLabel] = useState<string>(initialFilters?.trunkLabel || '');
   const [scopeLabel, setScopeLabel] = useState<string>(initialFilters?.scopeLabel || '');
@@ -315,6 +318,7 @@ export function CallRecordsView({
     if (employeeId !== undefined) next.employeeId = employeeId;
     if (extensionNumber !== undefined) next.extensionNumber = extensionNumber;
     if (extensionSource) next.extensionSource = extensionSource;
+    if (reportType) next.reportType = reportType;
     if (trunkKey) next.trunkKey = trunkKey;
     if (defaultDrawerTab) next.defaultDrawerTab = defaultDrawerTab;
     for (const [key, input] of [
@@ -346,7 +350,7 @@ export function CallRecordsView({
     pageSize,
     page,
     selectedCallId, unknownPage, zeroPage, unknownExceptionType, zeroSilenceFilter,
-    departmentId, billingPeriodId, overrideSiteId, pbxId, employeeId, extensionNumber, extensionSource, trunkKey, defaultDrawerTab,
+    departmentId, billingPeriodId, overrideSiteId, pbxId, employeeId, extensionNumber, extensionSource, reportType, trunkKey, defaultDrawerTab,
     minBaseCostPhp, maxBaseCostPhp, minSubtotalPhp, maxSubtotalPhp, minTotalWithTaxPhp, maxTotalWithTaxPhp,
   ]);
 
@@ -375,6 +379,7 @@ export function CallRecordsView({
     if (extensionSource) qs.set('extensionSource', extensionSource);
     if (departmentId !== null) qs.set('departmentId', String(departmentId));
     if (billingPeriodId !== null) qs.set('billingPeriodId', String(billingPeriodId));
+    if (reportType) qs.set('reportType', reportType);
     if (trunkKey) qs.set('trunkKey', trunkKey);
     if (debouncedSearch.trim()) {
       qs.set('search', debouncedSearch.trim());
@@ -435,6 +440,7 @@ export function CallRecordsView({
         setDirectionSummary(res.directionSummary);
       } else if (res.directionCounts) {
         setDirectionSummary({
+          ...EMPTY_DIRECTION_SUMMARY,
           ALL: { ...EMPTY_BUCKET, count: res.directionCounts.ALL },
           OUTBOUND: { ...EMPTY_BUCKET, count: res.directionCounts.OUTBOUND },
           INBOUND: { ...EMPTY_BUCKET, count: res.directionCounts.INBOUND },
@@ -585,6 +591,7 @@ export function CallRecordsView({
     extensionSource,
     departmentId,
     billingPeriodId,
+    reportType,
     trunkKey,
     debouncedSearch,
     searchField,
@@ -613,6 +620,7 @@ export function CallRecordsView({
     setPeriodLabel('');
     setOverrideSiteId(null);
     setExtensionScope(null);
+    setReportType('');
     setTrunkKey('');
     setTrunkLabel('');
     setScopeLabel('');
@@ -644,6 +652,7 @@ export function CallRecordsView({
     setPeriodLabel('');
     setOverrideSiteId(null);
     setExtensionScope(null);
+    setReportType('');
     setTrunkKey('');
     setTrunkLabel('');
     setScopeLabel('');
@@ -816,7 +825,7 @@ export function CallRecordsView({
     maxTotalWithTaxPhp !== '';
 
   const hasDrillScope =
-    departmentId !== null || billingPeriodId !== null || overrideSiteId !== null || trunkKey !== '' ||
+    departmentId !== null || billingPeriodId !== null || overrideSiteId !== null || reportType !== '' || trunkKey !== '' ||
     pbxId !== undefined || employeeId !== undefined || extensionNumber !== undefined;
 
   const secondaryFilterCount =
@@ -936,8 +945,8 @@ export function CallRecordsView({
     return sortDir === 'asc' ? 'ascending' : 'descending';
   }
 
-  const allTotalWithTaxCentavos =
-    directionSummary.ALL.subscriberChargeCentavos + directionSummary.ALL.taxCentavos;
+  const scopeTotals = directionSummary[direction as keyof CallDirectionSummary] ?? EMPTY_BUCKET;
+  const scopeTotalWithTax = scopeTotals.subscriberChargeCentavos + scopeTotals.taxCentavos;
 
   return (
     <div className="space-y-4">
@@ -993,6 +1002,7 @@ export function CallRecordsView({
         <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-slate-800 dark:text-slate-200">
             <span className="font-semibold">Drill-through scope:</span>
+            {reportType && <strong className="capitalize">{reportType.replaceAll('_', ' ')}</strong>}
             {scopeLabel && <span>{scopeLabel}</span>}
             {overrideSiteId && <span>Site #{overrideSiteId}</span>}
             {pbxId && <span>PBX #{pbxId}</span>}
@@ -1014,11 +1024,13 @@ export function CallRecordsView({
                 Trunk: <strong>{trunkLabel || trunkKey}</strong>
               </span>
             )}
-            <span className="font-mono tabular-nums text-slate-600 dark:text-slate-400">
-              · {total.toLocaleString()} calls · Carrier {formatPhp(directionSummary.ALL.baseCostCentavos)} · Subtotal{' '}
-              {formatPhp(directionSummary.ALL.subscriberChargeCentavos)} · VAT{' '}
-              {formatPhp(directionSummary.ALL.taxCentavos)} · Incl. VAT {formatPhp(allTotalWithTaxCentavos)}
-            </span>
+            {!loading && !errorMsg && (
+              <span className="font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                · {total.toLocaleString()} calls · Carrier {formatPhp(scopeTotals.baseCostCentavos)} · Subtotal{' '}
+                {formatPhp(scopeTotals.subscriberChargeCentavos)} · VAT {formatPhp(scopeTotals.taxCentavos)} · Incl. VAT{' '}
+                {formatPhp(scopeTotalWithTax)}
+              </span>
+            )}
           </div>
           <button
             type="button"
@@ -1340,6 +1352,11 @@ export function CallRecordsView({
                 ))}
               </div>
 
+              {(direction === 'TRANSIT' || direction === 'UNKNOWN') && (
+                <button type="button" onClick={() => setDirection('ALL')} className="glass-btn-secondary p-2 text-xs">
+                  {direction === 'TRANSIT' ? 'Transit' : 'Unknown direction'} · Clear
+                </button>
+              )}
               <button
                 type="button"
                 aria-expanded={filtersOpen}
@@ -1373,6 +1390,7 @@ export function CallRecordsView({
                     <option value="TOLL_FREE">Toll-Free</option>
                     <option value="UNKNOWN">Unknown</option>
                     <option value="PRIVATE_NETWORK">Internal / Tie</option>
+                    <option value="SPECIAL_SERVICE">Special service</option>
                     <option value="INVALID">Invalid</option>
                   </select>
 

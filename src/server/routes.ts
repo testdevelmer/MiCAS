@@ -37,14 +37,12 @@ import {
 } from './retention.ts';
 import {
   buildReportDataset,
+  buildReportWhereClause,
   compareReportPeriods,
   type ReportFilterInput,
   queryReportDrilldownCalls,
   REPORT_CATALOG,
   REPORT_GROUP_OPTIONS,
-  REPORT_GROUP_SET,
-  type ReportGroupBy,
-  type ReportViewMode,
   writeReportExportFile,
 } from './reports.ts';
 import { scheduleFilters, normalizeReportCadence, reportRecipients, runReportSchedule } from './report-scheduler.ts';
@@ -1233,7 +1231,24 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     );
   }
 
-  if (typeof req.query.search === 'string' && req.query.search.trim()) {
+  // Report drill-through must use the same template constraints and search
+  // fields as reconciliation, including ANI/DNIS, before computing totals.
+  const reportType = req.query.reportType;
+  if (reportType !== undefined && (typeof reportType !== 'string' || !REPORT_ID_SET.has(reportType))) {
+    res.status(400).json({ error: 'Unknown report template.' });
+    return;
+  }
+  const useReportSearch = reportType && (req.query.searchField ?? 'any') === 'any'
+    && (req.query.searchOp ?? 'contains') === 'contains';
+  if (reportType) {
+    const scope = buildReportWhereClause(reportType, {
+      search: useReportSearch && typeof req.query.search === 'string' ? req.query.search : undefined,
+    });
+    baseWhere.push(scope.whereSql);
+    baseParams.push(...scope.params);
+  }
+
+  if (!useReportSearch && typeof req.query.search === 'string' && req.query.search.trim()) {
     const rawTerm = req.query.search.trim();
     const searchField = typeof req.query.searchField === 'string' ? req.query.searchField : 'any';
     const searchOp = typeof req.query.searchOp === 'string' ? req.query.searchOp : 'contains';
@@ -1319,6 +1334,8 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     OUTBOUND: emptyBucket(),
     INBOUND: emptyBucket(),
     INTERNAL: emptyBucket(),
+    TRANSIT: emptyBucket(),
+    UNKNOWN: emptyBucket(),
   };
   for (const row of directionAggRows) {
     const bucket = {
@@ -1335,7 +1352,8 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     directionSummary.ALL.baseCostCentavos += bucket.baseCostCentavos;
     directionSummary.ALL.subscriberChargeCentavos += bucket.subscriberChargeCentavos;
     directionSummary.ALL.taxCentavos += bucket.taxCentavos;
-    if (row.direction === 'OUTBOUND' || row.direction === 'INBOUND' || row.direction === 'INTERNAL') {
+    if (row.direction === 'OUTBOUND' || row.direction === 'INBOUND' || row.direction === 'INTERNAL' ||
+        row.direction === 'TRANSIT' || row.direction === 'UNKNOWN') {
       directionSummary[row.direction] = bucket;
     }
   }
@@ -1343,7 +1361,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   const where = [...baseWhere];
   const params = [...baseParams];
   if (typeof req.query.direction === 'string' && req.query.direction !== 'ALL') {
-    const allowedDirections = new Set(['OUTBOUND', 'INBOUND', 'INTERNAL']);
+    const allowedDirections = new Set(['OUTBOUND', 'INBOUND', 'INTERNAL', 'TRANSIT', 'UNKNOWN']);
     if (!allowedDirections.has(req.query.direction)) {
       res.status(400).json({ error: 'Invalid direction query parameter' });
       return;
@@ -8034,28 +8052,22 @@ apiRouter.post('/organization/employees/import', requireAuth, requireRole('Syste
 
 // Reports & Exports
 
-const reportColumnSchema = z.array(z.string().min(1).max(100)).min(1).max(30);
 const reportSettingsSchema = z.object({
+  ...scheduleFilters.shape,
   startDate: z.string().refine(isValidIsoDate).optional(),
   endDate: z.string().refine(isValidIsoDate).optional(),
-  siteId: z.number().int().positive().optional(),
   departmentId: z.union([z.number().int().positive(), z.literal('unassigned')]).optional(),
-  direction: z.string().max(20).optional(),
-  destinationType: z.string().max(30).optional(),
-  trunkKey: z.string().max(80).optional(),
-  search: z.string().max(80).optional(),
-  groupBy: z.string().refine((group) => REPORT_GROUP_SET.has(group)).optional(),
-  viewMode: z.enum(['standard', 'usage', 'cost']).optional(),
-  columns: reportColumnSchema.optional(),
-}).refine((settings) => !settings.startDate || !settings.endDate || settings.startDate <= settings.endDate);
+}).refine((settings) => !settings.startDate || !settings.endDate || settings.startDate <= settings.endDate,
+  { message: 'Start date must be on or before end date.' })
+  .refine((settings) => !(typeof settings.departmentId === 'number' && settings.departmentUnassigned));
 
 function scopeReportSettings(settings: z.infer<typeof reportSettingsSchema>, req: Request): ReportFilterInput {
-  const { groupBy, departmentId, ...filters } = settings;
+  const { departmentId, departmentUnassigned, ...filters } = settings;
   const scope = getDepartmentScope(req.user);
   return {
-    ...filters, groupBy: groupBy as ReportGroupBy | undefined,
+    ...filters,
     departmentId: scope.scoped ? scope.departmentId ?? -1 : typeof departmentId === 'number' ? departmentId : undefined,
-    departmentUnassigned: !scope.scoped && departmentId === 'unassigned',
+    departmentUnassigned: !scope.scoped && (departmentId === 'unassigned' || Boolean(departmentUnassigned)),
   };
 }
 
@@ -8088,26 +8100,30 @@ apiRouter.post('/reports/compare', requireAuth, (req, res) => {
   }));
 });
 
+const savedReportSettings = reportSettingsSchema.strict();
+
 apiRouter.get('/reports/saved', requireAuth, (req, res) => {
   const rows = db.prepare('SELECT id, name, report_type, filters_json FROM saved_reports WHERE owner_id = ? ORDER BY name, id')
     .all(req.user!.id) as Array<{ id: number; name: string; report_type: string; filters_json: string }>;
   res.json({ reports: rows.map(({ id, name, report_type, filters_json }) => {
-    let filters: Record<string, unknown> = {};
+    const report = { id, name, reportType: report_type };
     try {
-      const parsedFilters = JSON.parse(filters_json || '{}');
-      if (parsedFilters && typeof parsedFilters === 'object' && !Array.isArray(parsedFilters)) {
-        filters = parsedFilters as Record<string, unknown>;
+      const parsed = savedReportSettings.safeParse(JSON.parse(filters_json));
+      if (parsed.success && REPORT_ID_SET.has(report_type)) {
+        const { departmentUnassigned, ...filters } = parsed.data;
+        if (departmentUnassigned) filters.departmentId = 'unassigned';
+        return { ...report, filters };
       }
     } catch {
-      filters = {};
+      // Keep the entry removable, but never offer it as an unrestricted template.
     }
-    return { id, name, reportType: report_type, filters };
+    return { ...report, filters: {}, unavailable: true };
   }) });
 });
 
 apiRouter.post('/reports/saved', requireAuth, (req, res) => {
   const parsed = z.object({
-    name: z.string().trim().min(1).max(100), reportType: z.string(), filters: reportSettingsSchema,
+    name: z.string().trim().min(1).max(100), reportType: z.string(), filters: savedReportSettings,
   }).safeParse(req.body);
   if (!parsed.success || !REPORT_ID_SET.has(parsed.data.reportType)) {
     res.status(400).json({ error: 'Invalid saved report settings.' });
@@ -8147,15 +8163,17 @@ function isDepartmentReport(filtersJson: string, departmentId: number | null): b
 }
 
 apiRouter.get('/reports/catalog', requireAuth, (req, res) => {
-  const allJobs = db.prepare('SELECT * FROM report_jobs ORDER BY id DESC LIMIT 60').all() as Array<{
-    id: number;
-    filters_json: string;
-    [key: string]: unknown;
-  }>;
   const deptScope = getDepartmentScope(req.user);
-  const jobs = deptScope.scoped
-    ? allJobs.filter((job) => isDepartmentReport(job.filters_json, deptScope.departmentId))
-    : allJobs.slice(0, 30);
+  // Limit the visible archive after applying the same scope as downloads.
+  const jobs = [];
+  if (!deptScope.scoped || deptScope.departmentId) {
+    const recent = db.prepare('SELECT * FROM report_jobs ORDER BY id DESC').iterate() as Iterable<{ filters_json: string }>;
+    for (const job of recent) {
+      if (deptScope.scoped && !isDepartmentReport(job.filters_json, deptScope.departmentId)) continue;
+      jobs.push(job);
+      if (jobs.length === 30) break;
+    }
+  }
   const schedules = ['Super Administrator', 'System Administrator', 'Billing Administrator'].includes(req.user!.role)
     ? db.prepare(`SELECT s.*, COALESCE(c.configured, 0) AS configured, c.schedule_id IS NULL AS missing_settings
        FROM report_schedules s LEFT JOIN report_schedule_settings c ON c.schedule_id = s.id ORDER BY s.id DESC`).all()
@@ -8171,241 +8189,73 @@ apiRouter.get('/reports/catalog', requireAuth, (req, res) => {
     groupOptions: REPORT_GROUP_OPTIONS,
     sites,
     departments,
-    jobs: jobs.slice(0, 30),
+    jobs,
     schedules,
   });
 });
 
-apiRouter.post('/reports/preview', requireAuth, (req, res) => {
-  const reportType = String(req.body?.reportType || 'detailed_calls');
+// Older clients submit blank selectors and string IDs. Normalize them once
+// so previews, drill-downs and downloads all validate the same filters.
+function parseReportRequest(req: Request, res: Response) {
+  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+    res.status(400).json({ error: 'Expected report settings.' });
+    return;
+  }
+  const { reportType = 'detailed_calls', ...input } = req.body;
   if (!REPORT_ID_SET.has(reportType)) {
-    res.status(400).json({ error: `Unsupported report type "${reportType}".` });
+    res.status(400).json({ error: 'Unknown report template.' });
     return;
   }
-  const rawSiteId = req.body?.siteId;
-  const siteId = rawSiteId !== undefined && rawSiteId !== null && rawSiteId !== '' ? parsePositiveInt(rawSiteId) : undefined;
-  if (rawSiteId !== undefined && rawSiteId !== null && rawSiteId !== '' && !siteId) {
-    res.status(400).json({ error: 'Invalid siteId filter.' });
+  for (const key of ['startDate', 'endDate', 'siteId', 'departmentId', 'direction', 'destinationType', 'trunkKey', 'groupBy']) {
+    if (input[key] === '' || input[key] === null) delete input[key];
+  }
+  for (const key of ['siteId', 'departmentId']) {
+    if (typeof input[key] === 'string') input[key] = parsePositiveInt(input[key]) ?? input[key];
+  }
+  const parsed = reportSettingsSchema.safeParse(input);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    res.status(400).json({ error: issue.path.length ? `Invalid ${String(issue.path[0])} filter.` : issue.message });
     return;
   }
-  const rawDeptId = req.body?.departmentId;
-  const departmentUnassigned = rawDeptId === 'unassigned';
-  const parsedDeptId =
-    !departmentUnassigned && rawDeptId !== undefined && rawDeptId !== null && rawDeptId !== ''
-      ? parsePositiveInt(rawDeptId)
-      : undefined;
-  if (!departmentUnassigned && rawDeptId !== undefined && rawDeptId !== null && rawDeptId !== '' && !parsedDeptId) {
-    res.status(400).json({ error: 'Invalid departmentId filter.' });
-    return;
-  }
-  const rawStartDate = req.body?.startDate;
-  if (rawStartDate !== undefined && rawStartDate !== null && rawStartDate !== '' && !isValidIsoDate(rawStartDate)) {
-    res.status(400).json({ error: 'Invalid startDate filter (expected YYYY-MM-DD).' });
-    return;
-  }
-  const rawEndDate = req.body?.endDate;
-  if (rawEndDate !== undefined && rawEndDate !== null && rawEndDate !== '' && !isValidIsoDate(rawEndDate)) {
-    res.status(400).json({ error: 'Invalid endDate filter (expected YYYY-MM-DD).' });
-    return;
-  }
-  const rawGroupBy = req.body?.groupBy;
-  if (rawGroupBy !== undefined && rawGroupBy !== null && rawGroupBy !== '' && !REPORT_GROUP_SET.has(String(rawGroupBy))) {
-    res.status(400).json({ error: `Unsupported groupBy dimension "${String(rawGroupBy)}".` });
-    return;
-  }
-  const rawViewMode = typeof req.body?.viewMode === 'string' ? req.body.viewMode : 'standard';
-  if (!['standard', 'usage', 'cost'].includes(rawViewMode)) {
-    res.status(400).json({ error: `Unsupported viewMode "${rawViewMode}".` });
-    return;
-  }
-  const rawDirection = typeof req.body?.direction === 'string' ? req.body.direction.toUpperCase() : undefined;
-  const rawDestinationType = typeof req.body?.destinationType === 'string' ? req.body.destinationType.toUpperCase() : undefined;
-  const rawTrunkKey = typeof req.body?.trunkKey === 'string' && req.body.trunkKey ? req.body.trunkKey : undefined;
-  const rawSearch = typeof req.body?.search === 'string' ? req.body.search.slice(0, 80) : undefined;
+  return { reportType, filters: scopeReportSettings(parsed.data, req) };
+}
 
-  const deptScope = getDepartmentScope(req.user);
-  const scopedDepartmentId = deptScope.scoped ? (deptScope.departmentId ?? -1) : parsedDeptId;
-  const columns = reportColumnSchema.optional().safeParse(req.body?.columns);
-  if (!columns.success) {
-    res.status(400).json({ error: 'Invalid report columns.' });
-    return;
-  }
-  const dataset = buildReportDataset(reportType, {
-    startDate: typeof rawStartDate === 'string' && rawStartDate ? rawStartDate : undefined,
-    endDate: typeof rawEndDate === 'string' && rawEndDate ? rawEndDate : undefined,
-    siteId: siteId ?? undefined,
-    departmentId: scopedDepartmentId ?? undefined,
-    departmentUnassigned: deptScope.scoped ? false : departmentUnassigned,
-    direction: rawDirection || undefined,
-    destinationType: rawDestinationType || undefined,
-    trunkKey: rawTrunkKey,
-    search: rawSearch || undefined,
-    groupBy: rawGroupBy ? (String(rawGroupBy) as ReportGroupBy) : undefined,
-    viewMode: rawViewMode as ReportViewMode,
-    columns: columns.data,
-  });
-  res.json(dataset);
+apiRouter.post('/reports/preview', requireAuth, (req, res) => {
+  const request = parseReportRequest(req, res);
+  if (request) res.json(buildReportDataset(request.reportType, request.filters));
 });
 
 apiRouter.post('/reports/drilldown', requireAuth, (req, res) => {
-  const reportType = String(req.body?.reportType || 'detailed_calls');
-  if (!REPORT_ID_SET.has(reportType)) {
-    res.status(400).json({ error: `Unsupported report type "${reportType}".` });
+  const request = parseReportRequest(req, res);
+  if (!request) return;
+  const positiveId = z.preprocess((value) => value == null || value === '' ? undefined : parsePositiveInt(value),
+    z.number().int().positive().optional());
+  const drill = z.object({
+    page: positiveId, limit: positiveId, trunkGroupId: positiveId,
+    trunkIdentifier: z.string().trim().max(40).nullish(),
+  }).safeParse(req.body);
+  if (!drill.success) {
+    res.status(400).json({ error: 'Invalid drill-down pagination or trunk filter.' });
     return;
   }
-  const rawSiteId = req.body?.siteId;
-  const siteId = rawSiteId !== undefined && rawSiteId !== null && rawSiteId !== '' ? parsePositiveInt(rawSiteId) : undefined;
-  if (rawSiteId !== undefined && rawSiteId !== null && rawSiteId !== '' && !siteId) {
-    res.status(400).json({ error: 'Invalid siteId filter.' });
-    return;
-  }
-  const rawDeptId = req.body?.departmentId;
-  const departmentUnassigned = rawDeptId === 'unassigned' || Boolean(req.body?.departmentUnassigned);
-  const parsedDeptId =
-    !departmentUnassigned && rawDeptId !== undefined && rawDeptId !== null && rawDeptId !== ''
-      ? parsePositiveInt(rawDeptId)
-      : undefined;
-  if (!departmentUnassigned && rawDeptId !== undefined && rawDeptId !== null && rawDeptId !== '' && !parsedDeptId) {
-    res.status(400).json({ error: 'Invalid departmentId filter.' });
-    return;
-  }
-  const rawStartDate = req.body?.startDate;
-  if (rawStartDate !== undefined && rawStartDate !== null && rawStartDate !== '' && !isValidIsoDate(rawStartDate)) {
-    res.status(400).json({ error: 'Invalid startDate filter (expected YYYY-MM-DD).' });
-    return;
-  }
-  const rawEndDate = req.body?.endDate;
-  if (rawEndDate !== undefined && rawEndDate !== null && rawEndDate !== '' && !isValidIsoDate(rawEndDate)) {
-    res.status(400).json({ error: 'Invalid endDate filter (expected YYYY-MM-DD).' });
-    return;
-  }
-  const rawTrunkKey = typeof req.body?.trunkKey === 'string' && req.body.trunkKey ? req.body.trunkKey.trim() : undefined;
-  if (rawTrunkKey && rawTrunkKey !== 'NONE' && !/^TG:\d+$/.test(rawTrunkKey) && !rawTrunkKey.startsWith('ID:')) {
-    res.status(400).json({ error: 'Invalid trunkKey filter.' });
-    return;
-  }
-  const rawTrunkGroupId = req.body?.trunkGroupId;
-  const trunkGroupId =
-    rawTrunkGroupId !== undefined && rawTrunkGroupId !== null && rawTrunkGroupId !== ''
-      ? parsePositiveInt(rawTrunkGroupId)
-      : undefined;
-  if (rawTrunkGroupId !== undefined && rawTrunkGroupId !== null && rawTrunkGroupId !== '' && !trunkGroupId) {
-    res.status(400).json({ error: 'Invalid trunkGroupId filter.' });
-    return;
-  }
-  const rawTrunkIdentifier =
-    typeof req.body?.trunkIdentifier === 'string' && req.body.trunkIdentifier.trim()
-      ? req.body.trunkIdentifier.trim().slice(0, 40)
-      : undefined;
-
-  let page = 1;
-  if (req.body?.page !== undefined && req.body?.page !== '') {
-    const p = parsePositiveInt(req.body.page);
-    if (!p) {
-      res.status(400).json({ error: 'Invalid page parameter.' });
-      return;
-    }
-    page = p;
-  }
-  let limit = 50;
-  if (req.body?.limit !== undefined && req.body?.limit !== '') {
-    const l = parsePositiveInt(req.body.limit);
-    if (!l) {
-      res.status(400).json({ error: 'Invalid limit parameter.' });
-      return;
-    }
-    limit = l;
-  }
-
-  const deptScope = getDepartmentScope(req.user);
-  const scopedDepartmentId = deptScope.scoped ? (deptScope.departmentId ?? -1) : parsedDeptId;
-  const rawDirection = typeof req.body?.direction === 'string' ? req.body.direction.toUpperCase() : undefined;
-  const rawDestinationType = typeof req.body?.destinationType === 'string' ? req.body.destinationType.toUpperCase() : undefined;
-  const rawSearch = typeof req.body?.search === 'string' ? req.body.search.slice(0, 80) : undefined;
-
-  const result = queryReportDrilldownCalls({
-    reportType,
-    filters: {
-      startDate: typeof rawStartDate === 'string' && rawStartDate ? rawStartDate : undefined,
-      endDate: typeof rawEndDate === 'string' && rawEndDate ? rawEndDate : undefined,
-      siteId: siteId ?? undefined,
-      departmentId: scopedDepartmentId ?? undefined,
-      departmentUnassigned: deptScope.scoped ? false : departmentUnassigned,
-      direction: rawDirection || undefined,
-      destinationType: rawDestinationType || undefined,
-      trunkKey: rawTrunkKey,
-      trunkGroupId: trunkGroupId ?? undefined,
-      trunkIdentifier: rawTrunkIdentifier,
-      search: rawSearch || undefined,
-    },
-    page,
-    limit,
-  });
-
-  res.json(result);
+  const { page, limit, trunkGroupId, trunkIdentifier } = drill.data;
+  res.json(queryReportDrilldownCalls({
+    reportType: request.reportType, page, limit,
+    filters: { ...request.filters, trunkGroupId, trunkIdentifier: trunkIdentifier || undefined },
+  }));
 });
 
 apiRouter.post('/reports/generate', requireAuth, asyncHandler(async (req, res) => {
-  const schema = z.object({
-    reportType: z.string().min(2),
-    format: z.enum(['csv', 'xlsx', 'pdf']),
-    startDate: z.string().optional(),
-    endDate: z.string().optional(),
-    siteId: z.number().int().positive().optional(),
-    departmentId: z.union([z.number().int().positive(), z.literal('unassigned')]).optional(),
-    departmentUnassigned: z.boolean().optional(),
-    direction: z.string().optional(),
-    destinationType: z.string().optional(),
-    trunkKey: z.string().optional(),
-    search: z.string().max(80).optional(),
-    groupBy: z.string().optional(),
-    viewMode: z.enum(['standard', 'usage', 'cost']).optional(),
-    columns: reportColumnSchema.optional(),
-  });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success || !REPORT_ID_SET.has(parsed.data.reportType)) {
-    res.status(400).json({ error: 'Invalid report request or unknown report template.' });
+  const format = z.enum(['csv', 'xlsx', 'pdf']).safeParse(req.body?.format);
+  if (!format.success || !req.body?.reportType) {
+    res.status(400).json({ error: 'Choose a report template and export format.' });
     return;
   }
-  if (parsed.data.startDate && !isValidIsoDate(parsed.data.startDate)) {
-    res.status(400).json({ error: 'Invalid startDate filter (expected YYYY-MM-DD).' });
-    return;
-  }
-  if (parsed.data.endDate && !isValidIsoDate(parsed.data.endDate)) {
-    res.status(400).json({ error: 'Invalid endDate filter (expected YYYY-MM-DD).' });
-    return;
-  }
-  if (parsed.data.groupBy && !REPORT_GROUP_SET.has(parsed.data.groupBy)) {
-    res.status(400).json({ error: `Unsupported groupBy dimension "${parsed.data.groupBy}".` });
-    return;
-  }
-  const deptScope = getDepartmentScope(req.user);
-  const wantsUnassigned =
-    !deptScope.scoped &&
-    (parsed.data.departmentId === 'unassigned' || Boolean(parsed.data.departmentUnassigned));
-  const scopedDepartmentId = deptScope.scoped
-    ? (deptScope.departmentId ?? -1)
-    : !wantsUnassigned && typeof parsed.data.departmentId === 'number'
-      ? parsed.data.departmentId
-      : undefined;
+  const request = parseReportRequest(req, res);
+  if (!request) return;
   const result = await writeReportExportFile({
-    reportType: parsed.data.reportType,
-    format: parsed.data.format,
-    filters: {
-      startDate: parsed.data.startDate || undefined,
-      endDate: parsed.data.endDate || undefined,
-      siteId: parsed.data.siteId,
-      departmentId: scopedDepartmentId,
-      departmentUnassigned: wantsUnassigned,
-      direction: parsed.data.direction ? parsed.data.direction.toUpperCase() : undefined,
-      destinationType: parsed.data.destinationType ? parsed.data.destinationType.toUpperCase() : undefined,
-      trunkKey: parsed.data.trunkKey || undefined,
-      search: parsed.data.search || undefined,
-      groupBy: parsed.data.groupBy ? (parsed.data.groupBy as ReportGroupBy) : undefined,
-      viewMode: parsed.data.viewMode || 'standard',
-      columns: parsed.data.columns,
-    },
-    generatedBy: req.user!.username,
+    ...request, format: format.data, generatedBy: req.user!.username,
   });
   logAudit(req.user!.username, 'GENERATE_REPORT', 'report_jobs', result.jobId, `Exported ${result.fileName} (${result.rowCount} rows)`);
   res.json(result);

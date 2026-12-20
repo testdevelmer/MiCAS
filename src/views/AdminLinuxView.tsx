@@ -844,6 +844,7 @@ export function AdminLinuxView({
                 <input
                   type="text"
                   required
+                  aria-label="Username"
                   placeholder="Username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
@@ -852,6 +853,7 @@ export function AdminLinuxView({
                 <input
                   type="text"
                   required
+                  aria-label="Full name"
                   placeholder="Full Name"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
@@ -860,12 +862,14 @@ export function AdminLinuxView({
                 <input
                   type="email"
                   required
+                  aria-label="Email"
                   placeholder="Email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="glass-input px-2.5 py-1.5 rounded-[11px]"
                 />
                 <select
+                  aria-label="New user role"
                   value={role}
                   onChange={(e) => { setRole(e.target.value as UserRole); setDepartmentId(''); }}
                   className="glass-input px-2.5 py-1.5 rounded-[11px]"
@@ -899,6 +903,8 @@ export function AdminLinuxView({
                   type="password"
                   required
                   minLength={8}
+                  autoComplete="new-password"
+                  aria-label="New user password"
                   placeholder="Password (8+ chars)"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}

@@ -1,3 +1,4 @@
+import { escapeCsvCell } from '../lib/csv.ts';
 import { PeriodComparison } from '../components/PeriodComparison.tsx';
 import { Check, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Plus, RefreshCw, X } from 'lucide-react';
 import { type FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -271,23 +272,16 @@ export function ReportsAlertsView({
   const [destinationFilter, setDestinationFilter] = useState('');
   const [searchFilter, setSearchFilter] = useState('');
   const [viewMode, setViewMode] = useState<ReportViewMode>('standard');
-  const [rawPreview, setPreview] = useState<ReportPreviewData | null>(null);
+  const [trunkFilter, setTrunkFilter] = useState('');
+  const [previewVersion, setPreviewVersion] = useState(0);
+  const [rowLimit, setRowLimit] = useState(100);
   const [savedReports, setSavedReports] = useState<SavedReport[]>([]);
+  const availableReports = savedReports.filter(report => !report.unavailable);
   const [savedName, setSavedName] = useState('');
   const [activeSavedReport, setActiveSavedReport] = useState<number | null>(null);
-  const [siteOverride, setSiteOverride] = useState<{ id?: number } | null>(null);
+  const [savedSite, setSavedSite] = useState<{ id?: number; global: string } | null>(null);
   const [chosenColumns, setChosenColumns] = useState<string[] | null>(null);
   const [comparePeriods, setComparePeriods] = useState(false);
-  const availableColumns = rawPreview?.columns ?? [];
-  const columns = chosenColumns?.filter((column) => availableColumns.includes(column));
-  const selectColumns = columns?.length ? columns : undefined;
-  const indices = selectColumns?.map((column) => availableColumns.indexOf(column));
-  const preview = rawPreview && indices ? {
-    ...rawPreview, columns: selectColumns!,
-    rows: rawPreview.rows.map((row) => indices.map((index) => row[index])),
-    footer: rawPreview.footer ? indices.map((index) => rawPreview.footer![index]) : null,
-  } : rawPreview;
-  const [runningReport, setRunningReport] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [copiedCsv, setCopiedCsv] = useState(false);
   const [drillFilter, setDrillFilter] = useState<ReportDrillFilter | null>(null);
@@ -338,20 +332,44 @@ export function ReportsAlertsView({
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const catalogSectionRef = useRef<HTMLElement | null>(null);
-  const previewRequest = useRef(0);
+  const catalogRequest = useRef(0);
   const historyRequest = useRef(0);
   const drillRequestRef = useRef(0);
   const [catalogHeight, setCatalogHeight] = useState<number | null>(null);
 
   const numericSiteId = siteFilter !== 'all' ? Number(siteFilter) : undefined;
+  const siteOverride = savedSite?.global === siteFilter ? savedSite : null;
   const reportSiteId = siteOverride ? siteOverride.id : numericSiteId;
-  const currentReportSettings: ReportSettings = {
+  const filters: ReportSettings = {
     siteId: reportSiteId, groupBy: groupBy || undefined, viewMode,
     startDate: startDate || undefined, endDate: endDate || undefined,
     departmentId: departmentFilter === 'unassigned' ? 'unassigned' : departmentFilter ? Number(departmentFilter) : undefined,
     direction: directionFilter || undefined, destinationType: destinationFilter || undefined,
-    search: searchFilter.trim() || undefined, columns: selectColumns,
+    search: searchFilter.trim() || undefined, trunkKey: trunkFilter || undefined,
   };
+  // Keep results tied to the exact run. An obsolete response must never
+  // provide the rows or columns for a different preview, export or schedule.
+  const body = JSON.stringify({ reportType: selectedReport, ...filters });
+  const request = useMemo(() => ({ body, previewVersion }), [body, previewVersion]);
+  const [result, setResult] = useState<{ request: typeof request; data?: ReportPreviewData; error?: string }>();
+  const rawPreview = result?.request === request ? result.data : undefined;
+  const invalidColumns = rawPreview && chosenColumns && (
+    chosenColumns.some(column => !rawPreview.columns.includes(column)) ||
+    new Set(chosenColumns).size !== chosenColumns.length
+  );
+  const previewError = invalidColumns ? 'Some saved columns are unavailable. Reset the columns to continue.'
+    : result?.request === request ? result.error : undefined;
+  const runningReport = !rawPreview && !previewError;
+  const refreshPreview = () => setPreviewVersion(version => version + 1);
+  const availableColumns = rawPreview?.columns ?? [];
+  const selectColumns = invalidColumns ? undefined : chosenColumns ?? undefined;
+  const indices = selectColumns?.map((column) => availableColumns.indexOf(column));
+  const preview = invalidColumns ? undefined : rawPreview && indices && selectColumns ? {
+    ...rawPreview, columns: selectColumns,
+    rows: rawPreview.rows.map((row) => indices.map((index) => row[index])),
+    footer: rawPreview.footer ? indices.map((index) => rawPreview.footer![index]) : null,
+  } : rawPreview;
+  const currentReportSettings: ReportSettings = { ...filters, columns: selectColumns };
 
   useLayoutEffect(() => {
     if (mode !== 'reports') {
@@ -401,6 +419,7 @@ export function ReportsAlertsView({
   }, [mode, notice, errorMsg]);
 
   async function loadReports() {
+    const requestId = ++catalogRequest.current;
     try {
       const res = await apiFetch<{
         catalog: ReportItem[];
@@ -410,6 +429,7 @@ export function ReportsAlertsView({
         jobs: ReportJob[];
         schedules?: ReportSchedule[];
       }>('/api/v1/reports/catalog');
+      if (requestId !== catalogRequest.current) return;
       setCatalog(res.catalog);
       setGroupOptions(res.groupOptions ?? []);
       setReportSites(res.sites ?? []);
@@ -417,67 +437,41 @@ export function ReportsAlertsView({
       setJobs(res.jobs);
       setSchedules(res.schedules ?? []);
       const saved = await apiFetch<{ reports: SavedReport[] }>('/api/v1/reports/saved');
-      setSavedReports(saved.reports);
+      if (requestId === catalogRequest.current) setSavedReports(saved.reports);
     } catch (err) {
+      if (requestId !== catalogRequest.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load report catalog');
     }
   }
 
-  async function loadPreview(
-    reportType: string,
-    overrides?: {
-      start?: string;
-      end?: string;
-      group?: string;
-      departmentId?: string;
-      direction?: string;
-      destinationType?: string;
-      search?: string;
-      viewMode?: ReportViewMode;
-      site?: { id?: number };
-    }
-  ) {
-    const requestId = ++previewRequest.current;
-    setErrorMsg('');
-    setRunningReport(true);
-    const sDate = overrides && overrides.start !== undefined ? overrides.start : startDate;
-    const eDate = overrides && overrides.end !== undefined ? overrides.end : endDate;
-    const gBy = overrides && overrides.group !== undefined ? overrides.group : groupBy;
-    const dId = overrides && overrides.departmentId !== undefined ? overrides.departmentId : departmentFilter;
-    const dir = overrides && overrides.direction !== undefined ? overrides.direction : directionFilter;
-    const dest = overrides && overrides.destinationType !== undefined ? overrides.destinationType : destinationFilter;
-    const q = overrides && overrides.search !== undefined ? overrides.search : searchFilter;
-    const vMode = overrides && overrides.viewMode !== undefined ? overrides.viewMode : viewMode;
-
-    try {
-      const res = await apiFetch<ReportPreviewData>('/api/v1/reports/preview', {
-        method: 'POST',
-        body: JSON.stringify({
-          reportType,
-          groupBy: gBy || undefined,
-          viewMode: vMode,
-          siteId: overrides?.site ? overrides.site.id : reportSiteId,
-          departmentId: dId === 'unassigned' ? 'unassigned' : dId ? Number(dId) : undefined,
-          startDate: sDate || undefined,
-          endDate: eDate || undefined,
-          direction: dir || undefined,
-          destinationType: dest || undefined,
-          search: q.trim() || undefined,
-        }),
-      });
-      if (requestId === previewRequest.current) setPreview(res);
-    } catch (err) {
-      if (requestId === previewRequest.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to run report preview');
-    } finally {
-      if (requestId === previewRequest.current) setRunningReport(false);
-    }
-  }
+  useEffect(() => {
+    if (mode !== 'reports') return;
+    setRowLimit(100);
+    setCopiedCsv(false);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = window.setTimeout(async () => {
+      try {
+        const data = await apiFetch<ReportPreviewData>('/api/v1/reports/preview', {
+          method: 'POST', body: request.body, signal,
+        });
+        if (!signal.aborted) setResult({ request, data });
+      } catch (err) {
+        if (!signal.aborted) setResult({ request, error: err instanceof Error ? err.message : 'Unable to run report preview' });
+      }
+    }, filters.search ? 250 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [mode, request, filters.search]);
 
   async function openReconciliationDrilldown(filter: ReportDrillFilter, title: string, trunkLabel = '', page = 1) {
     const requestId = ++drillRequestRef.current;
     setDrillFilter(filter);
     setDrillTitle(title);
     setDrillTrunkLabel(trunkLabel);
+    setDrillData(null);
     setDrillLoading(true);
     setDrillError('');
     try {
@@ -507,38 +501,15 @@ export function ReportsAlertsView({
   }
 
   function buildCallPresetFromDrillFilter(filter: ReportDrillFilter, title: string): CallFilterPreset {
-    let direction = filter.direction;
-    let outcome: string | undefined;
-    let billingStatus: string | undefined;
-    let destinationType = filter.destinationType;
-    let minDur: number | undefined;
-    let minCost: number | undefined;
-    if (!direction) {
-      if (filter.reportType === 'outbound_detail' || filter.reportType === 'top_called_numbers') {
-        direction = 'OUTBOUND';
-      } else if (filter.reportType === 'inbound_detail') {
-        direction = 'INBOUND';
-      } else if (filter.reportType === 'internal_detail') {
-        direction = 'INTERNAL';
-      }
-    }
-    if (filter.reportType === 'unrated_calls') billingStatus = 'UNRATED';
-    if (filter.reportType === 'long_duration_calls') minDur = 900;
-    if (filter.reportType === 'high_cost_calls') minCost = 5000;
-    if (filter.reportType === 'unanswered_failed') outcome = 'NOT_ANSWERED';
-
     return {
       view: 'calls',
+      reportType: filter.reportType,
       startDate: filter.startDate,
       endDate: filter.endDate,
       siteId: filter.siteId,
       departmentId: filter.departmentUnassigned ? 'unassigned' : filter.departmentId,
-      direction,
-      destinationType,
-      outcome,
-      billingStatus,
-      minDur,
-      minCost,
+      direction: filter.direction,
+      destinationType: filter.destinationType === 'INTERNAL' ? 'PRIVATE_NETWORK' : filter.destinationType,
       trunkKey: filter.trunkKey,
       trunkLabel: drillTrunkLabel || filter.trunkKey,
       search: filter.search,
@@ -577,12 +548,14 @@ export function ReportsAlertsView({
     setNotice('');
     setErrorMsg('');
     if (mode === 'reports') {
+      setSavedSite(null);
+      setActiveSavedReport(null);
       loadReports();
-      loadPreview(selectedReport);
     }
   }, [mode, siteFilter]);
 
   async function handleExport(format: 'csv' | 'xlsx' | 'pdf') {
+    if (!preview) return;
     setExporting(true);
     setErrorMsg('');
     setNotice('');
@@ -605,31 +578,24 @@ export function ReportsAlertsView({
     }
   }
 
-  function handleCopyCsv() {
+  async function handleCopyCsv() {
     if (!preview) return;
-    const csvEscape = (v: string | number) => {
-      let s = String(v);
-      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    };
-    const allRows = preview.footer ? [...preview.rows, preview.footer] : preview.rows;
-    const csvText = [
-      preview.columns.map(csvEscape).join(','),
-      ...allRows.map((row) => row.map(csvEscape).join(',')),
-    ].join('\n');
-    navigator.clipboard
-      ?.writeText(csvText)
-      .then(() => {
-        setCopiedCsv(true);
-        setTimeout(() => setCopiedCsv(false), 1800);
-      })
-      .catch(() => {
-        setErrorMsg('Clipboard access is unavailable. Use CSV download instead.');
-      });
+    setErrorMsg('');
+    const rows = [preview.columns, ...preview.rows];
+    if (preview.footer) rows.push(preview.footer);
+    try {
+      const text = rows.map(row => row.map(escapeCsvCell).join(',')).join('\n');
+      await navigator.clipboard.writeText(text);
+      setCopiedCsv(true);
+      setTimeout(() => setCopiedCsv(false), 1800);
+    } catch {
+      setErrorMsg('Clipboard access is unavailable. Use CSV download instead.');
+    }
   }
 
   async function saveCurrentReport(event: FormEvent) {
     event.preventDefault();
+    if (!preview) return;
     setErrorMsg('');
     try {
       const saved = await apiFetch<{ id: number }>('/api/v1/reports/saved', {
@@ -648,32 +614,39 @@ export function ReportsAlertsView({
 
   function applySavedReport(report: SavedReport) {
     const filters = report.filters;
-    const site = { id: filters.siteId };
+    setTierFilter('ALL');
+    setTrunkFilter(filters.trunkKey ?? '');
     const departmentId = filters.departmentId ? String(filters.departmentId) : '';
     const group = filters.groupBy ?? catalog.find((item) => item.id === report.reportType)?.defaultGroup ?? 'dept';
     setActiveSavedReport(report.id);
     setSelectedReport(report.reportType);
     setGroupBy(group);
-    setSiteOverride(site);
+    setSavedSite(filters.siteId === numericSiteId ? null : { id: filters.siteId, global: siteFilter });
     setStartDate(filters.startDate ?? '');
     setEndDate(filters.endDate ?? '');
     setDepartmentFilter(departmentId);
     setDirectionFilter(filters.direction ?? '');
-    setDestinationFilter(filters.destinationType ?? '');
+    setDestinationFilter(filters.destinationType === 'INTERNAL' ? 'PRIVATE_NETWORK' : filters.destinationType ?? '');
     setSearchFilter(filters.search ?? '');
     setViewMode(filters.viewMode ?? 'standard');
     setChosenColumns(filters.columns ?? null);
-    void loadPreview(report.reportType, {
-      site, group, departmentId, start: filters.startDate ?? '', end: filters.endDate ?? '',
-      direction: filters.direction ?? '', destinationType: filters.destinationType ?? '',
-      search: filters.search ?? '', viewMode: filters.viewMode ?? 'standard',
-    });
+    refreshPreview();
+  }
+
+  function selectReport(item: ReportItem) {
+    setSelectedReport(item.id);
+    setSavedSite(null);
+    setTrunkFilter('');
+    setChosenColumns(null);
+    setActiveSavedReport(null);
+    setGroupBy(item.defaultGroup || groupBy);
+    refreshPreview();
   }
 
   async function removeSavedReport(id: number) {
     try {
       await apiFetch('/api/v1/reports/saved/' + id, { method: 'DELETE' });
-      setActiveSavedReport(null);
+      setActiveSavedReport(active => active === id ? null : active);
       await loadReports();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to remove saved report.');
@@ -735,7 +708,12 @@ export function ReportsAlertsView({
     setErrorMsg('');
     setNotice('');
     const createdName = schedName.trim();
-    const saved = savedReports.find((report) => `saved:${report.id}` === scheduleTemplate);
+    const saved = availableReports.find((report) => `saved:${report.id}` === scheduleTemplate);
+    if (scheduleTemplate === 'current' && !preview) return;
+    if (scheduleTemplate.startsWith('saved:') && !saved) {
+      setErrorMsg('Select an available saved report before scheduling.');
+      return;
+    }
     const templateReport = scheduleTemplate === 'monthly' ? 'monthly_accounting'
       : scheduleTemplate === 'weekly' ? 'unanswered_failed' : selectedReport;
     try {
@@ -1319,8 +1297,13 @@ export function ReportsAlertsView({
           ? `through ${endDate}`
           : 'all recorded dates';
   const hasExtraFilters = Boolean(
-    startDate || endDate || departmentFilter || directionFilter || destinationFilter || searchFilter.trim()
+    startDate || endDate || departmentFilter || directionFilter || destinationFilter || trunkFilter || searchFilter.trim()
   );
+
+  const previewRows = viewMode === 'standard' ? preview?.rows.length : preview?.reconciliation?.combined.length;
+  const topTrunks = [...(preview?.reconciliation?.byTrunk ?? [])]
+    .sort((a, b) => viewMode === 'usage' ? b.calls - a.calls : b.totalWithTaxCentavos - a.totalWithTaxCentavos)
+    .slice(0, 6);
 
   const isRightAlignedCol = (colName: string, idx: number, isCallMode: boolean) => {
     if (isCallMode) {
@@ -1344,7 +1327,7 @@ export function ReportsAlertsView({
             type="button"
             onClick={() => {
               loadReports();
-              loadPreview(selectedReport);
+              refreshPreview();
             }}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
             title="Refresh reports catalog and preview"
@@ -1354,7 +1337,7 @@ export function ReportsAlertsView({
           </button>
           <button
             type="button"
-            disabled={exporting}
+            disabled={exporting || !preview}
             onClick={() => handleExport('csv')}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
@@ -1363,7 +1346,7 @@ export function ReportsAlertsView({
           </button>
           <button
             type="button"
-            disabled={exporting}
+            disabled={exporting || !preview}
             onClick={() => handleExport('xlsx')}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
@@ -1372,7 +1355,7 @@ export function ReportsAlertsView({
           </button>
           <button
             type="button"
-            disabled={exporting}
+            disabled={exporting || !preview}
             onClick={() => handleExport('pdf')}
             className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
@@ -1389,17 +1372,32 @@ export function ReportsAlertsView({
       )}
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
           {errorMsg}
         </div>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(280px,340px)_minmax(0,1fr)] gap-5 items-start">
+        <label className="lg:hidden flex flex-col min-w-0 gap-1.5 text-xs font-semibold">
+          Report catalog
+          <select className="glass-input p-2.5 w-full" value={selectedReport} disabled={!catalog.length}
+            onChange={(event) => {
+              const item = catalog.find(entry => entry.id === event.target.value);
+              if (item) selectReport(item);
+            }}>
+            {Object.entries(tierDisplay).map(([tier, label]) => (
+              <optgroup key={tier} label={label}>
+                {catalog.filter(item => item.priority === tier).map(item =>
+                  <option key={item.id} value={item.id}>{item.name}</option>)}
+              </optgroup>
+            ))}
+          </select>
+        </label>
         {/* Left Sidebar: Report Catalog */}
         <section
           ref={catalogSectionRef}
           style={catalogHeight !== null ? { height: `${catalogHeight}px` } : undefined}
-          className="glass-panel rounded-[18px] overflow-hidden flex flex-col lg:sticky lg:top-[84px]"
+          className="glass-panel rounded-[18px] overflow-hidden hidden lg:flex flex-col lg:sticky lg:top-[84px]"
         >
           <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2 shrink-0">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Report catalog</h2>
@@ -1425,7 +1423,7 @@ export function ReportsAlertsView({
             </div>
           </div>
 
-          <div className="p-2 flex-1 min-h-0 max-h-[420px] lg:max-h-none overflow-y-auto space-y-0.5">
+          <div className="p-2 flex-1 min-h-0 overflow-y-auto space-y-0.5">
             {filteredCatalog.map((item) => {
               const selected = selectedReport === item.id;
               const tier = item.tierLabel || tierDisplay[item.priority] || item.priority;
@@ -1434,14 +1432,7 @@ export function ReportsAlertsView({
                   key={item.id}
                   type="button"
                   aria-pressed={selected}
-                  onClick={() => {
-                    const nextGroup = item.defaultGroup || groupBy;
-                    setSelectedReport(item.id);
-                    setChosenColumns(null);
-                    setActiveSavedReport(null);
-                    setGroupBy(nextGroup);
-                    loadPreview(item.id, { group: nextGroup });
-                  }}
+                  onClick={() => selectReport(item)}
                   style={
                     selected
                       ? {
@@ -1478,15 +1469,23 @@ export function ReportsAlertsView({
         <div className="space-y-5 min-w-0">
           <section className="glass-panel space-y-3 rounded-[18px] p-4 text-xs">
             <h2 className="text-sm font-semibold">Saved reports</h2>
+            {savedReports.filter(report => report.unavailable).map(report => (
+              <div key={report.id} className="flex flex-wrap items-center gap-2">
+                <span className="break-all">Unable to read the settings for “{report.name}”. Recreate this report to use it.</span>
+                <button type="button" className="glass-btn-secondary px-2 py-1"
+                  aria-label={`Remove unavailable report ${report.name}`}
+                  onClick={() => void removeSavedReport(report.id)}>Remove</button>
+              </div>
+            ))}
             <div className="flex flex-wrap gap-2">
-              <select aria-label="Open saved report" className="glass-input p-2" value={activeSavedReport ?? ''}
+              <select aria-label="Open saved report" className="glass-input p-2 max-w-full" value={activeSavedReport ?? ''}
                 onChange={(event) => {
-                  const report = savedReports.find((item) => item.id === Number(event.target.value));
+                  const report = availableReports.find((item) => item.id === Number(event.target.value));
                   if (report) applySavedReport(report);
                   else setActiveSavedReport(null);
                 }}>
                 <option value="">Open saved report…</option>
-                {savedReports.map((report) => <option key={report.id} value={report.id}>{report.name}</option>)}
+                {availableReports.map((report) => <option key={report.id} value={report.id}>{report.name}</option>)}
               </select>
               {activeSavedReport && (
                 <button type="button" className="glass-btn-secondary px-2"
@@ -1495,18 +1494,22 @@ export function ReportsAlertsView({
               <form onSubmit={saveCurrentReport} className="flex flex-wrap gap-2">
                 <input aria-label="Saved report name" placeholder="Report name" required maxLength={100}
                   className="glass-input p-2" value={savedName} onChange={(event) => setSavedName(event.target.value)} />
-                <button className="glass-btn-secondary px-3 py-1" type="submit">Save current report</button>
+                <button className="glass-btn-secondary px-3 py-1" type="submit" disabled={!preview}>Save current report</button>
               </form>
             </div>
-            {siteOverride && (
-              <button type="button" className="glass-btn-secondary px-2 py-1" onClick={() => {
-                setSiteOverride(null);
-                void loadPreview(selectedReport, { site: { id: numericSiteId } });
-              }}>
-                Site {reportSites.find((site) => site.id === reportSiteId)?.name ?? 'All sites'} · Use global site filter
+            {trunkFilter && (
+              <button type="button" className="glass-btn-secondary px-2 py-1" onClick={() => setTrunkFilter('')}>
+                Trunk {trunkFilter} · Clear trunk filter
               </button>
             )}
-            {availableColumns.length > 0 && (
+            {siteOverride && (
+              <button type="button" className="glass-btn-secondary px-2 py-1" onClick={() => {
+                setSavedSite(null);
+              }}>
+                Saved scope · {currentSiteLabel} · Use global site filter
+              </button>
+            )}
+            {!invalidColumns && availableColumns.length > 0 && (
               <details>
                 <summary className="cursor-pointer font-medium">Report columns</summary>
                 <div className="mt-2 flex flex-wrap gap-3">
@@ -1528,7 +1531,7 @@ export function ReportsAlertsView({
               onClick={() => setComparePeriods(!comparePeriods)}>Compare with previous period</button>
           </section>
 
-          {comparePeriods && <PeriodComparison filters={currentReportSettings} reportType={selectedReport} />}
+          {comparePeriods && preview && <PeriodComparison filters={filters} reportType={selectedReport} refreshKey={previewVersion} />}
 
           {/* Active Report Runner */}
           <section className="glass-panel rounded-[18px] overflow-hidden">
@@ -1557,9 +1560,9 @@ export function ReportsAlertsView({
                       role="tab"
                       aria-selected={viewMode === id}
                       onClick={() => {
+                        if (viewMode === id) return;
                         setViewMode(id);
                         setChosenColumns(null);
-                        loadPreview(selectedReport, { viewMode: id });
                       }}
                       className="glass-seg-btn text-slate-700 dark:text-slate-300"
                     >
@@ -1570,7 +1573,7 @@ export function ReportsAlertsView({
                 <button
                   type="button"
                   disabled={runningReport}
-                  onClick={() => loadPreview(selectedReport)}
+                  onClick={refreshPreview}
                   className="glass-btn-primary px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-50"
                 >
                   {runningReport ? 'Running...' : 'Run report'}
@@ -1580,7 +1583,7 @@ export function ReportsAlertsView({
 
             <div className="p-5 space-y-4 text-xs">
               {/* Filter & Grouping Toolbar */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-3 items-end">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3 items-end">
                 <label className="flex flex-col gap-1">
                   <span className="text-[11px] text-slate-600 dark:text-slate-400">Group by</span>
                   <select
@@ -1589,7 +1592,6 @@ export function ReportsAlertsView({
                       const nextGroup = e.target.value;
                       setGroupBy(nextGroup);
                       setChosenColumns(null);
-                      loadPreview(selectedReport, { group: nextGroup });
                     }}
                     className="glass-input px-2.5 py-1.5 rounded-[11px]"
                   >
@@ -1623,11 +1625,7 @@ export function ReportsAlertsView({
                     type="date"
                     aria-label="Report start date"
                     value={startDate}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setStartDate(v);
-                      loadPreview(selectedReport, { start: v });
-                    }}
+                    onChange={e => setStartDate(e.target.value)}
                     className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
                   />
                 </label>
@@ -1638,11 +1636,7 @@ export function ReportsAlertsView({
                     type="date"
                     aria-label="Report end date"
                     value={endDate}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setEndDate(v);
-                      loadPreview(selectedReport, { end: v });
-                    }}
+                    onChange={e => setEndDate(e.target.value)}
                     className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
                   />
                 </label>
@@ -1651,11 +1645,7 @@ export function ReportsAlertsView({
                   <span className="text-[11px] text-slate-600 dark:text-slate-400">Department</span>
                   <select
                     value={departmentFilter}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setDepartmentFilter(v);
-                      loadPreview(selectedReport, { departmentId: v });
-                    }}
+                    onChange={e => setDepartmentFilter(e.target.value)}
                     className="glass-input px-2.5 py-1.5 rounded-[11px]"
                   >
                     <option value="">{isDepartmentScopedRole(userRole) ? 'Assigned department' : 'All departments'}</option>
@@ -1671,49 +1661,47 @@ export function ReportsAlertsView({
                 </label>
 
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Direction / Dest</span>
-                  <select
-                    value={directionFilter || (destinationFilter ? `DEST:${destinationFilter}` : '')}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      if (v.startsWith('DEST:')) {
-                        const destVal = v.slice(5);
-                        setDirectionFilter('');
-                        setDestinationFilter(destVal);
-                        loadPreview(selectedReport, { direction: '', destinationType: destVal });
-                      } else {
-                        setDirectionFilter(v);
-                        setDestinationFilter('');
-                        loadPreview(selectedReport, { direction: v, destinationType: '' });
-                      }
-                    }}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                  >
-                    <option value="">All traffic</option>
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Direction</span>
+                  <select value={directionFilter} onChange={e => setDirectionFilter(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]">
+                    <option value="">All directions</option>
                     <option value="OUTBOUND">Outbound</option>
                     <option value="INBOUND">Inbound</option>
                     <option value="INTERNAL">Internal</option>
-                    <option value="DEST:LOCAL">Dest: Local</option>
-                    <option value="DEST:NDD">Dest: NDD</option>
-                    <option value="DEST:MOBILE">Dest: Mobile</option>
-                    <option value="DEST:IDD">Dest: IDD</option>
-                    <option value="DEST:TOLL_FREE">Dest: Toll-Free</option>
-                    <option value="DEST:PRIVATE_NETWORK">Dest: Private / Tie</option>
+                    <option value="TRANSIT">Transit</option>
+                    <option value="UNKNOWN">Unknown</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Destination</span>
+                  <select value={destinationFilter} onChange={e => setDestinationFilter(e.target.value)}
+                    className="glass-input px-2.5 py-1.5 rounded-[11px]">
+                    <option value="">All destinations</option>
+                    <option value="LOCAL">Local</option>
+                    <option value="NDD">NDD</option>
+                    <option value="MOBILE">Mobile</option>
+                    <option value="IDD">IDD</option>
+                    <option value="TOLL_FREE">Toll-free</option>
+                    <option value="PRIVATE_NETWORK">Private / Tie</option>
+                    <option value="SPECIAL_SERVICE">Special service</option>
+                    <option value="INVALID">Invalid</option>
+                    <option value="UNKNOWN">Unknown</option>
                   </select>
                 </label>
 
-                <div className="flex items-end gap-1.5">
+                <div className="flex items-end gap-1.5 sm:col-span-2 xl:col-span-3">
                   <label className="flex flex-col gap-1 flex-1 min-w-0">
-                    <span className="text-[11px] text-slate-600 dark:text-slate-400">Filter party / acct</span>
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400">Search extension, number, account or employee</span>
                     <input
                       type="text"
+                      maxLength={80}
                       placeholder="Ext, number, code..."
                       value={searchFilter}
                       onChange={(e) => setSearchFilter(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
                           e.preventDefault();
-                          loadPreview(selectedReport);
+                          refreshPreview();
                         }
                       }}
                       className="glass-input px-2.5 py-1.5 rounded-[11px] w-full"
@@ -1729,14 +1717,7 @@ export function ReportsAlertsView({
                         setDirectionFilter('');
                         setDestinationFilter('');
                         setSearchFilter('');
-                        loadPreview(selectedReport, {
-                          start: '',
-                          end: '',
-                          departmentId: '',
-                          direction: '',
-                          destinationType: '',
-                          search: '',
-                        });
+                        setTrunkFilter('');
                       }}
                       className="glass-btn-secondary px-2.5 py-1.5 rounded-[11px] whitespace-nowrap shrink-0"
                     >
@@ -1748,13 +1729,13 @@ export function ReportsAlertsView({
 
               {/* Scope summary line */}
               <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600 dark:text-slate-400">
-                <span>
+                <span role="status">
                   {currentDef?.name || preview?.title}, {dateRangeLabel}, {currentSiteLabel}.{' '}
-                  <strong className="font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                    {(preview?.totalCalls ?? 0).toLocaleString()}
-                  </strong>{' '}
-                  calls in scope
-                  {preview?.groupBy === 'call' && viewMode === 'standard' ? ', showing up to 500.' : '.'}
+                  {preview && <strong className="font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {preview.totalCalls.toLocaleString()} calls in scope
+                  </strong>}
+                  {preview?.groupBy === 'call' && viewMode === 'standard' && preview.totalCalls > preview.rows.length &&
+                    ` · First ${preview.rows.length} calls in preview. Download for all calls.`}
                 </span>
                 {preview?.reconciliation && preview.reconciliation.totals.calls > 0 && (
                   <button
@@ -1774,6 +1755,7 @@ export function ReportsAlertsView({
                           direction: directionFilter || undefined,
                           destinationType: destinationFilter || undefined,
                           search: searchFilter.trim() || undefined,
+                          trunkKey: trunkFilter || undefined,
                         },
                         `${currentDef?.name || 'Report'} · All Matching Calls`
                       )
@@ -1846,7 +1828,7 @@ export function ReportsAlertsView({
                           <span className="text-[11px] text-slate-500 dark:text-slate-400">Click slice to drill down</span>
                         </div>
                         <SegmentedDonutBreakdown
-                          items={preview.reconciliation.byDestination.slice(0, 6).map((row, idx) => {
+                          items={preview.reconciliation.byDestination.map((row, idx) => {
                             const val = viewMode === 'usage' ? row.calls : row.totalWithTaxCentavos;
                             return {
                               id: row.label,
@@ -1888,7 +1870,7 @@ export function ReportsAlertsView({
                           <span className="text-[11px] text-slate-500 dark:text-slate-400">Click bar to drill down</span>
                         </div>
                         <HorizontalAttributionChart
-                          items={preview.reconciliation.byTrunk.slice(0, 6).map((row, idx) => ({
+                          items={topTrunks.map((row, idx) => ({
                             id: String(idx),
                             label: row.label,
                             value: viewMode === 'usage' ? row.calls : row.totalWithTaxCentavos,
@@ -1901,7 +1883,7 @@ export function ReportsAlertsView({
                           formatValue={(v) => (viewMode === 'usage' ? v.toLocaleString() : formatPhp(v))}
                           ariaLabel="Trunk and route reconciliation attribution"
                           onSelect={(item) => {
-                            const matched = preview.reconciliation?.byTrunk[Number(item.id)];
+                            const matched = topTrunks[Number(item.id)];
                             if (matched) {
                               openReconciliationDrilldown(
                                 matched.drillFilter,
@@ -1974,7 +1956,8 @@ export function ReportsAlertsView({
                                     title="Click to inspect exact underlying call records"
                                   >
                                     <td className="px-3 py-1.5 font-medium text-slate-900 dark:text-slate-100 max-w-[150px] truncate">
-                                      {row.label}
+                                      <button type="button" className="max-w-full truncate hover:underline"
+                                        aria-label={`Inspect ${dimTitle} · ${row.label}`}>{row.label}</button>
                                     </td>
                                     {viewMode === 'usage' ? (
                                       <>
@@ -2057,7 +2040,7 @@ export function ReportsAlertsView({
                               </td>
                             </tr>
                           ) : (
-                            preview.reconciliation.combined.slice(0, 120).map((row, idx) => (
+                            preview.reconciliation.combined.slice(0, rowLimit).map((row, idx) => (
                               <tr
                                 key={`combined-${idx}-${row.label}`}
                                 onClick={() =>
@@ -2110,9 +2093,10 @@ export function ReportsAlertsView({
                                   </>
                                 )}
                                 <td className="px-3 py-2 text-right whitespace-nowrap">
-                                  <span className="text-[var(--dashboard-accent)] font-medium hover:underline">
+                                  <button type="button" className="text-[var(--dashboard-accent)] font-medium hover:underline"
+                                    aria-label={`Inspect calls for ${row.label}`}>
                                     Calls
-                                  </span>
+                                  </button>
                                 </td>
                               </tr>
                             ))
@@ -2194,7 +2178,7 @@ export function ReportsAlertsView({
                               </td>
                             </tr>
                           ) : (
-                            preview.rows.slice(0, 100).map((row, rIdx) => (
+                            preview.rows.slice(0, rowLimit).map((row, rIdx) => (
                               <tr key={rIdx} className="hover:bg-[var(--glass-hover)]">
                                 {row.map((cell, cIdx) => {
                                   const right = isRightAlignedCol(
@@ -2236,11 +2220,21 @@ export function ReportsAlertsView({
                       </table>
                     ) : (
                       <div className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
-                        Press Run report to see results for the selected filters.
+                        {previewError ? <span role="alert" className="text-red-800 dark:text-red-200">{previewError}</span>
+                          : <span role="status">Loading report…</span>}
+                        {invalidColumns && <button type="button" className="glass-btn-secondary p-2 ml-2"
+                          onClick={() => setChosenColumns(null)}>Reset columns</button>}
                       </div>
                     )}
                   </div>
                 </div>
+              )}
+
+              {previewRows !== undefined && previewRows > rowLimit && (
+                <button type="button" className="glass-btn-secondary px-3 py-2 rounded-[11px]"
+                  onClick={() => setRowLimit(limit => limit + 100)}>
+                  Show more rows ({rowLimit} of {previewRows.toLocaleString()} shown)
+                </button>
               )}
 
               {/* Action row below table */}
@@ -2248,6 +2242,7 @@ export function ReportsAlertsView({
                 <button
                   type="button"
                   disabled={!preview || preview.rows.length === 0}
+                  title="Copy the preview rows. Download CSV for the full report."
                   onClick={handleCopyCsv}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
@@ -2260,7 +2255,7 @@ export function ReportsAlertsView({
                 </button>
                 <button
                   type="button"
-                  disabled={exporting}
+                  disabled={exporting || !preview}
                   onClick={() => handleExport('csv')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
@@ -2269,7 +2264,7 @@ export function ReportsAlertsView({
                 </button>
                 <button
                   type="button"
-                  disabled={exporting}
+                  disabled={exporting || !preview}
                   onClick={() => handleExport('xlsx')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
@@ -2278,7 +2273,7 @@ export function ReportsAlertsView({
                 </button>
                 <button
                   type="button"
-                  disabled={exporting}
+                  disabled={exporting || !preview}
                   onClick={() => handleExport('pdf')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
@@ -2329,7 +2324,7 @@ export function ReportsAlertsView({
                     <option value="monthly">Monthly department chargeback</option>
                     <option value="weekly">Weekly call exceptions</option>
                     <option value="current">Current report settings</option>
-                    {savedReports.map((report) => <option key={report.id} value={`saved:${report.id}`}>{report.name}</option>)}
+                    {availableReports.map((report) => <option key={report.id} value={`saved:${report.id}`}>{report.name}</option>)}
                   </select>
                 </label>
                 <label className="flex flex-col gap-1">
@@ -2377,7 +2372,8 @@ export function ReportsAlertsView({
                 </label>
                 <button
                   type="submit"
-                  className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
+                  disabled={scheduleTemplate === 'current' && !preview}
+                  className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
                 >
                   Save schedule
                 </button>
@@ -2513,7 +2509,7 @@ export function ReportsAlertsView({
                   No exported report files yet. Use CSV, Excel, or PDF export above to generate one.
                 </div>
               ) : (
-                jobs.slice(0, 10).map((j) => (
+                jobs.map((j) => (
                   <div key={j.id} className="px-5 py-2.5 flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="font-mono font-medium truncate text-slate-900 dark:text-slate-100">
@@ -2560,7 +2556,7 @@ export function ReportsAlertsView({
             </p>
           </div>
               <div className="flex items-center gap-2 shrink-0">
-                {onNavigateCalls && (
+                {onNavigateCalls && drillData && (
                   <button
                     type="button"
                     onClick={() => {
@@ -2676,7 +2672,9 @@ export function ReportsAlertsView({
                           title="Click to inspect tariff version, matched rule, and calculation trace"
                         >
                           <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap">
-                            {formatTimestamp(c.started_at)}
+                            <button type="button" aria-label={`Inspect call #${c.id}`} className="hover:underline">
+                              {formatTimestamp(c.started_at)}
+                            </button>
                           </td>
                           <td className="px-3 py-2 whitespace-nowrap">
                             <span className={c.employee_name ? 'font-medium text-slate-900 dark:text-slate-100' : 'font-mono font-medium text-slate-900 dark:text-slate-100'}>

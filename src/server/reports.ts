@@ -688,9 +688,7 @@ export function queryReportDrilldownCalls(params: {
   limit: number;
   totals: ReconciliationTotals;
 } {
-  const page = Math.max(1, params.page ?? 1);
   const limit = Math.min(200, Math.max(10, params.limit ?? 50));
-  const offset = (page - 1) * limit;
 
   const { whereSql, params: sqlParams } = buildReportWhereClause(params.reportType, params.filters);
 
@@ -717,6 +715,8 @@ export function queryReportDrilldownCalls(params: {
   };
 
   const total = Number(summary?.calls ?? 0);
+  const page = Math.min(Math.max(1, params.page ?? 1), Math.max(1, Math.ceil(total / limit)));
+  const offset = (page - 1) * limit;
   const items = db
     .prepare(
       `SELECT lc.*, p.name as pbx_name, s.name as site_name,
@@ -725,7 +725,7 @@ export function queryReportDrilldownCalls(params: {
               ac.description as account_code_description, ac.billable as account_code_billable,
               (SELECT tp.name FROM call_charges ch LEFT JOIN tariff_plans tp ON tp.id = ch.tariff_plan_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as tariff_plan_name,
               (SELECT rv.version_name FROM call_charges ch LEFT JOIN rate_versions rv ON rv.id = ch.rate_version_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as rate_version_name,
-              (SELECT COALESCE(dp.rate_name, json_extract(ch.trace_json, '$.matchedRateName')) FROM call_charges ch LEFT JOIN digit_patterns dp ON dp.id = ch.digit_pattern_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as matched_rule_name
+              (SELECT COALESCE(dp.rate_name, CASE WHEN json_valid(ch.trace_json) THEN json_extract(ch.trace_json, '$.matchedRateName') END) FROM call_charges ch LEFT JOIN digit_patterns dp ON dp.id = ch.digit_pattern_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as matched_rule_name
        FROM logical_calls lc
        JOIN pbx_systems p ON p.id = lc.pbx_id
        JOIN sites s ON s.id = lc.site_id

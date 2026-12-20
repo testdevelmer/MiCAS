@@ -411,6 +411,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="email"
+                  aria-label="Test recipient email"
                   placeholder="Test recipient email"
                   value={testEmail}
                   onChange={(e) => setTestEmail(e.target.value)}

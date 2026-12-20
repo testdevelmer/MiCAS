@@ -14,7 +14,7 @@ import { signToken } from '../src/server/auth.ts';
 import { db, initSchema, REPORTS_DIR, restoreDatabaseFromBackupFile, runDatabaseTask } from '../src/server/db.ts';
 import { getReportSchedulePeriod, runReportSchedule } from '../src/server/report-scheduler.ts';
 import { previewDataRetention, runDataRetention } from '../src/server/retention.ts';
-import { buildReportDataset, writeReportExportFile } from '../src/server/reports.ts';
+import { buildReportDataset, REPORT_CATALOG, writeReportExportFile } from '../src/server/reports.ts';
 import { apiRouter } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 import { ingestRawSmdrLine } from '../src/server/smdr/collector.ts';
@@ -71,6 +71,56 @@ function capture(fields: Record<string, string>) {
 }
 
 describe('Report workflows', () => {
+  it('rejects inverted ranges and unsupported filters consistently before exporting or querying', async () => {
+    for (const endpoint of ['preview', 'drilldown', 'generate']) {
+      for (const invalid of [
+        { startDate: '2026-09-06', endDate: '2026-09-01' }, { direction: 'typo' },
+        { destinationType: 'typo' }, { trunkKey: 'TG:0' }, { search: 'x'.repeat(81) },
+      ]) {
+        const response = await post('/reports/' + endpoint, { reportType: 'detailed_calls', format: 'csv', ...invalid });
+        expect(response.status, endpoint + JSON.stringify(invalid)).toBe(400);
+      }
+    }
+    expect((await fetch(base + '/calls?reportType=missing', { headers })).status).toBe(400);
+  });
+
+  it('keeps report conditions, ANI search and paging consistent through Call Records for every template', async () => {
+    db.exec('SAVEPOINT report_drill');
+    try {
+      const insert = db.prepare(`INSERT INTO logical_calls (pbx_id, site_id, correlation_key, started_at, ended_at,
+        calling_party, called_party, direction, destination_type, outcome, billing_status,
+        ani, call_identifier, account_code, leg_count, total_duration_sec, subscriber_charge_centavos)
+        VALUES (?, ?, ?, '2026-09-01T08:30:00Z', '2026-09-01T08:31:00Z', '1000', '2000',
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      const id = insert.run(pbx.id, pbx.site_id, 'a', 'OUTBOUND', 'IDD', 'ANSWERED', 'RATED',
+        'needle', 'A', 'AC01', 2, 1050, 9000).lastInsertRowid;
+      insert.run(pbx.id, pbx.site_id, 'b', 'INTERNAL', 'PRIVATE_NETWORK', 'FAILED', 'FREE',
+        'needle', 'B', '', 1, 30, 0);
+      insert.run(pbx.id, pbx.site_id, 'c', 'INBOUND', 'MOBILE', 'ANSWERED', 'UNRATED',
+        'needle', 'C', null, 1, 60, 0);
+      insert.run(pbx.id, pbx.site_id, 'd', 'OUTBOUND', 'IDD', 'ANSWERED', 'RATED',
+        'different', 'needle', 'AC02', 3, 1500, 10000);
+      db.prepare("INSERT INTO call_charges (logical_call_id, trace_json) VALUES (?, 'bad historical trace')").run(id);
+      for (const { id: reportType } of REPORT_CATALOG) {
+        const filters = { reportType, search: 'needle', startDate: '2026-09-01', endDate: '2026-09-01' };
+        const preview = await (await post('/reports/preview', { ...filters, viewMode: 'usage' })).json();
+        const drill = await (await post('/reports/drilldown', { ...filters, page: 900 })).json();
+        const calls = await fetch(base + '/calls?' + new URLSearchParams(filters), { headers }).then(res => res.json());
+        expect(drill.page).toBe(1);
+        expect(drill.total, reportType).toBe(preview.totalCalls);
+        expect(calls.total, reportType).toBe(drill.total);
+        expect(calls.directionSummary.ALL.count).toBe(drill.total);
+        expect(calls.items.map((r: { id: number }) => r.id), reportType)
+          .toEqual(drill.items.map((r: { id: number }) => r.id));
+        if (reportType === 'toll_fraud_exceptions') {
+          expect(drill.items).toMatchObject([{ id, matched_rule_name: null }]);
+        }
+      }
+    } finally {
+      db.exec('ROLLBACK TO report_drill; RELEASE report_drill');
+    }
+  });
+
   it('projects saved columns and compares equal date ranges with exact metric drill-downs', async () => {
     const filters = {
       startDate: '2026-09-08', endDate: '2026-09-10', siteId: pbx.site_id,

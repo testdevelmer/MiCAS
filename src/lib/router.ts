@@ -77,7 +77,7 @@ const VALID_SEARCH_OPS: ReadonlySet<string> = new Set<CallsSearchOp>([
   'exact',
 ]);
 
-const VALID_DIRECTIONS: ReadonlySet<string> = new Set(['ALL', 'OUTBOUND', 'INBOUND', 'INTERNAL']);
+const VALID_DIRECTIONS: ReadonlySet<string> = new Set(['ALL', 'OUTBOUND', 'INBOUND', 'INTERNAL', 'TRANSIT', 'UNKNOWN']);
 const VALID_DEST_TYPES: ReadonlySet<string> = new Set([
   'ALL',
   'LOCAL',
@@ -86,6 +86,7 @@ const VALID_DEST_TYPES: ReadonlySet<string> = new Set([
   'IDD',
   'TOLL_FREE',
   'PRIVATE_NETWORK',
+  'SPECIAL_SERVICE',
   'INVALID',
   'UNKNOWN',
 ]);
@@ -175,6 +176,8 @@ export function parseRouteHash(rawHash: string): RouteState | null {
     calls.extensionNumber = ext;
     if (params.get('extensionSource') === 'recorded') calls.extensionSource = 'recorded';
   }
+  const report = params.get('reportType');
+  if (report && /^[a-z_]{1,64}$/.test(report)) calls.reportType = report;
   const trunk = params.get('trunkKey');
   if (trunk && /^(NONE|TG:[1-9]\d*|ID:.+)$/.test(trunk)) calls.trunkKey = trunk;
   const tab = params.get('tab');
@@ -284,7 +287,7 @@ export function formatRouteHash(state: RouteState): string {
     if (c.sortBy && c.sortDir && !(c.sortBy === 'started_at' && c.sortDir === 'desc')) {
       params.set('sort', `${c.sortBy}:${c.sortDir}`);
     }
-    for (const key of [...ID_KEYS, ...MONEY_KEYS, 'extensionNumber', 'trunkKey'] as const) {
+    for (const key of [...ID_KEYS, ...MONEY_KEYS, 'extensionNumber', 'trunkKey', 'reportType'] as const) {
       if (c[key] !== undefined) params.set(key, String(c[key]));
     }
     if (c.extensionNumber !== undefined && c.extensionSource) params.set('extensionSource', c.extensionSource);

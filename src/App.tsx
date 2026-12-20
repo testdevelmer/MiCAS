@@ -813,7 +813,7 @@ export default function App() {
                 mode="reports"
                 siteFilter={siteFilter}
                 userRole={user.role}
-                onNavigateCalls={(preset) => navigateToModule('calls', preset)}
+                onNavigateCalls={(preset) => navigateToModule('calls', preset, preset.siteId ? siteFilter : 'all')}
               />
             )}
             {activeTab === 'alerts' && (

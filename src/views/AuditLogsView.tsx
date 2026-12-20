@@ -346,6 +346,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
                   }
                 }
               }}
+              aria-label="Search audit logs"
               placeholder="Search action, target, username, or change details..."
               className="glass-input w-full pl-9 pr-8 py-1.5 text-xs"
             />

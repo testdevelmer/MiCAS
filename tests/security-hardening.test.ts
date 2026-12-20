@@ -4171,7 +4171,9 @@ describe('Deep Dive Audit Fixes', () => {
       });
       expect(savedListRes.status).toBe(200);
       const savedListJson = (await savedListRes.json()) as { reports: Array<{ id: number; filters: Record<string, unknown> }> };
-      expect(savedListJson.reports.find((r) => r.id === savedRepId)?.filters).toEqual({});
+      const unreadable = savedListJson.reports.find((r) => r.id === savedRepId);
+      expect(unreadable?.filters).toEqual({});
+      expect(unreadable).toHaveProperty('unavailable', true);
 
       expect((await fetch(`${baseUrl}/reports/saved/abc`, { method: 'DELETE', headers: { Authorization: `Bearer ${billToken}` } })).status).toBe(400);
       expect((await fetch(`${baseUrl}/reports/schedules/abc`, { method: 'PUT', headers: { Authorization: `Bearer ${billToken}`, 'Content-Type': 'application/json' }, body: '{}' })).status).toBe(400);

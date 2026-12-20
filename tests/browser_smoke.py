@@ -23,6 +23,10 @@ db.prepare("INSERT INTO users(username,full_name,email,role,password_hash) VALUE
 db.exec(`
   UPDATE pbx_systems SET collection_enabled = 0;
   UPDATE report_schedules SET enabled = 0;
+  INSERT INTO saved_reports (owner_id, name, report_type, filters_json)
+    SELECT id, 'Damaged template', 'detailed_calls', '{broken' FROM users WHERE username = 'demo';
+  INSERT INTO saved_reports (owner_id, name, report_type, filters_json)
+    SELECT id, 'Old layout', 'detailed_calls', '{"columns":["Removed column"]}' FROM users WHERE username = 'demo';
   INSERT INTO billing_periods (period_code,start_date,end_date,status)
     VALUES ('2026-10','2026-10-01','2026-10-31','open');
   DELETE FROM alert_events;
@@ -37,6 +41,8 @@ db.exec(`
     calling_party,called_party,billing_period_id,base_cost_centavos,subscriber_charge_centavos,tax_centavos)
     SELECT 'test'||n,1,1,1,'2026-12-11T08:00:00Z','2026-12-11T08:01:00Z',60,60,
       'OUTBOUND','MOBILE','ANSWERED','RATED','5500','T001',2,1000,1200,144 FROM counts;
+  UPDATE logical_calls SET account_code='TEAM', ani='5559876' WHERE correlation_key IN ('test1', 'test2');
+  UPDATE logical_calls SET direction='INBOUND' WHERE correlation_key='test2';
 `);
 db.close();
 """
@@ -149,6 +155,52 @@ def check_ui(page, url, password):
     expect(toggle).to_have_attribute("title", "Switch to light mode")
     resize(320)
     resize(1440)
+
+    # A failed preview must never leave previous rows or downloads active.
+    button("Reports").click()
+    resize(390)
+    picker = page.get_by_role("combobox", name="Report catalog")
+    saved = page.get_by_label("Open saved report")
+    expect(button("Remove unavailable report Damaged template")).to_be_visible()
+    expect(saved.locator("option", has_text="Damaged template")).to_have_count(0)
+    saved.select_option(label="Old layout")
+    expect(button("Reset columns")).to_be_visible()
+    expect(button("CSV").first).to_be_disabled()
+    button("Reset columns").click()
+    expect(button("CSV").first).to_be_enabled()
+    picker.select_option("detailed_calls")
+    page.get_by_label("Report start date").fill("2026-12-10")
+    more = button("Show more rows (100 of 105 shown)")
+    expect(more).to_be_visible()
+    more.click()
+    expect(page.locator("main table").first.locator("tbody tr")).to_have_count(105)
+    page.get_by_label("Report end date").fill("2026-12-01")
+    expect(page.get_by_role("alert")).to_contain_text("Start date must be on or before end date")
+    expect(button("Copy CSV")).to_be_disabled()
+    expect(button("CSV").first).to_be_disabled()
+    expect(button("Save current report")).to_be_disabled()
+    expect(button("Inspect matching calls (105)")).to_have_count(0)
+    page.get_by_label("Report end date").fill("2026-12-11")
+    expect(button("Inspect matching calls (105)")).to_be_visible()
+    search = page.get_by_placeholder("Ext, number, code...")
+    search.fill("5559876")
+    expect(button("Inspect matching calls (2)")).to_be_visible()
+    search.fill("")
+    expect(button("Inspect matching calls (105)")).to_be_visible()
+    picker.select_option("account_code_accounting")
+    page.get_by_role("combobox", name="Direction", exact=True).select_option("OUTBOUND")
+    button("Inspect matching calls (1)").click()
+    resize(320)
+    button("Open in Call Records").click()
+    scope = page.get_by_text("Drill-through scope:").locator("..")
+    expect(scope).to_contain_text("Carrier ₱10.00")
+    assert query()["reportType"] == ["account_code_accounting"]
+    page.reload()
+    expect(scope).to_contain_text("Incl. VAT ₱13.44")
+    resize(1440)
+    button("Clear scope").click()
+    expect(scope).to_have_count(0)
+    assert "reportType" not in query()
 
     button("Call Accounting").click()
     trends = page.get_by_role("heading", name="Call volume trends by hour & extension").locator("xpath=ancestor::section[1]")
