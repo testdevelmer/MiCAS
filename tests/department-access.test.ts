@@ -197,3 +197,63 @@ it('restores a valid page after call and exception results shrink', async () => 
     expect(page.items).toHaveLength(page.total);
   }
 });
+
+it('scopes unknown identifiers and syncs assignments only within the missing date range', async () => {
+  db.exec('SAVEPOINT mappings');
+  try {
+    const tag = db.prepare('UPDATE logical_calls SET extension_number=?, trunk_identifier=?, account_code=? WHERE id=?');
+    tag.run('8888', ' t77 ', ' Ac3 ', ownCall);
+    tag.run('7777', 'T78', 'aC3', otherCall);
+    const trunks = '/calls/exceptions?view=unknown_trunks';
+    const codes = '/calls/exceptions?view=unknown_account_codes';
+    expect((await supervisor.json(trunks)).items).toMatchObject([{ identifier: 'T77', callCount: 1 }]);
+    expect((await supervisor.json(codes)).items).toMatchObject([{ callCount: 1 }]);
+    expect((await user('Department Manager').json(trunks)).items).toEqual([]);
+    expect((await admin.json(trunks + '&startDate=2026-05-01')).total).toBe(0);
+    expect((await admin.json(trunks + '&search=t78&page=9')).page).toBe(1);
+    expect((await admin.json(codes)).items).toMatchObject([{ callCount: 2 }]);
+    const { pbxId, firstSeenAt } = (await admin.json('/calls/exceptions?view=unknown_extensions&search=8888')).summaryByExtension[0];
+    expect(firstSeenAt.slice(0, 10)).toBe('2026-04-12');
+    const path = '/organization/extensions/resolve';
+    const payload = {
+      pbxId, extensionNumber: '8888', effectiveFrom: '2026-04-12',
+      owner: { employeeCode: 'DIRECT1', fullName: 'First Employee', department: 'West' },
+    };
+    expect((await supervisor.request(path, payload)).status).toBe(403);
+    const next = await admin.request(path, {
+      ...payload, effectiveFrom: '2026-05-01', owner: { employeeCode: 'DIRECT2', fullName: 'Later Employee', department: own },
+    });
+    expect(next.status).toBe(201);
+    expect((await next.json()).syncedCalls).toBe(0);
+    const first = await admin.request(path, payload);
+    expect(first.status).toBe(201);
+    const result = await first.json();
+    expect(result).toMatchObject({ syncedCalls: 1, effectiveTo: '2026-04-30' });
+    const row = db.prepare('SELECT employee_id, department_id FROM logical_calls WHERE id = ?');
+    expect(row.get(ownCall)).toEqual({ employee_id: result.employeeId, department_id: db.prepare("SELECT id FROM departments WHERE name='West'").pluck().get() });
+    expect((await admin.request(path, { ...payload, owner: { employeeId: result.employeeId } })).status).toBe(409);
+    expect((await admin.json('/calls/exceptions?view=unknown_extensions&search=8888')).total).toBe(0);
+    expect(db.prepare('SELECT COUNT(*) FROM extension_assignments WHERE extension_id=?').pluck().get(result.id)).toBe(2);
+
+    // A code takes precedence over the employee default, preserving independent center overrides.
+    const inherited = Number(db.prepare("INSERT INTO cost_centers (code, name) VALUES ('DEPT', 'Department')").run().lastInsertRowid);
+    const mapped = Number(db.prepare("INSERT INTO cost_centers (code, name) VALUES ('PROJ', 'Project')").run().lastInsertRowid);
+    db.prepare('UPDATE employees SET cost_center_id=? WHERE id=?').run(inherited, result.employeeId);
+    db.prepare('UPDATE logical_calls SET cost_center_id=?').run(inherited);
+    const code = await admin.request('/organization/account-codes', { code: 'AC3', description: 'Project', costCenterId: mapped });
+    expect(code.status).toBe(201);
+    expect((await code.json()).syncedCalls).toBe(1);
+    const cost = db.prepare('SELECT cost_center_id FROM logical_calls WHERE id=?').pluck();
+    expect(cost.get(ownCall)).toBe(mapped);
+    expect(cost.get(otherCall)).toBe(inherited);
+    expect((await admin.json(codes)).total).toBe(0);
+
+    db.prepare("UPDATE billing_periods SET status='locked' WHERE id=?").run(period);
+    const locked = await admin.request(path, { ...payload, extensionNumber: '7777', owner: { employeeId: result.employeeId } });
+    expect(locked.status).toBe(201);
+    expect((await locked.json()).syncedCalls).toBe(0);
+    expect(row.get(otherCall)).toEqual({ employee_id: null, department_id: other });
+  } finally {
+    db.exec('ROLLBACK TO mappings; RELEASE mappings');
+  }
+});

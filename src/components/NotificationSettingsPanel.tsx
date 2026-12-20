@@ -270,9 +270,9 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div className="grid grid-cols-1 gap-5">
         {/* Direct SMTP Settings */}
-        <form onSubmit={handleSaveSmtp} className="lg:col-span-6 glass-panel rounded-[18px] p-5 space-y-4 text-xs">
+        <form onSubmit={handleSaveSmtp} className="@container min-w-0 glass-panel rounded-[18px] p-5 space-y-4 text-xs">
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
             <div className="flex items-start gap-2">
               <Mail className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
@@ -296,8 +296,8 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
             </label>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <label className="flex flex-col gap-1 sm:col-span-2">
+          <div className="grid grid-cols-1 @min-[350px]:grid-cols-3 gap-3">
+            <label className="flex flex-col gap-1 @min-[350px]:col-span-2">
               <span className="text-[11px] text-slate-600 dark:text-slate-400">SMTP Host</span>
               <input
                 type="text"
@@ -333,7 +333,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                 <option value="none">Plain / Relay (25)</option>
               </select>
             </label>
-            <label className="flex flex-col gap-1 sm:col-span-2">
+            <label className="flex flex-col gap-1 @min-[350px]:col-span-2">
               <span className="text-[11px] text-slate-600 dark:text-slate-400">From address</span>
               <input
                 type="email"
@@ -354,7 +354,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                 className="glass-input px-2.5 py-1.5 rounded-[10px]"
               />
             </label>
-            <label className="flex flex-col gap-1 sm:col-span-2">
+            <label className="flex flex-col gap-1 @min-[350px]:col-span-2">
               <span className="text-[11px] text-slate-600 dark:text-slate-400">
                 Password{' '}
                 {smtp?.passwordSource === 'env'
@@ -373,7 +373,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                 className="glass-input px-2.5 py-1.5 rounded-[10px]"
               />
             </label>
-            <label className="flex flex-col gap-1 sm:col-span-3">
+            <label className="flex flex-col gap-1 @min-[350px]:col-span-3">
               <span className="text-[11px] text-slate-600 dark:text-slate-400">
                 Alert &amp; PBX collector email recipients (comma-separated)
               </span>
@@ -439,7 +439,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
         </form>
 
         {/* Webhook Endpoints */}
-        <div className="lg:col-span-6 glass-panel rounded-[18px] p-5 space-y-4 text-xs flex flex-col">
+        <div className="@container min-w-0 glass-panel rounded-[18px] p-5 space-y-4 text-xs flex flex-col">
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
             <div className="flex items-start gap-2">
               <Webhook className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
@@ -473,7 +473,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
 
           {showWebhookForm && canEdit && (
             <form onSubmit={handleSaveWebhook} className="glass-subsurface border border-[var(--glass-line)] rounded-[12px] p-3.5 space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 @min-[350px]:grid-cols-2 gap-2.5">
                 <label className="flex flex-col gap-1">
                   <span className="text-[11px] text-slate-600 dark:text-slate-400">Name</span>
                   <input
@@ -497,7 +497,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                     <option value="teams">Microsoft Teams</option>
                   </select>
                 </label>
-                <label className="flex flex-col gap-1 sm:col-span-2">
+                <label className="flex flex-col gap-1 @min-[350px]:col-span-2">
                   <span className="text-[11px] text-slate-600 dark:text-slate-400">Endpoint URL (https://)</span>
                   <input
                     type="url"
@@ -508,7 +508,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                     className="glass-input px-2.5 py-1.5 rounded-[9px] font-mono"
                   />
                 </label>
-                <label className="flex flex-col gap-1 sm:col-span-2">
+                <label className="flex flex-col gap-1 @min-[350px]:col-span-2">
                   <span className="text-[11px] text-slate-600 dark:text-slate-400">
                     Signing secret (optional; falls back to SMDR_WEBHOOK_SECRET env)
                   </span>

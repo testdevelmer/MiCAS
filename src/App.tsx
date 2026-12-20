@@ -773,6 +773,7 @@ export default function App() {
             )}
             {activeTab === 'calls' && (
               <CallRecordsView
+                userRole={user.role}
                 key={callsEntry}
                 siteFilter={siteFilter}
                 initialFilters={callFilterPreset}

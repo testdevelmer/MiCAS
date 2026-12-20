@@ -81,8 +81,7 @@ export function seedInitialData(): void {
     insertPattern.run(standardRvId, 'Local Landline (Optional)', 'LOCAL', '*', 10, 200, 180, 100, 60, 15, 0, 0, 'ceil', 'all', 12);
     insertPattern.run(standardRvId, 'Domestic Long Distance (NDD)', 'NDD', '^0[2-8]', 20, 500, 60, 500, 60, 15, 0, 0, 'ceil', 'all', 12);
     insertPattern.run(standardRvId, 'Philippine Mobile Outbound', 'MOBILE', '^09', 30, 650, 60, 650, 60, 20, 0, 0, 'ceil', 'all', 12);
-    insertPattern.run(standardRvId, 'IDD North America (001)', 'IDD', '^001', 40, 1800, 60, 1800, 60, 20, 0, 0, 'ceil', 'all', 12);
-    insertPattern.run(standardRvId, 'IDD Asia-Pacific / Rest of World', 'IDD', '^00', 35, 2200, 60, 2200, 60, 20, 0, 0, 'ceil', 'all', 12);
+    insertPattern.run(standardRvId, 'International IDD Standard', 'IDD', '^00', 35, 2200, 60, 2200, 60, 20, 0, 0, 'ceil', 'all', 12);
 
     // Secondary Plan Rules
     insertPattern.run(regionalRvId, 'Secondary Local Landline (Optional)', 'LOCAL', '*', 10, 180, 180, 90, 60, 15, 0, 0, 'ceil', 'all', 12);

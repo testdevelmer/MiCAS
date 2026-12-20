@@ -59,7 +59,7 @@ export interface UiThemeSettings {
 
 export interface CallFilterPreset {
   callId?: number;
-  view?: 'calls' | 'unknown_extensions' | 'zero_usage';
+  view?: 'calls' | 'unknown_extensions' | 'unknown_trunks' | 'unknown_account_codes' | 'zero_usage';
   direction?: string;
   destinationType?: string;
   billingStatus?: string;
@@ -141,6 +141,7 @@ export interface CallRecordRow {
 }
 
 export interface UnknownExtensionCallRow extends CallRecordRow {
+  site_id: number;
   resolved_extension: string;
   exception_code: 'missing_directory' | 'unassigned_on_date';
   exception_reason: string;
@@ -149,6 +150,8 @@ export interface UnknownExtensionCallRow extends CallRecordRow {
 }
 
 export interface UnknownExtensionSummaryItem {
+  siteId: number;
+  firstSeenAt: string;
   pbxId: number;
   pbxName: string;
   siteName: string;

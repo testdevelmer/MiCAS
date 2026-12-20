@@ -241,7 +241,7 @@ export function ReportsAlertsView({
   const [schedRecipients, setSchedRecipients] = useState('');
 
   // Alerts state
-  const [alertTab, setAlertTab] = useState<'feed' | 'rules'>('feed');
+  const [alertTab, setAlertTab] = useState<'feed' | 'rules' | 'delivery'>('feed');
   const [alertFilter, setAlertFilter] = useState<'all' | 'open' | 'ack'>('all');
   const [alertPage, setAlertPage] = useState(1);
   const [loadingAlerts, setLoadingAlerts] = useState(true);
@@ -792,14 +792,14 @@ export function ReportsAlertsView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={loadAlerts}
+              onClick={alertTab === 'delivery' ? () => setDeliveryRefreshKey((k) => k + 1) : loadAlerts}
               className="glass-btn-secondary p-2 rounded-[11px] shrink-0"
               title="Refresh alerts"
               aria-label="Refresh alerts"
             >
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
-            {openCount > 0 && canAckAlerts && (
+            {alertTab === 'feed' && openCount > 0 && canAckAlerts && (
               <button
                 type="button"
                 disabled={ackingAll || loadingAlerts}
@@ -829,6 +829,17 @@ export function ReportsAlertsView({
               >
                 Call Accounting Rules
               </button>
+              {canViewDeliveries && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={alertTab === 'delivery'}
+                  onClick={() => setAlertTab('delivery')}
+                  className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                >
+                  Delivery Log &amp; Retries
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -845,118 +856,128 @@ export function ReportsAlertsView({
           </div>
         )}
 
-        {alertTab === 'feed' ? (
-          <div key="feed" ref={alertFeedRef} tabIndex={-1} aria-busy={loadingAlerts} className="space-y-4 ui-view-enter scroll-mt-24">
-            <div className="glass-panel rounded-[18px] overflow-hidden">
-              <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Alert Events</h2>
-                  <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-                    <span role="status">{loadingAlerts ? 'Loading…' : pagination ? `${pagination.total} ${pagination.total === 1 ? 'event' : 'events'} · Page ${pagination.page} of ${pagination.pages}` : ''}</span>
-                  </span>
-                </div>
-
-                <div className="glass-seg" role="group" aria-label="Filter events">
-                  {(
-                    [
-                      ['all', 'All Events'],
-                      ['open', 'Open'],
-                      ['ack', 'Acknowledged'],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      aria-pressed={alertFilter === id}
-                      onClick={() => { setAlertFilter(id); setAlertPage(1); }}
-                      className="glass-seg-btn text-slate-700 dark:text-slate-300"
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="divide-y divide-[var(--glass-line)] text-xs">
-                {loadingAlerts ? (
-                  <div className="p-6 text-center text-muted">Loading alerts…</div>
-                ) : !pagination ? null : filteredEvents.length === 0 ? (
-                  <div className="p-6 text-center text-slate-500 dark:text-slate-400">
-                    No matching alert events recorded.
+        {/* Keep unfinished SMTP and webhook edits when switching tabs. */}
+        <div hidden={alertTab !== 'feed'} className="@container">
+          <div className={canViewDeliveries ? 'grid items-start gap-5 @min-[900px]:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]' : ''}>
+            <div ref={alertFeedRef} tabIndex={-1} aria-busy={loadingAlerts} className="min-w-0 break-words space-y-4 ui-view-enter scroll-mt-24">
+              <div className="glass-panel rounded-[18px] overflow-hidden">
+                <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Alert Events</h2>
+                    <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                      <span role="status">{loadingAlerts ? 'Loading…' : pagination ? `${pagination.total} ${pagination.total === 1 ? 'event' : 'events'} · Page ${pagination.page} of ${pagination.pages}` : ''}</span>
+                    </span>
                   </div>
-                ) : (
-                  filteredEvents.map((ev) => (
-                    <div key={ev.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="font-semibold text-slate-900 dark:text-slate-100">
-                          <span
-                            className={`mr-2 font-mono uppercase ${
-                              ev.severity === 'critical'
-                                ? 'text-red-600 dark:text-red-400'
-                                : ev.severity === 'high' || ev.severity === 'warning'
-                                  ? 'text-amber-700 dark:text-amber-300'
-                                  : 'text-[var(--dashboard-accent)]'
-                            }`}
-                          >
-                            [{ev.severity}]
-                          </span>
-                          {ev.title} · {ev.pbx_name || 'System'}
-                        </div>
-                        <div className="text-slate-600 dark:text-slate-400 mt-0.5">{ev.details}</div>
-                        <div className="text-slate-500 dark:text-slate-400 font-mono mt-0.5 tabular-nums">
-                          {formatTimestamp(ev.created_at)}
-                        </div>
-                      </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        {onNavigateCalls && ev.logical_call_id && (
-                          <button
-                            type="button"
-                            onClick={() => onNavigateCalls({ callId: ev.logical_call_id! })}
-                            className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
-                          >
-                            <ExternalLink className="w-3 h-3" />
-                            <span>View call #{ev.logical_call_id}</span>
-                          </button>
-                        )}
-                        {ev.acknowledged ? (
-                          <span className="text-emerald-700 dark:text-emerald-400 font-medium">
-                            Ack by {ev.acknowledged_by}
-                          </span>
-                        ) : canAckAlerts ? (
-                          <button
-                            type="button"
-                            onClick={() => handleAckAlert(ev.id)}
-                            className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>Acknowledge</span>
-                          </button>
-                        ) : (
-                          <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
-                        )}
-                      </div>
+                  <div className="glass-seg" role="group" aria-label="Filter events">
+                    {(
+                      [
+                        ['all', 'All Events'],
+                        ['open', 'Open'],
+                        ['ack', 'Acknowledged'],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={alertFilter === id}
+                        onClick={() => { setAlertFilter(id); setAlertPage(1); }}
+                        className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="divide-y divide-[var(--glass-line)] text-xs">
+                  {loadingAlerts ? (
+                    <div className="p-6 text-center text-muted">Loading alerts…</div>
+                  ) : !pagination ? null : filteredEvents.length === 0 ? (
+                    <div className="p-6 text-center text-slate-500 dark:text-slate-400">
+                      No matching alert events recorded.
                     </div>
-                  ))
+                  ) : (
+                    filteredEvents.map((ev) => (
+                      <div key={ev.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 dark:text-slate-100">
+                            <span
+                              className={`mr-2 font-mono uppercase ${
+                                ev.severity === 'critical'
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : ev.severity === 'high' || ev.severity === 'warning'
+                                    ? 'text-amber-700 dark:text-amber-300'
+                                    : 'text-[var(--dashboard-accent)]'
+                              }`}
+                            >
+                              [{ev.severity}]
+                            </span>
+                            {ev.title} · {ev.pbx_name || 'System'}
+                          </div>
+                          <div className="text-slate-600 dark:text-slate-400 mt-0.5">{ev.details}</div>
+                          <div className="text-slate-500 dark:text-slate-400 font-mono mt-0.5 tabular-nums">
+                            {formatTimestamp(ev.created_at)}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {onNavigateCalls && ev.logical_call_id && (
+                            <button
+                              type="button"
+                              onClick={() => onNavigateCalls({ callId: ev.logical_call_id! })}
+                              className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              <span>View call #{ev.logical_call_id}</span>
+                            </button>
+                          )}
+                          {ev.acknowledged ? (
+                            <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                              Ack by {ev.acknowledged_by}
+                            </span>
+                          ) : canAckAlerts ? (
+                            <button
+                              type="button"
+                              onClick={() => handleAckAlert(ev.id)}
+                              className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Acknowledge</span>
+                            </button>
+                          ) : (
+                            <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+                {pagination && pagination.pages > 1 && (
+                  <nav aria-label="Alert pages" className="flex flex-wrap gap-3 items-center justify-between p-3 text-xs border-t border-line">
+                    <button type="button" className="glass-btn-secondary px-3 py-2" disabled={loadingAlerts || pagination.page === 1}
+                      onClick={() => goToAlertPage(pagination.page - 1)}>Previous</button>
+                    <span>Page {pagination.page} of {pagination.pages}</span>
+                    <button type="button" className="glass-btn-secondary px-3 py-2" disabled={loadingAlerts || pagination.page >= pagination.pages}
+                      onClick={() => goToAlertPage(pagination.page + 1)}>Next</button>
+                  </nav>
                 )}
               </div>
-              {pagination && pagination.pages > 1 && (
-                <nav aria-label="Alert pages" className="flex flex-wrap gap-3 items-center justify-between p-3 text-xs border-t border-line">
-                  <button type="button" className="glass-btn-secondary px-3 py-2" disabled={loadingAlerts || pagination.page === 1}
-                    onClick={() => goToAlertPage(pagination.page - 1)}>Previous</button>
-                  <span>Page {pagination.page} of {pagination.pages}</span>
-                  <button type="button" className="glass-btn-secondary px-3 py-2" disabled={loadingAlerts || pagination.page >= pagination.pages}
-                    onClick={() => goToAlertPage(pagination.page + 1)}>Next</button>
-                </nav>
-              )}
-            </div>
 
-            <div className="glass-panel rounded-[14px] px-4 py-3 text-xs text-slate-600 dark:text-slate-400">
-              These are post-call alerts based on completed SMDR records. They flag activity after it ends and cannot
-              block a call in progress.
+              <div className="glass-panel rounded-[14px] px-4 py-3 text-xs text-slate-600 dark:text-slate-400">
+                These are post-call alerts based on completed SMDR records. They flag activity after it ends and cannot
+                block a call in progress.
+              </div>
             </div>
+            {canViewDeliveries && (
+              <NotificationSettingsPanel
+                canEdit={!userRole || userRole === 'Super Administrator' || userRole === 'System Administrator'}
+                onDeliveryActivity={() => setDeliveryRefreshKey((k) => k + 1)}
+              />
+            )}
           </div>
-        ) : (
+        </div>
+        {alertTab === 'rules' && (
           <div key="rules" className="space-y-5 ui-view-enter">
             {/* Call Accounting Rules Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1202,13 +1223,7 @@ export function ReportsAlertsView({
           </div>
         )}
 
-        {canViewDeliveries && (
-          <NotificationSettingsPanel
-            canEdit={!userRole || userRole === 'Super Administrator' || userRole === 'System Administrator'}
-            onDeliveryActivity={() => setDeliveryRefreshKey((k) => k + 1)}
-          />
-        )}
-        {canViewDeliveries && <DeliveryLogPanel canRetry={canManageSchedules} refreshKey={deliveryRefreshKey} />}
+        {canViewDeliveries && alertTab === 'delivery' && <DeliveryLogPanel canRetry={canManageSchedules} refreshKey={deliveryRefreshKey} />}
       </div>
     );
   }

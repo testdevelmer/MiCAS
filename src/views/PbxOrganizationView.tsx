@@ -91,7 +91,7 @@ interface EmployeeImportResult {
   retryText: string;
 }
 
-interface OrgData {
+export interface OrgData {
   enterprise: { name: string; currency: string; timezone: string };
   sites: Array<{ id: number; name: string; site_code: string; home_area_code: string; timezone: string }>;
   departments: Array<{

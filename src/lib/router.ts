@@ -34,7 +34,7 @@ export type CallsSortKey = 'started_at' | 'duration' | 'base_cost' | 'charge' | 
 export type CallsSortDir = 'asc' | 'desc';
 export type CallsSearchField = 'any' | 'ext' | 'party' | 'emp' | 'acct' | 'cid';
 export type CallsSearchOp = 'contains' | 'starts' | 'ends' | 'exact';
-export type CallsViewMode = 'calls' | 'unknown_extensions' | 'zero_usage';
+export type CallsViewMode = NonNullable<CallFilterPreset['view']>;
 
 // Keep drill-through display labels out of links.
 export interface CallRouteQuery extends Omit<CallFilterPreset,
@@ -101,7 +101,7 @@ const VALID_OUTCOMES: ReadonlySet<string> = new Set([
   'DND',
 ]);
 const VALID_BILLING: ReadonlySet<string> = new Set(['ALL', 'RATED', 'FREE', 'UNRATED', 'EXCLUDED', 'REVIEW_REQUIRED']);
-const VALID_VIEWS: ReadonlySet<string> = new Set<CallsViewMode>(['calls', 'unknown_extensions', 'zero_usage']);
+const VALID_VIEWS: ReadonlySet<string> = new Set<CallsViewMode>(['calls', 'unknown_extensions', 'unknown_trunks', 'unknown_account_codes', 'zero_usage']);
 const VALID_LIMITS: ReadonlySet<number> = new Set([25, 50, 100]);
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;

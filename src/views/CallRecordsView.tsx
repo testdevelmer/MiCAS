@@ -26,8 +26,10 @@ import { Tabs, getTabId, getTabPanelId } from '../components/ui/Tabs.tsx';
 import { useToast } from '../components/ui/ToastRegion.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import { formatEmployeeExtension, formatPartyWithEmployee } from '../lib/formatEmployeeExtension.ts';
-import type { CallRouteQuery } from '../lib/router.ts';
+import { ResolveDirectoryEntry, type DirectoryTarget } from '../components/ResolveDirectoryEntry.tsx';
+import type { CallRouteQuery, CallsViewMode } from '../lib/router.ts';
 import type {
+  UserRole,
   CallDirectionBucket,
   CallDirectionSummary,
   CallFilterPreset,
@@ -39,6 +41,7 @@ import type {
 } from '../types/smdr.ts';
 
 interface CallRecordsViewProps {
+  userRole: UserRole;
   siteFilter: string;
   initialFilters?: CallFilterPreset | null;
   initialRouteQuery?: CallRouteQuery | null;
@@ -46,7 +49,16 @@ interface CallRecordsViewProps {
   onClearInitialFilters?: () => void;
 }
 
-type RecordsViewMode = 'calls' | 'unknown_extensions' | 'zero_usage';
+interface UnknownIdentifier {
+  identifier: string;
+  pbxId: number | null;
+  pbxName: string | null;
+  siteName: string | null;
+  callCount: number;
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
 type SortKey = 'started_at' | 'duration' | 'base_cost' | 'charge' | 'total_with_tax';
 type TableDensity = 'comfortable' | 'compact';
 
@@ -134,6 +146,7 @@ function formatCallOwnerExtension(c: CallRecordRow): string {
 }
 
 export function CallRecordsView({
+  userRole,
   siteFilter,
   initialFilters,
   initialRouteQuery,
@@ -141,7 +154,7 @@ export function CallRecordsView({
   onClearInitialFilters,
 }: CallRecordsViewProps) {
   const toast = useToast();
-  const [viewMode, setViewMode] = useState<RecordsViewMode>(
+  const [viewMode, setViewMode] = useState<CallsViewMode>(
     initialFilters?.view || initialRouteQuery?.view || 'calls',
   );
 
@@ -227,13 +240,22 @@ export function CallRecordsView({
     ),
   );
 
+  const [mapping, setMapping] = useState<DirectoryTarget | null>(null);
+  const [identifierResult, setIdentifierResult] = useState<{ view: CallsViewMode; items: UnknownIdentifier[] }>();
+  const unknownIdentifiers = identifierResult?.view === viewMode ? identifierResult.items : [];
+  const canEditOrganization = userRole === 'Super Administrator' || userRole === 'System Administrator';
+  const canMap = canEditOrganization || (viewMode === 'unknown_account_codes' && userRole === 'Billing Administrator');
+  const isExtensionView = viewMode === 'unknown_extensions';
+  const isTrunkView = viewMode === 'unknown_trunks';
+  const isExceptionView = isExtensionView || isTrunkView || viewMode === 'unknown_account_codes';
+
   // Unknown Extensions view state
   const [unknownExceptionType, setUnknownExceptionType] = useState<'ALL' | 'missing_directory' | 'unassigned_on_date'>(initialRouteQuery?.exceptionType ?? 'ALL');
   const [unknownCalls, setUnknownCalls] = useState<UnknownExtensionCallRow[]>([]);
   const [unknownSummary, setUnknownSummary] = useState(EMPTY_UNKNOWN_SUMMARY);
   const [unknownByExtension, setUnknownByExtension] = useState<UnknownExtensionSummaryItem[]>([]);
   const [unknownTotal, setUnknownTotal] = useState(0);
-  const [unknownPage, setUnknownPage] = useState(initialRouteQuery?.view === 'unknown_extensions' ? initialRouteQuery.page ?? 1 : 1);
+  const [unknownPage, setUnknownPage] = useState(isExceptionView ? initialRouteQuery?.page ?? 1 : 1);
 
   // Zero Usage view state
   const [zeroSilenceFilter, setZeroSilenceFilter] = useState<'ALL' | 'genuine' | 'gap'>(initialRouteQuery?.silenceFilter ?? 'ALL');
@@ -307,7 +329,7 @@ export function CallRecordsView({
       next.sortDir = sortDir;
     }
     if (viewMode === 'calls' && (pageSize !== 25 || page > 1)) next.limit = pageSize;
-    const activePage = viewMode === 'calls' ? page : viewMode === 'unknown_extensions' ? unknownPage : zeroPage;
+    const activePage = viewMode === 'calls' ? page : isExceptionView ? unknownPage : zeroPage;
     if (activePage > 1) next.page = activePage;
     if (unknownExceptionType !== 'ALL') next.exceptionType = unknownExceptionType;
     if (zeroSilenceFilter !== 'ALL') next.silenceFilter = zeroSilenceFilter;
@@ -462,14 +484,14 @@ export function CallRecordsView({
     }
   }
 
-  async function loadUnknownExtensions(targetPage = unknownPage) {
+  async function loadExceptions(targetPage = unknownPage) {
     const seq = ++loadSeqRef.current;
     setLoading(true);
     setErrorMsg('');
     try {
       if (startDate && endDate && startDate > endDate) throw new Error('Start date must be on or before end date.');
       const qs = new URLSearchParams({
-        view: 'unknown_extensions',
+        view: viewMode,
         page: String(targetPage),
         limit: '25',
         exceptionType: unknownExceptionType,
@@ -483,6 +505,14 @@ export function CallRecordsView({
       if (endDate) qs.set('endDate', endDate);
       if (debouncedSearch.trim()) qs.set('search', debouncedSearch.trim());
 
+      if (!isExtensionView) {
+        const res = await apiFetch<{ items: UnknownIdentifier[]; total: number; page: number }>(`/api/v1/calls/exceptions?${qs}`);
+        if (seq !== loadSeqRef.current) return;
+        setIdentifierResult({ view: viewMode, items: res.items });
+        setUnknownTotal(res.total);
+        setUnknownPage(res.page);
+        return;
+      }
       const res = await apiFetch<{
         summary: {
           totalCalls: number;
@@ -504,10 +534,11 @@ export function CallRecordsView({
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       setUnknownCalls([]);
+      setIdentifierResult(undefined);
       setUnknownByExtension([]);
       setUnknownSummary(EMPTY_UNKNOWN_SUMMARY);
       setUnknownTotal(0);
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load unknown extension exceptions');
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load unknown identifiers');
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
@@ -575,7 +606,7 @@ export function CallRecordsView({
     const target = initialPagePendingRef.current ? initialRouteQuery?.page ?? 1 : 1;
     initialPagePendingRef.current = false;
     if (viewMode === 'calls') loadCalls(target, pageSize);
-    else if (viewMode === 'unknown_extensions') loadUnknownExtensions(target);
+    else if (isExceptionView) loadExceptions(target);
     else loadZeroUsage(target);
   }, [
     viewMode,
@@ -952,7 +983,7 @@ export function CallRecordsView({
     <div className="space-y-4">
       <PageHeader
         title="Call Records"
-        description="Review calls and charges, find unknown extensions or check for unused lines."
+        description="Review calls and charges, map unknown identifiers or check for unused lines."
         actions={
           <>
             <Tabs
@@ -963,6 +994,8 @@ export function CallRecordsView({
               items={[
                 { id: 'calls', label: 'All Calls' },
                 { id: 'unknown_extensions', label: 'Unknown Extensions' },
+                { id: 'unknown_trunks', label: 'Unknown Trunks' },
+                { id: 'unknown_account_codes', label: 'Unknown Account Codes' },
                 { id: 'zero_usage', label: 'Zero Usage' },
               ]}
             />
@@ -971,7 +1004,7 @@ export function CallRecordsView({
               type="button"
               onClick={() => {
                 if (viewMode === 'calls') loadCalls(page, pageSize);
-                else if (viewMode === 'unknown_extensions') loadUnknownExtensions(unknownPage);
+                else if (isExceptionView) loadExceptions(unknownPage);
                 else loadZeroUsage(zeroPage);
               }}
               disabled={loading}
@@ -1827,65 +1860,77 @@ export function CallRecordsView({
         </div>
       )}
 
-      {viewMode === 'unknown_extensions' && (
+      {mapping && (
+        <ResolveDirectoryEntry target={mapping} onClose={() => setMapping(null)} onSaved={(message) => {
+          setMapping(null);
+          toast.success(message);
+          void loadExceptions();
+        }}/>
+      )}
+
+      {isExceptionView && (
         <div
-          id={getTabPanelId('records-mode', 'unknown_extensions')}
+          id={getTabPanelId('records-mode', viewMode)}
           role="tabpanel"
-          aria-labelledby={getTabId('records-mode', 'unknown_extensions')}
+          aria-labelledby={getTabId('records-mode', viewMode)}
           className="space-y-4"
         >
           {/* Unknown Extensions Summary Cards */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-            <div className="glass-panel p-4">
-              <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-                <UserX className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                <span>Exception Calls</span>
+          {isExtensionView && (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+              <div className="glass-panel p-4">
+                <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                  <UserX className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <span>Exception Calls</span>
+                </div>
+                <div className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
+                  {unknownSummary.totalCalls.toLocaleString()}
+                </div>
               </div>
-              <div className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
-                {unknownSummary.totalCalls.toLocaleString()}
+              <div className="glass-panel p-4">
+                <div className="text-xs text-slate-600 dark:text-slate-400">Missing from Directory</div>
+                <div className="text-2xl font-bold font-display tabular-nums text-rose-700 dark:text-rose-300 mt-1.5">
+                  {unknownSummary.missingDirectoryCalls.toLocaleString()}
+                </div>
+              </div>
+              <div className="glass-panel p-4">
+                <div className="text-xs text-slate-600 dark:text-slate-400">Unassigned on Call Date</div>
+                <div className="text-2xl font-bold font-display tabular-nums text-amber-700 dark:text-amber-300 mt-1.5">
+                  {unknownSummary.unassignedOnDateCalls.toLocaleString()}
+                </div>
+              </div>
+              <div className="glass-panel p-4">
+                <div className="text-xs text-slate-600 dark:text-slate-400">Distinct Extensions</div>
+                <div className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
+                  {unknownSummary.distinctExtensions.toLocaleString()}
+                </div>
               </div>
             </div>
-            <div className="glass-panel p-4">
-              <div className="text-xs text-slate-600 dark:text-slate-400">Missing from Directory</div>
-              <div className="text-2xl font-bold font-display tabular-nums text-rose-700 dark:text-rose-300 mt-1.5">
-                {unknownSummary.missingDirectoryCalls.toLocaleString()}
-              </div>
-            </div>
-            <div className="glass-panel p-4">
-              <div className="text-xs text-slate-600 dark:text-slate-400">Unassigned on Call Date</div>
-              <div className="text-2xl font-bold font-display tabular-nums text-amber-700 dark:text-amber-300 mt-1.5">
-                {unknownSummary.unassignedOnDateCalls.toLocaleString()}
-              </div>
-            </div>
-            <div className="glass-panel p-4">
-              <div className="text-xs text-slate-600 dark:text-slate-400">Distinct Extensions</div>
-              <div className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
-                {unknownSummary.distinctExtensions.toLocaleString()}
-              </div>
-            </div>
-          </div>
+          )}
 
           {/* Filter Bar */}
           <div className="glass-panel p-4 flex flex-wrap items-center gap-2.5 text-xs">
-            <div className="glass-seg" role="group" aria-label="Unknown extension filter">
-              {(
-                [
-                  ['ALL', 'All Exceptions'],
-                  ['missing_directory', 'Missing Directory'],
-                  ['unassigned_on_date', 'Unassigned on Date'],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  aria-pressed={unknownExceptionType === id}
-                  onClick={() => setUnknownExceptionType(id)}
-                  className="glass-seg-btn text-slate-700 dark:text-slate-300"
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            {isExtensionView && (
+              <div className="glass-seg" role="group" aria-label="Unknown extension filter">
+                {(
+                  [
+                    ['ALL', 'All Exceptions'],
+                    ['missing_directory', 'Missing Directory'],
+                    ['unassigned_on_date', 'Unassigned on Date'],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={unknownExceptionType === id}
+                    onClick={() => setUnknownExceptionType(id)}
+                    className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
 
             <div className="relative flex-1 min-w-[200px]">
               <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" />
@@ -1893,7 +1938,8 @@ export function CallRecordsView({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filter by extension, dialed party, or PBX..."
+                placeholder={isExtensionView ? 'Filter by extension, dialed party, or PBX...' : 'Search identifier, site or PBX…'}
+                aria-label="Search unknown identifiers"
                 className="glass-input w-full pl-9 pr-8 py-1.5 text-xs"
               />
               {search && (
@@ -1908,17 +1954,17 @@ export function CallRecordsView({
               )}
             </div>
 
-            <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+            <div className="flex flex-wrap items-center gap-1.5 text-slate-600 dark:text-slate-400">
               <span>From</span>
               <input
-                type="date"
+                type="date" aria-label="From"
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
                 className="glass-input px-2 py-1 text-xs font-mono"
               />
               <span>To</span>
               <input
-                type="date"
+                type="date" aria-label="To"
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
                 className="glass-input px-2 py-1 text-xs font-mono"
@@ -1937,14 +1983,14 @@ export function CallRecordsView({
           </div>
 
           {/* Extension Rollup Table */}
-          {unknownByExtension.length > 0 && (
+          {isExtensionView && unknownByExtension.length > 0 && (
             <div className="glass-panel overflow-hidden">
               <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Unattributed Extensions Summary
                 </h2>
                 <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  {unknownByExtension.length} extension groups · Click row to filter calls
+                  {unknownByExtension.length} extension {unknownByExtension.length === 1 ? 'group' : 'groups'} · Click row to filter calls
                 </span>
               </div>
               <div className="overflow-x-auto max-h-60">
@@ -1969,6 +2015,13 @@ export function CallRecordsView({
                       >
                         <td className="px-4 py-2 font-mono font-semibold text-slate-900 dark:text-slate-100">
                           {grp.extensionNumber}
+                          {canEditOrganization && (
+                            <button type="button" disabled={loading} className="glass-btn-secondary ml-2 px-2 py-1 font-sans"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setMapping({ kind: 'extension', ...grp, identifier: grp.extensionNumber });
+                              }}>Assign</button>
+                          )}
                           {grp.directoryLabel ? (
                             <span className="font-sans font-normal text-slate-500 dark:text-slate-400 ml-1.5">
                               ({grp.directoryLabel})
@@ -2009,6 +2062,44 @@ export function CallRecordsView({
 
           {/* Matching Calls Table */}
           <div className="glass-panel overflow-hidden">
+            {!isExtensionView ? (
+              <div className="overflow-x-auto">
+                <h2 className="px-4 py-3 text-sm font-semibold">{isTrunkView ? 'Unmapped trunks by PBX' : 'Unmapped account codes'}</h2>
+                <table className="w-full text-xs whitespace-nowrap text-left">
+                  <thead className="glass-subsurface text-muted"><tr>
+                    <th className="p-3">{isTrunkView ? 'Trunk' : 'Account code'}</th>
+                    {isTrunkView && <th className="p-3">Site / PBX</th>}
+                    <th className="p-3 text-right">Calls</th>
+                    <th className="p-3">First seen</th>
+                    <th className="p-3">Last seen</th>
+                    {canMap && <th className="p-3 text-right">Organization</th>}
+                  </tr></thead>
+                  <tbody className="divide-y divide-[var(--glass-line)]">
+                    {loading || !unknownIdentifiers.length ? (
+                      <tr><td colSpan={6} className="text-center p-6 text-muted">
+                        {loading ? 'Loading…' : errorMsg ? 'Data unavailable' : 'No unknown identifiers in this range.'}
+                      </td></tr>
+                    ) : unknownIdentifiers.map((row) => (
+                      <tr key={row.pbxId + ':' + row.identifier}>
+                        <td className="p-3 font-mono font-semibold">{row.identifier}</td>
+                        {isTrunkView && <td className="p-3">{row.siteName} · {row.pbxName}</td>}
+                        <td className="p-3 text-right tabular-nums">{row.callCount.toLocaleString()}</td>
+                        <td className="p-3">{formatTimestamp(row.firstSeenAt)}</td>
+                        <td className="p-3">{formatTimestamp(row.lastSeenAt)}</td>
+                        {canMap && <td className="p-3 text-right">
+                          <button type="button" className="glass-btn-secondary px-3 py-1.5"
+                            onClick={() => setMapping(isTrunkView
+                              ? { kind: 'trunk', identifier: row.identifier, pbxId: row.pbxId!, pbxName: row.pbxName! }
+                              : { kind: 'account code', identifier: row.identifier })}>
+                            Add to Organization
+                          </button>
+                        </td>}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : <>
             <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Calls from Unknown or Unassigned Extensions
@@ -2057,6 +2148,14 @@ export function CallRecordsView({
                         </td>
                         <td className="px-4 py-2.5 font-mono font-semibold text-slate-900 dark:text-slate-100">
                           {c.resolved_extension}
+                          {canEditOrganization && (
+                            <button type="button" disabled={loading} className="glass-btn-secondary ml-2 px-2 py-1 font-sans"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setMapping({ kind: 'extension', pbxId: c.pbx_id, siteId: c.site_id, pbxName: c.pbx_name,
+                                  identifier: c.resolved_extension, firstSeenAt: c.started_at });
+                              }}>Assign</button>
+                          )}
                           {c.directory_label && (
                             <div className="font-sans font-normal text-[11px] text-slate-500 dark:text-slate-400">
                               Dir label: {c.directory_label}
@@ -2103,14 +2202,15 @@ export function CallRecordsView({
                 </tbody>
               </table>
             </div>
-            <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+            </>}
+            <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex flex-wrap gap-2 items-center justify-between text-xs text-slate-600 dark:text-slate-400">
               <span className="tabular-nums">
-                Showing {unknownCalls.length} of {unknownTotal.toLocaleString()} exception calls · Page {unknownPage} of {unknownTotalPages}
+                Showing {isExtensionView ? unknownCalls.length : unknownIdentifiers.length} of {unknownTotal.toLocaleString()} {isExtensionView ? 'exception call' : 'identifier'}{unknownTotal === 1 ? '' : 's'} · Page {unknownPage} of {unknownTotalPages}
               </span>
               <div className="flex items-center gap-1.5">
                 <button
                   disabled={unknownPage <= 1}
-                  onClick={() => loadUnknownExtensions(unknownPage - 1)}
+                  onClick={() => loadExceptions(unknownPage - 1)}
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
                   aria-label="Previous exception page"
                 >
@@ -2118,7 +2218,7 @@ export function CallRecordsView({
                 </button>
                 <button
                   disabled={unknownPage >= unknownTotalPages}
-                  onClick={() => loadUnknownExtensions(unknownPage + 1)}
+                  onClick={() => loadExceptions(unknownPage + 1)}
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
                   aria-label="Next exception page"
                 >
@@ -2400,7 +2500,7 @@ export function CallRecordsView({
                 </tbody>
               </table>
             </div>
-            <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+            <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex flex-wrap gap-2 items-center justify-between text-xs text-slate-600 dark:text-slate-400">
               <span className="tabular-nums">
                 Showing {zeroRows.length} of {zeroTotal.toLocaleString()} zero-usage extensions · Page {zeroPage} of {zeroTotalPages}
               </span>

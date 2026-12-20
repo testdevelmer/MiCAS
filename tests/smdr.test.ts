@@ -748,6 +748,21 @@ describe('Decimal Call Rating Engine', () => {
     expect(trace.baseSubtotalCentavos).toBe(300);
   });
 
+  it('rates international + and 00 forms using the country profile before the IDD default', () => {
+    const fallback = { ...samplePatterns[3], pattern: '^00', priority: 35, rateName: 'Default IDD' };
+    const country = { ...fallback, pattern: '^0044', priority: 40, rateName: 'UK' };
+    for (const dialedNumber of ['+442071234567', '00442071234567', '+33123456789']) {
+      const number = classifyPhilippineNumber({
+        homeAreaCode: '02', trunkAccessCode: '9', digitInputMode: 'smdr', dialedNumber, areaCodes: DEFAULT_PH_AREA_CODES,
+      });
+      const price = rateClassifiedCall({
+        direction: 'OUTBOUND', destinationType: number.destinationType, outcome: 'ANSWERED', durationSec: 65,
+        normalizedDigits: number.normalizedDigits, patterns: [fallback, country], localCallsFree: true,
+      });
+      expect(price.matchedRateName).toBe(dialedNumber.startsWith('+33') ? 'Default IDD' : 'UK');
+    }
+  });
+
   it('rates outbound NDD, MOBILE, and IDD calls against tariff plan rules', () => {
     const ndd = rateClassifiedCall({
       direction: 'OUTBOUND',

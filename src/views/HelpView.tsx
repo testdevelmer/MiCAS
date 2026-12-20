@@ -242,11 +242,13 @@ const MODULE_GUIDE: Array<{
     title: 'Call Records',
     icon: PhoneCall,
     roles: 'All signed-in roles (Department Manager, Supervisor & Employee scoped to own department)',
-    subTabs: ['All Calls', 'Unknown Extensions', 'Zero Usage'],
+    subTabs: ['All Calls', 'Unknown Extensions', 'Unknown Trunks', 'Unknown Account Codes', 'Zero Usage'],
     description:
       'High-density correlated call log with Inbound/Outbound/Internal cards, independent Carrier Cost / Subscriber Subtotal / Total incl. Tax filters, Unknown Extensions & Zero Usage exception views (with site collection gap flags), and full rating calculation trace.',
     keyActions: [
       'Switch to Unknown Extensions to catch calls from unregistered or unassigned extensions on the call date, or Zero Usage to find quiet assigned extensions and distinguish collection gaps from genuine zero usage.',
+      'In Unknown Extensions, choose Assign to select an employee or create one with a department. Review the start date. The assignment ends before any later assignment.',
+      'Use Add to Organization in Unknown Trunks to map a channel on its PBX, or in Unknown Account Codes to link a code across all sites to a cost center. These changes apply to open calls.',
       'Filter independently by Carrier Cost, Subscriber Subtotal, and Total incl. Tax ranges alongside direction, destination, outcome, and multi-operator text search.',
       'Click any row to open the Call Detail Drawer with all correlated SMDR legs, fixed-width fields, Tariff Version, Matched Rule, and step-by-step Charge Calculation.',
     ],
@@ -277,6 +279,7 @@ const MODULE_GUIDE: Array<{
       'Carrier-neutral rate management supporting effective-dated rate versions, regex digit matching, initial/subsequent intervals, rounding modes, and pre-publish impact previews.',
     keyActions: [
       'Create multiple Tariff Plans with custom VAT %, Local Calls Free/Billed policy, and effective-dated Rate Versions.',
+      'Select IDD and choose Add country profile. Enter a country and calling code, edit the copied rates, then review the price preview and save a version. Other countries keep the default rate.',
       'Preview how draft rate edits impact historical open-period calls before publishing a new version.',
       'Test Philippine number classification (16-case verification suite) and simulate exact centavo charges in Costing Simulator.',
     ],
@@ -326,6 +329,7 @@ const MODULE_GUIDE: Array<{
   {
     tab: 'alerts',
     title: 'Alerts',
+    subTabs: ['Alert Feed', 'Call Accounting Rules', 'Delivery Log & Retries'],
     icon: ShieldAlert,
     roles: 'View: All · Acknowledge: Super/System/Billing Admin, Dept Manager, Supervisor · Edit Rules: Super/System/Billing Admin · SMTP & Webhooks: Super/System Admin (read: Billing Admin, Auditor)',
     description:
@@ -333,7 +337,7 @@ const MODULE_GUIDE: Array<{
     keyActions: [
       'Tune thresholds (in PHP, Minutes, or Call Count) and enable/disable rules for High-Cost, Long Duration, IDD, After-Hours, Repeated Destination, and Department Spend Limit.',
       'Configure Direct SMTP Delivery and HMAC-signed JSON, Slack, or Microsoft Teams webhook endpoints (with encrypted secret storage or server env variables) for alert events, PBX collector alerts, and scheduled reports.',
-      'Monitor the Notification delivery log & retries panel (up to 3 automatic exponential-backoff retries plus manual Retry), and jump directly from any alert to matching Call Records.',
+      'Monitor the Delivery Log & Retries tab (up to 3 automatic exponential-backoff retries plus manual Retry), and jump directly from any alert to matching Call Records.',
       'Acknowledge individual events or clear all open alerts for a site.',
     ],
   },
