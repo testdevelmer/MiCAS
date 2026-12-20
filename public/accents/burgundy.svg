@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="280" height="80" viewBox="0 0 280 80">
+  <defs>
+    <linearGradient id="satin" x2="0" y2="1">
+      <stop stop-color="#fff" stop-opacity=".09"/>
+      <stop offset=".43" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#320315" stop-opacity=".11"/>
+    </linearGradient>
+    <path id="fold" d="M0 10C52 10 82 38 148 18S228 10 280 10V30C228 30 214 18 148 38S52 30 0 30Z"/>
+  </defs>
+  <g fill="url(#satin)">
+    <use href="#fold" y="-20"/><use href="#fold"/><use href="#fold" y="20"/>
+    <use href="#fold" y="40"/><use href="#fold" y="60"/>
+  </g>
+</svg>

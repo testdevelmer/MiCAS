@@ -151,14 +151,25 @@ def check_ui(page, url, password):
         button("Solid").click()
     assert save.value.json()["uiTheme"]["colorMode"] == "light"
     expect(button("Save Theme to Server")).to_be_enabled()
-    with page.expect_response(lambda r: r.url.endswith("/system/theme") and r.request.method == "PUT") as wooden:
-        button("Wooden").click()
-    assert wooden.value.json()["uiTheme"]["accentHue"] == "wooden"
-    expect(button("Wooden")).to_have_attribute("aria-pressed", "true")
+    # Each palette has its own pattern, including when switching away from Wooden.
+    for label, hue in [("Wooden", "wooden"), ("Burgundy", "burgundy"), ("Teal", "teal"),
+                       ("Sky Blue", "sky"), ("Indigo", "indigo"), ("Emerald", "emerald")]:
+        with page.expect_response(lambda r: r.url.endswith("/system/theme") and r.request.method == "PUT") as accent:
+            button(label).click()
+        theme = accent.value.json()["uiTheme"]
+        assert theme["accentHue"] == hue and theme["colorMode"] == "light"
+        expect(button(label)).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("html")).to_have_attribute("data-accent-hue", hue)
+        expect(page.locator("html")).to_have_class(re.compile(r"\bdark\b"))
+        pattern = "wood-grain.svg" if hue == "wooden" else f"accents/{hue}.svg"
+        for selector in [".app-topbar", ".app-brand", ".app-nav-item[aria-current=page]",
+                         ".glass-btn-primary", f"[data-swatch={hue}]"]:
+            background = page.locator(selector).first.evaluate("e => getComputedStyle(e).backgroundImage")
+            assert pattern in background, (hue, selector)
     page.reload()
     expect(admin).to_be_visible()
-    expect(page.locator("html")).to_have_attribute("data-accent-hue", "wooden")
-    assert "wood-grain.svg" in page.locator(".app-topbar").evaluate("e => getComputedStyle(e).backgroundImage")
+    expect(page.locator("html")).to_have_attribute("data-accent-hue", "emerald")
+    assert "accents/emerald.svg" in page.locator(".app-topbar").evaluate("e => getComputedStyle(e).backgroundImage")
     expect(page.locator("html")).to_have_class(re.compile(r"\bdark\b"))
     button("Dashboard").click()
     expect(chart).to_be_visible()

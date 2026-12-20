@@ -20,7 +20,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiDownload, apiFetch, formatTimestamp, setAuthToken } from '../lib/api.ts';
 import { MIVB_SMDR_GOLDEN_RULES } from '../lib/mivbGuidelines.ts';
 import { isDepartmentScopedRole } from '../lib/permissions.ts';
-import { normalizeUiTheme } from '../lib/theme.ts';
+import { getAccentHex, normalizeUiTheme } from '../lib/theme.ts';
 import type { UiThemeSettings, UserRole } from '../types/smdr.ts';
 
 interface DataRetentionPolicy {
@@ -125,13 +125,13 @@ interface DoctorCheck {
   detail: string;
 }
 
-const ACCENT_OPTIONS: Array<{ id: UiThemeSettings['accentHue']; label: string; swatch: string }> = [
-  { id: 'burgundy', label: 'Burgundy', swatch: '#881337' },
-  { id: 'teal', label: 'Teal', swatch: '#0f766e' },
-  { id: 'sky', label: 'Sky Blue', swatch: '#0369a1' },
-  { id: 'indigo', label: 'Indigo', swatch: '#4338ca' },
-  { id: 'emerald', label: 'Emerald', swatch: '#047857' },
-  { id: 'wooden', label: 'Wooden', swatch: '#804521' },
+const ACCENT_OPTIONS: Array<{ id: UiThemeSettings['accentHue']; label: string }> = [
+  { id: 'burgundy', label: 'Burgundy' },
+  { id: 'teal', label: 'Teal' },
+  { id: 'sky', label: 'Sky Blue' },
+  { id: 'indigo', label: 'Indigo' },
+  { id: 'emerald', label: 'Emerald' },
+  { id: 'wooden', label: 'Wooden' },
 ];
 
 const RBAC_MATRIX: Array<{ role: string; calls: string; billing: string; pbx: string; admin: string }> = [
@@ -1063,13 +1063,13 @@ export function AdminLinuxView({
           <div className="glass-panel rounded-[18px] p-5 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
               <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-[var(--dashboard-accent)]" />
+                <Sparkles aria-hidden="true" className="w-4 h-4 shrink-0 self-start mt-0.5 text-[var(--dashboard-accent)]" />
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                     Workspace appearance
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
-                    These settings are shared. Use the toolbar to switch light or dark mode for this browser. The accent color and Mitel surface palette also apply to PDF exports.
+                    These settings are shared. Each accent adds a pattern to the header, selected navigation item and primary buttons. Charts and PDF reports use the accent color. Use the toolbar to switch light or dark mode for this browser.
                   </p>
                 </div>
               </div>
@@ -1160,7 +1160,7 @@ export function AdminLinuxView({
 
               <div className="md:col-span-2 lg:col-span-3">
                 <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Accent Palette (UI &amp; Reports)</div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2">
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(122px,1fr))] gap-2">
                   {ACCENT_OPTIONS.map((opt) => {
                     const selected = uiTheme.accentHue === opt.id;
                     return (
@@ -1184,7 +1184,7 @@ export function AdminLinuxView({
                             : 'glass-subsurface text-slate-700 dark:text-slate-300 hover:brightness-105'
                         }`}
                       >
-                        <span data-swatch={opt.id} className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: opt.swatch }} />
+                        <span data-swatch={opt.id} className="w-8 h-5 rounded-md shrink-0" style={{ backgroundColor: getAccentHex(opt.id) }} />
                         <span>{opt.label}</span>
                       </button>
                     );
