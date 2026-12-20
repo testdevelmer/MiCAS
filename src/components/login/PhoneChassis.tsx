@@ -255,7 +255,7 @@ export function PhoneChassis({
           <div className="pointer-events-none absolute inset-[2px] rounded-[20px] border border-white/[0.06]" />
         </motion.div>
         <motion.div
-          className="relative z-20 flex items-center justify-between mb-3 md:mb-0 md:block md:h-4"
+          className="relative z-10 flex items-center justify-between mb-3 md:mb-0 md:block md:h-4 md:pointer-events-none"
           initial={
             isExiting
               ? {
@@ -280,13 +280,13 @@ export function PhoneChassis({
               onToggleOffHook={onToggleOffHook}
             />
           </div>
-          <div className="md:absolute md:top-1.5 md:right-7">
+          <div className="md:absolute md:top-1.5 md:right-7 md:pointer-events-auto">
             <StatusLED phoneState={phoneState} reducedMotion={reducedMotion} pageVisible={pageVisible} />
           </div>
         </motion.div>
-        <div className="relative z-10 flex flex-col md:flex-row items-stretch gap-3 md:pt-1">
+        <div className="relative z-20 flex flex-col md:flex-row items-stretch gap-3 md:pt-1">
           <motion.div
-            className="hidden md:block relative w-[164px] lg:w-[176px] shrink-0 -mt-[76px] z-20"
+            className="hidden md:block relative w-[164px] lg:w-[176px] shrink-0 -mt-[76px] z-30"
             initial={
               isExiting
                 ? {

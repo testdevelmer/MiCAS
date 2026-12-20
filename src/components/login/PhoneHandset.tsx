@@ -39,17 +39,26 @@ export function PhoneHandset({
       }}
       animate={
         reducedMotion
-          ? void 0
+          ? {
+              y: offHook ? -4 : 0,
+              x: 0,
+              scale: offHook ? 1.01 : 1,
+            }
           : {
-              y: offHook ? -3 : hovered ? -1.5 : 0,
+              y: offHook ? -8 : hovered ? -2.5 : 0,
               x: failed ? [0, -4, 4, -3, 3, 0] : 0,
+              scale: offHook ? 1.02 : hovered ? 1.005 : 1,
             }
       }
-      transition={{
-        type: 'spring',
-        stiffness: 320,
-        damping: 22,
-      }}
+      transition={
+        reducedMotion
+          ? { duration: 0 }
+          : {
+              type: 'spring',
+              stiffness: 320,
+              damping: 22,
+            }
+      }
     >
       <div className="flex items-center gap-2.5">
         <span className="flex gap-1" aria-hidden="true">
@@ -62,7 +71,7 @@ export function PhoneHandset({
         </span>
       </div>
       <span
-        className={`text-[11px] font-medium px-2 py-0.5 rounded-md transition-colors ${offHook ? 'bg-[#be123c]/30 text-[#fda4af]' : 'bg-white/5 text-slate-400 group-hover:text-slate-200'}`}
+        className={`text-[11px] font-medium px-2 py-0.5 rounded-md transition-colors ${offHook ? 'bg-[color-mix(in_srgb,var(--accent-primary,#be123c)_35%,transparent)] text-[var(--dashboard-accent,#fda4af)]' : 'bg-white/5 text-slate-400 group-hover:text-slate-200'}`}
       >
         {offHook ? 'Place On Hook' : 'Pick Up'}
       </span>
@@ -75,27 +84,31 @@ export function PhoneHandset({
       onMouseLeave={() => onHoverChange(false)}
       aria-pressed={offHook}
       aria-label={offHook ? 'Place handset on hook' : 'Pick up handset'}
-      className="relative block w-full h-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] rounded-[24px] select-none"
+      data-off-hook={offHook ? 'true' : 'false'}
+      style={{ transformOrigin: '50% 62%' }}
+      className="relative block w-full h-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] rounded-[24px] select-none will-change-transform"
       initial={
-        !reducedMotion && {
-          y: -14,
-          opacity: 0.4,
-        }
+        reducedMotion
+          ? false
+          : {
+              y: -14,
+              opacity: 0.4,
+            }
       }
       animate={
         reducedMotion
           ? {
-              y: 0,
-              x: 0,
-              rotate: 0,
-              scale: 1,
+              y: offHook ? -26 : 0,
+              x: offHook ? -10 : 0,
+              rotate: offHook ? -4.5 : 0,
+              scale: offHook ? 1.035 : 1,
               opacity: 1,
             }
           : {
-              y: offHook ? -14 : hovered ? -7 : 0,
-              x: failed ? [0, -4, 4, -3, 3, 0] : offHook ? -6 : 0,
-              rotate: offHook ? -3.2 : hovered ? -1.4 : 0,
-              scale: offHook ? 1.028 : hovered ? 1.015 : 1,
+              y: offHook ? -40 : hovered ? -9 : 0,
+              x: failed ? [0, -4, 4, -3, 3, 0] : offHook ? -14 : 0,
+              rotate: offHook ? -6.5 : hovered ? -1.4 : 0,
+              scale: offHook ? 1.055 : hovered ? 1.015 : 1,
               opacity: 1,
             }
       }
@@ -105,11 +118,14 @@ export function PhoneHandset({
               duration: 0.36,
               ease: 'easeInOut',
             }
-          : {
-              type: 'spring',
-              stiffness: 260,
-              damping: 22,
-            }
+          : reducedMotion
+            ? { duration: 0 }
+            : {
+                type: 'spring',
+                stiffness: 280,
+                damping: 20,
+                mass: 0.9,
+              }
       }
     >
       <svg
@@ -128,16 +144,16 @@ export function PhoneHandset({
           </linearGradient>
           <linearGradient id={`${gradientId}-sheen`} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#fff" stopOpacity="0.02" />
-            <stop offset="38%" stopColor="#fff" stopOpacity="0.09" />
+            <stop offset="38%" stopColor="#fff" stopOpacity="0.11" />
             <stop offset="100%" stopColor="#fff" stopOpacity="0" />
           </linearGradient>
-          <filter id={`${gradientId}-drop`} x="-40%" y="-10%" width="190%" height="130%">
+          <filter id={`${gradientId}-drop`} x="-70%" y="-25%" width="260%" height="165%">
             <feDropShadow
-              dx={offHook ? 12 : 5}
-              dy={offHook ? 14 : 6}
-              stdDeviation={offHook ? 10 : 5}
+              dx={offHook ? 22 : 5}
+              dy={offHook ? 28 : 6}
+              stdDeviation={offHook ? 14 : 5}
               floodColor="#000"
-              floodOpacity="0.6"
+              floodOpacity={offHook ? 0.72 : 0.6}
             />
           </filter>
         </defs>
@@ -145,8 +161,8 @@ export function PhoneHandset({
           <path
             d="M7 20 C7 9 11 6 20 5 Q50 1 80 5 C89 6 94 9 94 20 C96 140 93 250 91 330 C90 420 89 500 88 572 C87 588 80 593 68 595 Q50 598 32 595 C20 593 13 588 12 572 C10 480 8 400 8 320 C7 220 6 120 7 20 Z"
             fill={`url(#${gradientId}-body)`}
-            stroke={offHook ? '#fb7185' : hovered ? '#8A95A6' : '#4A525D'}
-            strokeWidth={offHook ? 1.8 : 1}
+            stroke={offHook ? 'var(--dashboard-accent, #fb7185)' : hovered ? '#8A95A6' : '#4A525D'}
+            strokeWidth={offHook ? 2.2 : 1}
             vectorEffect="non-scaling-stroke"
           />
           <rect x="18" y="178" width="64" height="400" rx="20" fill={`url(#${gradientId}-sheen)`} />
