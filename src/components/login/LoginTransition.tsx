@@ -70,7 +70,7 @@ function ScrubbedLogoutPlaceholder() {
       aria-hidden="true"
       className="fixed inset-0 z-10 flex glass-canvas pointer-events-none select-none overflow-hidden"
     >
-      <div className="hidden md:flex w-[224px] shrink-0 m-[14px] mr-0 rounded-[22px] border border-white/15 bg-white/55 dark:bg-[#160b12]/70 p-4 flex-col gap-4">
+      <div className="hidden md:flex w-[224px] shrink-0 m-[14px] mr-0 rounded-[22px] border border-white/15 bg-white/55 dark:bg-[#0a1733]/70 p-4 flex-col gap-4">
         <div className="h-8 rounded-xl bg-black/5 dark:bg-white/5" />
         <div className="space-y-2.5 flex-1">
           <div className="h-7 rounded-lg bg-black/5 dark:bg-white/5" />
@@ -81,14 +81,14 @@ function ScrubbedLogoutPlaceholder() {
         <div className="h-14 rounded-xl bg-black/5 dark:bg-white/5" />
       </div>
       <div className="flex-1 flex flex-col p-3.5 md:p-6 gap-4">
-        <div className="h-14 rounded-[18px] border border-white/15 bg-white/55 dark:bg-[#160b12]/70" />
+        <div className="h-14 rounded-[18px] border border-white/15 bg-white/55 dark:bg-[#0a1733]/70" />
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-          <div className="h-32 rounded-[20px] border border-white/15 bg-white/55 dark:bg-[#160b12]/70" />
-          <div className="h-32 rounded-[20px] border border-white/15 bg-white/55 dark:bg-[#160b12]/70" />
-          <div className="h-32 rounded-[20px] border border-white/15 bg-white/55 dark:bg-[#160b12]/70" />
-          <div className="h-32 rounded-[20px] border border-white/15 bg-white/55 dark:bg-[#160b12]/70" />
+          <div className="h-32 rounded-[20px] border border-white/15 bg-white/55 dark:bg-[#0a1733]/70" />
+          <div className="h-32 rounded-[20px] border border-white/15 bg-white/55 dark:bg-[#0a1733]/70" />
+          <div className="h-32 rounded-[20px] border border-white/15 bg-white/55 dark:bg-[#0a1733]/70" />
+          <div className="h-32 rounded-[20px] border border-white/15 bg-white/55 dark:bg-[#0a1733]/70" />
         </div>
-        <div className="flex-1 rounded-[20px] border border-white/15 bg-white/50 dark:bg-[#160b12]/65" />
+        <div className="flex-1 rounded-[20px] border border-white/15 bg-white/50 dark:bg-[#0a1733]/65" />
       </div>
     </div>
   );
@@ -193,7 +193,7 @@ export function LoginTransition({
           }}
         >
           {/* Expanding interior surface sheen matching MiCAS touchscreen */}
-          <div className="absolute inset-0 bg-gradient-to-br from-white/55 via-white/15 to-transparent dark:from-[#1b0f17]/70 dark:via-[#12090f]/45 dark:to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-br from-white/55 via-white/15 to-transparent dark:from-[#0d1c3d]/70 dark:via-[#07122b]/45 dark:to-transparent" />
         </motion.div>
       </div>
     );
@@ -241,7 +241,7 @@ export function LoginTransition({
           ease: [0.22, 1, 0.36, 1],
         }}
       >
-        <div className="absolute inset-0 bg-gradient-to-br from-white/50 via-white/15 to-transparent dark:from-[#1b0f17]/75 dark:via-[#12090f]/45 dark:to-transparent" />
+        <div className="absolute inset-0 bg-gradient-to-br from-white/50 via-white/15 to-transparent dark:from-[#0d1c3d]/75 dark:via-[#07122b]/45 dark:to-transparent" />
       </motion.div>
     </div>
   );

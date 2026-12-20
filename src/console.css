@@ -1,6 +1,6 @@
 @layer base {
   :root {
-    --workspace: #f4f1f6;
+    --workspace: #f4f7fa;
     --workspace-rail: rgba(255, 255, 255, calc(var(--glass-tint, 0.78) + 0.08));
     --workspace-toolbar: rgba(255, 255, 255, calc(var(--glass-tint, 0.78) + 0.04));
     --workspace-panel: rgba(255, 255, 255, var(--glass-tint, 0.78));
@@ -19,11 +19,11 @@
   }
 
   .dark {
-    --workspace: #0b070c;
-    --workspace-rail: rgba(22, 11, 18, calc(var(--glass-tint-dark, 0.72) + 0.10));
-    --workspace-toolbar: rgba(22, 11, 18, calc(var(--glass-tint-dark, 0.72) + 0.08));
-    --workspace-panel: rgba(24, 14, 21, var(--glass-tint-dark, 0.72));
-    --workspace-inset: rgba(32, 18, 28, 0.55);
+    --workspace: #030a24;
+    --workspace-rail: rgba(10, 23, 51, calc(var(--glass-tint-dark, 0.72) + 0.10));
+    --workspace-toolbar: rgba(10, 23, 51, calc(var(--glass-tint-dark, 0.72) + 0.08));
+    --workspace-panel: rgba(13, 28, 61, var(--glass-tint-dark, 0.72));
+    --workspace-inset: rgba(16, 34, 71, 0.55);
     --workspace-line: rgba(255, 255, 255, 0.10);
     --workspace-hover: rgba(255, 255, 255, 0.08);
     --workspace-ink: #f8f4f7;
@@ -36,31 +36,31 @@
   }
 
   .ui-solid {
-    --workspace: #f4f1f6;
+    --workspace: #f4f7fa;
     --workspace-rail: #ffffff;
     --workspace-toolbar: #ffffff;
     --workspace-panel: #ffffff;
-    --workspace-inset: #f8fafc;
+    --workspace-inset: #f4f7fa;
     --workspace-line: #e2e8f0;
     --workspace-panel-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
   }
 
   .dark.ui-solid {
-    --workspace: #090d16;
-    --workspace-rail: #0f172a;
-    --workspace-toolbar: #0f172a;
-    --workspace-panel: #0f172a;
-    --workspace-inset: #1e293b;
-    --workspace-line: #1e293b;
+    --workspace: #030a24;
+    --workspace-rail: #0a1733;
+    --workspace-toolbar: #0a1733;
+    --workspace-panel: #0a1733;
+    --workspace-inset: #102247;
+    --workspace-line: #162b54;
     --workspace-panel-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
   }
 
   .ui-console {
-    --workspace: #eef3f8;
-    --workspace-rail: #f7fafd;
-    --workspace-toolbar: #f8fbfe;
+    --workspace: #f4f7fa;
+    --workspace-rail: #f8fafd;
+    --workspace-toolbar: #f9fbfd;
     --workspace-panel: #ffffff;
-    --workspace-inset: #f1f6fb;
+    --workspace-inset: #eef3f8;
     --workspace-line: #d8e2ec;
     --workspace-hover: #eaf1f8;
     --workspace-ink: #15263d;
@@ -69,13 +69,13 @@
   }
 
   .dark.ui-console {
-    --workspace: #080f1a;
-    --workspace-rail: #0b1522;
-    --workspace-toolbar: #0a1421;
-    --workspace-panel: #0e1b2b;
-    --workspace-inset: #0a1625;
-    --workspace-line: #22364a;
-    --workspace-hover: #15283c;
+    --workspace: #030a24;
+    --workspace-rail: #081228;
+    --workspace-toolbar: #071024;
+    --workspace-panel: #0c1b3a;
+    --workspace-inset: #09152e;
+    --workspace-line: #1b3159;
+    --workspace-hover: #13284d;
     --workspace-ink: #edf5fc;
     --workspace-muted: #9aafc5;
     --workspace-panel-shadow: 0 2px 6px #00000022;
@@ -89,20 +89,24 @@
   }
 
   :root:not(.ui-console):not(.ui-solid) .app-shell {
-    background-color: #f4f1f6;
+    background-color: var(--bg-base, #f4f7fa);
     background-image:
-      radial-gradient(62vmax 52vmax at 4% -6%, var(--canvas-glow-1, rgba(159, 18, 57, 0.15)) 0px, transparent 62%),
-      radial-gradient(56vmax 48vmax at 98% 4%, var(--canvas-glow-2, rgba(99, 102, 241, 0.13)) 0px, transparent 62%),
-      radial-gradient(64vmax 54vmax at 66% 106%, var(--canvas-glow-3, rgba(136, 19, 55, 0.10)) 0px, transparent 62%);
+      radial-gradient(62vmax 52vmax at 4% -6%, var(--bg-glow-1, rgba(21, 159, 218, 0.14)) 0px, transparent 62%),
+      radial-gradient(56vmax 48vmax at 98% 4%, var(--bg-glow-2, rgba(21, 50, 95, 0.09)) 0px, transparent 62%),
+      radial-gradient(64vmax 54vmax at 66% 106%, var(--bg-glow-3, rgba(0, 161, 244, 0.10)) 0px, transparent 62%),
+      radial-gradient(46vmax 42vmax at -4% 96%, var(--bg-glow-4, rgba(21, 50, 95, 0.07)) 0px, transparent 62%),
+      var(--bg-sheen, linear-gradient(160deg, #ffffff 0%, #f4f7fa 50%, #ebf2f9 100%));
     background-attachment: fixed;
   }
 
   :root.dark:not(.ui-console):not(.ui-solid) .app-shell {
-    background-color: #0b070c;
+    background-color: var(--bg-base, #030a24);
     background-image:
-      radial-gradient(62vmax 52vmax at 4% -6%, var(--canvas-glow-1, rgba(159, 18, 57, 0.30)) 0px, transparent 62%),
-      radial-gradient(56vmax 48vmax at 98% 4%, var(--canvas-glow-2, rgba(79, 70, 229, 0.20)) 0px, transparent 62%),
-      radial-gradient(64vmax 54vmax at 66% 106%, var(--canvas-glow-3, rgba(136, 19, 55, 0.22)) 0px, transparent 62%);
+      radial-gradient(62vmax 52vmax at 4% -6%, var(--bg-glow-1, rgba(21, 50, 95, 0.68)) 0px, transparent 62%),
+      radial-gradient(56vmax 48vmax at 98% 4%, var(--bg-glow-2, rgba(21, 159, 218, 0.22)) 0px, transparent 62%),
+      radial-gradient(64vmax 54vmax at 66% 106%, var(--bg-glow-3, rgba(0, 161, 244, 0.16)) 0px, transparent 62%),
+      radial-gradient(46vmax 42vmax at -4% 96%, var(--bg-glow-4, rgba(11, 31, 71, 0.62)) 0px, transparent 62%),
+      var(--bg-sheen, linear-gradient(160deg, #030a24 0%, #071535 52%, #040d29 100%));
     background-attachment: fixed;
   }
 
@@ -543,7 +547,7 @@
 
   .ui-console .glass-canvas {
     background-color: var(--workspace);
-    background-image: radial-gradient(ellipse at 48% 0, var(--workspace-accent-bg), transparent 65%);
+    background-image: radial-gradient(ellipse at 48% 0, var(--bg-console-glow, rgba(21, 159, 218, 0.10)), transparent 65%);
   }
 
   .ui-console .glass-panel,

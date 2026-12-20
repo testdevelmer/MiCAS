@@ -533,7 +533,7 @@ export function PhoneTouchscreen({
         </div>
         <motion.div
           ref={touchscreenRef}
-          className={`relative flex-1 rounded-[3px] bg-white/95 dark:bg-[#160c13]/95 text-slate-900 dark:text-slate-100 flex flex-col overflow-hidden ${mode === 'bootstrap' ? 'max-h-[78vh] overflow-y-auto' : 'md:min-h-[396px]'}`}
+          className={`relative flex-1 rounded-[3px] bg-white/95 dark:bg-[#0a1733]/95 text-slate-900 dark:text-slate-100 flex flex-col overflow-hidden ${mode === 'bootstrap' ? 'max-h-[78vh] overflow-y-auto' : 'md:min-h-[396px]'}`}
           style={{
             boxShadow: isConnected
               ? '0 0 0 1.5px rgba(20, 184, 166, 0.55), 0 0 34px rgba(20, 184, 166, 0.32), inset 0 0 22px rgba(20, 184, 166, 0.10)'

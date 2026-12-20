@@ -22,6 +22,15 @@
     --canvas-glow-2: rgba(99, 102, 241, 0.13);
     --canvas-glow-3: rgba(136, 19, 55, 0.10);
 
+    /* Mitel-inspired canvas background palette (Light) */
+    --bg-base: #f4f7fa;
+    --bg-glow-1: rgba(21, 159, 218, 0.14);
+    --bg-glow-2: rgba(21, 50, 95, 0.09);
+    --bg-glow-3: rgba(0, 161, 244, 0.10);
+    --bg-glow-4: rgba(21, 50, 95, 0.07);
+    --bg-sheen: linear-gradient(160deg, #ffffff 0%, #f4f7fa 50%, #ebf2f9 100%);
+    --bg-console-glow: rgba(21, 159, 218, 0.09);
+
     /* Specular glass & sunken surface lighting tokens (Light Glass) */
     --glass-edge: rgba(255, 255, 255, 0.86);
     --glass-hi: rgba(255, 255, 255, 0.88);
@@ -40,6 +49,15 @@
     --canvas-glow-1: rgba(159, 18, 57, 0.30);
     --canvas-glow-2: rgba(79, 70, 229, 0.20);
     --canvas-glow-3: rgba(136, 19, 55, 0.22);
+
+    /* Mitel-inspired canvas background palette (Dark Midnight Navy) */
+    --bg-base: #030a24;
+    --bg-glow-1: rgba(21, 50, 95, 0.68);
+    --bg-glow-2: rgba(21, 159, 218, 0.22);
+    --bg-glow-3: rgba(0, 161, 244, 0.16);
+    --bg-glow-4: rgba(11, 31, 71, 0.62);
+    --bg-sheen: linear-gradient(160deg, #030a24 0%, #071535 52%, #040d29 100%);
+    --bg-console-glow: rgba(21, 159, 218, 0.15);
 
     /* Specular glass & sunken surface lighting tokens (Dark Glass) */
     --glass-edge: rgba(255, 255, 255, 0.14);
@@ -80,29 +98,31 @@ select option {
 }
 
 .dark select option {
-  background-color: #160c13;
+  background-color: #0a1733;
   color: #f8fafc;
 }
 
 @layer components {
-  /* Atmospheric backdrop giving depth behind translucent glass planes */
+  /* Mitel-inspired atmospheric backdrop adapting to light and dark mode */
   .glass-canvas {
-    background-color: #f4f1f6;
+    background-color: var(--bg-base);
     background-image:
-      radial-gradient(62vmax 52vmax at 4% -6%, var(--canvas-glow-1) 0px, transparent 62%),
-      radial-gradient(56vmax 48vmax at 98% 4%, var(--canvas-glow-2) 0px, transparent 62%),
-      radial-gradient(64vmax 54vmax at 66% 106%, var(--canvas-glow-3) 0px, transparent 62%),
-      radial-gradient(46vmax 42vmax at -4% 96%, rgba(148, 163, 184, 0.16) 0px, transparent 62%);
+      radial-gradient(62vmax 52vmax at 4% -6%, var(--bg-glow-1) 0px, transparent 62%),
+      radial-gradient(56vmax 48vmax at 98% 4%, var(--bg-glow-2) 0px, transparent 62%),
+      radial-gradient(64vmax 54vmax at 66% 106%, var(--bg-glow-3) 0px, transparent 62%),
+      radial-gradient(46vmax 42vmax at -4% 96%, var(--bg-glow-4) 0px, transparent 62%),
+      var(--bg-sheen);
     background-attachment: fixed;
   }
 
   .dark .glass-canvas {
-    background-color: #0b070c;
+    background-color: var(--bg-base);
     background-image:
-      radial-gradient(62vmax 52vmax at 4% -6%, var(--canvas-glow-1) 0px, transparent 62%),
-      radial-gradient(56vmax 48vmax at 98% 4%, var(--canvas-glow-2) 0px, transparent 62%),
-      radial-gradient(64vmax 54vmax at 66% 106%, var(--canvas-glow-3) 0px, transparent 62%),
-      radial-gradient(46vmax 42vmax at -4% 96%, rgba(30, 27, 75, 0.34) 0px, transparent 62%);
+      radial-gradient(62vmax 52vmax at 4% -6%, var(--bg-glow-1) 0px, transparent 62%),
+      radial-gradient(56vmax 48vmax at 98% 4%, var(--bg-glow-2) 0px, transparent 62%),
+      radial-gradient(64vmax 54vmax at 66% 106%, var(--bg-glow-3) 0px, transparent 62%),
+      radial-gradient(46vmax 42vmax at -4% 96%, var(--bg-glow-4) 0px, transparent 62%),
+      var(--bg-sheen);
     background-attachment: fixed;
   }
 
@@ -136,14 +156,14 @@ select option {
   }
 
   .dark .glass-panel {
-    background-color: rgba(24, 14, 21, var(--glass-tint-dark));
+    background-color: rgba(13, 28, 61, var(--glass-tint-dark));
     border-color: var(--glass-edge);
     box-shadow:
       inset 0 1px 0 var(--glass-hi),
       var(--glass-shadow);
   }
 
-  /* Floating frosted sidebar rail (porcelain glass in light mode, deep wine-obsidian glass in dark mode) */
+  /* Floating frosted sidebar rail (porcelain glass in light mode, midnight navy glass in dark mode) */
   .glass-sidebar {
     background-color: rgba(255, 255, 255, calc(var(--glass-tint) + 0.08));
     backdrop-filter: blur(var(--glass-blur)) saturate(175%);
@@ -155,7 +175,7 @@ select option {
   }
 
   .dark .glass-sidebar {
-    background-color: rgba(22, 11, 18, calc(var(--glass-tint-dark) + 0.10));
+    background-color: rgba(10, 23, 51, calc(var(--glass-tint-dark) + 0.10));
     border-color: var(--glass-edge);
     box-shadow:
       inset 0 1px 0 var(--glass-hi),
@@ -183,7 +203,7 @@ select option {
   }
 
   .dark .glass-header {
-    background-color: rgba(22, 11, 18, calc(var(--glass-tint-dark) + 0.08));
+    background-color: rgba(10, 23, 51, calc(var(--glass-tint-dark) + 0.08));
     border-color: var(--glass-edge);
     box-shadow:
       inset 0 1px 0 var(--glass-hi),
@@ -200,17 +220,17 @@ select option {
   }
 
   .dark .glass-subsurface {
-    background-color: rgba(28, 16, 24, 0.52);
+    background-color: rgba(16, 34, 71, 0.52);
     border-color: var(--glass-line);
     box-shadow: inset 0 1px 0 var(--glass-hi);
   }
 
   thead.glass-subsurface.sticky {
-    background-color: rgba(250, 247, 251, 0.96);
+    background-color: rgba(244, 247, 250, 0.96);
   }
 
   .dark thead.glass-subsurface.sticky {
-    background-color: rgba(26, 15, 22, 0.96);
+    background-color: rgba(11, 25, 56, 0.96);
   }
 
   /* Sunken segmented control tray & raised frosted tab button */
@@ -281,7 +301,7 @@ select option {
   }
 
   .dark .glass-drawer {
-    background-color: rgba(20, 10, 17, 0.90);
+    background-color: rgba(8, 18, 42, 0.92);
     border-left: 1px solid var(--glass-edge);
     box-shadow: -20px 0 64px rgba(0, 0, 0, 0.68);
   }
@@ -305,7 +325,7 @@ select option {
   }
 
   .dark .glass-input {
-    background-color: rgba(24, 14, 21, 0.64);
+    background-color: rgba(10, 23, 51, 0.68);
     border-color: var(--glass-line-2);
     color: #f8fafc;
     box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.32);
@@ -313,7 +333,7 @@ select option {
 
   .dark .glass-input:focus {
     border-color: var(--dashboard-accent, var(--accent-primary));
-    background-color: rgba(24, 14, 21, 0.88);
+    background-color: rgba(10, 23, 51, 0.90);
   }
 
   /* Primary glossy glass CTA button honoring selected accent */
@@ -360,14 +380,14 @@ select option {
   }
 
   .dark .glass-btn-secondary {
-    background-color: rgba(34, 20, 29, 0.60);
+    background-color: rgba(18, 38, 79, 0.62);
     border-color: var(--glass-line-2);
     color: #f1f5f9;
     box-shadow: inset 0 1px 0 var(--glass-hi);
   }
 
   .dark .glass-btn-secondary:hover:not(:disabled) {
-    background-color: rgba(45, 26, 38, 0.86);
+    background-color: rgba(24, 49, 99, 0.88);
     border-color: var(--accent-soft-border);
   }
 
@@ -509,8 +529,8 @@ select option {
   .dark.ui-solid .glass-sidebar,
   .dark.ui-solid .glass-header,
   .dark.ui-solid .glass-drawer {
-    background-color: #0f172a;
-    border-color: #1e293b;
+    background-color: #0a1733;
+    border-color: #162b54;
   }
 
   /* Semantic workspace tokens */
