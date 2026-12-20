@@ -33,7 +33,7 @@ export interface EChartClickInfo {
 
 interface EChartPanelProps {
   option: echarts.EChartsCoreOption;
-  height?: number;
+  height?: number | string;
   dark?: boolean;
   label?: string;
   className?: string;
@@ -156,7 +156,7 @@ export function EChartPanel({
       aria-label={label}
       className={className}
       style={{
-        height: `${height}px`,
+        height,
         width: '100%',
         cursor: onChartClick ? 'pointer' : undefined,
       }}

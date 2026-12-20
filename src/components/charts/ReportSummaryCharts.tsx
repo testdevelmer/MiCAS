@@ -51,7 +51,8 @@ function Trend({ points, title, dark, accentHue, format }: Pick<Props, 'dark' | 
     while (last > 0 && !points[last].totals) last--;
     return last;
   });
-  const point = points[index];
+  const activeIndex = Math.min(index, points.length - 1);
+  const point = points[activeIndex];
   const option = useMemo(() => {
     const theme = getChartTheme(dark, accentHue);
     return {
@@ -77,14 +78,14 @@ function Trend({ points, title, dark, accentHue, format }: Pick<Props, 'dark' | 
 
   return (
     <>
-      <EChartPanel option={option} dark={dark} height={155} label={title} activeSliceIndex={index}
+      <EChartPanel option={option} dark={dark} height={155} className="grow" label={title} activeSliceIndex={activeIndex}
         onSliceHover={i => { if (i !== null) setIndex(i); }}
         onChartClick={({ dataIndex }) => { if (dataIndex !== undefined) setIndex(dataIndex); }} />
       <div className="flex items-center flex-wrap gap-2 text-[11px] tabular-nums">
         <span>{point.label} · <strong>{format(point.value)}</strong></span>
         {points.length > 1 && (
           <input type="range" aria-label="Inspect trend point" aria-valuetext={point.label + ' · ' + format(point.value)}
-            min={0} max={points.length - 1} value={index} onChange={e => setIndex(e.target.valueAsNumber)}
+            min={0} max={points.length - 1} value={activeIndex} onChange={e => setIndex(e.target.valueAsNumber)}
             className="min-w-0 flex-1 accent-[var(--dashboard-accent)]" />
         )}
       </div>
@@ -136,7 +137,7 @@ export function ReportSummaryCharts({ report, financial, dark, accentHue, onDril
   const bySite = !!summaryGroups && groupBy === 'dest';
   const slices = bySite ? reconciliation.bySite : reconciliation.byDestination;
   const split = points.length > 0 && slices.length > 0;
-  const panel = 'min-w-0 glass-subsurface border border-[var(--glass-line)] rounded-[14px] p-3.5';
+  const panel = 'min-w-0 flex flex-col glass-subsurface border border-[var(--glass-line)] rounded-[14px] p-3.5';
   return (
     <section className="@container" aria-label="Report summary charts">
       <div className={split ? 'grid gap-3 @min-[740px]:grid-cols-2' : 'grid gap-3'}>
@@ -161,9 +162,9 @@ export function ReportSummaryCharts({ report, financial, dark, accentHue, onDril
               <Trend points={points} title={metricName + ' by ' + dimension.toLowerCase()}
                 format={format} dark={dark} accentHue={accentHue} />
             ) : (
-              <div className="space-y-0.5" role="group" aria-label={metricName + ' by ' + dimension.toLowerCase()}>
+              <div className="grid grow content-stretch gap-1" role="group" aria-label={metricName + ' by ' + dimension.toLowerCase()}>
                 {bars.map((point, i) => (
-                  <button key={i} type="button" className="w-full text-left px-1 py-1.5 rounded-lg hover:bg-[var(--glass-hover)]"
+                  <button key={i} type="button" className="min-w-0 w-full text-left px-1 py-1.5 rounded-lg hover:bg-[var(--glass-hover)]"
                     aria-expanded={point.drillFilter ? undefined : expanded === i}
                     onClick={() => point.drillFilter
                       ? onDrill(point.drillFilter, 'Trunk / route · ' + point.label, point.label)
@@ -199,7 +200,7 @@ export function ReportSummaryCharts({ report, financial, dark, accentHue, onDril
               <h3 className="font-semibold">Calls by {bySite ? 'site' : 'destination'}</h3>
               <span className="text-[11px] app-muted">Select to inspect calls</span>
             </div>
-            <SegmentedDonutBreakdown dark={dark} accentHue={accentHue} chartHeight={160}
+            <SegmentedDonutBreakdown dark={dark} accentHue={accentHue}
               ariaLabel={bySite ? 'Summary call share by site' : 'Summary call share by destination'}
               totalLabel="Calls" totalDisplay={count(reconciliation.totals.calls)}
               items={slices.map((row, i) => ({

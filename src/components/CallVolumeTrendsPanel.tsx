@@ -456,7 +456,7 @@ export function CallVolumeTrendsPanel({
               </div>
             </div>
 
-            <div className="h-[260px] w-full">
+            <div className="h-[260px] grow w-full">
               <ResponsiveContainer width="100%" height="100%">
                 {stackMode === 'extension' ? (
                   <BarChart data={data?.hourly ?? []} margin={{ top: 8, right: 8, left: 0, bottom: 2 }}>
@@ -466,7 +466,8 @@ export function CallVolumeTrendsPanel({
                       tick={{ fill: chartTheme.axisLabel, fontSize: 11 }}
                       axisLine={{ stroke: chartTheme.axisLine }}
                       tickLine={false}
-                      interval={2}
+                      interval="equidistantPreserveStart"
+                      minTickGap={10}
                     />
                     <YAxis
                       tick={{ fill: chartTheme.axisLabel, fontSize: 11 }}
@@ -551,7 +552,8 @@ export function CallVolumeTrendsPanel({
                       tick={{ fill: chartTheme.axisLabel, fontSize: 11 }}
                       axisLine={{ stroke: chartTheme.axisLine }}
                       tickLine={false}
-                      interval={2}
+                      interval="equidistantPreserveStart"
+                      minTickGap={10}
                     />
                     <YAxis
                       tick={{ fill: chartTheme.axisLabel, fontSize: 11 }}
@@ -667,7 +669,7 @@ export function CallVolumeTrendsPanel({
               </div>
             </div>
 
-            <div className="h-[260px] w-full">
+            <div className="h-[260px] grow w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
                   data={topExtensionsChartData}

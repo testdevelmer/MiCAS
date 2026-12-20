@@ -126,7 +126,7 @@ function Metric({
       <div className="dash-metric-top">
         <div className="dash-metric-label">
           <span className="dash-metric-icon" style={{ color }}>{icon}</span>
-          <span className="truncate">{label}</span>
+          <span>{label}</span>
         </div>
         {delta && (
           <span className={`dash-metric-delta ${deltaClass}`}>
@@ -135,9 +135,9 @@ function Metric({
         )}
       </div>
       <div className="dash-metric-body">
-        <div className="min-w-0">
+        <div>
           <div className="dash-metric-value">{value}</div>
-          <div className="dash-metric-detail truncate">{detail}</div>
+          <div className="dash-metric-detail">{detail}</div>
         </div>
         <div className="dash-spark-wrap">
           <InteractiveSparkline
@@ -471,7 +471,7 @@ export function DashboardView({
         ? b.subscriberChargeCentavos - a.subscriberChargeCentavos
         : b.count - a.count
     );
-    return rows.slice(0, 5).map((row, idx) => {
+    return rows.map((row, idx) => {
       const value = destMetric === 'spend' ? row.subscriberChargeCentavos : row.count;
       return {
         id: row.name,
@@ -1014,7 +1014,7 @@ export function DashboardView({
             </section>
 
             <section className="dash-panel dash-destination">
-              <PanelHeading title="Destination mix" subtitle="Top call categories">
+              <PanelHeading title="Destination mix" subtitle="Call categories">
                 <div className="dash-segment" role="group" aria-label="Destination metric">
                   <button type="button" aria-pressed={destMetric === 'spend'} onClick={() => setDestMetric('spend')}>₱</button>
                   <button type="button" aria-pressed={destMetric === 'calls'} onClick={() => setDestMetric('calls')}>Calls</button>
@@ -1054,7 +1054,6 @@ export function DashboardView({
                   items={departmentBarItems}
                   dark={darkMode}
                   accentHue={accentHue}
-                  height={232}
                   formatValue={formatPhp}
                   targetValue={departmentAvgSpend}
                   targetLabel="Avg"
@@ -1079,12 +1078,12 @@ export function DashboardView({
                       {(data.kpis.totalCalls - data.kpis.noAnswerCalls).toLocaleString()} answered
                     </div>
                   </div>
-                  <div className="mt-2">
+                  <div className="dash-triad-spark">
                     <InteractiveSparkline
                       points={answerRateSparks}
                       color={chartTheme.good}
                       dark={darkMode}
-                      height={74}
+                      height={58}
                       formatValue={(v) => `${v.toFixed(1)}%`}
                       label="Answer rate sparkline"
                     />
@@ -1101,14 +1100,17 @@ export function DashboardView({
                       {formatDuration(data.kpis.totalDurationSec)} total
                     </div>
                   </div>
-                  <div className="mt-2">
+                  <div className="dash-triad-spark">
                     <InteractiveSparkline
-                      points={sparkWindow.map((pt) => ({ label: formatBucketLabel(pt.label), value: pt.calls }))}
+                      points={sparkWindow.map((pt) => ({
+                        label: formatBucketLabel(pt.label),
+                        value: pt.calls ? Math.round(pt.totalDurationSec / pt.calls) : 0,
+                      }))}
                       color={chartTheme.indigo}
                       dark={darkMode}
-                      height={74}
-                      formatValue={(v) => `${v.toLocaleString()} calls`}
-                      label="Call cadence sparkline"
+                      height={58}
+                      formatValue={formatDuration}
+                      label="Average talk time sparkline"
                     />
                   </div>
                 </div>
@@ -1123,12 +1125,12 @@ export function DashboardView({
                       {formatMarkup(data.kpis.baseCostCentavos, data.kpis.subscriberChargeCentavos)}
                     </div>
                   </div>
-                  <div className="mt-2">
+                  <div className="dash-triad-spark">
                     <InteractiveSparkline
                       points={marginSparks}
                       color={chartTheme.accent}
                       dark={darkMode}
-                      height={74}
+                      height={58}
                       formatValue={formatPhp}
                       label="Billing margin sparkline"
                     />

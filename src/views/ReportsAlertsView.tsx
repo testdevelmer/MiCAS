@@ -1156,7 +1156,6 @@ export function ReportsAlertsView({
                     })}
                     dark={docTheme.dark}
                     accentHue={docTheme.accentHue}
-                    height={Math.max(150, Math.min(260, deptSpendList.length * 36 + 32))}
                     formatValue={formatPhp}
                     targetValue={deptLimitCentavos}
                     targetLabel="Limit"
@@ -1762,9 +1761,9 @@ export function ReportsAlertsView({
 
                   {/* Interactive Reconciliation Visual Breakdown: Destination Ring & Trunk Attribution */}
                   {preview.reconciliation.totals.calls > 0 && (
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                      <div className="glass-subsurface border border-[var(--glass-line)] rounded-[14px] p-3.5">
-                        <div className="flex items-center justify-between mb-2">
+                    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,360px),1fr))] gap-3">
+                      <div className="flex flex-col min-w-0 glass-subsurface border border-[var(--glass-line)] rounded-[14px] p-3.5">
+                        <div className="flex flex-wrap gap-1 items-center justify-between mb-2">
                           <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                             Destination {viewMode === 'usage' ? 'call share' : 'cost distribution'}
                           </span>
@@ -1774,7 +1773,7 @@ export function ReportsAlertsView({
                           items={preview.reconciliation.byDestination.map((row, idx) => {
                             const val = viewMode === 'usage' ? row.calls : row.totalWithTaxCentavos;
                             return {
-                              id: row.label,
+                              id: String(idx),
                               label: row.label,
                               value: val,
                               formattedValue: viewMode === 'usage' ? row.calls.toLocaleString() : formatPhp(val),
@@ -1789,11 +1788,10 @@ export function ReportsAlertsView({
                           totalLabel={viewMode === 'usage' ? 'Calls' : 'Incl. VAT'}
                           dark={docTheme.dark}
                           accentHue={docTheme.accentHue}
-                          chartHeight={152}
                           formatItemValue={(v) => (viewMode === 'usage' ? v.toLocaleString() : formatPhp(v))}
                           ariaLabel="Destination reconciliation breakdown"
                           onSelect={(item) => {
-                            const matched = preview.reconciliation?.byDestination.find((r) => r.label === item.id);
+                            const matched = preview.reconciliation?.byDestination[Number(item.id)];
                             if (matched) {
                               openReconciliationDrilldown(
                                 matched.drillFilter,
@@ -1805,8 +1803,8 @@ export function ReportsAlertsView({
                         />
                       </div>
 
-                      <div className="glass-subsurface border border-[var(--glass-line)] rounded-[14px] p-3.5">
-                        <div className="flex items-center justify-between mb-1">
+                      <div className="flex flex-col min-w-0 glass-subsurface border border-[var(--glass-line)] rounded-[14px] p-3.5">
+                        <div className="flex flex-wrap gap-1 items-center justify-between mb-1">
                           <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                             Trunk / route {viewMode === 'usage' ? 'volume' : 'cost ranking'}
                           </span>
@@ -1822,7 +1820,6 @@ export function ReportsAlertsView({
                           }))}
                           dark={docTheme.dark}
                           accentHue={docTheme.accentHue}
-                          height={172}
                           formatValue={(v) => (viewMode === 'usage' ? v.toLocaleString() : formatPhp(v))}
                           ariaLabel="Trunk and route reconciliation attribution"
                           onSelect={(item) => {

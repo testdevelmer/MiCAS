@@ -1,4 +1,6 @@
+import { Maximize2, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { Modal } from '../ui/Modal.tsx';
 import { EChartPanel } from '../EChartPanel.tsx';
 import { getChartTheme, rgbaFromHex, type ChartThemeTokens } from '../../lib/chart-theme.ts';
 import type { UiThemeSettings } from '../../types/smdr.ts';
@@ -114,34 +116,61 @@ export interface DonutSliceItem {
   formattedValue?: string;
 }
 
-export function SegmentedDonutBreakdown({
-  items,
-  totalLabel,
-  totalDisplay,
-  dark,
-  accentHue = 'burgundy',
-  chartHeight = 168,
-  formatItemValue = (v) => v.toLocaleString(),
-  onSelect,
-  ariaLabel,
-}: {
+interface DonutProps {
   items: DonutSliceItem[];
   totalLabel: string;
   totalDisplay: string;
   dark: boolean;
   accentHue?: UiThemeSettings['accentHue'];
-  chartHeight?: number;
   formatItemValue?: (v: number) => string;
   onSelect?: (item: DonutSliceItem) => void;
   ariaLabel: string;
-}) {
-  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+}
+
+export function SegmentedDonutBreakdown(props: DonutProps) {
+  const [expanded, setExpanded] = useState(false);
+  const close = () => setExpanded(false);
+  const expandLabel = 'Expand ' + props.ariaLabel;
+  return (
+    <div className="dash-donut">
+      <DonutContent {...props} />
+      <button type="button" className="app-icon-button dash-donut-expand"
+        aria-label={expandLabel} title={expandLabel} aria-haspopup="dialog" onClick={() => setExpanded(true)}>
+        <Maximize2 size={15} aria-hidden="true" />
+      </button>
+      <Modal open={expanded} onClose={close} size="lg" ariaLabel={props.ariaLabel}
+        panelClassName="overflow-y-auto p-4 sm:p-6">
+        <header className="flex items-center justify-between gap-2 mb-2">
+          <h2 className="text-sm font-semibold">{props.ariaLabel}</h2>
+          <button type="button" className="app-icon-button" aria-label="Close expanded chart" onClick={close}>
+            <X size={18} aria-hidden="true" />
+          </button>
+        </header>
+        <div className="dash-donut dash-donut-expanded">
+          <DonutContent {...props} onSelect={item => {
+            close();
+            props.onSelect?.(item);
+          }} />
+        </div>
+      </Modal>
+    </div>
+  );
+}
+
+const formatCount = (value: number) => value.toLocaleString();
+
+function DonutContent({
+  items, totalLabel, totalDisplay, dark, accentHue = 'burgundy',
+  formatItemValue = formatCount, onSelect, ariaLabel,
+}: DonutProps) {
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
   const theme = useMemo(() => getChartTheme(dark, accentHue), [dark, accentHue]);
 
   const activeItems = useMemo(() => items.filter((item) => item.value > 0), [items]);
   const totalSum = useMemo(() => activeItems.reduce((sum, item) => sum + item.value, 0), [activeItems]);
 
-  const hoveredItem = hoveredIdx !== null ? activeItems[hoveredIdx] ?? null : null;
+  const activeIndex = activeItems.findIndex(item => item.id === hoveredId);
+  const hoveredItem = items.find(item => item.id === hoveredId);
   const centerValue = hoveredItem
     ? hoveredItem.formattedValue ?? formatItemValue(hoveredItem.value)
     : totalDisplay;
@@ -207,11 +236,11 @@ export function SegmentedDonutBreakdown({
         {activeItems.length > 0 ? (
           <EChartPanel
             option={option}
-            height={chartHeight}
+            height="100%"
             dark={dark}
             label={ariaLabel}
-            activeSliceIndex={hoveredIdx}
-            onSliceHover={setHoveredIdx}
+            activeSliceIndex={activeIndex < 0 ? null : activeIndex}
+            onSliceHover={idx => setHoveredId(idx === null ? null : activeItems[idx]?.id ?? null)}
             onChartClick={(info) => {
               if (!onSelect || typeof info.dataIndex !== 'number') return;
               const slice = activeItems[info.dataIndex];
@@ -222,17 +251,16 @@ export function SegmentedDonutBreakdown({
           <div className="dash-donut-empty-ring" aria-hidden="true" />
         )}
         <div className="dash-donut-center">
-          <strong>{centerValue}</strong>
-          <span className="truncate max-w-[104px]">{centerSubtitle}</span>
+          <strong style={{ fontSize: `clamp(10px, ${84 / Math.max(1, centerValue.length)}cqi, var(--donut-value-size))` }}>{centerValue}</strong>
+          <span>{centerSubtitle}</span>
         </div>
       </div>
 
-      <div className="dash-donut-legend" role="list">
+      <div className="dash-donut-legend" role="group" aria-label={ariaLabel + ' legend'}>
         {items.map((item) => {
-          const activeIndex = activeItems.findIndex((a) => a.id === item.id);
           const pct = totalSum > 0 ? Math.round((item.value * 100) / totalSum) : 0;
-          const isHighlighted = hoveredIdx !== null && hoveredIdx === activeIndex;
-          const isDimmed = hoveredIdx !== null && hoveredIdx !== activeIndex;
+          const isHighlighted = hoveredItem?.id === item.id;
+          const isDimmed = hoveredItem && !isHighlighted;
           return (
             <button
               key={item.id}
@@ -240,10 +268,10 @@ export function SegmentedDonutBreakdown({
               disabled={item.disabled || (!onSelect && item.value === 0)}
               data-highlighted={isHighlighted ? 'true' : undefined}
               data-dimmed={isDimmed ? 'true' : undefined}
-              onMouseEnter={() => {
-                if (activeIndex >= 0) setHoveredIdx(activeIndex);
-              }}
-              onMouseLeave={() => setHoveredIdx(null)}
+              onMouseEnter={() => setHoveredId(item.id)}
+              onMouseLeave={() => setHoveredId(null)}
+              onFocus={() => setHoveredId(item.id)}
+              onBlur={() => setHoveredId(null)}
               onClick={() => {
                 if (onSelect && !item.disabled) onSelect(item);
               }}
@@ -251,7 +279,7 @@ export function SegmentedDonutBreakdown({
             >
               <span className="dash-donut-row-label">
                 <i style={{ background: item.color }} />
-                <span className="truncate">{item.label}</span>
+                <span>{item.label}</span>
               </span>
               <span className="dash-donut-row-val">
                 <strong>{item.formattedValue ?? formatItemValue(item.value)}</strong>
@@ -297,8 +325,8 @@ export function TelemetryGauge({
           endAngle: -25,
           min: 0,
           max: 100,
-          radius: '94%',
-          center: ['50%', '60%'],
+          radius: '90%',
+          center: ['50%', '57%'],
           splitNumber: 4,
           progress: {
             show: true,
@@ -331,7 +359,6 @@ export function TelemetryGauge({
             show: true,
             length: '48%',
             width: 3,
-            offsetCenter: [0, '-8%'],
             itemStyle: {
               color: theme.ink,
             },
@@ -360,14 +387,14 @@ export function TelemetryGauge({
           axisLabel: { show: false },
           title: {
             show: true,
-            offsetCenter: [0, '42%'],
+            offsetCenter: [0, 50],
             color: theme.muted,
             fontSize: 11,
             fontWeight: 500,
           },
           detail: {
             valueAnimation: true,
-            offsetCenter: [0, '18%'],
+            offsetCenter: [0, 30],
             fontSize: 23,
             fontWeight: 750,
             fontFamily: '"Plus Jakarta Sans", sans-serif',
@@ -392,152 +419,47 @@ export interface HorizontalBarItem {
 }
 
 export function HorizontalAttributionChart({
-  items,
-  dark,
-  accentHue = 'burgundy',
-  height = 246,
-  formatValue = (v) => v.toLocaleString(),
-  targetValue,
-  targetLabel = 'Avg',
-  onSelect,
-  ariaLabel,
+  items, dark, accentHue, formatValue = v => v.toLocaleString(),
+  targetValue, targetLabel = 'Avg', onSelect, ariaLabel,
 }: {
   items: HorizontalBarItem[];
   dark: boolean;
   accentHue?: UiThemeSettings['accentHue'];
-  height?: number;
   formatValue?: (v: number) => string;
   targetValue?: number;
   targetLabel?: string;
-  onSelect?: (item: HorizontalBarItem) => void;
+  onSelect: (item: HorizontalBarItem) => void;
   ariaLabel: string;
 }) {
-  const theme = useMemo(() => getChartTheme(dark, accentHue), [dark, accentHue]);
-
-  const option = useMemo(() => {
-    const visible = items.slice(0, 7).reverse();
-    const maxVal = Math.max(1, targetValue ?? 0, ...visible.map((i) => i.value));
-
-    return {
-      tooltip: {
-        ...theme.tooltip,
-        trigger: 'axis',
-        axisPointer: { type: 'shadow' },
-        confine: true,
-        formatter: (params: unknown) => {
-          const item = Array.isArray(params) ? params[0] : params;
-          if (!item || typeof item !== 'object') return '';
-          const p = item as { dataIndex?: number };
-          const row = typeof p.dataIndex === 'number' ? visible[p.dataIndex] : null;
-          if (!row) return '';
-          return `<div style="font-size:12px;line-height:1.45">
-            <div style="font-weight:650;color:${theme.ink}">${escapeHtml(row.label)}</div>
-            <div style="font-family:'JetBrains Mono',monospace;font-weight:700;color:${row.color ?? theme.accent}">
-              ${escapeHtml(formatValue(row.value))}
-            </div>
-            ${row.secondary ? `<div style="color:${theme.muted};font-size:11px">${escapeHtml(row.secondary)}</div>` : ''}
-          </div>`;
-        },
-      },
-      grid: { top: targetValue ? 20 : 8, right: 86, bottom: 8, left: 6, containLabel: true },
-      xAxis: {
-        type: 'value',
-        max: Math.ceil(maxVal * 1.12),
-        show: false,
-      },
-      yAxis: {
-        type: 'category',
-        data: visible.map((i) => i.label),
-        axisLine: { show: false },
-        axisTick: { show: false },
-        axisLabel: {
-          color: theme.ink,
-          fontSize: 11.5,
-          fontWeight: 500,
-          width: 110,
-          overflow: 'truncate',
-        },
-      },
-      series: [
-        {
-          type: 'bar',
-          barWidth: 11,
-          showBackground: true,
-          backgroundStyle: {
-            color: theme.trackBg,
-            borderRadius: 6,
-          },
-          label: {
-            show: true,
-            position: 'right',
-            distance: 8,
-            color: theme.ink,
-            fontFamily: '"JetBrains Mono", monospace',
-            fontSize: 11,
-            fontWeight: 600,
-            formatter: (params: unknown) => {
-              const p = params as { value?: number };
-              const val = typeof p.value === 'number' ? p.value : Number(p.value ?? 0);
-              return formatValue(val);
-            },
-          },
-          data: visible.map((item, idx) => {
-            const barColor = item.color ?? theme.series[idx % theme.series.length];
-            return {
-              value: item.value,
-              itemStyle: {
-                borderRadius: [0, 6, 6, 0],
-                color: {
-                  type: 'linear',
-                  x: 0,
-                  y: 0,
-                  x2: 1,
-                  y2: 0,
-                  colorStops: [
-                    { offset: 0, color: rgbaFromHex(barColor, 0.72) },
-                    { offset: 1, color: barColor },
-                  ],
-                },
-              },
-            };
-          }),
-          ...(targetValue && targetValue > 0
-            ? {
-                markLine: {
-                  symbol: 'none',
-                  silent: true,
-                  lineStyle: { color: theme.muted, type: 'dashed', width: 1.2 },
-                  label: {
-                    show: true,
-                    position: 'insideEndTop',
-                    formatter: `${targetLabel} ${formatValue(targetValue)}`,
-                    color: theme.muted,
-                    fontSize: 10,
-                    fontFamily: '"JetBrains Mono", monospace',
-                  },
-                  data: [{ xAxis: targetValue }],
-                },
-              }
-            : {}),
-        },
-      ],
-    };
-  }, [items, theme, formatValue, targetValue, targetLabel]);
-
-  const visible = useMemo(() => items.slice(0, 7).reverse(), [items]);
+  const theme = getChartTheme(dark, accentHue);
+  const visible = items.slice(0, 7);
+  const maximum = Math.max(1, targetValue ?? 0, ...visible.map(item => item.value));
+  const showTarget = targetValue !== undefined && targetValue > 0;
 
   return (
-    <EChartPanel
-      option={option}
-      height={height}
-      dark={dark}
-      label={ariaLabel}
-      onChartClick={(info) => {
-        if (!onSelect || typeof info.dataIndex !== 'number') return;
-        const row = visible[info.dataIndex];
-        if (row) onSelect(row);
-      }}
-    />
+    <div className="dash-ranking" role="group" aria-label={ariaLabel}>
+      {showTarget && (
+        <div className="dash-ranking-target">
+          <i aria-hidden="true" /> {targetLabel} {formatValue(targetValue)}
+        </div>
+      )}
+      {visible.map((item, index) => (
+        <button key={item.id} type="button" onClick={() => onSelect(item)} className="dash-ranking-row">
+          <span className="dash-ranking-label">
+            <span>{item.label}</span>
+            <strong>{formatValue(item.value)}</strong>
+          </span>
+          <span className="dash-ranking-track" aria-hidden="true">
+            <span style={{
+              width: (100 * item.value / maximum) + '%',
+              backgroundColor: item.color ?? theme.series[index % theme.series.length],
+            }} />
+            {showTarget && <i style={{ left: (100 * targetValue / maximum) + '%' }} />}
+          </span>
+          {item.secondary && <small>{item.secondary}</small>}
+        </button>
+      ))}
+    </div>
   );
 }
 

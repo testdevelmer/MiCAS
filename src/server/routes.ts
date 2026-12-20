@@ -826,6 +826,7 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
               COUNT(CASE WHEN direction = 'INTERNAL' THEN 1 END) as internal,
               COALESCE(SUM(subscriber_charge_centavos), 0) as costCentavos,
               COALESCE(SUM(base_cost_centavos), 0) as baseCostCentavos,
+              COALESCE(SUM(total_duration_sec), 0) as totalDurationSec,
               COUNT(CASE WHEN outcome = 'UNANSWERED' THEN 1 END) as noAnswerCalls,
               COUNT(*) as calls
        FROM logical_calls WHERE ${whereSql}
@@ -842,6 +843,7 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
               COUNT(CASE WHEN direction = 'INTERNAL' THEN 1 END) as internal,
               COALESCE(SUM(subscriber_charge_centavos), 0) as chargeCentavos,
               COALESCE(SUM(base_cost_centavos), 0) as baseCostCentavos,
+              COALESCE(SUM(total_duration_sec), 0) as totalDurationSec,
               COUNT(CASE WHEN outcome = 'UNANSWERED' THEN 1 END) as noAnswerCalls,
               COUNT(*) as calls
        FROM logical_calls WHERE ${whereSql}

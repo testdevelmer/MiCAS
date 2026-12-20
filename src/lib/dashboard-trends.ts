@@ -1,5 +1,6 @@
 interface TrendTotals {
   calls: number;
+  totalDurationSec: number;
   outbound: number;
   inbound: number;
   internal: number;
@@ -18,7 +19,7 @@ type TrendInterval = 'hour' | 'day' | 'month';
 
 const DAY_MS = 86_400_000;
 const emptyTotals: TrendTotals = {
-  calls: 0, outbound: 0, inbound: 0, internal: 0, noAnswerCalls: 0, baseCostCentavos: 0,
+  calls: 0, totalDurationSec: 0, outbound: 0, inbound: 0, internal: 0, noAnswerCalls: 0, baseCostCentavos: 0,
 };
 
 function monthIndex(date: string) {
@@ -73,6 +74,7 @@ export function getDashboardTrend(data: DashboardTrendData, granularity: 'hour' 
     const index = monthIndex(row.date);
     const point = months.get(index) ?? { ...emptyTotals, label: monthLabel(index), charge: 0 };
     point.calls += row.calls;
+    point.totalDurationSec += row.totalDurationSec;
     point.outbound += row.outbound;
     point.inbound += row.inbound;
     point.internal += row.internal;

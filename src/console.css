@@ -759,7 +759,16 @@
     align-items: stretch;
   }
 
-  .dash-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .dash-metrics {
+    container: metrics / inline-size;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  @container metrics (max-width: 980px) {
+    .dash-metric { grid-column: span 2; }
+  }
+  @container metrics (max-width: 510px) {
+    .dash-metric { grid-column: span 4; }
+  }
   .dash-grid-primary { grid-template-columns: repeat(12, minmax(0, 1fr)); }
   .dash-grid-tables { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
@@ -813,6 +822,7 @@
 
   .dash-metric-top {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
@@ -852,17 +862,21 @@
   .dash-metric-delta-flat { color: var(--workspace-muted); }
 
   .dash-metric-body {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(88px, 42%);
-    align-items: end;
+    container-type: inline-size;
+    display: flex;
+    flex-wrap: wrap;
+    flex: 1;
+    align-items: center;
     gap: 10px;
     margin-top: 8px;
   }
 
+  .dash-metric-body > :first-child { flex: 1 0 auto; min-width: 53%; max-width: 100%; }
+
   .dash-metric-value {
     margin-top: 2px;
     font-family: "Plus Jakarta Sans", sans-serif;
-    font-size: clamp(21px, 2.05vw, 29px);
+    font-size: clamp(16px, 10cqi, 29px);
     font-variant-numeric: tabular-nums;
     font-weight: 700;
     letter-spacing: -0.02em;
@@ -871,6 +885,8 @@
   }
 
   .dash-metric-detail {
+    width: 0;
+    min-width: 100%;
     margin-top: 4px;
     color: var(--workspace-muted);
     font-size: 11px;
@@ -878,7 +894,7 @@
   }
 
   .dash-spark-wrap {
-    width: 100%;
+    flex: 1 0 min(88px, 38%);
     min-width: 0;
   }
 
@@ -940,45 +956,58 @@
   .dash-empty { padding: 17px 8px; text-align: center; color: var(--workspace-muted); font-size: 12px; }
   .dash-chart-empty { min-height: 224px; display: grid; place-items: center; }
 
-  /* Video-inspired Donut + Synced Legend Breakdown */
+  /* Let charts absorb unused height when neighboring panels set the row size. */
+  .dash-traffic, .dash-direction, .dash-destination, .dash-departments, .dash-triad, .dash-outcomes, .dash-progression {
+    display: flex;
+    flex-direction: column;
+  }
+
+  :is(.dash-traffic, .dash-outcomes, .dash-progression) > [role="img"] {
+    flex: 1 0 auto;
+  }
+
+  .dash-donut {
+    position: relative;
+    container: donut / inline-size;
+    min-width: 0;
+    --donut-value-size: 20px;
+  }
+
   .dash-donut-split {
     display: grid;
-    grid-template-columns: minmax(126px, 148px) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     align-items: center;
-    gap: 10px;
-    min-height: 172px;
+    gap: 8px;
+    --donut-size: 176px;
   }
 
   .dash-donut-canvas {
-    grid-template-columns: minmax(0, 1fr);
-    min-width: 0;
     position: relative;
-    min-height: 164px;
-    display: grid;
-    place-items: center;
+    container-type: inline-size;
+    justify-self: center;
+    width: min(100%, var(--donut-size));
+    aspect-ratio: 1;
   }
 
   .dash-donut-empty-ring {
-    width: 124px;
-    height: 124px;
-    border-radius: 9999px;
-    border: 14px solid var(--workspace-inset);
+    position: absolute;
+    inset: 7%;
+    border-radius: 50%;
+    border: 10cqi solid var(--workspace-inset);
   }
 
   .dash-donut-center {
-    display: grid;
-    justify-items: center;
-    place-content: center;
     position: absolute;
-    inset: 0;
-    pointer-events: none;
+    inset: 21%;
+    display: grid;
+    place-content: center;
     text-align: center;
+    pointer-events: none;
     font-variant-numeric: tabular-nums;
-    padding: 0 22px;
+    overflow-wrap: anywhere;
   }
 
   .dash-donut-center strong {
-    font-size: 18px;
     line-height: 1.1;
     font-family: "Plus Jakarta Sans", sans-serif;
     font-weight: 700;
@@ -986,17 +1015,30 @@
   }
 
   .dash-donut-center span {
-    margin-top: 2px;
+    margin-top: 3px;
+    font-size: clamp(10px, 5.5cqi, 13px);
     color: var(--workspace-muted);
-    font-size: 10px;
-    font-weight: 500;
+    line-height: 1.25;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+
+  .dash-donut-expand {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 32px;
+    height: 32px;
   }
 
   .dash-donut-legend {
     display: grid;
-    gap: 2px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
     min-width: 0;
-    max-height: 190px;
+    max-height: 186px;
     overflow: auto;
     scrollbar-width: thin;
   }
@@ -1005,13 +1047,57 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
-    padding: 5px 6px;
-    font-size: 11px;
+    gap: 8px;
+    padding: 4px 6px;
+    min-height: 26px;
+    font-size: 12px;
+    line-height: 1.35;
     border-radius: 8px;
     text-align: left;
     transition: background-color 140ms ease, opacity 140ms ease;
   }
+
+  .dash-donut-row:focus-visible { outline-offset: -2px; }
+
+  :is(.dash-direction, .dash-destination) > .dash-panel-heading { min-height: 39px; }
+
+  :is(.dash-direction, .dash-destination) > .dash-donut {
+    container-name: dashboard-donut;
+    --donut-value-size: 24px;
+    flex: 1;
+    display: grid;
+  }
+
+  :is(.dash-direction, .dash-destination) > .dash-donut > .dash-donut-split {
+    --donut-size: clamp(198px, 60cqi, 228px);
+    grid-template-rows: auto 1fr;
+    align-items: stretch;
+  }
+
+  :is(.dash-direction, .dash-destination) > .dash-donut > .dash-donut-split > .dash-donut-legend {
+    grid-auto-rows: 1fr;
+  }
+
+  .glass-subsurface > .dash-donut { margin-block: auto; }
+
+  /* Reports can keep a compact side legend when the card itself is wide enough. */
+  @container donut (min-width: 325px) {
+    .dash-donut:not(.dash-donut-expanded) > .dash-donut-split {
+      grid-template-columns: minmax(0, 41%) minmax(0, 1fr);
+    }
+    .dash-donut-expand { left: 0; right: auto; }
+    .dash-donut-legend { max-height: 230px; gap: 4px; }
+  }
+
+  @container donut (325px <= width < 415px) {
+    .dash-donut-row { padding-inline: 3px; gap: 4px; font-size: 11px; }
+    .dash-donut-row-val { gap: 3px; }
+  }
+
+  .dash-donut-expanded { --donut-value-size: 32px; }
+  .dash-donut-expanded .dash-donut-split { --donut-size: min(350px, 46dvh); }
+  .dash-donut-expanded .dash-donut-legend { max-height: none; }
+  .dash-donut-expanded .dash-donut-row { min-height: 38px; font-size: 14px; }
 
   .dash-donut-row:hover:not(:disabled),
   .dash-donut-row[data-highlighted='true'] {
@@ -1019,10 +1105,11 @@
   }
 
   .dash-donut-row[data-dimmed='true'] {
-    opacity: 0.45;
+    opacity: 0.65;
   }
 
   .dash-donut-row-label {
+    overflow-wrap: anywhere;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -1053,32 +1140,94 @@
   }
 
   .dash-donut-row-val small {
-    width: 28px;
+    width: 34px;
     text-align: right;
     color: var(--workspace-muted);
     font-size: 10px;
     font-weight: 550;
   }
 
-  /* Key Metrics Sparkline Triad Card */
-  .dash-triad-grid {
+  .dash-ranking {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
-    margin-top: 6px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    align-content: start;
+  }
+
+  .dash-departments .dash-ranking {
+    flex: 1;
+    align-content: normal;
+    grid-template-rows: auto;
+    grid-auto-rows: 1fr;
+  }
+
+  .glass-subsurface > .dash-ranking { flex: 1; align-content: stretch; }
+
+  .dash-ranking-target, .dash-ranking-row small {
+    color: var(--workspace-muted);
+    font-size: 11px;
+  }
+
+  .dash-ranking-target { padding: 0 6px; text-align: right; }
+  .dash-ranking-row {
+    display: grid;
+    align-content: center;
+    gap: 5px;
+    padding: 6px;
+    text-align: left;
+    border-radius: 8px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .dash-ranking-row:hover, .dash-ranking-row:focus-visible { background: var(--workspace-hover); }
+  .dash-ranking-label {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 4px 8px;
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+  }
+  .dash-ranking-label strong { margin-left: auto; }
+  .dash-ranking-track {
+    display: block;
+    position: relative;
+    height: 9px;
+    background-color: var(--workspace-line);
+    border-radius: 6px;
+  }
+  .dash-ranking-track span { display: block; height: 100%; border-radius: inherit; }
+  .dash-ranking i {
+    display: inline-block;
+    border-left: 2px dashed var(--workspace-ink);
+    height: 15px;
+    vertical-align: middle;
+  }
+  .dash-ranking-track i { position: absolute; top: -3px; }
+
+  /* Give each sparkline a full row alongside its metric. */
+  .dash-triad-grid {
+    container-type: inline-size;
+    display: grid;
+    flex: 1;
+    gap: 10px;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .dash-triad-item {
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    padding: 10px 10px 6px;
+    display: grid;
+    grid-template-columns: minmax(max-content, 1fr) minmax(0, 1.25fr);
+    gap: 10px;
+    align-items: center;
+    padding: 10px;
     border-radius: 13px;
     background: var(--workspace-inset);
     border: 1px solid var(--workspace-line);
-    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
+  .dash-triad-spark { min-width: 0; }
   .dash-triad-item-label {
     font-size: 11px;
     font-weight: 600;
@@ -1091,7 +1240,7 @@
   .dash-triad-item-val {
     margin-top: 5px;
     font-family: "Plus Jakarta Sans", sans-serif;
-    font-size: clamp(17px, 1.55vw, 22px);
+    font-size: clamp(16px, 6.5cqi, 22px);
     font-weight: 700;
     letter-spacing: -0.015em;
     font-variant-numeric: tabular-nums;
@@ -1107,11 +1256,17 @@
   }
 
   /* Telemetry Gauge Split Card */
+  .dash-health { container: health / inline-size; }
+
   .dash-gauge-split {
     display: grid;
-    grid-template-columns: minmax(145px, 1.05fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.05fr) minmax(114px, 1fr);
     align-items: center;
     gap: 12px;
+  }
+
+  @container health (max-width: 270px) {
+    .dash-gauge-split { gap: 6px; }
   }
 
   .dash-gauge-stats {
@@ -1136,6 +1291,7 @@
 
   .dash-gauge-stat span { color: var(--workspace-muted); font-weight: 500; }
   .dash-gauge-stat strong {
+    white-space: nowrap;
     font-family: "JetBrains Mono", monospace;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
@@ -1261,7 +1417,6 @@
   }
 
   @media (max-width: 900px) {
-    .dash-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .dash-direction, .dash-destination,
     .dash-departments, .dash-triad, .dash-health,
     .dash-outcomes, .dash-progression,
@@ -1272,13 +1427,9 @@
     .app-topbar { height: 54px; }
     :root:not(.ui-console):not(.ui-solid) .app-topbar { margin: 10px 12px 0; border-radius: 15px; }
     .app-content { padding-top: 15px; }
-    .dash-metrics { grid-template-columns: minmax(0, 1fr); }
     .dash-panel { padding: 12px; }
     .dash-metric { min-height: 116px; }
     .dash-heading { align-items: start; }
-    .dash-donut-split { grid-template-columns: minmax(0, 1fr); }
-    .dash-triad-grid { grid-template-columns: minmax(0, 1fr); }
-    .dash-gauge-split { grid-template-columns: minmax(0, 1fr); }
     .dash-footer > div { margin-left: 0; }
   }
 

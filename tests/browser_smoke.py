@@ -75,9 +75,28 @@ def check_ui(page, url, password):
     page.locator("[type=submit]").click()
     chart = page.get_by_role("img", name="Distribution of calls by direction")
     expect(chart).to_be_visible()
-    for width in (390, 320, 1440):
+    direction = page.locator(".dash-direction")
+    for width in (390, 320, 1440, 1920):
         resize(width)
         expect(chart).to_be_visible()
+        assert direction.evaluate("""card => {
+            const ring = card.querySelector('.dash-donut-canvas').getBoundingClientRect();
+            const legend = card.querySelector('.dash-donut-legend').getBoundingClientRect();
+            return legend.top >= ring.bottom && legend.width >= ring.width &&
+                Math.abs((legend.left + legend.right) - (ring.left + ring.right)) < 2;
+        }"""), width
+    resize(1440)
+    row = direction.locator(".dash-donut-row").first
+    row.focus()
+    expect(row).to_have_attribute("data-highlighted", "true")
+    expand = direction.get_by_role("button", name=re.compile("^Expand "))
+    expand.click()
+    dialog = page.get_by_role("dialog", name="Distribution of calls by direction")
+    expect(dialog).to_be_visible()
+    expect(dialog.locator("canvas")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    expect(expand).to_be_focused()
 
     button("Alerts").click()
     expect(page.get_by_text("105 open alerts").first).to_be_visible()
@@ -214,9 +233,10 @@ def check_ui(page, url, password):
     expect(more).to_be_visible()
     expect(charts.get_by_role("group", name="Calls by trunk / route")).to_contain_text("105")
     metric.select_option("totalWithTaxCentavos")
-    expect(charts.get_by_role("group")).to_contain_text("₱1,411.20")
+    expect(charts.get_by_role("group", name="Total incl. VAT by trunk / route")).to_contain_text("₱1,411.20")
+    charts.get_by_role("button", name=re.compile("^Expand ")).click()
     with page.expect_response(lambda r: r.url.endswith("/reports/drilldown")) as drill:
-        charts.get_by_role("button", name=re.compile("Mobile")).click()
+        page.get_by_role("dialog").get_by_role("button", name=re.compile("Mobile")).click()
     assert drill.value.json()["total"] == 105
     button("Close drill-down").click()
     more.click()
