@@ -650,17 +650,18 @@ export default function App() {
           </div>
         </div>
         {!collapsed && (
-          <p className="px-3.5 pb-2.5 text-center text-[11px] app-muted">
-            Developed by{' '}
-            <a
-              href="https://elmertech.work"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-medium hover:text-[var(--dashboard-accent)] underline underline-offset-2 transition-colors"
-            >
-              elmertech.work
-            </a>
-          </p>
+          <div className="flex justify-center px-3 pb-3">
+            <p className="app-credit-capsule">
+              Developed by{' '}
+              <a
+                href="https://elmertech.work"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                elmertech.work
+              </a>
+            </p>
+          </div>
         )}
       </>
     );

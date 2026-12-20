@@ -190,14 +190,13 @@ export function AuthGate({
           initial={isExiting ? { opacity: 0 } : false}
           animate={{ opacity: footerOpacity }}
           transition={footerTransition}
-          className="mt-3 text-[11px] text-slate-500 dark:text-slate-400 text-center select-none"
+          className="mt-4 app-credit-capsule select-none"
         >
           Developed by{' '}
           <a
             href="https://elmertech.work"
             target="_blank"
             rel="noopener noreferrer"
-            className="underline underline-offset-2 hover:text-[var(--dashboard-accent)]"
           >
             elmertech.work
           </a>
