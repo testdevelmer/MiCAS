@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
@@ -20,6 +20,7 @@ export interface DataRetentionPolicy {
 }
 
 export interface DataRetentionPreview {
+  previewId: string;
   checkedAt: string;
   policy: DataRetentionPolicy;
   counts: {
@@ -336,6 +337,30 @@ function databaseRowCount(eligible: EligibleRetentionIds) {
     eligible.acknowledgedAlertIds.length + eligible.auditLogIds.length;
 }
 
+export class RetentionPreviewChanged extends Error {
+  constructor() {
+    super('The retention policy or eligible records have changed. Review a fresh preview before confirming.');
+  }
+}
+
+// Counts alone cannot distinguish a changed selection of the same size.
+// Compare the normalized policy and deletion targets without exposing row IDs.
+function retentionPreviewId(
+  policy: DataRetentionPolicy,
+  eligible: EligibleRetentionIds,
+  spool: ReturnType<typeof listExpiredCommittedSpoolSegments>
+): string {
+  const hash = createHash('sha256').update(JSON.stringify(policy));
+  for (const [key, values] of Object.entries(eligible)) {
+    hash.update(key).update(JSON.stringify(values));
+  }
+  for (const file of eligible.backupsToPrune) {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    hash.update(JSON.stringify([stat?.size, stat?.mtimeMs]));
+  }
+  return hash.update(JSON.stringify(spool.segments)).digest('hex');
+}
+
 export function previewDataRetention(
   policyOverride?: Partial<DataRetentionPolicy>,
   now = Date.now()
@@ -345,6 +370,7 @@ export function previewDataRetention(
   const eligible = collectEligibleIds(policy, now);
   const expiredSpool = listExpiredCommittedSpoolSegments(policy.spoolRetentionDays, now);
   return {
+    previewId: retentionPreviewId(policy, eligible, expiredSpool),
     checkedAt: new Date(now).toISOString(),
     policy,
     counts: {
@@ -440,6 +466,7 @@ function forgetRemovedCaptures() {
 let retentionRunInProgress = false;
 
 export function runDataRetention(options?: {
+  previewId?: string;
   triggeredBy?: string;
   policyOverride?: Partial<DataRetentionPolicy>;
   now?: number;
@@ -458,6 +485,12 @@ export function runDataRetention(options?: {
       : currentPolicy;
 
     const eligible = collectEligibleIds(policy, now);
+    if (options?.previewId !== undefined) {
+      const spool = listExpiredCommittedSpoolSegments(policy.spoolRetentionDays, now);
+      if (retentionPreviewId(policy, eligible, spool) !== options.previewId) {
+        throw new RetentionPreviewChanged();
+      }
+    }
     const totalRows = databaseRowCount(eligible);
 
     let archiveFileName: string | null = null;

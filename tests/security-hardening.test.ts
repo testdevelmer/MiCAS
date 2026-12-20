@@ -3227,6 +3227,7 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
       const saveJson = (await saveRes.json()) as {
         policy: { enabled: boolean; backupRetentionCount: number };
         preview: {
+          previewId: string;
           counts: {
             rawRecords: number;
             callRecords: number;
@@ -3245,11 +3246,20 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
       expect(saveJson.preview.counts.acknowledgedAlerts).toBeGreaterThanOrEqual(1);
       expect(saveJson.preview.counts.backupsToPrune).toBeGreaterThanOrEqual(2);
 
+      // Changing the archive policy after preview must not run any deletion.
+      expect(saveJson.preview.previewId).toMatch(/^[a-f0-9]{64}$/);
+      const changed = await fetch(`${baseUrl}/admin/retention/run`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ previewId: saveJson.preview.previewId, archiveBeforePurge: false }),
+      });
+      expect(changed.status).toBe(409);
+
       // 3. Execute retention & archival job
       const runRes = await fetch(`${baseUrl}/admin/retention/run`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ previewId: saveJson.preview.previewId }),
       });
       expect(runRes.status).toBe(200);
       const runJson = (await runRes.json()) as {

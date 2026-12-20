@@ -24,6 +24,8 @@ db.exec(`
   UPDATE pbx_systems SET collection_enabled = 0, trunk_access_code='81';
   INSERT INTO pbx_systems (name, site_id, ip_address, system_id, collection_enabled, trunk_access_code)
     VALUES ('Test controller', 1, '192.0.2.10', '099', 0, '81');
+  INSERT INTO sites (enterprise_id, name, site_code) VALUES (1, 'Branch', 'BRANCH');
+  UPDATE pbx_systems SET site_id = (SELECT id FROM sites WHERE site_code='BRANCH') WHERE system_id='099';
   UPDATE report_schedules SET enabled = 0;
   INSERT INTO tariff_plans (name) VALUES ('Alternate plan');
   INSERT INTO saved_reports (owner_id, name, report_type, filters_json)
@@ -206,6 +208,22 @@ def check_ui(page, url, password):
     page.reload()
     expect(admin).to_be_visible()
     expect(toggle).to_have_attribute("title", "Switch to light mode")
+
+    # A changed retention selection must clear the old preview and confirmation.
+    page.get_by_role("tab", name="Backups").click()
+    with page.expect_response("**/admin/retention/preview") as preview:
+        button("Run Archival & Purge Now").click()
+    token = preview.value.json()["previewId"]
+    page.route("**/admin/retention/run", lambda route: route.fulfill(
+        status=409, json={"error": "Review a new preview"}), times=1)
+    with page.expect_request("**/admin/retention/run") as run:
+        button("Confirm Run").click()
+    assert run.value.post_data_json["previewId"] == token
+    expect(page.get_by_role("alert")).to_contain_text("Review a new preview")
+    expect(button("Confirm Run")).to_have_count(0)
+    expect(page.get_by_text("Dry-Run Retention Impact Preview")).to_have_count(0)
+    button("Preview Impact").click()
+    expect(page.get_by_text("Dry-Run Retention Impact Preview")).to_be_visible()
 
     # Saving a shared style must neither publish our private choice nor reset it.
     page.get_by_role("tab", name="System & Appearance").click()
@@ -442,6 +460,38 @@ def check_ui(page, url, password):
     expect(dialog).to_be_hidden()
     resize(1440)
 
+    button("SMDR Inspector").click()
+    sites = page.get_by_label("Global site filter")
+    sites.select_option(label="Branch")
+    live_pbx = page.get_by_label("PBX controller", exact=True)
+    expect(live_pbx).to_contain_text("Test controller")
+    expect(live_pbx.locator("option")).to_have_count(2)
+    page.get_by_role("tab", name="Raw vs Parsed").click()
+    expect(page.get_by_text("No raw SMDR captures recorded yet.")).to_be_visible()
+    page.get_by_role("tab", name="Import Capture").click()
+    target = page.get_by_label("Import destination PBX")
+    expect(target.locator("option:checked")).to_contain_text("Test controller")
+    capture = page.get_by_label("Fixed-width SMDR records")
+    capture.fill("branch-fragment")
+    with page.expect_response("**/smdr/import") as upload:
+        button("Parse & Import Lines").click()
+    assert upload.value.request.post_data_json["siteId"] == int(sites.input_value())
+    expect(capture).to_have_value("")
+    page.get_by_role("tab", name=re.compile("^Quarantine")).click()
+    expect(page.get_by_text("branch-fragment", exact=True)).to_be_visible()
+    page.route("**/smdr/errors?*", lambda route: route.fulfill(
+        status=503, json={"error": "Capture list unavailable"}), times=1)
+    button("Refresh").click()
+    expect(page.get_by_role("alert")).to_contain_text("Capture list unavailable")
+    expect(button("Reprocess")).to_have_count(0)
+    button("Retry").click()
+    expect(page.get_by_text("branch-fragment", exact=True)).to_be_visible()
+    button("Show all sites").click()
+    expect(sites).to_have_value("all")
+    page.get_by_role("tab", name="Raw vs Parsed").click()
+    expect(page.get_by_label("Inspect raw capture using profile")).to_be_visible()
+    resize(320)
+    resize(1440)
     button("Organization").click()
     page.get_by_role("tab", name="Employees & Import").click()
     resize(390)

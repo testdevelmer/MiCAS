@@ -84,8 +84,9 @@ function CaptureResult({ capture }: { capture: SmdrLiveCapture }) {
 }
 
 export function SmdrLiveVerification({
-  refreshKey, canManageSmdr, burstSending, onEmitBurst,
+  siteFilter, refreshKey, canManageSmdr, burstSending, onEmitBurst,
 }: {
+  siteFilter: string;
   refreshKey: number;
   canManageSmdr: boolean;
   burstSending: boolean;
@@ -97,14 +98,14 @@ export function SmdrLiveVerification({
   const [source, setSource] = useState('tcp');
   const [running, setRunning] = useState(true);
   const [error, setError] = useState('');
-  const lastRequest = useRef('');
+  const lastSnapshot = useRef('');
   const filterKey = `${pbxId}:${source}`;
 
   useEffect(() => {
     const query = new URLSearchParams({ limit: '35', pbxId, source });
+    if (siteFilter !== 'all') query.set('siteId', siteFilter);
     const requestKey = `${query}:${refreshKey}`;
-    if (!running && lastRequest.current === requestKey) return;
-    lastRequest.current = requestKey;
+    if (!running && lastSnapshot.current === requestKey) return;
 
     const request = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -112,6 +113,7 @@ export function SmdrLiveVerification({
       try {
         const next = await apiFetch<SmdrLiveSnapshot>(`/api/v1/smdr/stream?${query}`, { signal: request.signal });
         if (request.signal.aborted) return;
+        lastSnapshot.current = requestKey;
         setSnapshot({ filterKey, data: next });
         setSelectedCapture((selected) => selected
           ? next.lines.find((line) => line.id === selected.id) ?? selected
@@ -129,12 +131,15 @@ export function SmdrLiveVerification({
       request.abort();
       clearTimeout(timer);
     };
-  }, [pbxId, source, running, refreshKey, filterKey]);
+  }, [pbxId, source, running, refreshKey, filterKey, siteFilter]);
 
   const controllers = snapshot?.data.controllers ?? [];
   const visibleControllers = pbxId === 'all' ? controllers : controllers.filter((c) => String(c.id) === pbxId);
   const lines = snapshot?.filterKey === filterKey ? snapshot.data.lines : null;
   const capture = selectedCapture ?? lines?.at(-1);
+  const emptyMessage = !lines
+    ? (error ? null : 'Waiting for collector status and captures…')
+    : controllers.length ? 'No captures match this controller and source.' : 'No PBX controllers in this site selection.';
   const configuredProfile = controllers.find((controller) => controller.id === capture?.pbx_id)?.parser_profile;
   const profileMismatch = capture?.parsed?.recordType === 'call' && capture.detected_profile &&
     configuredProfile && configuredProfile !== 'auto' && configuredProfile !== capture.detected_profile;
@@ -165,9 +170,11 @@ export function SmdrLiveVerification({
             setSelectedCapture(null);
           }} className="glass-input rounded-[11px] px-2.5 py-1.5">
             <option value="tcp">TCP captures</option>
+            <option value="import">Historical imports</option>
+            <option value="simulator">Simulator</option>
             <option value="all">All sources</option>
           </select>
-          {canManageSmdr && snapshot?.data.simulator.listening && (
+          {canManageSmdr && siteFilter === 'all' && snapshot?.data.simulator.listening && (
             <button type="button" disabled={burstSending} onClick={onEmitBurst}
               className="glass-btn-secondary inline-flex items-center gap-1.5 rounded-[11px] px-3 py-1.5 font-medium disabled:opacity-60">
               <Zap aria-hidden="true" className="h-3.5 w-3.5" />
@@ -211,9 +218,7 @@ export function SmdrLiveVerification({
         )}
 
         {!capture ? (
-          <p className="py-6 text-center text-xs text-slate-600 dark:text-slate-400">
-            {lines ? 'No captures match this controller and source.' : 'Waiting for collector status and captures…'}
-          </p>
+          emptyMessage && <p role="status" className="py-6 text-center text-xs text-slate-600 dark:text-slate-400">{emptyMessage}</p>
         ) : (
           <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(13rem,1fr)_minmax(0,3fr)]">
             <div className="min-w-0">

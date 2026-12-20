@@ -213,7 +213,7 @@ export default function App() {
   const [callFilterPreset, setCallFilterPreset] = useState<CallFilterPreset | null>(callsRouteQuery);
   const [callsEntry, setCallsEntry] = useState(0);
   const syncedHash = useRef(window.location.hash);
-  const [quarantineSite, setQuarantineSite] = useState<{ id?: number; name?: string } | null>(null);
+  const [openQuarantine, setOpenQuarantine] = useState(false);
   const [simulatorPreset, setSimulatorPreset] = useState<{
     dialedNumber?: string;
     durationSec?: number;
@@ -278,7 +278,7 @@ export default function App() {
     setSites([]);
     setCallsRouteQuery(null);
     setCallFilterPreset(null);
-    setQuarantineSite(null);
+    setOpenQuarantine(false);
     setSimulatorPreset(null);
     setAlertBadge(null);
     setChangePasswordOpen(false);
@@ -333,7 +333,7 @@ export default function App() {
       setCallsRouteQuery(query);
       setCallFilterPreset(query);
       if (guarded === 'calls') setCallsEntry(entry => entry + 1);
-      setQuarantineSite(null);
+      setOpenQuarantine(false);
       setMobileNavOpen(false);
     };
     window.addEventListener('hashchange', handleHashChange);
@@ -473,7 +473,7 @@ export default function App() {
     const query = guarded === 'calls' && preset
       ? { ...preset, minSubtotal: preset.minSubtotal ?? preset.minCost }
       : null;
-    setQuarantineSite(null);
+    setOpenQuarantine(false);
     setCallFilterPreset(query);
     setCallsRouteQuery(query);
     if (guarded === 'calls') setCallsEntry(entry => entry + 1);
@@ -764,10 +764,7 @@ export default function App() {
                 onAlertCount={updateAlertBadge}
                 onOpenQuarantine={isDepartmentScopedRole(user.role) ? undefined : () => {
                   navigateToModule('inspector');
-                  setQuarantineSite(siteFilter === 'all' ? {} : {
-                    id: Number(siteFilter),
-                    name: sites.find((site) => String(site.id) === siteFilter)?.name,
-                  });
+                  setOpenQuarantine(true);
                 }}
               />
             )}
@@ -839,8 +836,10 @@ export default function App() {
               <SmdrInspectorView
                 userRole={user.role}
                 onAlertsChanged={refreshOpenAlerts}
-                key={quarantineSite ? 'quarantine' : 'live'}
-                initialQuarantineSite={quarantineSite}
+                key={openQuarantine ? 'quarantine' : 'live'}
+                initialQuarantine={openQuarantine}
+                siteFilter={siteFilter}
+                onShowAllSites={() => setSiteFilter('all')}
               />
             )}
             {activeTab === 'audit' && <AuditLogsView currentUsername={user.username} />}

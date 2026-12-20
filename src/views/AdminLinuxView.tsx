@@ -38,6 +38,7 @@ interface DataRetentionPolicy {
 }
 
 interface DataRetentionPreview {
+  previewId: string;
   checkedAt: string;
   policy: DataRetentionPolicy;
   counts: {
@@ -227,6 +228,7 @@ export function AdminLinuxView({
   const [retentionPolicy, setRetentionPolicy] = useState<DataRetentionPolicy>(DEFAULT_RETENTION_POLICY);
   const [retentionPreview, setRetentionPreview] = useState<DataRetentionPreview | null>(null);
   const [archives, setArchives] = useState<ArchiveFileItem[]>([]);
+  const [retentionError, setRetentionError] = useState('');
   const [retentionLoading, setRetentionLoading] = useState(false);
   const [retentionSaving, setRetentionSaving] = useState(false);
   const [retentionRunning, setRetentionRunning] = useState(false);
@@ -255,10 +257,13 @@ export function AdminLinuxView({
       setCommissioning(comm);
       setConfirmRetentionRun(false);
       if (ret) {
+        setRetentionError('');
         setRetentionPolicy(ret.policy);
         setArchives(ret.archives ?? []);
         setRetentionPreview(ret.preview);
       } else {
+        setRetentionPreview(null);
+        setRetentionError('Retention preview unavailable. Retry Preview Impact before running a purge.');
         if (res.retentionPolicy) setRetentionPolicy(res.retentionPolicy);
         if (res.archives) setArchives(res.archives);
       }
@@ -497,6 +502,7 @@ export function AdminLinuxView({
     setConfirmRetentionRun(false);
     setRetentionPreview(null);
     setRetentionLoading(true);
+    setRetentionError('');
     setErrorMsg('');
     try {
       const preview = await apiFetch<DataRetentionPreview>('/api/v1/admin/retention/preview', {
@@ -504,9 +510,10 @@ export function AdminLinuxView({
         body: JSON.stringify(retentionPayload(retentionPolicy)),
       });
       setRetentionPreview(preview);
-      setConfirmRetentionRun(confirmRun);
+      setConfirmRetentionRun(confirmRun && Boolean(preview.previewId));
+      if (confirmRun && !preview.previewId) setRetentionError('The server could not verify the preview. Refresh and try again.');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to preview data retention impact');
+      setRetentionError(err instanceof Error ? err.message : 'Failed to preview data retention impact');
     } finally {
       setRetentionLoading(false);
     }
@@ -542,11 +549,12 @@ export function AdminLinuxView({
   }
 
   async function handleRunRetentionNow() {
-    if (!confirmRetentionRun || !retentionPreview || retentionBusy) return;
+    if (!confirmRetentionRun || !retentionPreview?.previewId || retentionBusy) return;
     setConfirmRetentionRun(false);
     setNotice('');
     setErrorMsg('');
     setRetentionRunning(true);
+    setRetentionError('');
     try {
       const res = await apiFetch<{
         result: { summary: string; archiveFileName: string | null };
@@ -555,7 +563,7 @@ export function AdminLinuxView({
         preview: DataRetentionPreview;
       }>('/api/v1/admin/retention/run', {
         method: 'POST',
-        body: JSON.stringify(retentionPayload(retentionPreview.policy)),
+        body: JSON.stringify({ ...retentionPayload(retentionPreview.policy), previewId: retentionPreview.previewId }),
       });
       setRetentionPolicy(res.policy);
       setArchives(res.archives ?? []);
@@ -563,7 +571,8 @@ export function AdminLinuxView({
       setNotice(res.result.summary);
       await loadOverview();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Data retention archival run failed');
+      setRetentionPreview(null);
+      setRetentionError(err instanceof Error ? err.message : 'Data retention archival run failed');
     } finally {
       setRetentionRunning(false);
     }
@@ -1425,6 +1434,7 @@ export function AdminLinuxView({
               onSubmit={handleSaveRetentionPolicy}
               onChange={() => {
                 setConfirmRetentionRun(false);
+                setRetentionError('');
                 setRetentionPreview(null);
               }}
               className="lg:col-span-7 glass-panel rounded-[18px] p-5 space-y-4 text-xs"
@@ -1646,6 +1656,9 @@ export function AdminLinuxView({
                 </div>
               )}
 
+              {retentionError && (
+                <p role="alert" className="text-red-700 dark:text-red-300">{retentionError}</p>
+              )}
               {retentionPolicy.lastRunSummary && (
                 <div className="text-[11px] text-slate-600 dark:text-slate-400">
                   <span className="font-semibold text-slate-800 dark:text-slate-200">Last Run Summary: </span>

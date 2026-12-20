@@ -257,3 +257,61 @@ it('scopes unknown identifiers and syncs assignments only within the missing dat
     db.exec('ROLLBACK TO mappings; RELEASE mappings');
   }
 });
+
+it('limits capture data, controller options and live totals to the selected site', async () => {
+  db.exec('SAVEPOINT inspectorSite');
+  try {
+    const site = db.prepare("INSERT INTO sites(enterprise_id,name,site_code) VALUES (1,'Branch','BR')").run().lastInsertRowid;
+    const pbx = db.prepare("INSERT INTO pbx_systems(name,site_id,ip_address,system_id,collection_enabled) VALUES ('Branch PBX',?,'192.0.2.41','041',0)").run(site).lastInsertRowid;
+    const add = db.prepare("INSERT INTO raw_smdr_records(pbx_id,raw_text,record_length) VALUES (?,'line',4)");
+    add.run(1);
+    const capture = add.run(pbx).lastInsertRowid;
+    const snapshot = await admin.json('/smdr/stream?siteId=' + site);
+    expect(snapshot.lines.map((r: {id: number}) => r.id)).toEqual([capture]);
+    expect(snapshot.controllers).toMatchObject([{ id: pbx }]);
+    expect(snapshot.collectorSummary).toEqual({ total: 1, connected: 0, enabled: 0 });
+    expect((await admin.json('/smdr/stream?pbxId=1&siteId=' + site)).lines).toEqual([]);
+    expect((await admin.json('/smdr/errors?siteId=' + site)).controllers).toMatchObject([{ id: pbx }]);
+    expect((await admin.json('/smdr/stream?siteId=99999')).collectorSummary).toEqual({ total: 0, connected: 0, enabled: 0 });
+    for (const query of ['siteId=bad', 'pbxId=1&pbxId=2', 'sinceId=1&sinceId=2', 'source=typo']) {
+      expect((await admin.request('/smdr/stream?' + query)).status).toBe(400);
+    }
+    expect((await admin.request('/smdr/import', { content: 'no target' })).status).toBe(400);
+    expect((await admin.request('/smdr/import', { pbxId: 1, siteId: site, content: 'wrong site' })).status).toBe(409);
+    const held = db.prepare(`INSERT INTO smdr_parse_errors(raw_record_id,pbx_id,error_code,error_message,raw_text,record_length)
+      VALUES (?,?,'BAD_LENGTH','Review','line',4)`).run(capture, pbx).lastInsertRowid;
+    for (const path of ['/smdr/reprocess', '/smdr/quarantine/dismiss']) {
+      expect((await admin.request(path, {siteId: 1, errorIds: [held]})).status).toBe(409);
+    }
+    const retry = {siteId: site, errorIds: [held], importYear: 2023};
+    expect(await admin.json('/smdr/reprocess', retry)).toEqual({resolved: 0, stillFailing: 1});
+    expect(db.prepare('SELECT import_year FROM raw_smdr_records WHERE id=?').pluck().get(capture)).toBeNull();
+    db.prepare('UPDATE smdr_parse_errors SET resolved=1 WHERE id=?').run(held);
+    expect((await admin.request('/smdr/reprocess', retry)).status).toBe(409);
+  } finally {
+    db.exec('ROLLBACK TO inspectorSite; RELEASE inspectorSite');
+  }
+});
+
+it('returns every capture in order across a burst larger than the live cursor page', async () => {
+  db.exec('SAVEPOINT burst');
+  try {
+    const add = db.prepare("INSERT INTO raw_smdr_records(pbx_id,raw_text,record_length) VALUES (1,'line',4)");
+    const start = add.run().lastInsertRowid;
+    const ids = Array.from({ length: 24 }, () => add.run().lastInsertRowid);
+    const stream = '/smdr/stream?limit=10&source=tcp';
+    const latest = await admin.json(stream);
+    expect(latest.lines.map((r: { id: number }) => r.id)).toEqual(ids.slice(-10));
+    const received: number[] = [];
+    let cursor = start;
+    for (let i = 0; i < 3; i++) {
+      const page = await admin.json(stream + '&sinceId=' + cursor);
+      received.push(...page.lines.map((r: { id: number }) => r.id));
+      cursor = page.latestId;
+    }
+    expect(received).toEqual(ids);
+    expect(await admin.json(stream + '&sinceId=' + cursor)).toMatchObject({ lines: [], latestId: cursor });
+  } finally {
+    db.exec('ROLLBACK TO burst; RELEASE burst');
+  }
+});

@@ -346,14 +346,15 @@ const MODULE_GUIDE: Array<{
     title: 'SMDR Inspector',
     icon: Terminal,
     roles: 'View: Users with organization-wide access · Import & Reprocess Quarantine: Super Admin & System Admin',
-    subTabs: ['Live Verification', 'Raw Records', 'Quarantine Queue', 'Historical Import', 'Profile Offset Map'],
+    subTabs: ['Live Verification', 'Raw vs Parsed', 'Quarantine', 'Import Capture', 'Field Offset Map'],
     description:
       'Low-level fixed-width SMDR diagnostic workbench for inspecting raw ASCII records, byte offsets, live TCP stream lines, and malformed record recovery.',
     keyActions: [
+      'Select a site in the header to limit captures, quarantine records and import destinations. The discrepancy audit always covers all sites.',
       'Use Live Verification during a test call to compare the raw TCP capture with its stored parser result and check the controller connection state.',
-      'Inspect any captured line against an interactive character ruler to highlight exact MiVB field offsets.',
-      'Review quarantined lines in Quarantine Queue, switch to Auto-Detect or a target profile, and batch reprocess them into rated calls.',
-      'Import historical MiVB SMDR logs via file upload or pasted capture.',
+      'In Raw vs Parsed, focus a field name with Tab or point to a row to highlight its bytes. The ruler starts at 1. The Field Offset Map uses zero-based offsets and excludes the end position.',
+      'Review records in Quarantine. Select Auto-Detect or a specific profile to retry eligible rows on the page. Year and date overrides apply only to historical imports.',
+      'In Import Capture, choose the destination PBX and year context before uploading a file or pasting records. Upload File starts processing as soon as you select a file.',
     ],
   },
   {
@@ -1395,7 +1396,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     Automated Data Retention &amp; Compressed Archival (.json.gz)
                   </div>
                   <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                    In Administration &rarr; Backups, configure day-based retention thresholds for Raw SMDR lines, Logical Call Records, Alerts &amp; PBX Events, Audit Logs, and maximum retained <span className="font-mono">.db</span> snapshots. Run <span className="font-medium text-slate-800 dark:text-slate-200">Preview Impact</span> anytime to check counts before purging. Calls belonging to <span className="font-medium text-slate-800 dark:text-slate-200">Open</span> billing periods are always skipped and preserved, and when <span className="font-medium text-slate-800 dark:text-slate-200">Archive to .json.gz Before Purge</span> is enabled, rows are written to downloadable gzipped JSON bundles before deletion.
+                    In Administration &rarr; Backups, configure day-based retention thresholds for Raw SMDR lines, Logical Call Records, Alerts &amp; PBX Events, Audit Logs, and maximum retained <span className="font-mono">.db</span> snapshots. Use <span className="font-medium text-slate-800 dark:text-slate-200">Preview Impact</span> to check counts before purging. If the eligible records or files change before you confirm a manual run, review the new preview and confirm again. Calls belonging to <span className="font-medium text-slate-800 dark:text-slate-200">Open</span> billing periods are always skipped and preserved, and when <span className="font-medium text-slate-800 dark:text-slate-200">Archive to .json.gz Before Purge</span> is enabled, rows are written to downloadable gzipped JSON bundles before deletion.
                   </p>
                 </div>
 

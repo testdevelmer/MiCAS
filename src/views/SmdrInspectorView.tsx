@@ -1,5 +1,5 @@
 import { Check, Copy, RefreshCw, Upload } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { SmdrLiveVerification } from '../components/SmdrLiveVerification.tsx';
 import { apiFetch, formatTimestamp } from '../lib/api.ts';
 import type { UserRole } from '../types/smdr.ts';
@@ -66,7 +66,7 @@ interface ControllerOption {
   id: number;
   name: string;
   home_area_code: string;
-  parser_profile: string;
+  site_name: string;
 }
 
 function buildByteRuler(length: number) {
@@ -85,15 +85,21 @@ function buildByteRuler(length: number) {
 export function SmdrInspectorView({
   userRole,
   onAlertsChanged,
-  initialQuarantineSite,
+  initialQuarantine, siteFilter, onShowAllSites,
 }: {
   userRole?: UserRole;
   onAlertsChanged?: () => void;
-  initialQuarantineSite?: { id?: number; name?: string } | null;
+  initialQuarantine: boolean;
+  siteFilter: string;
+  onShowAllSites: () => void;
 }) {
   const canManageSmdr = !userRole || userRole === 'Super Administrator' || userRole === 'System Administrator';
-  const [subTab, setSubTab] = useState<'raw' | 'quarantine' | 'stream' | 'import' | 'map'>(initialQuarantineSite ? 'quarantine' : 'stream');
-  const [quarantineSiteId, setQuarantineSiteId] = useState(initialQuarantineSite?.id);
+  const [subTab, setSubTab] = useState<'raw' | 'quarantine' | 'stream' | 'import' | 'map'>(initialQuarantine ? 'quarantine' : 'stream');
+  const siteId = siteFilter === 'all' ? undefined : Number(siteFilter);
+  const [loadedSite, setLoadedSite] = useState<string | null>(null);
+  const [failedPage, setFailedPage] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [revision, setRevision] = useState(0);
   const [pagination, setPagination] = useState<QuarantinePage>({ page: 1, pages: 1, total: 0, unresolved: 0 });
   const [errors, setErrors] = useState<QuarantineError[]>([]);
   const [rawRecords, setRawRecords] = useState<RawRecord[]>([]);
@@ -106,7 +112,7 @@ export function SmdrInspectorView({
   const [hoverField, setHoverField] = useState<string | null>(null);
   const [copiedRaw, setCopiedRaw] = useState(false);
   const [pasteContent, setPasteContent] = useState('');
-  const [importPbxId, setImportPbxId] = useState('1');
+  const [importPbxId, setImportPbxId] = useState('');
   const [importScopeMode, setImportScopeMode] = useState<'auto' | 'year' | 'range'>('auto');
   const [importYear, setImportYear] = useState(String(new Date().getUTCFullYear()));
   const [importStartDate, setImportStartDate] = useState('');
@@ -181,27 +187,35 @@ export function SmdrInspectorView({
     setLoading(true);
     setErrorMsg('');
     const query = new URLSearchParams({ page: String(page) });
-    if (quarantineSiteId) query.set('siteId', String(quarantineSiteId));
+    if (siteId) query.set('siteId', String(siteId));
     try {
-      const [errRes, profRes, pbxRes] = await Promise.all([
-        apiFetch<{ errors: QuarantineError[]; rawRecords: RawRecord[]; pagination: QuarantinePage }>(`/api/v1/smdr/errors?${query}`),
+      const [errRes, profRes] = await Promise.all([
+        apiFetch<{ errors: QuarantineError[]; rawRecords: RawRecord[]; pagination: QuarantinePage; controllers: ControllerOption[] }>(`/api/v1/smdr/errors?${query}`),
         apiFetch<{ profiles: ProfileSpec[] }>('/api/v1/smdr/profiles'),
-        apiFetch<{ controllers: ControllerOption[] }>('/api/v1/pbx'),
       ]);
       if (sequence !== loadSequence.current) return;
       setErrors(errRes.errors);
       setPagination(errRes.pagination);
       setRawRecords(errRes.rawRecords);
       setProfiles(profRes.profiles);
-      setControllers(pbxRes.controllers);
+      setFailedPage(null);
+      setLoadedSite(siteFilter);
+      setControllers(errRes.controllers);
       setSelectedRawId((prev) =>
         prev && errRes.rawRecords.some((r) => r.id === prev) ? prev : errRes.rawRecords[0]?.id ?? null
       );
-      if (pbxRes.controllers.length > 0 && !pbxRes.controllers.some((c) => String(c.id) === importPbxId)) {
-        setImportPbxId(String(pbxRes.controllers[0].id));
-      }
+      setImportPbxId(previous => {
+        if (errRes.controllers.some(c => String(c.id) === previous)) return previous;
+        // A site change must never redirect an existing paste to a new PBX.
+        return errRes.controllers.length === 1 && !pasteContent ? String(errRes.controllers[0].id) : '';
+      });
     } catch (err) {
       if (sequence === loadSequence.current) {
+        setFailedPage(page);
+        setLoadedSite(null);
+        setErrors([]);
+        setRawRecords([]);
+        setControllers([]);
         setErrorMsg(err instanceof Error ? err.message : 'Unable to load SMDR inspector records');
       }
     } finally {
@@ -210,9 +224,20 @@ export function SmdrInspectorView({
   }
 
   useEffect(() => {
+    setFailedPage(null);
+    setErrorMsg('');
+    setDiscrepancyReport(null);
+    setRawInspectProfile('');
+    setHoverField(null);
     if (subTab !== 'stream') void loadData(1);
     return () => { loadSequence.current++; };
-  }, [subTab, quarantineSiteId]);
+  }, [subTab, siteFilter]);
+
+  // Refresh the current selection after writes, even if the operator navigated
+  // to a different site or page while the request was in flight.
+  useEffect(() => {
+    if (revision && subTab !== 'stream') void loadData(loadedSite === siteFilter ? pagination.page : 1);
+  }, [revision]);
 
   async function handleEmitBurst() {
     setBurstSending(true);
@@ -279,8 +304,11 @@ export function SmdrInspectorView({
     return { ok: true, payload: {} };
   }
 
-  async function handleImportPaste(e: FormEvent) {
-    e.preventDefault();
+  const dataReady = !loading && loadedSite === siteFilter;
+  const canImport = dataReady && !busy && controllers.some(c => String(c.id) === importPbxId);
+
+  async function submitImport(file?: File) {
+    if (!canImport) return;
     setNotice('');
     setErrorMsg('');
     const scope = buildImportScope();
@@ -288,65 +316,37 @@ export function SmdrInspectorView({
       setErrorMsg(scope.error);
       return;
     }
+    const target = { pbxId: Number(importPbxId), siteId, ...scope.payload };
+    const fields = new FormData();
+    if (file) {
+      for (const [key, value] of Object.entries(target)) {
+        if (value !== undefined) fields.append(key, String(value));
+      }
+      fields.append('file', file);
+    }
+    setBusy(true);
     try {
       const res = await apiFetch<{ imported: number; quarantined: number; skippedDuplicateFile: boolean }>(
-        '/api/v1/smdr/import',
-        {
+        '/api/v1/smdr/import', {
           method: 'POST',
-          body: JSON.stringify({
-            pbxId: Number(importPbxId),
-            content: pasteContent,
-            ...scope.payload,
-          }),
+          body: file ? fields : JSON.stringify({ ...target, content: pasteContent }),
         }
       );
-      setNotice(
-        res.skippedDuplicateFile
-          ? 'Duplicate import skipped. These records and dates were already processed.'
-          : `Import complete: ${res.imported} parsed, ${res.quarantined} quarantined.`
-      );
-      setPasteContent('');
-      loadData();
+      setNotice(res.skippedDuplicateFile
+        ? 'Duplicate import skipped. These records and dates were already processed.'
+        : `${file?.name ?? 'Import complete'} · ${res.imported} parsed, ${res.quarantined} quarantined.`);
+      if (!file) setPasteContent('');
+      setRevision(n => n + 1);
       onAlertsChanged?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'SMDR import failed');
+    } finally {
+      setBusy(false);
     }
   }
 
-  async function handleFileUpload(file: File) {
-    setNotice('');
-    setErrorMsg('');
-    const scope = buildImportScope();
-    if (!scope.ok) {
-      setErrorMsg(scope.error);
-      return;
-    }
-    try {
-      const fd = new FormData();
-      fd.append('pbxId', importPbxId);
-      if (scope.payload.importYear !== undefined) fd.append('importYear', String(scope.payload.importYear));
-      if (scope.payload.startDate && scope.payload.endDate) {
-        fd.append('startDate', scope.payload.startDate);
-        fd.append('endDate', scope.payload.endDate);
-      }
-      fd.append('file', file);
-      const res = await apiFetch<{ imported: number; quarantined: number; skippedDuplicateFile: boolean }>(
-        '/api/v1/smdr/import',
-        { method: 'POST', body: fd }
-      );
-      setNotice(
-        res.skippedDuplicateFile
-          ? `Duplicate file skipped. MiCAS already processed the records and dates in ${file.name}.`
-          : `Uploaded ${file.name}: ${res.imported} parsed, ${res.quarantined} quarantined.`
-      );
-      loadData();
-      onAlertsChanged?.();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'File upload failed');
-    }
-  }
-
-  async function handleReprocess(errId: number, acceptOverlapDuplicate = false) {
+  async function handleReprocess(errorIds: number[], acceptOverlapDuplicate = false) {
+    if (!dataReady || busy || !errorIds.length) return;
     setNotice('');
     setErrorMsg('');
     const scope = buildReprocessScope();
@@ -354,45 +354,45 @@ export function SmdrInspectorView({
       setErrorMsg(scope.error);
       return;
     }
+    setBusy(true);
     try {
       const res = await apiFetch<{ resolved: number; stillFailing: number }>('/api/v1/smdr/reprocess', {
         method: 'POST',
         body: JSON.stringify({
-          errorIds: [errId],
-          overrideProfileCode: reprocessProfile,
-          acceptOverlapDuplicate,
-          ...scope.payload,
+          errorIds, siteId, overrideProfileCode: reprocessProfile, acceptOverlapDuplicate, ...scope.payload,
         }),
       });
-      setNotice(
-        acceptOverlapDuplicate
-          ? `Accepted repeat call review: ${res.resolved} posted, ${res.stillFailing} unresolved.`
-          : `Reprocessed: ${res.resolved} resolved, ${res.stillFailing} still failing.`
-      );
-      loadData();
+      setNotice(`Reprocessed ${errorIds.length} · ${res.resolved} resolved, ${res.stillFailing} still failing.`);
+      setRevision(n => n + 1);
       onAlertsChanged?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Reprocessing failed');
+    } finally {
+      setBusy(false);
     }
   }
 
   async function handleDismissOverlap(errId: number) {
+    if (!dataReady || busy) return;
     setNotice('');
     setErrorMsg('');
+    setBusy(true);
     try {
       const res = await apiFetch<{ dismissed: number; skipped: number }>('/api/v1/smdr/quarantine/dismiss', {
         method: 'POST',
-        body: JSON.stringify({ errorIds: [errId] }),
+        body: JSON.stringify({ errorIds: [errId], siteId }),
       });
-      setNotice(`Dismissed ${res.dismissed} overlapping export duplicate without posting.`);
-      loadData();
-      onAlertsChanged?.();
+      setNotice(res.dismissed ? 'Dismissed duplicate without posting.' : 'This duplicate has already been reviewed.');
+      setRevision(n => n + 1);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Dismiss failed');
+    } finally {
+      setBusy(false);
     }
   }
 
   async function handleRunDiscrepancyAudit() {
+    setDiscrepancyReport(null);
     setDiscrepancyLoading(true);
     setErrorMsg('');
     try {
@@ -411,32 +411,6 @@ export function SmdrInspectorView({
     !['OVERLAP_DUPLICATE_REVIEW', 'INCOMPLETE_IMPORT_BATCH', 'INTERRUPTED_TCP_RECORD', 'AMBIGUOUS_LINE_BREAK'].includes(e.error_code) &&
     (e.error_code !== 'MISSING_IMPORT_METADATA' || reprocessScopeMode !== 'persisted')
   ).map((e) => e.id);
-
-  async function handleReprocessPage() {
-    if (openIds.length === 0) return;
-    setNotice('');
-    setErrorMsg('');
-    const scope = buildReprocessScope();
-    if (!scope.ok) {
-      setErrorMsg(scope.error);
-      return;
-    }
-    try {
-      const res = await apiFetch<{ resolved: number; stillFailing: number }>('/api/v1/smdr/reprocess', {
-        method: 'POST',
-        body: JSON.stringify({
-          errorIds: openIds,
-          overrideProfileCode: reprocessProfile,
-          ...scope.payload,
-        }),
-      });
-      setNotice(`Batch reprocess complete: ${res.resolved} resolved, ${res.stillFailing} still failing.`);
-      loadData();
-      onAlertsChanged?.();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Batch reprocessing failed');
-    }
-  }
 
   async function handleCopyRaw(text: string) {
     try {
@@ -459,26 +433,7 @@ export function SmdrInspectorView({
     profiles.find((p) => p.code === inspectProfileCode) ?? activeSpec;
   const hoveredSpec = inspectSpec?.fields.find((f) => f.name === hoverField) ?? null;
 
-  if (subTab !== 'stream' && loading && profiles.length === 0) {
-    return <div className="text-xs text-slate-600 dark:text-slate-400">Loading SMDR inspector &amp; parser diagnostics...</div>;
-  }
-
-  if (subTab !== 'stream' && errorMsg && profiles.length === 0) {
-    return (
-      <div className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
-        <span>{errorMsg}</span>
-        <button
-          type="button"
-          onClick={() => void loadData()}
-          className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
-        >
-          Retry
-        </button>
-      </div>
-    );
-  }
-
-  const unresolvedCount = pagination.unresolved;
+  const unresolvedCount = loadedSite === siteFilter ? pagination.unresolved : 0;
 
   return (
     <div className="space-y-5">
@@ -492,7 +447,7 @@ export function SmdrInspectorView({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
           <div className="glass-seg" role="tablist" aria-label="SMDR Inspector sections">
             <button
               type="button"
@@ -547,7 +502,7 @@ export function SmdrInspectorView({
             type="button"
             onClick={() => {
               if (subTab === 'stream') setStreamRefreshKey((key) => key + 1);
-              else void loadData();
+              else void loadData(failedPage ?? pagination.page);
             }}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
           >
@@ -558,18 +513,26 @@ export function SmdrInspectorView({
       </div>
 
       {notice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+        <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
           {notice}
         </div>
       )}
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
           {errorMsg}
+          {failedPage !== null && !loading && (
+            <button type="button" className="glass-btn-secondary rounded-xl px-3 py-2" onClick={() => void loadData(failedPage)}>
+              Retry
+            </button>
+          )}
         </div>
       )}
+      {subTab !== 'stream' && !dataReady && (loading || failedPage === null) && (
+        <p role="status" className="glass-panel rounded-[18px] p-5 text-xs">Loading inspector data…</p>
+      )}
 
-      {subTab === 'raw' && (
+      {subTab === 'raw' && dataReady && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 ui-view-enter">
           <div className="lg:col-span-4 glass-panel rounded-[18px] overflow-hidden flex flex-col">
             <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between">
@@ -614,7 +577,7 @@ export function SmdrInspectorView({
             </div>
           </div>
 
-          <div className="lg:col-span-8 glass-panel rounded-[18px] p-5 space-y-4">
+          <div className="lg:col-span-8 min-w-0 glass-panel rounded-[18px] p-5 space-y-4">
             {!selectedRaw ? (
               <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">
                 Select a raw SMDR capture from the left to inspect its byte-level field breakdown.
@@ -631,7 +594,7 @@ export function SmdrInspectorView({
                       {formatTimestamp(selectedRaw.received_at)}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
                     <select
                       aria-label="Inspect raw capture using profile"
                       value={inspectSpec?.code ?? ''}
@@ -639,7 +602,7 @@ export function SmdrInspectorView({
                         setRawInspectProfile(e.target.value);
                         setHoverField(null);
                       }}
-                      className="glass-input px-2.5 py-1.5 text-xs rounded-[11px]"
+                      className="glass-input max-w-full min-w-0 px-2.5 py-1.5 text-xs rounded-[11px]"
                     >
                       {profiles.map((p) => (
                         <option key={p.code} value={p.code}>
@@ -711,7 +674,7 @@ export function SmdrInspectorView({
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                         <tr>
                           <th className="text-left px-3 py-2 font-medium">Field</th>
-                          <th className="text-right px-3 py-2 font-medium">Byte Range</th>
+                          <th className="text-right px-3 py-2 font-medium">Bytes (1-based)</th>
                           <th className="text-left px-3 py-2 font-medium">Extracted Slice</th>
                         </tr>
                       </thead>
@@ -724,12 +687,15 @@ export function SmdrInspectorView({
                               key={f.name}
                               onMouseEnter={() => setHoverField(f.name)}
                               onMouseLeave={() => setHoverField(null)}
-                              onClick={() => setHoverField(active ? null : f.name)}
+                              onClick={() => setHoverField(f.name)}
                               className={`cursor-pointer ${active ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--glass-hover)]'}`}
                             >
-                              <td className="px-3 py-1.5 font-medium">{f.label}</td>
+                              <td className="px-3 py-1.5 font-medium">
+                                <button type="button" className="text-left" onFocus={() => setHoverField(f.name)}
+                                  onBlur={() => setHoverField(null)}>{f.label}</button>
+                              </td>
                               <td className="px-3 py-1.5 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                                {f.start}..{f.end}
+                                {f.start + 1}–{f.end}
                               </td>
                               <td className="px-3 py-1.5 font-mono text-slate-900 dark:text-slate-100">
                                 {sliceVal.trim() || <span className="text-slate-400">(blank)</span>}
@@ -747,26 +713,27 @@ export function SmdrInspectorView({
         </div>
       )}
 
-      {subTab === 'quarantine' && (
+      {subTab === 'quarantine' && dataReady && (
         <div className="glass-panel rounded-[18px] overflow-hidden ui-view-enter">
           <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
               <h2 className="text-sm font-semibold">Quarantined SMDR Records</h2>
-              {quarantineSiteId && (
+              {siteId && (
                 <button type="button" className="glass-btn-secondary px-2 py-1 text-xs"
-                  onClick={() => setQuarantineSiteId(undefined)}>
-                  {initialQuarantineSite?.name ?? `Site #${quarantineSiteId}`} · Show all sites
+                  onClick={onShowAllSites}>
+                  Show all sites
                 </button>
               )}
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2 text-xs">
               <span className="text-slate-600 dark:text-slate-400">
                 {canManageSmdr ? 'Reprocess Profile:' : 'Profile Spec:'}
               </span>
               <select
+                aria-label="Reprocess profile"
                 value={reprocessProfile}
                 onChange={(e) => setReprocessProfile(e.target.value)}
-                className="glass-input px-2.5 py-1 rounded-[11px]"
+                className="glass-input max-w-full min-w-0 px-2.5 py-1 rounded-[11px]"
               >
                 <option value="auto">Auto-Detect (90–207 chars)</option>
                 {profiles.map((p) => (
@@ -781,7 +748,7 @@ export function SmdrInspectorView({
                     aria-label="Reprocess historical year scope"
                     value={reprocessScopeMode}
                     onChange={(e) => setReprocessScopeMode(e.target.value as 'persisted' | 'year' | 'range')}
-                    className="glass-input px-2.5 py-1 rounded-[11px]"
+                    className="glass-input max-w-full min-w-0 px-2.5 py-1 rounded-[11px]"
                   >
                     <option value="persisted">Year: Keep Saved / Receipt</option>
                     <option value="year">Override Year</option>
@@ -805,7 +772,7 @@ export function SmdrInspectorView({
                         aria-label="Reprocess start date"
                         value={reprocessStartDate}
                         onChange={(e) => setReprocessStartDate(e.target.value)}
-                        className="glass-input px-2 py-1 rounded-[11px] font-mono"
+                        className="glass-input max-w-full min-w-0 px-2 py-1 rounded-[11px] font-mono"
                       />
                       <span className="text-slate-500">to</span>
                       <input
@@ -813,7 +780,7 @@ export function SmdrInspectorView({
                         aria-label="Reprocess end date"
                         value={reprocessEndDate}
                         onChange={(e) => setReprocessEndDate(e.target.value)}
-                        className="glass-input px-2 py-1 rounded-[11px] font-mono"
+                        className="glass-input max-w-full min-w-0 px-2 py-1 rounded-[11px] font-mono"
                       />
                     </div>
                   )}
@@ -826,14 +793,14 @@ export function SmdrInspectorView({
                   disabled={discrepancyLoading}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[11px] font-medium whitespace-nowrap"
                 >
-                  <span>{discrepancyLoading ? 'Auditing…' : 'Read-Only Discrepancy Audit'}</span>
+                  <span>{discrepancyLoading ? 'Auditing…' : 'Discrepancy Audit · All sites'}</span>
                 </button>
               )}
               {canManageSmdr && openIds.length > 0 && (
                 <button
                   type="button"
-                  disabled={loading}
-                  onClick={handleReprocessPage}
+                  disabled={busy}
+                  onClick={() => handleReprocess(openIds)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[11px] font-medium whitespace-nowrap"
                 >
                   <RefreshCw className="w-3 h-3" />
@@ -857,9 +824,7 @@ export function SmdrInspectorView({
             </nav>
           )}
           <div className="divide-y divide-[var(--glass-line)] text-xs">
-            {loading ? (
-              <div className="p-6 text-center text-slate-500 dark:text-slate-400">Loading quarantined records…</div>
-            ) : errors.length === 0 ? (
+            {errors.length === 0 ? (
               <div className="p-6 text-center text-slate-500 dark:text-slate-400">No quarantined SMDR records.</div>
             ) : (
               errors.map((err) => {
@@ -886,10 +851,10 @@ export function SmdrInspectorView({
                         <span className="text-emerald-700 dark:text-emerald-400 font-medium">{resolvedLabel}</span>
                       ) : canManageSmdr ? (
                         isOverlapReview ? (
-                          <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => handleReprocess(err.id, true)}
+                              disabled={busy} onClick={() => handleReprocess([err.id], true)}
                               className="glass-btn-primary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
                             >
                               <Check className="w-3 h-3" />
@@ -897,7 +862,7 @@ export function SmdrInspectorView({
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleDismissOverlap(err.id)}
+                              disabled={busy} onClick={() => handleDismissOverlap(err.id)}
                               className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
                             >
                               <span>Dismiss Duplicate</span>
@@ -910,7 +875,7 @@ export function SmdrInspectorView({
                         ) : (
                           <button
                             type="button"
-                            onClick={() => handleReprocess(err.id)}
+                            disabled={busy} onClick={() => handleReprocess([err.id])}
                             className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
                           >
                             <RefreshCw className="w-3 h-3" />
@@ -937,7 +902,7 @@ export function SmdrInspectorView({
             <div className="border-t border-[var(--glass-line)] p-4 space-y-3 bg-[var(--glass-subsurface)] text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="font-semibold">
-                  Read-Only Billing &amp; Recovery Discrepancy Audit (no records modified)
+                  Billing and recovery audit · All sites · Read only
                 </div>
                 <button
                   type="button"
@@ -1024,6 +989,8 @@ export function SmdrInspectorView({
 
       {subTab === 'stream' && (
         <SmdrLiveVerification
+          key={siteFilter}
+          siteFilter={siteFilter}
           refreshKey={streamRefreshKey}
           canManageSmdr={canManageSmdr}
           burstSending={burstSending}
@@ -1031,37 +998,41 @@ export function SmdrInspectorView({
         />
       )}
 
-      {subTab === 'import' && canManageSmdr && (
-        <div className="glass-panel rounded-[18px] p-5 space-y-4 ui-view-enter">
+      {subTab === 'import' && dataReady && canManageSmdr && (
+        <fieldset disabled={busy} aria-busy={busy} className="glass-panel min-w-0 rounded-[18px] p-5 space-y-4 ui-view-enter">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold">Import Historical SMDR Capture</h2>
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Upload `.smdr` / `.log` capture files or paste raw fixed-width lines without trimming leading spaces
+                Choose the destination PBX and year before uploading a file or pasting lines. Keep leading spaces intact.
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2 text-xs">
               <select
+                aria-label="Import destination PBX"
+                disabled={!controllers.length}
                 value={importPbxId}
                 onChange={(e) => setImportPbxId(e.target.value)}
-                className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                className="glass-input max-w-full min-w-0 px-2.5 py-1.5 rounded-[11px]"
               >
+                <option value="">{controllers.length ? 'Select a PBX controller' : 'No controllers at this site'}</option>
                 {controllers.map((c) => (
                   <option key={c.id} value={String(c.id)}>
-                    {c.name} (Area {c.home_area_code})
+                    {c.name} · {c.site_name} (Area {c.home_area_code})
                   </option>
                 ))}
               </select>
-              <label className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] cursor-pointer font-medium whitespace-nowrap">
+              <label className={`glass-btn-secondary relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] focus-within:ring-2 focus-within:ring-[var(--dashboard-accent)] font-medium whitespace-nowrap ${canImport ? 'cursor-pointer' : 'opacity-50'}`}>
                 <Upload className="w-3.5 h-3.5" />
                 <span>Upload File</span>
                 <input
                   type="file"
                   accept=".txt,.log,.smdr"
-                  className="hidden"
+                  disabled={!canImport}
+                  className="sr-only"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
-                    if (f) void handleFileUpload(f);
+                    if (f) void submitImport(f);
                     e.target.value = '';
                   }}
                 />
@@ -1070,7 +1041,7 @@ export function SmdrInspectorView({
           </div>
 
           <div className="glass-subsurface border rounded-[14px] p-3.5 flex flex-wrap items-end gap-3 text-xs">
-            <div>
+            <div className="min-w-0 max-w-full">
               <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                 Historical Year Context (MM/DD Resolution)
               </label>
@@ -1078,7 +1049,7 @@ export function SmdrInspectorView({
                 aria-label="Historical year context mode"
                 value={importScopeMode}
                 onChange={(e) => setImportScopeMode(e.target.value as 'auto' | 'year' | 'range')}
-                className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                className="glass-input max-w-full min-w-0 px-2.5 py-1.5 rounded-[11px]"
               >
                 <option value="auto">Current Year (hold cross-year &amp; future)</option>
                 <option value="year">Explicit Calendar Year</option>
@@ -1112,7 +1083,7 @@ export function SmdrInspectorView({
                     aria-label="Historical start date"
                     value={importStartDate}
                     onChange={(e) => setImportStartDate(e.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
+                    className="glass-input max-w-full min-w-0 px-2.5 py-1.5 rounded-[11px] font-mono"
                   />
                 </div>
                 <div>
@@ -1124,15 +1095,16 @@ export function SmdrInspectorView({
                     aria-label="Historical end date"
                     value={importEndDate}
                     onChange={(e) => setImportEndDate(e.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
+                    className="glass-input max-w-full min-w-0 px-2.5 py-1.5 rounded-[11px] font-mono"
                   />
                 </div>
               </>
             )}
           </div>
 
-          <form onSubmit={handleImportPaste} className="space-y-3">
+          <form onSubmit={e => { e.preventDefault(); void submitImport(); }} className="space-y-3">
             <textarea
+              aria-label="Fixed-width SMDR records"
               rows={5}
               value={pasteContent}
               onChange={(e) => setPasteContent(e.target.value)}
@@ -1141,16 +1113,16 @@ export function SmdrInspectorView({
             />
             <button
               type="submit"
-              disabled={!pasteContent.trim()}
+              disabled={!canImport || !pasteContent.trim()}
               className="glass-btn-primary px-4 py-2 text-xs font-semibold rounded-[11px] disabled:opacity-50"
             >
-              Parse &amp; Import Lines
+              {busy ? 'Processing…' : 'Parse & Import Lines'}
             </button>
           </form>
-        </div>
+        </fieldset>
       )}
 
-      {subTab === 'map' && activeSpec && (
+      {subTab === 'map' && dataReady && activeSpec && (
         <div className="glass-panel rounded-[18px] overflow-hidden ui-view-enter">
           <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -1160,7 +1132,7 @@ export function SmdrInspectorView({
             <select
               value={selectedProfile}
               onChange={(e) => setSelectedProfile(e.target.value)}
-              className="glass-input px-2.5 py-1.5 text-xs rounded-[11px]"
+              className="glass-input max-w-full min-w-0 px-2.5 py-1.5 text-xs rounded-[11px]"
               aria-label="Parser profile map selector"
             >
               {profiles.map((p) => (
@@ -1176,8 +1148,8 @@ export function SmdrInspectorView({
                 <tr>
                   <th className="text-left px-4 py-2 font-medium">Field</th>
                   <th className="text-left px-4 py-2 font-medium">Identifier</th>
-                  <th className="text-right px-4 py-2 font-medium">Start</th>
-                  <th className="text-right px-4 py-2 font-medium">End</th>
+                  <th className="text-right px-4 py-2 font-medium">Start (0-based)</th>
+                  <th className="text-right px-4 py-2 font-medium">End (exclusive)</th>
                   <th className="text-right px-4 py-2 font-medium">Width</th>
                 </tr>
               </thead>

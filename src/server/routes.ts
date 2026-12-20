@@ -34,6 +34,7 @@ import {
   getDataRetentionPolicy,
   listArchiveFiles,
   previewDataRetention,
+  RetentionPreviewChanged,
   runDataRetention,
   saveDataRetentionPolicy,
 } from './retention.ts';
@@ -3019,42 +3020,51 @@ apiRouter.get('/smdr/errors', requireAuth, requireSmdrDiagnostics, (req, res) =>
        ORDER BY r.id DESC LIMIT 60`
     )
     .all(...params);
-  res.json({ errors, rawRecords, pagination: { page, pages, total, unresolved } });
+  const controllers = db.prepare(`SELECT p.id, p.name, p.home_area_code, s.name AS site_name
+    FROM pbx_systems p JOIN sites s ON p.site_id = s.id
+    ${siteWhere} ORDER BY s.name, p.name, p.id`).all(...params);
+  res.json({ errors, rawRecords, controllers, pagination: { page, pages, total, unresolved } });
 });
 
 apiRouter.get('/smdr/stream', requireAuth, requireSmdrDiagnostics, (req, res) => {
-  const rawPbxId = req.query.pbxId;
-  const pbxId =
-    typeof rawPbxId === 'string' && rawPbxId !== '' && rawPbxId !== 'all' ? parsePositiveInt(rawPbxId) : null;
-  if (typeof rawPbxId === 'string' && rawPbxId !== '' && rawPbxId !== 'all' && !pbxId) {
+  const { pbxId: rawPbxId, siteId: rawSiteId, source = 'all', sinceId: sinceRaw } = req.query;
+  const pbxId = rawPbxId === undefined || rawPbxId === 'all' || rawPbxId === '' ? null : parsePositiveInt(rawPbxId);
+  const siteId = rawSiteId === undefined ? null : parsePositiveInt(rawSiteId);
+  const sinceId = sinceRaw === undefined || sinceRaw === '' ? null : parseNonNegativeInt(sinceRaw);
+  if (rawPbxId !== undefined && rawPbxId !== 'all' && rawPbxId !== '' && !pbxId) {
     res.status(400).json({ error: 'Invalid pbxId filter' });
     return;
   }
-
-  const rawLimit = req.query.limit;
-  const parsedLimit = rawLimit !== undefined ? parsePositiveInt(rawLimit) : 60;
-  const limit = parsedLimit ? Math.min(120, Math.max(10, parsedLimit)) : 60;
-
-  const sinceRaw = req.query.sinceId;
-  const sinceId =
-    typeof sinceRaw === 'string' && sinceRaw !== '' ? parsePositiveInt(sinceRaw) : null;
-  if (typeof sinceRaw === 'string' && sinceRaw !== '' && !sinceId) {
+  if (rawSiteId !== undefined && !siteId) {
+    res.status(400).json({ error: 'Invalid siteId filter' });
+    return;
+  }
+  if (sinceRaw !== undefined && sinceRaw !== '' && sinceId === null) {
     res.status(400).json({ error: 'Invalid sinceId cursor' });
     return;
   }
-
+  if (source !== 'all' && source !== 'tcp' && source !== 'import' && source !== 'simulator') {
+    res.status(400).json({ error: 'Invalid capture source' });
+    return;
+  }
+  const limit = Math.min(120, Math.max(10, parsePositiveInt(req.query.limit) ?? 60));
   const conds: string[] = [];
   const params: unknown[] = [];
+  if (siteId) {
+    conds.push('p.site_id = ?');
+    params.push(siteId);
+  }
   if (pbxId) {
     conds.push('r.pbx_id = ?');
     params.push(pbxId);
   }
-  if (sinceId) {
+  if (sinceId !== null) {
     conds.push('r.id > ?');
     params.push(sinceId);
   }
-  if (req.query.source === 'tcp') {
-    conds.push("r.source_type = 'tcp'");
+  if (source !== 'all') {
+    conds.push('r.source_type = ?');
+    params.push(source);
   }
   const whereClause = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
   const rows = db
@@ -3075,7 +3085,7 @@ apiRouter.get('/smdr/stream', requireAuth, requireSmdrDiagnostics, (req, res) =>
          ORDER BY e.id DESC LIMIT 1
        )
        ${whereClause}
-       ORDER BY r.id DESC
+       ORDER BY r.id ${sinceId === null ? 'DESC' : 'ASC'}
        LIMIT ?`
     )
     .all(...params, limit) as Array<Omit<SmdrLiveCapture, 'parsed' | 'parseError'> & {
@@ -3097,8 +3107,11 @@ apiRouter.get('/smdr/stream', requireAuth, requireSmdrDiagnostics, (req, res) =>
       error_message: string;
     }>;
 
-  const latestId = rows[0]?.id ?? sinceId ?? 0;
-  const lines = rows.reverse().map((row): SmdrLiveCapture => {
+  // Tail snapshots show the newest page. A cursor must advance through the
+  // oldest unseen page first, or bursts larger than the limit lose captures.
+  if (sinceId === null) rows.reverse();
+  const latestId = rows.at(-1)?.id ?? sinceId ?? 0;
+  const lines = rows.map((row): SmdrLiveCapture => {
     const {
       record_type, started_at, duration_sec, calling_party, called_party, dialed_digits, completion_status,
       time_to_answer_sec, trunk_number, ani, dnis, call_identifier, account_code, diagnostics_json,
@@ -3123,19 +3136,16 @@ apiRouter.get('/smdr/stream', requireAuth, requireSmdrDiagnostics, (req, res) =>
             (SELECT r.received_at FROM raw_smdr_records r
              WHERE r.pbx_id = p.id AND r.source_type = 'tcp'
              ORDER BY r.id DESC LIMIT 1) as last_tcp_record_at
-     FROM pbx_systems p ORDER BY p.name, p.id`
-  ).all() as SmdrLiveController[];
+     FROM pbx_systems p ${siteId ? 'WHERE p.site_id = ?' : ''} ORDER BY p.name, p.id`
+  ).all(...(siteId ? [siteId] : [])) as SmdrLiveController[];
 
   const { spoolSizeBytes, spoolFiles } = getSpoolStorageStats();
 
-  const collectorSummary = db
-    .prepare(
-      `SELECT COUNT(*) as total,
-              SUM(CASE WHEN collection_enabled = 1 THEN 1 ELSE 0 END) as enabled,
-              SUM(CASE WHEN status = 'connected' THEN 1 ELSE 0 END) as connected
-       FROM pbx_systems`
-    )
-    .get() as { total: number; enabled: number; connected: number };
+  const collectorSummary = {
+    total: controllers.length,
+    enabled: controllers.filter(c => c.collection_enabled).length,
+    connected: controllers.filter(c => c.status === 'connected').length,
+  };
 
   res.json({
     lines,
@@ -3213,7 +3223,10 @@ function parseHistoricalScopeOptions(raw: {
 
 apiRouter.post('/smdr/import', requireAuth, requireRole('System Administrator'), upload.single('file'), (req, res) => {
   const rawPbxId = req.body?.pbxId;
-  const pbxId = rawPbxId !== undefined && rawPbxId !== '' ? parsePositiveInt(rawPbxId) : 1;
+  // Legacy single-controller uploads may omit the PBX. Never guess between controllers.
+  const pbxId = rawPbxId === undefined
+    ? db.prepare('SELECT MIN(id) FROM pbx_systems HAVING COUNT(*) = 1').pluck().get() as number | undefined
+    : parsePositiveInt(rawPbxId);
   let fileName = 'pasted_smdr.log';
   let content = typeof req.body?.content === 'string' ? req.body.content : '';
   let resolvedUpload: string | null = null;
@@ -3233,8 +3246,14 @@ apiRouter.post('/smdr/import', requireAuth, requireRole('System Administrator'),
       res.status(400).json({ error: 'Invalid PBX controller ID.' });
       return;
     }
-    if (!db.prepare('SELECT id FROM pbx_systems WHERE id = ?').get(pbxId)) {
+    const controller = db.prepare('SELECT site_id FROM pbx_systems WHERE id = ?').get(pbxId) as { site_id: number } | undefined;
+    if (!controller) {
       res.status(404).json({ error: 'Target PBX controller not found.' });
+      return;
+    }
+
+    if (req.body?.siteId !== undefined && parsePositiveInt(req.body.siteId) !== controller.site_id) {
+      res.status(409).json({ error: 'This controller is outside the selected site. Refresh and select a controller again.' });
       return;
     }
 
@@ -3271,8 +3290,19 @@ apiRouter.post('/smdr/import', requireAuth, requireRole('System Administrator'),
   }
 });
 
+// Validate the whole selection before processing any rows. A second operator
+// can resolve an entry or move its controller between selection and submission.
+function currentQuarantineSelection({ errorIds, siteId }: { errorIds: number[]; siteId?: number }) {
+  const count = db.prepare(`SELECT COUNT(*) FROM smdr_parse_errors e
+    JOIN pbx_systems p ON p.id = e.pbx_id
+    WHERE e.id IN (SELECT value FROM json_each(?)) AND e.resolved = 0
+      AND (? IS NULL OR p.site_id = ?)`).pluck().get(JSON.stringify(errorIds), siteId ?? null, siteId ?? null);
+  return count === errorIds.length;
+}
+
 apiRouter.post('/smdr/reprocess', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
+    siteId: z.number().int().positive().optional(),
     errorIds: z.array(z.number().int().positive()).min(1),
     overrideProfileCode: z.string().optional(),
     importYear: z.union([z.number().int().min(2000).max(2100), z.string(), z.null()]).optional(),
@@ -3298,6 +3328,10 @@ apiRouter.post('/smdr/reprocess', requireAuth, requireRole('System Administrator
     res.status(400).json({ error: scope.error });
     return;
   }
+  if (!currentQuarantineSelection(parsed.data)) {
+    res.status(409).json({ error: 'The quarantine selection has changed. Refresh before retrying.' });
+    return;
+  }
   const result = reprocessQuarantinedRecords(parsed.data.errorIds, parsed.data.overrideProfileCode, {
     importYear: scope.importYear,
     startDate: scope.startDate,
@@ -3316,12 +3350,17 @@ apiRouter.post('/smdr/reprocess', requireAuth, requireRole('System Administrator
 
 apiRouter.post('/smdr/quarantine/dismiss', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
+    siteId: z.number().int().positive().optional(),
     errorIds: z.array(z.number().int().positive()).min(1).max(200),
     reason: z.string().trim().max(240).optional(),
   });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid quarantine dismiss payload' });
+    return;
+  }
+  if (!currentQuarantineSelection(parsed.data)) {
+    res.status(409).json({ error: 'The quarantine selection has changed. Refresh before retrying.' });
     return;
   }
   const result = dismissQuarantinedOverlapRecords(parsed.data.errorIds, parsed.data.reason);
@@ -9291,15 +9330,17 @@ apiRouter.post('/admin/retention/preview', requireAuth, requireRole('System Admi
 });
 
 apiRouter.post('/admin/retention/run', requireAuth, requireRole('System Administrator'), (req, res) => {
-  const parsed = retentionPolicySchema.safeParse(req.body ?? {});
+  const parsed = retentionPolicySchema.extend({ previewId: z.string().regex(/^[a-f0-9]{64}$/).optional() }).safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid retention run configuration', issues: parsed.error.issues });
     return;
   }
   try {
+    const { previewId, ...policyOverride } = parsed.data;
     const result = runDataRetention({
+      previewId,
       triggeredBy: req.user!.username,
-      policyOverride: Object.keys(parsed.data).length > 0 ? parsed.data : undefined,
+      policyOverride: Object.keys(policyOverride).length > 0 ? policyOverride : undefined,
     });
     res.json({
       result,
@@ -9309,7 +9350,7 @@ apiRouter.post('/admin/retention/run', requireAuth, requireRole('System Administ
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Data retention job failed.';
-    res.status(msg.includes('already running') ? 409 : 500).json({ error: msg });
+    res.status(err instanceof RetentionPreviewChanged || msg.includes('already running') ? 409 : 500).json({ error: msg });
   }
 });
 

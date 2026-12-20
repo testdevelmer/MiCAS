@@ -126,3 +126,24 @@ it('publishes separate complete snapshots for simultaneous requests', async () =
   }
   expect(fs.readdirSync(BACKUPS_DIR).filter((name) => name.startsWith('.snapshot-'))).toEqual([]);
 });
+
+it('requires a new confirmation if an equally sized set of captures replaces the preview', () => {
+  db.exec('SAVEPOINT changedPreview');
+  try {
+    const policy = { rawRecordsDays: 7, backupRetentionCount: 0, archiveBeforePurge: false };
+    const insert = db.prepare(`INSERT INTO raw_smdr_records(pbx_id, raw_text, record_length, parse_status, received_at)
+      VALUES (1, 'old', 3, 'parsed', '2010-01-01')`);
+    const first = insert.run().lastInsertRowid;
+    const before = previewDataRetention(policy);
+    db.prepare('DELETE FROM raw_smdr_records WHERE id = ?').run(first);
+    const second = insert.run().lastInsertRowid;
+    const after = previewDataRetention(policy);
+    expect(before.counts).toEqual(after.counts);
+    expect(() => runDataRetention({policyOverride: policy, previewId: before.previewId})).toThrow(/preview/i);
+    expect(db.prepare('SELECT id FROM raw_smdr_records WHERE id=?').get(second)).toBeDefined();
+    expect(() => runDataRetention({policyOverride: {...policy, archiveBeforePurge: true}, previewId: after.previewId})).toThrow(/preview/i);
+    expect(runDataRetention({policyOverride: policy, previewId: after.previewId}).purged.rawRecords).toBe(1);
+  } finally {
+    db.exec('ROLLBACK TO changedPreview; RELEASE changedPreview');
+  }
+});

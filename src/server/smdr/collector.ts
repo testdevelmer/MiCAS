@@ -1457,21 +1457,13 @@ export function reprocessQuarantinedRecords(
       continue;
     }
 
-    const effectiveImportYear = hasExplicitRange
-      ? null
-      : hasExplicitYear
-        ? options!.importYear!
-        : errRow.import_year;
-    const effectiveStartDate = hasExplicitRange
-      ? options!.startDate!
-      : hasExplicitYear
-        ? null
-        : errRow.import_start_date;
-    const effectiveEndDate = hasExplicitRange
-      ? options!.endDate!
-      : hasExplicitYear
-        ? null
-        : errRow.import_end_date;
+    // Historical overrides apply only to imports, even on mixed-source pages.
+    const historical = errRow.source_type === 'import';
+    const overrideYear = historical && hasExplicitYear;
+    const overrideRange = historical && hasExplicitRange;
+    const effectiveImportYear = overrideRange ? null : overrideYear ? options!.importYear! : errRow.import_year;
+    const effectiveStartDate = overrideYear ? null : overrideRange ? options!.startDate! : errRow.import_start_date;
+    const effectiveEndDate = overrideYear ? null : overrideRange ? options!.endDate! : errRow.import_end_date;
 
     if (
       effectiveImportYear !== errRow.import_year ||
