@@ -2817,13 +2817,13 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
           Origin: localOrigin,
           'X-Requested-With': 'SMDR-Insight',
         },
-        body: JSON.stringify({ designStyle: 'console', colorMode: 'dark', phoneSoundEnabled: false }),
+        body: JSON.stringify({ designStyle: 'glass', colorMode: 'dark', phoneSoundEnabled: false }),
       });
       expect(sameOriginRes.status).toBe(200);
 
       const appearance = await fetch(`${baseUrl}/system/theme`).then((response) => response.json());
       expect(appearance).toMatchObject({
-        designStyle: 'console',
+        designStyle: 'glass',
         colorMode: 'dark',
         phoneSoundEnabled: false,
         surfaceTheme: 'mitel',

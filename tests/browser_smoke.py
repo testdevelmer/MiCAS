@@ -149,10 +149,38 @@ def check_ui(page, url, password):
     expect(page.locator("dialog")).to_be_hidden()
     assert page.evaluate("document.body.style.overflow") != "hidden"
 
-    # The server starts in light mode. The toolbar choice belongs to this browser.
+    # Appearance changes are previews until saved. Test the smallest supported width.
+    palette = button("Workspace appearance")
+    appearance = page.get_by_role("dialog", name="Workspace appearance")
+    root = page.locator("html")
+    resize(320)
+    palette.click()
+    expect(appearance).to_be_visible()
+    expect(appearance.get_by_role("button", name="Wooden")).to_be_visible()
+    assert appearance.evaluate("e => e.getBoundingClientRect().right <= innerWidth && e.scrollWidth <= e.clientWidth")
+    appearance.get_by_role("button", name="Wooden").click()
+    expect(root).to_have_attribute("data-accent-hue", "wooden")
+    appearance.get_by_label("Backdrop blur").press("Home")
+    expect(root).to_have_css("--glass-blur", "8px")
+    page.keyboard.press("Escape")
+    expect(palette).to_be_focused()
+    expect(root).to_have_attribute("data-accent-hue", "burgundy")
+    expect(root).to_have_css("--glass-blur", "20px")
+    resize(1200)
+    palette.click()
+    appearance.get_by_role("button", name="Indigo").click()
+    appearance.get_by_label("Glass opacity").press("End")
+    with page.expect_response(lambda r: r.url.endswith("/me/appearance")) as personal:
+        appearance.get_by_role("button", name="Save changes").click()
+    assert personal.value.json()["appearance"] == {"accentHue": "indigo", "glassTintPct": 92}
+    expect(appearance).to_be_hidden()
+
+    # The toolbar shortcut updates just the account's mode.
     toggle = button("Toggle color theme")
     expect(toggle).to_have_attribute("title", "Switch to dark mode")
-    toggle.click()
+    with page.expect_response(lambda r: r.url.endswith("/me/appearance")) as quick:
+        toggle.click()
+    assert quick.value.json()["appearance"] == {"colorMode": "dark", "accentHue": "indigo", "glassTintPct": 92}
     expect(toggle).to_have_attribute("title", "Switch to light mode")
     button("Administration").click()
     admin = page.get_by_role("heading", name="Administration & Operations")
@@ -167,9 +195,26 @@ def check_ui(page, url, password):
     defaults = page.get_by_role("group", name="Default color mode")
     expect(defaults.get_by_role("button", name="Light")).to_have_attribute("aria-pressed", "true")
     with page.expect_response(lambda r: r.url.endswith("/system/theme") and r.request.method == "PUT") as save:
-        button("Solid").click()
+        button("Save Theme to Server").click()
     assert save.value.json()["uiTheme"]["colorMode"] == "light"
     expect(button("Save Theme to Server")).to_be_enabled()
+    expect(page.get_by_role("group", name="Surface style")).to_have_count(0)
+    expect(button("Solid")).to_have_count(0)
+    expect(button("Console")).to_have_count(0)
+    expect(root).to_have_attribute("data-accent-hue", "indigo")
+    expect(root).to_have_css("--glass-tint", "0.92")
+    expect(button("Burgundy")).to_have_attribute("aria-pressed", "true")
+    palette.click()
+    appearance.get_by_role("button", name="Restore workspace defaults").click()
+    expect(root).to_have_attribute("data-accent-hue", "burgundy")
+    expect(root).not_to_have_class(re.compile(r"\bdark\b"))
+    with page.expect_response(lambda r: r.url.endswith("/me/appearance")) as reset:
+        appearance.get_by_role("button", name="Save changes").click()
+    assert reset.value.json()["appearance"] == {}
+    expect(appearance).to_be_hidden()
+    with page.expect_response(lambda r: r.url.endswith("/me/appearance")) as dark:
+        toggle.click()
+    assert dark.value.json()["appearance"] == {"colorMode": "dark"}
     # Each palette has its own pattern, including when switching away from Wooden.
     for label, hue in [("Wooden", "wooden"), ("Burgundy", "burgundy"), ("Teal", "teal"),
                        ("Sky Blue", "sky"), ("Indigo", "indigo"), ("Emerald", "emerald")]:

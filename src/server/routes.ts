@@ -1,5 +1,4 @@
 import { parseDelimitedRows } from './delimited.ts';
-import { UI_ACCENT_HUES } from '../types/smdr.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
 import { phpToCentavos } from '../lib/money.ts';
 import crypto from 'crypto';
@@ -68,7 +67,7 @@ import { calculateChargeFromRule, rateClassifiedCall, type RatingPatternRule } f
 import { currentPublishedVersionIds, rateStoredCall, refreshActiveRateVersionForPlan, resolveEffectiveTariffForCall, saveRepricedCharge } from './smdr/tariffs.ts';
 import { emitSimulatedBurst, getSimulatorStatus } from './smdr/simulator.ts';
 import type { SmdrLiveCapture, SmdrLiveController } from '../types/smdr.ts';
-import { getUiThemeSettings, saveUiThemeSettings } from './theme.ts';
+import { appearanceSchema, getUiThemeSettings, getUserAppearance, saveUiThemeSettings, saveUserAppearance } from './theme.ts';
 import {
   computeCsvChecksum,
   getPeriodReconciliationSummary,
@@ -301,11 +300,8 @@ apiRouter.get('/system/theme', (_req, res) => {
 
 apiRouter.put('/system/theme', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
-    designStyle: z.enum(['console', 'glass', 'solid']).optional(),
-    colorMode: z.enum(['light', 'dark']).optional(),
-    glassBlurPx: z.number().int().min(8).max(32).optional(),
-    glassTintPct: z.number().int().min(45).max(92).optional(),
-    accentHue: z.enum(UI_ACCENT_HUES).optional(),
+    ...appearanceSchema.shape,
+    designStyle: z.literal('glass').optional(),
     phoneSoundEnabled: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body);
@@ -571,7 +567,7 @@ apiRouter.post('/auth/login', (req, res) => {
     logAudit(sessionUser.username, 'LOGIN', 'session', adminRow.id, 'Authenticated via ADMIN_PASSCODE');
     const token = signToken(sessionUser);
     setSessionCookie(req, res, token);
-    res.json({ token, user: sessionUser });
+    res.json({ token, user: { ...sessionUser, appearance: getUserAppearance(sessionUser.id) } });
     return;
   }
 
@@ -611,7 +607,7 @@ apiRouter.post('/auth/login', (req, res) => {
   logAudit(sessionUser.username, 'LOGIN', 'session', row.id, 'User authenticated');
   const token = signToken(sessionUser);
   setSessionCookie(req, res, token);
-  res.json({ token, user: sessionUser });
+  res.json({ token, user: { ...sessionUser, appearance: getUserAppearance(sessionUser.id) } });
 });
 
 apiRouter.post('/auth/logout', (req, res) => {
@@ -637,7 +633,17 @@ apiRouter.post('/auth/logout', (req, res) => {
 });
 
 apiRouter.get('/auth/me', requireAuth, (req, res) => {
-  res.json({ user: req.user });
+  res.json({ user: { ...req.user, appearance: getUserAppearance(req.user!.id) } });
+});
+
+apiRouter.put('/me/appearance', requireAuth, (req, res) => {
+  const parsed = appearanceSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid personal appearance settings.' });
+    return;
+  }
+  saveUserAppearance(req.user!.id, parsed.data);
+  res.json({ appearance: parsed.data, uiTheme: getUiThemeSettings() });
 });
 
 apiRouter.put('/auth/password', requireAuth, (req, res) => {

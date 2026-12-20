@@ -1,7 +1,7 @@
-import { isUiAccentHue, type UiAccentHue } from '../types/smdr.ts';
+import { z } from 'zod';
+import { isUiAccentHue, UI_ACCENT_HUES, type UiAccentHue, type UserAppearance } from '../types/smdr.ts';
 import { db } from './db.ts';
 
-export type UiDesignStyle = 'console' | 'glass' | 'solid';
 export type UiColorMode = 'light' | 'dark';
 export type { UiAccentHue };
 
@@ -46,7 +46,7 @@ export const MITEL_SURFACE_PALETTE: UiSurfacePalette = {
 };
 
 export interface UiThemeSettings {
-  designStyle: UiDesignStyle;
+  designStyle: 'glass';
   colorMode: UiColorMode;
   glassBlurPx: number;
   glassTintPct: number;
@@ -92,8 +92,6 @@ export function getUiThemeSettings(): UiThemeSettings {
     }
   }
 
-  const style = map.get('ui_design_style')?.value;
-  const designStyle = style === 'console' || style === 'solid' || style === 'glass' ? style : DEFAULT_UI_THEME.designStyle;
   const mode = map.get('ui_color_mode')?.value;
   const colorMode = mode === 'dark' || mode === 'light' ? mode : DEFAULT_UI_THEME.colorMode;
   const rawBlur = Number(map.get('ui_glass_blur')?.value);
@@ -112,7 +110,7 @@ export function getUiThemeSettings(): UiThemeSettings {
         : DEFAULT_UI_THEME.phoneSoundEnabled;
 
   return {
-    designStyle,
+    designStyle: 'glass',
     colorMode,
     glassBlurPx,
     glassTintPct,
@@ -129,7 +127,7 @@ export function saveUiThemeSettings(
 ): UiThemeSettings {
   const current = getUiThemeSettings();
   const next: Omit<UiThemeSettings, 'updatedAt' | 'surfaceTheme' | 'surfacePalette'> = {
-    designStyle: partial.designStyle ?? current.designStyle,
+    designStyle: 'glass',
     colorMode: partial.colorMode ?? current.colorMode,
     glassBlurPx: partial.glassBlurPx !== undefined ? Math.min(32, Math.max(8, Math.round(partial.glassBlurPx))) : current.glassBlurPx,
     glassTintPct: partial.glassTintPct !== undefined ? Math.min(92, Math.max(45, Math.round(partial.glassTintPct))) : current.glassTintPct,
@@ -150,4 +148,34 @@ export function saveUiThemeSettings(
   })();
 
   return getUiThemeSettings();
+}
+
+// Store only the fields the user changed. All other fields follow workspace defaults.
+export const appearanceSchema = z.object({
+  colorMode: z.enum(['light', 'dark']).optional(),
+  glassBlurPx: z.number().int().min(8).max(32).optional(),
+  glassTintPct: z.number().int().min(45).max(92).optional(),
+  accentHue: z.enum(UI_ACCENT_HUES).optional(),
+}).strict();
+
+export function getUserAppearance(userId: number): UserAppearance {
+  const row = db.prepare('SELECT settings_json FROM user_appearance WHERE user_id = ?').get(userId) as
+    { settings_json: string } | undefined;
+  if (!row) return {};
+  try {
+    return appearanceSchema.safeParse(JSON.parse(row.settings_json)).data ?? {};
+  } catch {
+    // An unreadable preference must never prevent sign-in.
+    return {};
+  }
+}
+
+export function saveUserAppearance(userId: number, appearance: UserAppearance) {
+  if (!Object.keys(appearance).length) {
+    db.prepare('DELETE FROM user_appearance WHERE user_id = ?').run(userId);
+    return;
+  }
+  db.prepare(`INSERT INTO user_appearance (user_id, settings_json) VALUES (?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET settings_json = excluded.settings_json`)
+    .run(userId, JSON.stringify(appearance));
 }

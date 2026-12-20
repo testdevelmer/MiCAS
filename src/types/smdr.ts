@@ -15,7 +15,10 @@ export interface SessionUser {
   email: string;
   role: UserRole;
   departmentId: number | null;
+  appearance?: UserAppearance;
 }
+
+export type UserAppearance = Partial<Pick<UiThemeSettings, 'accentHue' | 'colorMode' | 'glassBlurPx' | 'glassTintPct'>>;
 
 export const UI_ACCENT_HUES = ['burgundy', 'teal', 'sky', 'indigo', 'emerald', 'wooden'] as const;
 export type UiAccentHue = (typeof UI_ACCENT_HUES)[number];
@@ -25,7 +28,7 @@ export function isUiAccentHue(value: unknown): value is UiAccentHue {
 }
 
 export interface UiThemeSettings {
-  designStyle: 'console' | 'glass' | 'solid';
+  designStyle: 'glass';
   colorMode: 'light' | 'dark';
   glassBlurPx: number;
   glassTintPct: number;

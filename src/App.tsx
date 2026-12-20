@@ -11,18 +11,17 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
-  Moon,
   Network,
   PhoneCall,
   ScrollText,
   Settings,
   ShieldAlert,
-  Sun,
   Terminal,
   Users,
   X,
 } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { WorkspaceAppearance } from './components/WorkspaceAppearance.tsx';
 import { AuthGate } from './components/AuthGate.tsx';
 import type { AuthTransitionMode, TouchscreenRect } from './components/login/types.ts';
 import { ChangePasswordModal } from './components/ChangePasswordModal.tsx';
@@ -46,7 +45,7 @@ import {
   readSystemColorMode,
   writeStoredColorMode,
 } from './lib/theme.ts';
-import type { CallFilterPreset, SessionUser, UiThemeSettings } from './types/smdr.ts';
+import type { CallFilterPreset, SessionUser, UiThemeSettings, UserAppearance } from './types/smdr.ts';
 
 export type { NavModuleId };
 
@@ -232,7 +231,11 @@ export default function App() {
   // Administration edits the shared theme. Only the toolbar changes the browser preference.
   const [workspaceTheme, setWorkspaceTheme] = useState(DEFAULT_CLIENT_UI_THEME);
   const [localColorMode, setLocalColorMode] = useState(() => readStoredColorMode());
-  const colorMode = localColorMode ?? (authStatus?.uiTheme ? workspaceTheme.colorMode : (readSystemColorMode() ?? workspaceTheme.colorMode));
+  const [preferences, setPreferences] = useState<UserAppearance>({});
+  const loginMode = localColorMode ?? (authStatus?.uiTheme ? workspaceTheme.colorMode : (readSystemColorMode() ?? workspaceTheme.colorMode));
+  const activeTheme = useMemo(() => user
+    ? normalizeUiTheme(preferences, workspaceTheme)
+    : { ...workspaceTheme, colorMode: loginMode }, [user, preferences, workspaceTheme, loginMode]);
   const [transitionMode, setTransitionMode] = useState<AuthTransitionMode>('none');
   const [originRect, setOriginRect] = useState<TouchscreenRect | null>(null);
   const [skipLoginBoot, setSkipLoginBoot] = useState(false);
@@ -288,6 +291,7 @@ export default function App() {
       // Ignore storage/history access errors
     }
 
+    setPreferences({});
     setUser(null);
     setOriginRect(null);
     setSkipLoginBoot(true);
@@ -335,8 +339,8 @@ export default function App() {
   }, [user]);
 
   useEffect(() => {
-    applyUiThemeToDocument({ ...workspaceTheme, colorMode });
-  }, [workspaceTheme, colorMode]);
+    applyUiThemeToDocument(activeTheme);
+  }, [activeTheme]);
 
   useEffect(() => {
     const enterpriseName = authStatus?.enterpriseName;
@@ -371,6 +375,7 @@ export default function App() {
       apiFetch<{ user: SessionUser }>('/api/v1/auth/me')
         .then((res) => {
           if (!cancelled && res?.user) {
+            setPreferences(res.user.appearance ?? {});
             setUser(res.user);
           }
         })
@@ -481,8 +486,8 @@ export default function App() {
     setCallsRouteQuery(nextQuery);
   }, []);
 
-  function toggleColorMode() {
-    const nextColorMode = colorMode === 'dark' ? 'light' : 'dark';
+  function toggleLoginMode() {
+    const nextColorMode = loginMode === 'dark' ? 'light' : 'dark';
     writeStoredColorMode(nextColorMode);
     setLocalColorMode(nextColorMode);
   }
@@ -516,6 +521,7 @@ export default function App() {
     setOriginRect(rect ?? null);
 
     // Mount dashboard & trigger authenticated data fetches immediately at t = 0ms
+    setPreferences(u.appearance ?? {});
     setUser(u);
 
     const reduced = readPrefersReducedMotion();
@@ -553,9 +559,9 @@ export default function App() {
       transitionMode={transitionMode}
       originRect={originRect}
       skipBoot={skipLoginBoot}
-      colorMode={colorMode}
+      colorMode={loginMode}
       defaultPhoneSoundEnabled={workspaceTheme.phoneSoundEnabled}
-      onToggleColorMode={toggleColorMode}
+      onToggleColorMode={toggleLoginMode}
       onAuthenticated={handleAuthenticated}
     />
   ) : null;
@@ -572,7 +578,7 @@ export default function App() {
     return true;
   });
   const activeNav = visibleNavItems.find((n) => n.id === activeTab) ?? visibleNavItems[0];
-  const darkMode = colorMode === 'dark';
+  const darkMode = activeTheme.colorMode === 'dark';
 
   function renderSidebarContent(isMobileDrawer: boolean, currentUser: SessionUser) {
     const collapsed = !isMobileDrawer && sidebarCollapsed;
@@ -735,10 +741,8 @@ export default function App() {
                 <Bell size={17} aria-hidden="true" />
                 {openAlertsCount > 0 && <span aria-hidden="true" className="app-alert-dot" />}
               </button>
-              <button type="button" onClick={toggleColorMode} className="app-icon-button"
-                aria-label="Toggle color theme" title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}>
-                {darkMode ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
-              </button>
+              <WorkspaceAppearance key={user.id} theme={activeTheme} preferences={preferences}
+                onPreview={setPreferences} onDefaults={setWorkspaceTheme} />
             </div>
           </header>
 
@@ -750,7 +754,7 @@ export default function App() {
               <DashboardView
                 siteFilter={siteFilter}
                 darkMode={darkMode}
-                accentHue={workspaceTheme.accentHue}
+                accentHue={activeTheme.accentHue}
                 userRole={user.role}
                 onNavigate={(t, preset) => navigateToModule(t as NavModuleId, preset)}
                 onAlertsChanged={refreshOpenAlerts}

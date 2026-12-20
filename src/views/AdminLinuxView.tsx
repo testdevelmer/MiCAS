@@ -20,7 +20,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiDownload, apiFetch, formatTimestamp, setAuthToken } from '../lib/api.ts';
 import { MIVB_SMDR_GOLDEN_RULES } from '../lib/mivbGuidelines.ts';
 import { isDepartmentScopedRole } from '../lib/permissions.ts';
-import { getAccentHex, normalizeUiTheme } from '../lib/theme.ts';
+import { AccentPicker, GlassControls } from '../components/WorkspaceAppearance.tsx';
+import { normalizeUiTheme } from '../lib/theme.ts';
 import type { UiThemeSettings, UserRole } from '../types/smdr.ts';
 
 interface DataRetentionPolicy {
@@ -124,15 +125,6 @@ interface DoctorCheck {
   status: 'pass' | 'warn' | 'fail';
   detail: string;
 }
-
-const ACCENT_OPTIONS: Array<{ id: UiThemeSettings['accentHue']; label: string }> = [
-  { id: 'burgundy', label: 'Burgundy' },
-  { id: 'teal', label: 'Teal' },
-  { id: 'sky', label: 'Sky Blue' },
-  { id: 'indigo', label: 'Indigo' },
-  { id: 'emerald', label: 'Emerald' },
-  { id: 'wooden', label: 'Wooden' },
-];
 
 const RBAC_MATRIX: Array<{ role: string; calls: string; billing: string; pbx: string; admin: string }> = [
   { role: 'Super Administrator', calls: 'All Sites', billing: 'Full Write', pbx: 'Full Write', admin: 'Full + Users' },
@@ -1066,10 +1058,10 @@ export function AdminLinuxView({
                 <Sparkles aria-hidden="true" className="w-4 h-4 shrink-0 self-start mt-0.5 text-[var(--dashboard-accent)]" />
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Workspace appearance
+                    Workspace appearance defaults
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
-                    These settings are shared. Each accent adds a pattern to the header, selected navigation item and primary buttons. Charts and PDF reports use the accent color. Use the toolbar to switch light or dark mode for this browser.
+                    These Glass settings apply to everyone unless they choose personal preferences from the palette in the top bar. Login phone sound is a shared default.
                   </p>
                 </div>
               </div>
@@ -1087,31 +1079,7 @@ export function AdminLinuxView({
               )}
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
-              <div>
-                <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Surface style</div>
-                <div className="glass-seg w-full" role="group" aria-label="Surface style">
-                  {(
-                    [
-                      ['console', 'Console'],
-                      ['glass', 'Glass'],
-                      ['solid', 'Solid'],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      aria-pressed={uiTheme.designStyle === id}
-                      disabled={isAuditor || themeSaving}
-                      onClick={() => persistTheme({ ...uiTheme, designStyle: id }, true)}
-                      className="glass-seg-btn flex-1 text-slate-700 dark:text-slate-300 disabled:opacity-60"
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
               <div>
                 <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Default color mode</div>
                 <div className="glass-seg w-full" role="group" aria-label="Default color mode">
@@ -1158,90 +1126,15 @@ export function AdminLinuxView({
                 </div>
               </div>
 
-              <div className="md:col-span-2 lg:col-span-3">
-                <div className="text-slate-600 dark:text-slate-400 mb-1.5 font-medium">Accent Palette (UI &amp; Reports)</div>
-                <div className="grid grid-cols-[repeat(auto-fit,minmax(122px,1fr))] gap-2">
-                  {ACCENT_OPTIONS.map((opt) => {
-                    const selected = uiTheme.accentHue === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        aria-pressed={selected}
-                        disabled={isAuditor || themeSaving}
-                        onClick={() => persistTheme({ ...uiTheme, accentHue: opt.id }, true)}
-                        style={
-                          selected
-                            ? {
-                                backgroundColor: 'var(--accent-soft)',
-                                borderColor: 'var(--accent-soft-border)',
-                              }
-                            : undefined
-                        }
-                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded-[11px] border text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-60 ${
-                          selected
-                            ? 'text-slate-950 dark:text-white font-semibold'
-                            : 'glass-subsurface text-slate-700 dark:text-slate-300 hover:brightness-105'
-                        }`}
-                      >
-                        <span data-swatch={opt.id} className="w-8 h-5 rounded-md shrink-0" style={{ backgroundColor: getAccentHex(opt.id) }} />
-                        <span>{opt.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
+              <div className="md:col-span-2">
+                <div className="app-muted mb-1.5 font-medium">Default accent palette</div>
+                <AccentPicker value={uiTheme.accentHue} disabled={isAuditor || themeSaving}
+                  onChange={accentHue => persistTheme({ ...uiTheme, accentHue })} />
               </div>
             </div>
-
-            {uiTheme.designStyle === 'glass' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1 text-xs">
-                <div className="glass-subsurface border rounded-[14px] p-3.5">
-                  <div className="flex justify-between mb-1">
-                    <span className="text-slate-700 dark:text-slate-300 font-medium">Backdrop Blur Radius</span>
-                    <span className="font-mono tabular-nums font-semibold">{uiTheme.glassBlurPx} px</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={8}
-                    max={32}
-                    step={1}
-                    disabled={isAuditor}
-                    value={uiTheme.glassBlurPx}
-                    onChange={(e) => onThemeChange({ ...uiTheme, glassBlurPx: Number(e.target.value) })}
-                    onPointerUp={(e) =>
-                      !isAuditor && persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false)
-                    }
-                    onKeyUp={(e) =>
-                      !isAuditor && persistTheme({ ...uiTheme, glassBlurPx: Number(e.currentTarget.value) }, false)
-                    }
-                    className="w-full accent-[var(--accent-primary)] disabled:opacity-60"
-                  />
-                </div>
-
-                <div className="glass-subsurface border rounded-[14px] p-3.5">
-                  <div className="flex justify-between mb-1">
-                    <span className="text-slate-700 dark:text-slate-300 font-medium">Glass Surface Tint Opacity</span>
-                    <span className="font-mono tabular-nums font-semibold">{uiTheme.glassTintPct}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={45}
-                    max={92}
-                    step={1}
-                    disabled={isAuditor}
-                    value={uiTheme.glassTintPct}
-                    onChange={(e) => onThemeChange({ ...uiTheme, glassTintPct: Number(e.target.value) })}
-                    onPointerUp={(e) =>
-                      !isAuditor && persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false)
-                    }
-                    onKeyUp={(e) =>
-                      !isAuditor && persistTheme({ ...uiTheme, glassTintPct: Number(e.currentTarget.value) }, false)
-                    }
-                    className="w-full accent-[var(--accent-primary)] disabled:opacity-60"
-                  />
-                </div>
-              </div>
-            )}
+            <GlassControls theme={uiTheme} disabled={isAuditor || themeSaving}
+              onChange={patch => onThemeChange({ ...uiTheme, ...patch })}
+              onCommit={patch => persistTheme({ ...uiTheme, ...patch }, false)} />
           </div>
         </div>
       )}

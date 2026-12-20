@@ -80,7 +80,13 @@ After `npm run build`, run `python3 tests/browser_smoke.py` with Python Playwrig
 
 ## Operations dashboard
 
-Use the global site filter and dashboard date controls to scope traffic, spending, and recent calls. Live mode refreshes the same backend view every 15 seconds. Select a recent call to open its stored details, or switch the main chart between Calls and Spend. On the login screen, the Light/Dark mode toggle sits inside the phone's top status bar beside the Mute/Unmute button (audio defaults to **On** unless muted). Both the login phone controls and the workspace toolbar save your personal preference in this browser. New browsers automatically inherit the server's saved workspace defaults (**Glass**, **Console**, or **Solid** surface style, default **Light** or **Dark** mode, default login phone sound **On** or **Muted**, **Burgundy** default accent or **Teal** / **Sky Blue** / **Indigo** / **Emerald** / **Wooden** palettes, and glass blur/tint settings) configured under **Administration → System & Appearance**.
+Use the global site filter and dashboard date controls to scope traffic, spending, and recent calls. Live mode refreshes the same backend view every 15 seconds. Select a recent call to open its stored details, or switch the main chart between Calls and Spend.
+
+### Workspace appearance
+
+Open the palette beside the sun or moon in the top bar. Preview the accent, light or dark mode, backdrop blur and Glass opacity, then choose **Save changes** to keep them with your account across browsers. **Cancel** or Escape discards the preview. The sun or moon shortcut saves your mode immediately. To follow all shared defaults again, choose **Restore workspace defaults** and save.
+
+Administrators set defaults in **Administration → System & Appearance**. Settings you have not customized continue to follow those defaults. All workspaces use Glass. Existing installations switch to Glass automatically while keeping the saved accent, mode, blur, opacity and login phone sound. The sign-in phone's light and sound buttons save preferences only in the current browser.
 
 ## Scheduled reports
 

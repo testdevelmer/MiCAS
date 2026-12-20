@@ -375,7 +375,7 @@ const MODULE_GUIDE: Array<{
       'Operator RBAC management, admin password resets, workspace appearance & login phone sound defaults, SQLite & runtime health diagnostics, database backups, automated data retention & archival, and MiVB go-live checklists.',
     keyActions: [
       'Create operator accounts across 8 roles, reset operator passwords (revoking older sessions immediately), and activate/deactivate access safely.',
-      'Configure workspace defaults under System & Appearance (surface style, default Light/Dark mode, default login phone sound On/Muted, accent palette including Wooden, and glass blur/tint). Individual browsers override color mode and phone audio locally from the login phone status bar or workspace toolbar.',
+      'Select the palette in the top bar to preview and save your personal accent, Light/Dark mode, and Glass blur and opacity. Administrators manage shared defaults and login phone sound under System & Appearance.',
       'Configure Automated Data Retention & Archival to preview impact, archive historical records to .json.gz bundles, and prune excess .db backups while protecting open billing periods.',
       'Use System Doctor to verify SQLite integrity, writable directories, Node.js 26 LTS runtime status, and configured session/encryption secrets, and track go-live steps in Commissioning.',
     ],
@@ -1400,7 +1400,10 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     Workspace Appearance &amp; Login Phone Controls
                   </div>
                   <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                    Under <span className="font-medium text-slate-800 dark:text-slate-200">Administration &rarr; System &amp; Appearance</span>, System Administrators set server-wide defaults for surface style (Glass, Console, Solid), <span className="font-medium text-slate-800 dark:text-slate-200">Default color mode</span> (Light/Dark), <span className="font-medium text-slate-800 dark:text-slate-200">Default login phone sound</span> (On/Muted), accent palette, and glass blur/tint. On the sign-in screen, the Light/Dark mode toggle sits inside the phone&rsquo;s top status bar beside the Mute/Unmute button; audio defaults to On unless muted, and per-browser overrides stay saved locally without modifying server defaults.
+                    Choose <strong>Workspace appearance</strong> in the top bar to preview a color mode, accent, blur and opacity. Save changes to use them on any device with your account. Choose <strong>Restore workspace defaults</strong> and save to follow the shared settings again. The sun or moon button saves your personal color mode immediately.
+                  </p>
+                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                    Under <strong>Administration &rarr; System &amp; Appearance</strong>, administrators set defaults for the Glass workspace and login phone sound. The sign-in phone’s color and sound controls apply only to that browser.
                   </p>
                 </div>
 

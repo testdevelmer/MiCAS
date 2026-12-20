@@ -571,6 +571,11 @@ function initializeSchema(db: Database.Database): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS user_appearance (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      settings_json TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS audit_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       username TEXT NOT NULL,
@@ -1065,7 +1070,6 @@ function migrateToSingleHqTopology(db: Database.Database): void {
 }
 
 function migrateUiThemeDefaults(db: Database.Database): void {
-  const stamp = 'burgundy_glass_v2_migrated';
   const defaults = [
     ['ui_design_style', 'glass'], ['ui_color_mode', 'light'], ['ui_glass_blur', '20'],
     ['ui_glass_tint', '78'], ['ui_accent_hue', 'burgundy'], ['ui_phone_sound_enabled', '1'],
@@ -1073,18 +1077,10 @@ function migrateUiThemeDefaults(db: Database.Database): void {
   const insert = db.prepare(
     "INSERT OR IGNORE INTO system_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))"
   );
-  const upsert = db.prepare(
-    "INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))"
-  );
   db.transaction(() => {
-    if (!db.prepare('SELECT 1 FROM system_settings WHERE key = ?').get(stamp)) {
-      const hasThemeAudit = db.prepare("SELECT 1 FROM audit_logs WHERE action = 'UPDATE_UI_THEME' LIMIT 1").get();
-      if (!hasThemeAudit) {
-        for (const [key, value] of defaults) upsert.run(key, value);
-      }
-      insert.run(stamp, '1');
-    }
+    // Keep every existing preference except the retired surface styles, including on older backups.
     for (const [key, value] of defaults) insert.run(key, value);
+    db.prepare("UPDATE system_settings SET value = 'glass', updated_at = datetime('now') WHERE key = 'ui_design_style' AND value <> 'glass'").run();
   })();
 }
 

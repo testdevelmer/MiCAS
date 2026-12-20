@@ -155,8 +155,7 @@ export function normalizeUiTheme(input: unknown, fallback: UiThemeSettings = DEF
     ? input.uiTheme
     : input) as Partial<UiThemeSettings>;
   return {
-    designStyle: candidate.designStyle === 'console' || candidate.designStyle === 'solid' || candidate.designStyle === 'glass'
-      ? candidate.designStyle : fallback.designStyle,
+    designStyle: 'glass',
     colorMode: candidate.colorMode === 'dark' ? 'dark' : candidate.colorMode === 'light' ? 'light' : fallback.colorMode,
     glassBlurPx:
       typeof candidate.glassBlurPx === 'number' && Number.isFinite(candidate.glassBlurPx)
@@ -183,8 +182,6 @@ export function applyUiThemeToDocument(rawTheme?: UiThemeSettings | null): void 
   const root = document.documentElement;
   const isDark = theme.colorMode === 'dark';
   root.classList.toggle('dark', isDark);
-  root.classList.toggle('ui-solid', theme.designStyle === 'solid');
-  root.classList.toggle('ui-console', theme.designStyle === 'console');
   root.dataset.accentHue = theme.accentHue;
 
   const tintLight = Math.min(0.92, Math.max(0.45, theme.glassTintPct / 100));
