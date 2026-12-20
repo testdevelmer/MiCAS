@@ -111,6 +111,18 @@ After installation, open the MiCAS HTTPS address and complete the setup wizard.
 
 Supervisors, Department Managers and Employees need an assigned department. A Super Administrator can set it in **Administration → Operator Accounts & Roles**. Unassigned operators see no department calls, reports or alerts. Changing an assignment ends the operator’s current sessions. Auditors and Report Viewers retain enterprise-wide read access.
 
+### Importing employees
+
+In **Organization → Employees & Import**, choose **Bulk CSV Import**. Select the employee site and the PBX that serves the extensions, then paste CSV or tab-separated rows. The header is optional. Without it, use the column order below. Leave unused cells empty and keep leading zeroes in extension numbers.
+
+```csv
+employeeCode,fullName,email,department,extension
+EMP-101,"Santos, Maria",maria@example.com,Finance,0042
+EMP-102,Jamie Cruz,,Operations,
+```
+
+MiCAS creates missing departments at the selected site. After a partial import, only skipped rows remain in the editor. Correct them and submit again. If a number is already in use, manage its holder in **Extensions & History**. Use that tab for employees with several extensions. Assignment dates cover whole days, so a same-day correction replaces the holder for that day.
+
 ### Checking billing after an upgrade
 
 **Call Accounting** counts each call once per billing period, including departments with several cost centers. Enterprise totals include an **Unassigned** row when calls lack a department. General credits and debits stay separate. Opening a statement’s calls resets the site filter to all sites so the list matches the statement. Department permissions still apply.

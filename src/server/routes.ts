@@ -1,3 +1,4 @@
+import { parseDelimitedRows } from './delimited.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
 import { phpToCentavos } from '../lib/money.ts';
 import crypto from 'crypto';
@@ -102,6 +103,20 @@ const backupUpload = multer({
   dest: IMPORTS_DIR,
   limits: { fileSize: 50 * 1024 * 1024 },
 });
+
+const timezoneSchema = z.string().trim().min(2).max(60).refine(zone => {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+});
+function profileError(error: z.ZodError, fallback: string) {
+  return error.issues.some(issue => issue.path[0] === 'timezone')
+    ? 'Enter a recognized time zone such as Asia/Manila.'
+    : fallback;
+}
 
 const REPORT_ID_SET = new Set(REPORT_CATALOG.map((r) => r.id));
 const PROFILE_CODE_SET = new Set([AUTO_DETECT_PROFILE_CODE, ...Object.keys(SMDR_PROFILES)]);
@@ -2708,7 +2723,7 @@ apiRouter.post('/pbx/sites', requireAuth, requireRole('System Administrator'), (
     systemId: z.string().trim().min(1).max(10),
     softwareVersion: z.string().trim().min(1).max(20).default('10.6'),
     parserProfile: z.string().default(AUTO_DETECT_PROFILE_CODE),
-    timezone: z.string().trim().min(2).max(60).default('Asia/Manila'),
+    timezone: timezoneSchema.default('Asia/Manila'),
     homeAreaCode: z.string().trim().regex(/^0\d{1,3}$/).default('02'),
     trunkAccessCode: z.string().trim().max(4).default('9'),
     digitInputMode: z.enum(['user', 'smdr']).default('smdr'),
@@ -2718,7 +2733,7 @@ apiRouter.post('/pbx/sites', requireAuth, requireRole('System Administrator'), (
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid site or PBX configuration', issues: parsed.error.issues });
+    res.status(400).json({ error: profileError(parsed.error, 'Invalid site or PBX configuration'), issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -2812,7 +2827,7 @@ apiRouter.put('/pbx/:id', requireAuth, requireRole('System Administrator'), (req
   const schema = z.object({
     siteId: z.number().int().positive().optional(),
     siteName: z.string().trim().min(2).max(80).optional(),
-    timezone: z.string().trim().min(2).max(60).optional(),
+    timezone: timezoneSchema.optional(),
     name: z.string().trim().min(2).max(80).optional(),
     ipAddress: z.string().trim().min(3).max(120).optional(),
     smdrPort: z.number().int().min(1).max(65535).optional(),
@@ -2829,7 +2844,7 @@ apiRouter.put('/pbx/:id', requireAuth, requireRole('System Administrator'), (req
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid PBX controller configuration', issues: parsed.error.issues });
+    res.status(400).json({ error: profileError(parsed.error, 'Invalid PBX controller configuration'), issues: parsed.error.issues });
     return;
   }
 
@@ -6227,11 +6242,11 @@ apiRouter.put('/organization/enterprise', requireAuth, requireRole('System Admin
   const schema = z.object({
     name: z.string().trim().min(2).max(120),
     currency: z.string().trim().min(3).max(6).optional(),
-    timezone: z.string().trim().min(2).max(60).optional(),
+    timezone: timezoneSchema.optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid enterprise profile details', issues: parsed.error.issues });
+    res.status(400).json({ error: profileError(parsed.error, 'Invalid enterprise profile details'), issues: parsed.error.issues });
     return;
   }
   const existing = db.prepare('SELECT id, currency, timezone FROM enterprises ORDER BY id LIMIT 1').get() as
@@ -6259,11 +6274,11 @@ apiRouter.post('/organization/sites', requireAuth, requireRole('System Administr
     name: z.string().trim().min(2).max(80),
     siteCode: z.string().trim().min(2).max(20),
     homeAreaCode: z.string().trim().regex(/^0\d{1,3}$/).default('02'),
-    timezone: z.string().trim().min(2).max(60).default('Asia/Manila'),
+    timezone: timezoneSchema.default('Asia/Manila'),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid site payload' });
+    res.status(400).json({ error: profileError(parsed.error, 'Invalid site payload') });
     return;
   }
   const d = parsed.data;
@@ -6304,12 +6319,12 @@ apiRouter.put('/organization/sites/:id', requireAuth, requireRole('System Admini
     name: z.string().trim().min(2).max(80),
     siteCode: z.string().trim().min(2).max(20),
     homeAreaCode: z.string().trim().regex(/^0\d{1,3}$/),
-    timezone: z.string().trim().min(2).max(60).default('Asia/Manila'),
+    timezone: timezoneSchema.default('Asia/Manila'),
     syncControllers: z.boolean().default(true),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid site update details', issues: parsed.error.issues });
+    res.status(400).json({ error: profileError(parsed.error, 'Invalid site update details'), issues: parsed.error.issues });
     return;
   }
 
@@ -7063,6 +7078,39 @@ function resolveDefaultEffectiveFrom(extensionId: number, pbxId: number, extensi
   return todayIso;
 }
 
+// Assignment ranges are inclusive whole days. Make the holder change and
+// synchronization of open calls part of the same transaction at every entry point.
+function setExtensionHolder(extensionId: number, employeeId: number | null, from: string, explicitDate = false): number {
+  const active = db.prepare(`SELECT id, employee_id, effective_from FROM extension_assignments
+    WHERE extension_id = ? AND effective_to IS NULL ORDER BY id DESC LIMIT 1`)
+    .get(extensionId) as { id: number; employee_id: number; effective_from: string } | undefined;
+  const sameHolder = active && active.employee_id === employeeId;
+  if (sameHolder && (!explicitDate || active.effective_from === from)) return 0;
+  if (employeeId !== null && db.prepare(`SELECT 1 FROM extension_assignments
+      WHERE extension_id = ? AND effective_to >= ? AND effective_to >= effective_from LIMIT 1`).get(extensionId, from)) {
+    throw Object.assign(new Error('The effective date overlaps an earlier extension assignment.'), { status: 409 });
+  }
+  if (sameHolder) {
+    db.prepare('UPDATE extension_assignments SET effective_from = ? WHERE id = ?').run(from, active.id);
+    return 1;
+  }
+  if (active && active.effective_from > from && employeeId !== null) {
+    throw Object.assign(new Error('Choose a date on or after the current assignment starts.'), { status: 409 });
+  }
+
+  // A same-day correction (or cancellation of a future assignment) spans
+  // no billable day. Do not create a record ending before it started.
+  const removed = db.prepare(`DELETE FROM extension_assignments
+    WHERE extension_id = ? AND effective_to IS NULL AND effective_from >= ?`).run(extensionId, from);
+  const closed = db.prepare(`UPDATE extension_assignments SET effective_to = date(?, '-1 day')
+    WHERE extension_id = ? AND effective_to IS NULL`).run(from, extensionId);
+  if (employeeId !== null) {
+    db.prepare('INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, ?)')
+      .run(extensionId, employeeId, from);
+  }
+  return removed.changes + closed.changes;
+}
+
 function getActiveExtensionHolderNames(extensionId: number): string[] {
   const rows = db
     .prepare(
@@ -7152,18 +7200,47 @@ function syncOpenCallsForExtension(pbxId: number, extensionNumber: string): numb
   return updated;
 }
 
+const employeeSchema = z.object({
+  employeeCode: z.string().trim().min(2).max(30),
+  fullName: z.string().trim().min(2).max(80),
+  email: z.string().trim().email().optional().or(z.literal('')),
+  departmentId: z.number().int().positive().nullable(),
+  siteId: z.number().int().positive(),
+  pbxId: z.number().int().positive().optional(),
+  extensionNumber: z.string().trim().min(2).max(16).optional(),
+  effectiveFrom: z.string().refine(isValidIsoDate).optional(),
+});
+
+// Both individual and bulk creation run inside their caller's transaction.
+function insertEmployee(d: z.infer<typeof employeeSchema>) {
+  const newId = Number(
+    db
+      .prepare('INSERT INTO employees (employee_code, full_name, email, department_id, site_id) VALUES (?, ?, ?, ?, ?)')
+      .run(d.employeeCode.trim(), d.fullName.trim(), d.email || null, d.departmentId, d.siteId).lastInsertRowid
+  );
+  if (d.pbxId && d.extensionNumber) {
+    const cleanExt = d.extensionNumber.trim();
+    const extRow = db
+      .prepare('SELECT id FROM extensions WHERE pbx_id = ? AND TRIM(extension_number) = ?')
+      .get(d.pbxId, cleanExt) as { id: number } | undefined;
+    const extId = extRow
+      ? extRow.id
+      : Number(
+          db
+            .prepare("INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, ?, ?, 'station')")
+            .run(d.pbxId, cleanExt, d.fullName.trim()).lastInsertRowid
+        );
+    const priorHolderNames = extRow ? getActiveExtensionHolderNames(extId) : [];
+    const effFrom = d.effectiveFrom || resolveDefaultEffectiveFrom(extId, d.pbxId, cleanExt);
+    setExtensionHolder(extId, newId, effFrom);
+    syncExtensionLabelForHolder(extId, d.fullName.trim(), priorHolderNames);
+    syncOpenCallsForExtension(d.pbxId, cleanExt);
+  }
+  return newId;
+}
+
 apiRouter.post('/organization/employees', requireAuth, requireRole('System Administrator'), (req, res) => {
-  const schema = z.object({
-    employeeCode: z.string().trim().min(2).max(30),
-    fullName: z.string().trim().min(2).max(80),
-    email: z.string().trim().email().optional().or(z.literal('')),
-    departmentId: z.number().int().positive().nullable(),
-    siteId: z.number().int().positive(),
-    pbxId: z.number().int().positive().optional(),
-    extensionNumber: z.string().trim().min(2).max(16).optional(),
-    effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-  });
-  const parsed = schema.safeParse(req.body);
+  const parsed = employeeSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid employee payload' });
     return;
@@ -7181,44 +7258,15 @@ apiRouter.post('/organization/employees', requireAuth, requireRole('System Admin
     res.status(404).json({ error: 'Selected department not found.' });
     return;
   }
+  if (d.extensionNumber && !d.pbxId) {
+    res.status(400).json({ error: 'Select a PBX controller for the extension.' });
+    return;
+  }
   if (d.pbxId && d.extensionNumber && !db.prepare('SELECT id FROM pbx_systems WHERE id = ?').get(d.pbxId)) {
     res.status(404).json({ error: 'Selected PBX controller not found.' });
     return;
   }
-  const empId = db.transaction(() => {
-    const newId = Number(
-      db
-        .prepare('INSERT INTO employees (employee_code, full_name, email, department_id, site_id) VALUES (?, ?, ?, ?, ?)')
-        .run(d.employeeCode.trim(), d.fullName.trim(), d.email || null, d.departmentId, d.siteId).lastInsertRowid
-    );
-    if (d.pbxId && d.extensionNumber) {
-      const cleanExt = d.extensionNumber.trim();
-      const extRow = db
-        .prepare('SELECT id FROM extensions WHERE pbx_id = ? AND TRIM(extension_number) = ?')
-        .get(d.pbxId, cleanExt) as { id: number } | undefined;
-      const extId = extRow
-        ? extRow.id
-        : Number(
-            db
-              .prepare("INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, ?, ?, 'station')")
-              .run(d.pbxId, cleanExt, d.fullName.trim()).lastInsertRowid
-          );
-      const priorHolderNames = extRow ? getActiveExtensionHolderNames(extId) : [];
-      const effFrom = d.effectiveFrom || resolveDefaultEffectiveFrom(extId, d.pbxId, cleanExt);
-      db.prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE extension_id = ? AND effective_to IS NULL").run(
-        effFrom,
-        extId
-      );
-      db.prepare('INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, ?)').run(
-        extId,
-        newId,
-        effFrom
-      );
-      syncExtensionLabelForHolder(extId, d.fullName.trim(), priorHolderNames);
-      syncOpenCallsForExtension(d.pbxId, cleanExt);
-    }
-    return newId;
-  })();
+  const empId = db.transaction(() => insertEmployee(d))();
   logAudit(req.user!.username, 'CREATE_EMPLOYEE', 'employees', empId, `${d.fullName} (${d.employeeCode})`);
   res.status(201).json({ id: empId });
 });
@@ -7245,7 +7293,7 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
     siteId: z.number().int().positive(),
     pbxId: z.number().int().positive().nullable().optional(),
     extensionNumber: z.string().trim().max(16).optional().or(z.literal('')).or(z.null()),
-    effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),
+    effectiveFrom: z.string().refine(isValidIsoDate).optional().or(z.literal('')),
   });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
@@ -7320,79 +7368,50 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
 
     const currentAssigns = db
       .prepare(
-        `SELECT ea.id as assign_id, ea.extension_id, ea.effective_from, ext.pbx_id, ext.extension_number
+        `SELECT ea.extension_id, ext.pbx_id, ext.extension_number
          FROM extension_assignments ea
          JOIN extensions ext ON ext.id = ea.extension_id
          WHERE ea.employee_id = ? AND ea.effective_to IS NULL`
       )
       .all(id) as Array<{
-      assign_id: number;
       extension_id: number;
-      effective_from: string;
       pbx_id: number;
       extension_number: string;
     }>;
 
-    if (cleanExt !== undefined) {
-      if (cleanExt === '') {
-        if (currentAssigns.length > 0) {
-          const todayIso = new Date().toISOString().slice(0, 10);
-          db.prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE employee_id = ? AND effective_to IS NULL").run(
-            todayIso,
-            id
-          );
-          for (const cur of currentAssigns) {
-            syncedCalls += syncOpenCallsForExtension(cur.pbx_id, cur.extension_number);
-          }
-        }
-      } else if (d.pbxId) {
-        const extRow = db
-          .prepare('SELECT id FROM extensions WHERE pbx_id = ? AND TRIM(extension_number) = ?')
-          .get(d.pbxId, cleanExt) as { id: number } | undefined;
-        const targetExtId = extRow
-          ? extRow.id
-          : Number(
-              db
-                .prepare("INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, ?, ?, 'station')")
-                .run(d.pbxId, cleanExt, cleanName).lastInsertRowid
-            );
-        const priorHolderNames = extRow ? getActiveExtensionHolderNames(targetExtId) : [];
-        const alreadyAssigned = currentAssigns.find((a) => a.extension_id === targetExtId);
-        const explicitEff = d.effectiveFrom?.trim() || '';
-        if (alreadyAssigned && currentAssigns.length === 1) {
-          if (explicitEff && explicitEff !== alreadyAssigned.effective_from) {
-            db.prepare('UPDATE extension_assignments SET effective_from = ? WHERE id = ?').run(explicitEff, alreadyAssigned.assign_id);
-          }
-          syncExtensionLabelForHolder(targetExtId, cleanName, [...priorHolderNames, existing.full_name]);
-          syncedCalls += syncOpenCallsForExtension(d.pbxId, cleanExt);
-        } else {
-          const effFrom = explicitEff || resolveDefaultEffectiveFrom(targetExtId, d.pbxId, cleanExt);
-          db.prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE employee_id = ? AND effective_to IS NULL").run(
-            effFrom,
-            id
-          );
-          db.prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE extension_id = ? AND effective_to IS NULL").run(
-            effFrom,
-            targetExtId
-          );
-          db.prepare('INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, ?)').run(
-            targetExtId,
-            id,
-            effFrom
-          );
-          syncExtensionLabelForHolder(targetExtId, cleanName, [...priorHolderNames, existing.full_name]);
-          for (const cur of currentAssigns) {
-            syncedCalls += syncOpenCallsForExtension(cur.pbx_id, cur.extension_number);
-          }
-          syncedCalls += syncOpenCallsForExtension(d.pbxId, cleanExt);
-        }
-      }
-    } else {
+    const current = currentAssigns.find(a => a.pbx_id === d.pbxId && a.extension_number.trim() === cleanExt);
+    if (cleanExt !== undefined && !current && currentAssigns.length > 1) {
+      throw Object.assign(new Error('This employee has multiple extensions. Edit the specific extension in Extensions & History.'), { status: 409 });
+    }
+    if (cleanExt === undefined || current) {
       for (const cur of currentAssigns) {
+        if (cur === current && d.effectiveFrom) {
+          setExtensionHolder(cur.extension_id, id, d.effectiveFrom, true);
+        }
         if (cleanName !== existing.full_name) {
           syncExtensionLabelForHolder(cur.extension_id, cleanName, [existing.full_name]);
         }
         syncedCalls += syncOpenCallsForExtension(cur.pbx_id, cur.extension_number);
+      }
+    } else {
+      // Moving an employee should not backdate the transfer to an unrelated
+      // historical call on the new extension.
+      const transferDate = d.effectiveFrom || new Date().toISOString().slice(0, 10);
+      for (const cur of currentAssigns) {
+        setExtensionHolder(cur.extension_id, null, transferDate);
+        syncedCalls += syncOpenCallsForExtension(cur.pbx_id, cur.extension_number);
+      }
+      if (cleanExt && d.pbxId) {
+        const extRow = db.prepare('SELECT id FROM extensions WHERE pbx_id = ? AND TRIM(extension_number) = ?')
+          .get(d.pbxId, cleanExt) as { id: number } | undefined;
+        const targetExtId = extRow?.id ?? Number(db
+          .prepare("INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, ?, ?, 'station')")
+          .run(d.pbxId, cleanExt, cleanName).lastInsertRowid);
+        const priorHolderNames = getActiveExtensionHolderNames(targetExtId);
+        const effFrom = d.effectiveFrom || (currentAssigns.length ? transferDate : resolveDefaultEffectiveFrom(targetExtId, d.pbxId, cleanExt));
+        setExtensionHolder(targetExtId, id, effFrom);
+        syncExtensionLabelForHolder(targetExtId, cleanName, priorHolderNames);
+        syncedCalls += syncOpenCallsForExtension(d.pbxId, cleanExt);
       }
     }
 
@@ -7696,7 +7715,7 @@ apiRouter.post('/organization/extensions', requireAuth, requireRole('System Admi
     label: z.string().trim().max(80).optional().or(z.literal('')),
     extensionType: z.enum(['station', 'hunt', 'fax', 'conference', 'hotdesk']).default('station'),
     employeeId: z.number().int().positive().nullable().optional(),
-    effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),
+    effectiveFrom: z.string().refine(isValidIsoDate).optional().or(z.literal('')),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -7730,12 +7749,7 @@ apiRouter.post('/organization/extensions', requireAuth, requireRole('System Admi
     const createdId = Number(info.lastInsertRowid);
     if (assignedEmp) {
       const effFrom = d.effectiveFrom?.trim() || resolveDefaultEffectiveFrom(createdId, d.pbxId, cleanExt);
-      db.prepare('INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, ?)').run(
-        createdId,
-        assignedEmp.id,
-        effFrom
-      );
-      syncOpenCallsForExtension(d.pbxId, cleanExt);
+      setExtensionHolder(createdId, assignedEmp.id, effFrom);
     }
     return createdId;
   })();
@@ -7762,7 +7776,7 @@ apiRouter.put('/organization/extensions/:id', requireAuth, requireRole('System A
     label: z.string().trim().max(80).optional().or(z.literal('')).or(z.null()),
     extensionType: z.enum(['station', 'hunt', 'fax', 'conference', 'hotdesk']).default('station'),
     employeeId: z.number().int().positive().nullable().optional(),
-    effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),
+    effectiveFrom: z.string().refine(isValidIsoDate).optional().or(z.literal('')),
   });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
@@ -7802,37 +7816,9 @@ apiRouter.put('/organization/extensions/:id', requireAuth, requireRole('System A
     );
 
     if (d.employeeId !== undefined) {
-      const currentAssign = db
-        .prepare('SELECT id, employee_id, effective_from FROM extension_assignments WHERE extension_id = ? AND effective_to IS NULL ORDER BY id DESC LIMIT 1')
-        .get(id) as { id: number; employee_id: number; effective_from: string } | undefined;
-
-      if (d.employeeId === null) {
-        if (currentAssign) {
-          const todayIso = new Date().toISOString().slice(0, 10);
-          db.prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE extension_id = ? AND effective_to IS NULL").run(
-            todayIso,
-            id
-          );
-        }
-      } else if (assignedEmp) {
-        const explicitEff = d.effectiveFrom?.trim() || '';
-        if (currentAssign && currentAssign.employee_id === assignedEmp.id) {
-          if (explicitEff && explicitEff !== currentAssign.effective_from) {
-            db.prepare('UPDATE extension_assignments SET effective_from = ? WHERE id = ?').run(explicitEff, currentAssign.id);
-          }
-        } else {
-          const effFrom = explicitEff || resolveDefaultEffectiveFrom(id, d.pbxId, cleanExt);
-          db.prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE extension_id = ? AND effective_to IS NULL").run(
-            effFrom,
-            id
-          );
-          db.prepare('INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, ?)').run(
-            id,
-            assignedEmp.id,
-            effFrom
-          );
-        }
-      }
+      const effFrom = d.employeeId === null ? new Date().toISOString().slice(0, 10)
+        : d.effectiveFrom || resolveDefaultEffectiveFrom(id, d.pbxId, cleanExt);
+      setExtensionHolder(id, d.employeeId, effFrom, Boolean(d.effectiveFrom));
     }
 
     syncedCalls += syncOpenCallsForExtension(existing.pbx_id, existing.extension_number);
@@ -7881,7 +7867,7 @@ apiRouter.post('/organization/extensions/:id/assign', requireAuth, requireRole('
   }
   const schema = z.object({
     employeeId: z.number().int().positive(),
-    effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    effectiveFrom: z.string().refine(isValidIsoDate).optional(),
   });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
@@ -7906,15 +7892,7 @@ apiRouter.post('/organization/extensions/:id/assign', requireAuth, requireRole('
   db.transaction(() => {
     const priorHolderNames = getActiveExtensionHolderNames(id);
     const effFrom = parsed.data.effectiveFrom || resolveDefaultEffectiveFrom(id, ext.pbx_id, ext.extension_number);
-    db.prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE extension_id = ? AND effective_to IS NULL").run(
-      effFrom,
-      id
-    );
-    db.prepare('INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, ?)').run(
-      id,
-      emp.id,
-      effFrom
-    );
+    setExtensionHolder(id, emp.id, effFrom, Boolean(parsed.data.effectiveFrom));
     syncExtensionLabelForHolder(id, emp.full_name, priorHolderNames);
     syncedCalls = syncOpenCallsForExtension(ext.pbx_id, ext.extension_number);
   })();
@@ -7939,10 +7917,7 @@ apiRouter.post('/organization/extensions/:id/unassign', requireAuth, requireRole
   let syncedCalls = 0;
   db.transaction(() => {
     const todayIso = new Date().toISOString().slice(0, 10);
-    const info = db
-      .prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE extension_id = ? AND effective_to IS NULL")
-      .run(todayIso, id);
-    changes = info.changes;
+    changes = setExtensionHolder(id, null, todayIso);
     syncedCalls = syncOpenCallsForExtension(ext.pbx_id, ext.extension_number);
   })();
   logAudit(req.user!.username, 'UNASSIGN_EXTENSION', 'extensions', id, `Closed ${changes} active assignment(s) for ext ${ext.extension_number}`);
@@ -7970,84 +7945,95 @@ apiRouter.post('/organization/employees/import', requireAuth, requireRole('Syste
     return;
   }
 
-  const lines = rowsText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
+  const firstLine = rowsText.split(/\r?\n|\r/).find(line => line.trim()) ?? '';
+  const delimiter = firstLine.replace(/"(?:[^"]|"")*"/g, '').includes('\t') ? '\t' : ',';
+  let rows: ReturnType<typeof parseDelimitedRows>;
+  try {
+    rows = parseDelimitedRows(rowsText, delimiter);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to read the employee rows.' });
+    return;
+  }
+  const fields = ['employeecode', 'fullname', 'email', 'department', 'extension'];
+  const headings = rows[0]?.values.map(value => value.toLowerCase().replace(/[ _-]/g, '')) ?? [];
+  const header = headings.includes('employeecode') || headings.includes('fullname') ? rows.shift() : undefined;
+  if (header && (!headings.includes('employeecode') || !headings.includes('fullname') ||
+      headings.some(key => !fields.includes(key)) || new Set(headings).size !== headings.length)) {
+    res.status(400).json({ error: 'Check the column names. Use employeeCode, fullName, email, department and extension once each. Only the first two are required.' });
+    return;
+  }
+  if (!rows.length) {
+    res.status(400).json({ error: 'Include at least one employee row.' });
+    return;
+  }
 
-  let imported = 0;
-  let skipped = 0;
+  // Avoid a full employee table scan for each pasted row. Keep SQLite's
+  // case folding consistent with the single-employee duplicate check.
+  const knownCodes = new Set(db.prepare('SELECT LOWER(TRIM(employee_code)) FROM employees').pluck().all());
+  const foldCode = db.prepare('SELECT LOWER(?)').pluck();
+  const findDepartments = db.prepare('SELECT id FROM departments WHERE site_id = ? AND LOWER(TRIM(name)) = LOWER(?) LIMIT 2');
+  const assigned = db.prepare(`SELECT 1 FROM extensions ext JOIN extension_assignments ea ON ext.id = ea.extension_id
+    WHERE ext.pbx_id = ? AND TRIM(ext.extension_number) = ? AND ea.effective_to IS NULL`);
   const errors: string[] = [];
+  const rejected: string[] = [];
+  const columnOrder = fields.map((key, index) => header ? headings.indexOf(key) : index);
 
   db.transaction(() => {
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (i === 0 && /employee.?code|full.?name/i.test(line)) {
+    for (const { values, raw, line } of rows) {
+      const skip = (reason: string) => {
+        if (errors.length < 20) errors.push(`Line ${line}: ${reason}`);
+        rejected.push(raw);
+      };
+      if (values.length > (header ? headings.length : fields.length)) {
+        skip('Too many columns. Put names containing commas in double quotes.');
         continue;
       }
-      const cols = (line.includes('\t') ? line.split('\t') : line.split(',')).map((c) => c.trim());
-      const [employeeCode, fullName, email, deptName, extNum] = cols;
-      if (!employeeCode || !fullName) {
-        skipped++;
-        errors.push(`Line ${i + 1}: Missing employeeCode or fullName.`);
+      const [employeeCode, fullName, email, department, extension] = columnOrder.map(index => values[index] ?? '');
+      const employee = employeeSchema.safeParse({
+        employeeCode, fullName, email, siteId, pbxId, departmentId: null, extensionNumber: extension || undefined,
+      });
+      if (!employee.success) {
+        const issue = employee.error.issues[0];
+        skip(`Check ${String(issue.path[0])}. ${issue.message}`);
         continue;
       }
-      if (db.prepare('SELECT id FROM employees WHERE employee_code = ?').get(employeeCode)) {
-        skipped++;
-        errors.push(`Line ${i + 1}: Duplicate employee code "${employeeCode}".`);
+      const code = foldCode.get(employeeCode);
+      if (knownCodes.has(code)) {
+        skip(`Duplicate employee code "${employeeCode}".`);
         continue;
       }
-      let deptId: number | null = null;
-      if (deptName) {
-        const existingDept = db
-          .prepare('SELECT id FROM departments WHERE LOWER(name) = LOWER(?) LIMIT 1')
-          .get(deptName) as { id: number } | undefined;
-        if (existingDept) {
-          deptId = existingDept.id;
-        } else {
-          const deptIns = db
-            .prepare("INSERT INTO departments (site_id, name, division) VALUES (?, ?, 'Operations')")
-            .run(siteId, deptName);
-          deptId = Number(deptIns.lastInsertRowid);
+      if (extension && !pbxId) {
+        skip('Select a controller to assign the extension.');
+        continue;
+      }
+      if (extension && pbxId && assigned.get(pbxId, extension)) {
+        skip(`Extension ${extension} is already assigned. Use Extensions & History to change the holder.`);
+        continue;
+      }
+      if (department) {
+        if (department.length < 2 || department.length > 80) {
+          skip('Department names must contain 2 to 80 characters.');
+          continue;
         }
+        const matches = findDepartments.all(siteId, department) as Array<{ id: number }>;
+        if (matches.length > 1) {
+          skip(`Multiple departments named "${department}" at this site. Select the department manually.`);
+          continue;
+        }
+        employee.data.departmentId = matches[0]?.id ?? Number(db
+          .prepare("INSERT INTO departments (site_id, name, division) VALUES (?, ?, 'Operations')")
+          .run(siteId, department).lastInsertRowid);
       }
-      const empIns = db
-        .prepare('INSERT INTO employees (employee_code, full_name, email, department_id, site_id) VALUES (?, ?, ?, ?, ?)')
-        .run(employeeCode, fullName, email || null, deptId, siteId);
-      const empId = Number(empIns.lastInsertRowid);
-
-      if (pbxId && extNum) {
-        const cleanExt = extNum.trim();
-        const extRow = db
-          .prepare('SELECT id FROM extensions WHERE pbx_id = ? AND TRIM(extension_number) = ?')
-          .get(pbxId, cleanExt) as { id: number } | undefined;
-        const extId = extRow
-          ? extRow.id
-          : Number(
-              db
-                .prepare("INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, ?, ?, 'station')")
-                .run(pbxId, cleanExt, fullName).lastInsertRowid
-            );
-        const priorHolderNames = extRow ? getActiveExtensionHolderNames(extId) : [];
-        const effFrom = resolveDefaultEffectiveFrom(extId, pbxId, cleanExt);
-        db.prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE extension_id = ? AND effective_to IS NULL").run(
-          effFrom,
-          extId
-        );
-        db.prepare('INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, ?)').run(
-          extId,
-          empId,
-          effFrom
-        );
-        syncExtensionLabelForHolder(extId, fullName, priorHolderNames);
-        syncOpenCallsForExtension(pbxId, cleanExt);
-      }
-      imported++;
+      insertEmployee(employee.data);
+      knownCodes.add(code);
     }
   })();
 
+  const skipped = rejected.length;
+  const imported = rows.length - skipped;
+  const retryText = skipped && header ? [header.raw, ...rejected].join('\n') : rejected.join('\n');
   logAudit(req.user!.username, 'IMPORT_EMPLOYEES', 'employees', null, `Bulk imported ${imported} employee(s), skipped ${skipped}`);
-  res.status(201).json({ imported, skipped, errors: errors.slice(0, 20) });
+  res.status(201).json({ imported, skipped, errors, retryText });
 });
 
 // Reports & Exports

@@ -11,7 +11,8 @@ import {
   UserMinus,
   XCircle,
 } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Modal } from '../components/ui/Modal.tsx';
 import { apiFetch, formatTimestamp } from '../lib/api.ts';
 import { formatEmployeeExtension } from '../lib/formatEmployeeExtension.ts';
 import type { UserRole } from '../types/smdr.ts';
@@ -81,6 +82,13 @@ interface TariffPlanOption {
   id: number;
   name: string;
   is_default: number;
+}
+
+interface EmployeeImportResult {
+  imported: number;
+  skipped: number;
+  errors: string[];
+  retryText: string;
 }
 
 interface OrgData {
@@ -190,6 +198,19 @@ interface PbxOrganizationViewProps {
   onEnterpriseUpdated?: (name: string) => void;
 }
 
+function DirectorySearch({ label, placeholder, value, onChange, count, total }: {
+  label: string; placeholder: string; value: string; onChange: (query: string) => void; count: number; total: number;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 px-4 py-3 text-xs border-b border-[var(--glass-line)]">
+      <input type="search" aria-label={label} placeholder={placeholder} value={value}
+        onChange={event => onChange(event.target.value)} className="glass-input flex-1 min-w-0 basis-56 max-w-md px-3 py-2" />
+      <span role="status" className="tabular-nums">{count.toLocaleString()} of {total.toLocaleString()}</span>
+      {value && <button type="button" className="glass-btn-secondary px-3 py-1.5" onClick={() => onChange('')}>Clear search</button>}
+    </div>
+  );
+}
+
 export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpriseUpdated }: PbxOrganizationViewProps) {
   const canManageInfra = !userRole || userRole === 'Super Administrator' || userRole === 'System Administrator';
   const canAssignTariffs = canManageInfra || userRole === 'Billing Administrator';
@@ -208,7 +229,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   // PBX master-detail selection & live connection test result
   const [selectedPbxId, setSelectedPbxId] = useState<number | null>(null);
+  const [deletingPbx, setDeletingPbx] = useState(false);
+  const [testingConnection, setTestingConnection] = useState(false);
   const [lastTest, setLastTest] = useState<{
+    endpoint: string;
     pbxId: number;
     reachable: boolean;
     latencyMs: number;
@@ -251,9 +275,19 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   const [empSiteId, setEmpSiteId] = useState('');
   const [empPbxId, setEmpPbxId] = useState('');
   const [empExtension, setEmpExtension] = useState('');
+  const originalAssignment = useRef({ number: '', pbxId: '' });
   const [editingEmployeeId, setEditingEmployeeId] = useState<number | null>(null);
   const [confirmDeleteEmployeeId, setConfirmDeleteEmployeeId] = useState<number | null>(null);
   const [savingEmployee, setSavingEmployee] = useState(false);
+  const [employeeQuery, setEmployeeQuery] = useState('');
+  const [extensionQuery, setExtensionQuery] = useState('');
+  const employeeCodeRef = useRef<HTMLInputElement>(null);
+  const extensionNumberRef = useRef<HTMLInputElement>(null);
+  const [bulkSite, setBulkSite] = useState('');
+  const [bulkController, setBulkController] = useState('');
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState('');
+  const [importResult, setImportResult] = useState<EmployeeImportResult | null>(null);
   const [bulkRowsText, setBulkRowsText] = useState('');
   const [showBulkImport, setShowBulkImport] = useState(false);
 
@@ -329,7 +363,14 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   // Interactive Dialing Classifier Tester
   const [testHomeArea, setTestHomeArea] = useState('');
   const [testDigitMode, setTestDigitMode] = useState<'user' | 'smdr'>('user');
-  const [testDialed, setTestDialed] = useState('90321234567');
+  const [testDialed, setTestDialed] = useState<string | null>(null);
+  const [testError, setTestError] = useState('');
+  const [testVersion, setTestVersion] = useState(0);
+  const [testPbxId, setTestPbxId] = useState<number>();
+  const testController = pbxData?.controllers.find(pbx => pbx.id === testPbxId) ?? pbxData?.controllers[0];
+  const testAccess = testController?.trunk_access_code ?? '9';
+  const testPrefix = testDigitMode === 'user' ? testAccess : '';
+  const dialedNumber = testDialed ?? testPrefix + '0321234567';
   const [testResult, setTestResult] = useState<{
     destinationType: string;
     normalizedDigits: string;
@@ -404,13 +445,17 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     });
   }
 
+  const loadSequence = useRef(0);
+
   async function loadAll(preferredPbxId?: number | null) {
+    const sequence = ++loadSequence.current;
     try {
       const [p, o, t] = await Promise.all([
         apiFetch<NonNullable<typeof pbxData>>('/api/v1/pbx'),
         apiFetch<OrgData>('/api/v1/organization'),
         apiFetch<{ plans: TariffPlanOption[] }>('/api/v1/tariffs'),
       ]);
+      if (sequence !== loadSequence.current) return;
       setPbxData(p);
       setOrgData(o);
       setTariffPlans(t.plans);
@@ -422,7 +467,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         setSelectedPbxId(resolvedId);
         const chosen = p.controllers.find((c) => c.id === resolvedId) ?? p.controllers[0];
         syncPbxFormFromController(chosen);
-        setTestHomeArea((prev) => prev || chosen.home_area_code || '02');
+        setTestHomeArea(prev => prev || chosen.home_area_code || '02');
         const maxSysNum = p.controllers.reduce((max, c) => {
           const n = Number.parseInt(c.system_id, 10);
           return Number.isFinite(n) && n > max ? n : max;
@@ -434,13 +479,13 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         }));
       }
       if (o.enterprise) {
-        setEntName(o.enterprise.name);
-        setEntCurrency(o.enterprise.currency);
-        setEntTimezone(o.enterprise.timezone);
+        setEntName(prev => !orgData || prev === orgData.enterprise.name ? o.enterprise.name : prev);
+        setEntCurrency(prev => !orgData || prev === orgData.enterprise.currency ? o.enterprise.currency : prev);
+        setEntTimezone(prev => !orgData || prev === orgData.enterprise.timezone ? o.enterprise.timezone : prev);
       }
       if (!empSiteId && o.sites.length > 0) setEmpSiteId(String(o.sites[0].id));
       if (!deptSiteId && o.sites.length > 0) setDeptSiteId(String(o.sites[0].id));
-      if (!empDeptId && o.departments.length > 0) setEmpDeptId(String(o.departments[0].id));
+      if (!orgData && o.departments.length > 0) setEmpDeptId(String(o.departments[0].id));
       if (!empPbxId && p.controllers.length > 0) setEmpPbxId(String(p.controllers[0].id));
       if (!newExtPbxId && p.controllers.length > 0) setNewExtPbxId(String(p.controllers[0].id));
       if (!tgForm.pbxId && p.controllers.length > 0) {
@@ -456,6 +501,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         }));
       }
     } catch (err) {
+      if (sequence !== loadSequence.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load topology and organization data');
     }
   }
@@ -465,32 +511,46 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    const activeController = pbxData?.controllers.find((c) => c.id === selectedPbxId) ?? pbxData?.controllers[0];
-    const timer = setTimeout(() => {
-      apiFetch<NonNullable<typeof testResult>>('/api/v1/classification/test', {
-        method: 'POST',
-        body: JSON.stringify({
-          homeAreaCode: testHomeArea || activeController?.home_area_code || '02',
-          trunkAccessCode: activeController?.trunk_access_code || '9',
-          digitInputMode: testDigitMode,
-          dialedNumber: testDialed,
-        }),
-      })
-        .then((res) => {
-          if (!cancelled) setTestResult(res);
-        })
-        .catch(() => {});
+    if (mode !== 'organization' || orgTab !== 'numbering' || !orgData) return;
+    setTestResult(null);
+    setTestError('');
+    if (!dialedNumber.trim()) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(async () => {
+      try {
+        const result = await apiFetch<NonNullable<typeof testResult>>('/api/v1/classification/test', {
+          method: 'POST', signal,
+          body: JSON.stringify({
+            homeAreaCode: testHomeArea || '02', trunkAccessCode: testAccess, digitInputMode: testDigitMode, dialedNumber,
+          }),
+        });
+        if (!signal.aborted) setTestResult(result);
+      } catch (err) {
+        if (!signal.aborted) setTestError(err instanceof Error ? err.message : 'Unable to classify the number.');
+      }
     }, 150);
     return () => {
-      cancelled = true;
+      controller.abort();
       clearTimeout(timer);
     };
-  }, [testHomeArea, testDigitMode, testDialed, pbxData, selectedPbxId]);
+  }, [mode, orgTab, orgData, testHomeArea, testAccess, testDigitMode, dialedNumber, testVersion]);
 
   async function handleSavePbxInline(pbx: PbxController) {
     setErrorMsg('');
     setNotice('');
+    const port = Number(pbxForm.smdrPort);
+    const initial = Number(pbxForm.initialReconnectSec);
+    const maximum = Number(pbxForm.maxReconnectSec);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      setErrorMsg('Enter an SMDR port between 1 and 65535.');
+      return;
+    }
+    if (!Number.isInteger(initial) || initial < 1 || initial > 300 ||
+        !Number.isInteger(maximum) || maximum < 5 || maximum > 3600 || maximum < initial) {
+      setErrorMsg('Use whole seconds for reconnect intervals. Initial must be 1–300 and maximum must be 5–3600 and at least the initial interval.');
+      return;
+    }
     setSavingPbx(true);
     try {
       await apiFetch(`/api/v1/pbx/${pbx.id}`, {
@@ -499,7 +559,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
           name: pbxForm.name.trim(),
           siteName: pbxForm.siteName.trim(),
           ipAddress: pbxForm.ipAddress.trim(),
-          smdrPort: Number(pbxForm.smdrPort) || 1752,
+          smdrPort: port,
           systemId: pbxForm.systemId.trim(),
           softwareVersion: pbxForm.softwareVersion.trim(),
           parserProfile: pbxForm.parserProfile,
@@ -507,8 +567,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
           homeAreaCode: pbxForm.homeAreaCode,
           trunkAccessCode: pbxForm.trunkAccessCode.trim(),
           digitInputMode: pbxForm.digitInputMode,
-          initialReconnectSec: Math.max(1, Number(pbxForm.initialReconnectSec) || 5),
-          maxReconnectSec: Math.max(5, Number(pbxForm.maxReconnectSec) || 60),
+          initialReconnectSec: initial,
+          maxReconnectSec: maximum,
           defaultTariffPlanId: pbxForm.defaultTariffPlanId ? Number(pbxForm.defaultTariffPlanId) : null,
           collectionEnabled: pbxForm.collectionEnabled,
         }),
@@ -536,7 +596,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
           siteCode: newSitePbxForm.siteCode.trim().toUpperCase(),
           pbxName: newSitePbxForm.pbxName.trim(),
           ipAddress: newSitePbxForm.ipAddress.trim(),
-          smdrPort: Number(newSitePbxForm.smdrPort) || 1752,
+          smdrPort: Number(newSitePbxForm.smdrPort),
           systemId: newSitePbxForm.systemId.trim(),
           softwareVersion: newSitePbxForm.softwareVersion.trim(),
           parserProfile: newSitePbxForm.parserProfile,
@@ -572,6 +632,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }
 
   async function handleDeletePbx(id: number, name: string) {
+    setDeletingPbx(true);
+    setNotice('');
     setErrorMsg('');
     try {
       await apiFetch(`/api/v1/pbx/${id}`, { method: 'DELETE' });
@@ -581,6 +643,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll(null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete PBX controller.');
+    } finally {
+      setDeletingPbx(false);
     }
   }
 
@@ -824,7 +888,9 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     setEmpDeptId(emp.department_id ? String(emp.department_id) : '');
     setEmpSiteId(emp.site_id ? String(emp.site_id) : orgData?.sites[0] ? String(orgData.sites[0].id) : '');
     setEmpPbxId(emp.active_pbx_id ? String(emp.active_pbx_id) : pbxData?.controllers[0] ? String(pbxData.controllers[0].id) : '');
+    originalAssignment.current = { number: emp.active_extension ?? '', pbxId: String(emp.active_pbx_id ?? '') };
     setEmpExtension(emp.active_extension ?? '');
+    employeeCodeRef.current?.focus();
   }
 
   async function handleSaveEmployee(e: FormEvent) {
@@ -835,6 +901,9 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     try {
       const trimmedExt = empExtension.trim();
       if (editingEmployeeId) {
+        // A profile edit must not reclaim a number reassigned since the form opened.
+        const changeAssignment = !multipleExtensions && (trimmedExt !== originalAssignment.current.number ||
+          (trimmedExt !== '' && empPbxId !== originalAssignment.current.pbxId));
         await apiFetch(`/api/v1/organization/employees/${editingEmployeeId}`, {
           method: 'PUT',
           body: JSON.stringify({
@@ -843,8 +912,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
             email: empEmail.trim(),
             departmentId: empDeptId ? Number(empDeptId) : null,
             siteId: Number(empSiteId),
-            pbxId: empPbxId ? Number(empPbxId) : null,
-            extensionNumber: trimmedExt,
+            pbxId: changeAssignment && empPbxId ? Number(empPbxId) : undefined,
+            extensionNumber: changeAssignment ? trimmedExt : undefined,
           }),
         });
         setNotice(`Updated employee "${empName.trim()}".`);
@@ -861,7 +930,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
             extensionNumber: trimmedExt || undefined,
           }),
         });
-        setNotice('Employee and extension assignment saved.');
+        setNotice(trimmedExt ? 'Employee and extension assignment saved.' : 'Employee saved.');
       }
       resetEmployeeForm();
       await loadAll();
@@ -886,31 +955,34 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     }
   }
 
+  const importSiteId = orgData?.sites.find(site => String(site.id) === bulkSite)?.id ?? orgData?.sites[0]?.id;
+  const siteControllers = pbxData?.controllers.filter(pbx => pbx.site_id === importSiteId) ?? [];
+  const importPbxId = bulkController
+    ? pbxData?.controllers.find(pbx => String(pbx.id) === bulkController)?.id
+    : siteControllers[0]?.id;
+
   async function handleBulkImport(e: FormEvent) {
     e.preventDefault();
-    setErrorMsg('');
+    if (importing) return;
+    setImporting(true);
+    setImportError('');
+    setImportResult(null);
     setNotice('');
+    setErrorMsg('');
     try {
-      const res = await apiFetch<{ imported: number; skipped: number; errors: string[] }>(
-        '/api/v1/organization/employees/import',
-        {
+      const result = await apiFetch<EmployeeImportResult>(
+        '/api/v1/organization/employees/import', {
           method: 'POST',
-          body: JSON.stringify({
-            rowsText: bulkRowsText,
-            siteId: Number(empSiteId),
-            pbxId: empPbxId ? Number(empPbxId) : undefined,
-          }),
+          body: JSON.stringify({ rowsText: bulkRowsText, siteId: importSiteId, pbxId: importPbxId }),
         }
       );
-      setNotice(
-        `Bulk import finished: ${res.imported} imported, ${res.skipped} skipped.${
-          res.errors.length > 0 ? ` First note: ${res.errors[0]}` : ''
-        }`
-      );
-      if (res.imported > 0) setBulkRowsText('');
-      await loadAll();
+      setImportResult(result);
+      setBulkRowsText(result.retryText);
+      if (result.imported) await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Bulk employee import failed.');
+      setImportError(err instanceof Error ? err.message : 'Bulk employee import failed.');
+    } finally {
+      setImporting(false);
     }
   }
 
@@ -936,6 +1008,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     );
     setExtEmployeeId(ext.assigned_employee_id ? String(ext.assigned_employee_id) : '');
     setExtEffectiveFrom(ext.effective_from ?? '');
+    extensionNumberRef.current?.focus();
   }
 
   async function handleSaveExtension(e: FormEvent) {
@@ -998,16 +1071,16 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         method: 'POST',
         body: JSON.stringify({ employeeId: Number(employeeIdValue) }),
       });
-      setAssignEmpSelection((prev) => {
-        const next = { ...prev };
-        delete next[extId];
-        return next;
-      });
-      setNotice(`Assigned extension ${extNumber} and archived any prior assignment.`);
+      setNotice(`Assigned extension ${extNumber}.`);
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to assign extension.');
     } finally {
+      setAssignEmpSelection(prev => {
+        const next = { ...prev };
+        delete next[extId];
+        return next;
+      });
       setAssigningExtId(null);
     }
   }
@@ -1017,21 +1090,23 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     setNotice('');
     try {
       await apiFetch(`/api/v1/organization/extensions/${id}/unassign`, { method: 'POST' });
-      setNotice(`Unassigned active holder from extension ${extNumber} and archived assignment history.`);
+      setNotice(`Unassigned active holder from extension ${extNumber}.`);
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to unassign extension.');
     }
   }
 
-  async function handleTestConnectivity(id: number, name: string) {
+  async function handleTestConnectivity(id: number, name: string, endpoint: string) {
+    setTestingConnection(true);
+    setLastTest(null);
     setErrorMsg('');
     setNotice(`Testing TCP SMDR connection to ${name}...`);
     try {
       const res = await apiFetch<{ reachable: boolean; latencyMs: number; message: string }>(`/api/v1/pbx/${id}/test`, {
         method: 'POST',
       });
-      setLastTest({ pbxId: id, ...res, checkedAt: new Date().toISOString() });
+      setLastTest({ pbxId: id, endpoint, ...res, checkedAt: new Date().toISOString() });
       if (res.reachable) {
         setErrorMsg('');
         setNotice(`${name}: ${res.message} (${res.latencyMs}ms)`);
@@ -1042,6 +1117,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     } catch (err) {
       setNotice('');
       setErrorMsg(err instanceof Error ? err.message : `Connectivity test failed for ${name}`);
+    } finally {
+      setTestingConnection(false);
     }
   }
 
@@ -1438,6 +1515,30 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     }
   }
 
+  const holders = useMemo(() => {
+    const byEmployee = new Map<number, string[]>();
+    for (const ext of orgData?.extensions ?? []) {
+      if (!ext.assigned_employee_id) continue;
+      const numbers = byEmployee.get(ext.assigned_employee_id) ?? [];
+      numbers.push(ext.extension_number);
+      byEmployee.set(ext.assigned_employee_id, numbers);
+    }
+    return byEmployee;
+  }, [orgData]);
+  const multipleExtensions = editingEmployeeId !== null && (holders.get(editingEmployeeId)?.length ?? 0) > 1;
+  const employees = useMemo(() => {
+    const query = employeeQuery.trim().toLowerCase();
+    return (orgData?.employees ?? []).filter(e => !query || [
+      e.full_name, e.employee_code, e.email, e.department_name, e.site_name, ...(holders.get(e.id) ?? []),
+    ].some(value => value?.toLowerCase().includes(query)));
+  }, [orgData, holders, employeeQuery]);
+  const extensions = useMemo(() => {
+    const query = extensionQuery.trim().toLowerCase();
+    return (orgData?.extensions ?? []).filter(e => !query || [
+      e.extension_number, e.label, e.pbx_name, e.site_name, e.assigned_employee, e.previous_employee, e.extension_type,
+    ].some(value => value?.toLowerCase().includes(query)));
+  }, [orgData, extensionQuery]);
+
   if ((!pbxData || !orgData) && errorMsg) {
     return (
       <div className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
@@ -1466,6 +1567,9 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   const selectedPbx =
     pbxData.controllers.find((c) => c.id === selectedPbxId) ?? pbxData.controllers[0] ?? null;
+
+  const endpoint = selectedPbx ? `${selectedPbx.ip_address}:${selectedPbx.smdr_port}` : '';
+  const endpointChanged = endpoint !== `${pbxForm.ipAddress.trim()}:${pbxForm.smdrPort}`;
 
   const addSiteFormCard = showAddSite && (
     <form onSubmit={handleCreateSite} className="glass-panel rounded-[18px] p-5 space-y-4">
@@ -1673,13 +1777,13 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       </div>
 
       {notice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+        <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
           {notice}
         </div>
       )}
 
-      {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+      {errorMsg && confirmRemovePbxId === null && (
+        <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
           {errorMsg}
         </div>
       )}
@@ -2003,14 +2107,15 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => handleTestConnectivity(selectedPbx.id, selectedPbx.name)}
+                          disabled={endpointChanged || testingConnection || savingPbx}
+                          onClick={() => handleTestConnectivity(selectedPbx.id, selectedPbx.name, endpoint)}
                           className="glass-btn-secondary px-3.5 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap"
                         >
-                          Test connection
+                          {testingConnection ? 'Testing…' : 'Test connection'}
                         </button>
                         <button
                           type="button"
-                          disabled={savingPbx}
+                          disabled={savingPbx || testingConnection}
                           onClick={() => handleSavePbxInline(selectedPbx)}
                           className="glass-btn-primary px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-50"
                         >
@@ -2243,7 +2348,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     </div>
 
                     {/* Live TCP probe result */}
-                    {lastTest?.pbxId === selectedPbx.id && (
+                    {endpointChanged && canManageInfra && (
+                      <p role="status">Save the address and port before testing this connection.</p>
+                    )}
+                    {!endpointChanged && lastTest?.pbxId === selectedPbx.id && lastTest.endpoint === endpoint && (
                       <div className="glass-subsurface border rounded-[14px] p-3.5 space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-semibold text-slate-900 dark:text-slate-100">
@@ -2263,23 +2371,23 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       </div>
                     )}
 
-                    {/* Remove site confirmation if multi-controller */}
+                    {/* Controller removal leaves the enterprise site in place. */}
                     {canManageInfra && pbxData.controllers.length > 1 && (
                       <div className="pt-2 border-t border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
-                          <code className="font-mono">
+                        <div className="flex flex-wrap items-center gap-2 text-slate-500 dark:text-slate-400">
+                          <code className="font-mono break-all">
                             nc -vz {selectedPbx.ip_address} {selectedPbx.smdr_port}
                           </code>
                           <button
                             type="button"
-                            onClick={() => {
-                              navigator.clipboard
-                                ?.writeText(`nc -vz ${selectedPbx.ip_address} ${selectedPbx.smdr_port}`)
-                                .then(() => {
-                                  setCopiedProbe(true);
-                                  setTimeout(() => setCopiedProbe(false), 1500);
-                                })
-                                .catch(() => {});
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(`nc -vz ${selectedPbx.ip_address} ${selectedPbx.smdr_port}`);
+                                setCopiedProbe(true);
+                                setTimeout(() => setCopiedProbe(false), 1500);
+                              } catch {
+                                setErrorMsg('Clipboard unavailable. Select and copy the command manually.');
+                              }
                             }}
                             className="glass-btn-secondary px-2 py-1 rounded-[8px] inline-flex items-center gap-1"
                           >
@@ -2292,37 +2400,30 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                           </button>
                         </div>
 
-                        <div className="flex items-center gap-2">
-                          {confirmRemovePbxId === selectedPbx.id ? (
-                            <>
-                              <span className="text-amber-700 dark:text-amber-300">
-                                Remove {selectedPbx.name}? Its settings are deleted.
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleDeletePbx(selectedPbx.id, selectedPbx.name)}
-                                className="glass-btn-primary px-3 py-1 rounded-[9px] font-semibold"
-                              >
-                                Remove
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmRemovePbxId(null)}
-                                className="glass-btn-secondary px-3 py-1 rounded-[9px]"
-                              >
-                                Cancel
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmRemovePbxId(selectedPbx.id)}
-                              className="glass-btn-secondary px-3 py-1 rounded-[9px] text-red-700 dark:text-red-300"
-                            >
-                              Remove this site
+                        <button type="button" onClick={() => {
+                          setErrorMsg('');
+                          setConfirmRemovePbxId(selectedPbx.id);
+                        }} className="glass-btn-secondary px-3 py-2 rounded-[9px] text-red-700 dark:text-red-300">
+                          Remove controller
+                        </button>
+                        <Modal open={confirmRemovePbxId === selectedPbx.id} ariaLabelledBy="remove-pbx-title"
+                          panelClassName="p-5 space-y-4 text-sm"
+                          onClose={() => { if (!deletingPbx) setConfirmRemovePbxId(null); }}>
+                          <h2 id="remove-pbx-title" className="text-base font-bold break-words">Remove {selectedPbx.name}?</h2>
+                          <p>This permanently deletes the controller, its call records and charges, raw SMDR data,
+                            alerts, connection logs, trunks, extensions and assignment history. The enterprise site will remain.</p>
+                          <p>To stop receiving calls and keep the history, disable collection instead.</p>
+                          {errorMsg && <p role="alert" className="text-red-700 dark:text-red-300">{errorMsg}</p>}
+                          <div className="flex flex-wrap justify-end gap-2">
+                            <button type="button" disabled={deletingPbx} onClick={() => setConfirmRemovePbxId(null)}
+                              className="glass-btn-secondary px-3 py-2">Cancel</button>
+                            <button type="button" disabled={deletingPbx}
+                              onClick={() => handleDeletePbx(selectedPbx.id, selectedPbx.name)}
+                              className="rounded-xl bg-red-700 text-white font-semibold px-3 py-2 disabled:opacity-60">
+                              {deletingPbx ? 'Removing…' : 'Delete controller and data'}
                             </button>
-                          )}
-                        </div>
+                          </div>
+                        </Modal>
                       </div>
                     )}
                   </div>
@@ -2899,12 +3000,13 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                 <div>
                   <h2 className="text-sm font-semibold">Employee Directory ({orgData.employees.length})</h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
-                    Manage individual employees or bulk import from CSV/TSV (employeeCode, fullName, email, department, extension)
+                    Manage employees and their assigned extensions.
                   </p>
                 </div>
                 {canManageInfra && (
                   <button
                     type="button"
+                    aria-expanded={showBulkImport}
                     onClick={() => setShowBulkImport((v) => !v)}
                     className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px]"
                   >
@@ -2916,46 +3018,69 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
               {showBulkImport && canManageInfra && (
                 <form onSubmit={handleBulkImport} className="p-4 border-b border-[var(--glass-line)] glass-subsurface space-y-3 text-xs">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      value={empSiteId}
-                      onChange={(e) => setEmpSiteId(e.target.value)}
-                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                    >
-                      {orgData.sites.map((s) => (
-                        <option key={s.id} value={String(s.id)}>
-                          Site: {s.name}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={empPbxId}
-                      onChange={(e) => setEmpPbxId(e.target.value)}
-                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                    >
-                      {pbxData.controllers.map((c) => (
-                        <option key={c.id} value={String(c.id)}>
-                          PBX: {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <textarea
-                    rows={4}
-                    required
-                    value={bulkRowsText}
-                    onChange={(e) => setBulkRowsText(e.target.value)}
-                    placeholder={'employeeCode,fullName,email,department,extension\nEMP-101,Maria Santos,maria@company.ph,Finance,2045'}
-                    className="glass-input w-full px-3 py-2 font-mono rounded-[11px]"
-                  />
-                  <div className="flex justify-end">
-                    <button type="submit" className="glass-btn-primary px-4 py-1.5 rounded-[11px] font-semibold">
-                      Import Employee Rows
-                    </button>
-                  </div>
+                  <fieldset disabled={importing} className="space-y-3 min-w-0">
+                    <legend className="font-semibold">Import employees from CSV or TSV</legend>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <label className="grid gap-1 min-w-0">
+                        Import site
+                        <select aria-label="Import site" value={importSiteId ?? ''}
+                          onChange={e => { setBulkSite(e.target.value); setBulkController(''); }}
+                          className="glass-input w-full px-3 py-2">
+                          {orgData.sites.map(site => <option key={site.id} value={site.id}>{site.name}</option>)}
+                        </select>
+                      </label>
+                      <label className="grid gap-1 min-w-0">
+                        PBX for extensions
+                        <select aria-label="Import PBX" value={importPbxId ?? ''} disabled={!pbxData.controllers.length}
+                          onChange={e => setBulkController(e.target.value)} className="glass-input w-full px-3 py-2">
+                          {!importPbxId && <option value="">Choose a controller for extensions</option>}
+                          {siteControllers.map(pbx => <option key={pbx.id} value={pbx.id}>{pbx.name}</option>)}
+                          {siteControllers.length < pbxData.controllers.length && (
+                            <optgroup label="Other sites">
+                              {pbxData.controllers.filter(pbx => pbx.site_id !== importSiteId).map(pbx =>
+                                <option key={pbx.id} value={pbx.id}>{pbx.name} · {pbx.site_name}</option>)}
+                            </optgroup>
+                          )}
+                        </select>
+                      </label>
+                    </div>
+                    <label className="grid gap-1">
+                      Paste employee rows
+                      <textarea rows={5} required value={bulkRowsText} aria-describedby="import-format"
+                        onChange={e => { setBulkRowsText(e.target.value); setImportError(''); setImportResult(null); }}
+                        placeholder={'employeeCode,fullName,email,department,extension\nEMP-101,"Santos, Maria",maria@example.com,Finance,2045'}
+                        className="glass-input w-full px-3 py-2 font-mono rounded-[11px]" />
+                    </label>
+                    <p id="import-format" className="text-slate-600 dark:text-slate-400">
+                      Use employeeCode, fullName, email, department, extension. The header is optional.
+                      New departments are created at the selected site. Rows with occupied extensions are skipped.
+                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="tabular-nums">{bulkRowsText.length.toLocaleString()} / 200,000 characters</span>
+                      <button type="submit" disabled={!importSiteId || !bulkRowsText.trim() || bulkRowsText.length > 200000}
+                        className="glass-btn-primary px-4 py-2 rounded-[11px] font-semibold disabled:opacity-50">
+                        {importing ? 'Importing…' : 'Import Employee Rows'}
+                      </button>
+                    </div>
+                  </fieldset>
+                  {importError && <p role="alert" className="text-red-700 dark:text-red-300">{importError}</p>}
+                  {importResult && (
+                    <div role="status" className="glass-notice rounded-xl p-3 space-y-1">
+                      <p className="font-semibold">{importResult.imported} imported, {importResult.skipped} skipped.</p>
+                      {importResult.skipped > 0 && <>
+                        <p>Only skipped rows remain above. Correct them and import again. Line numbers refer to the original paste.</p>
+                        <ul className="list-disc pl-4 max-h-40 overflow-auto break-words">
+                          {importResult.errors.map(error => <li key={error}>{error}</li>)}
+                        </ul>
+                        {importResult.skipped > importResult.errors.length && <p>Showing the first {importResult.errors.length} errors.</p>}
+                      </>}
+                    </div>
+                  )}
                 </form>
               )}
 
+              <DirectorySearch label="Search employees" placeholder="Find a name, code or extension"
+                value={employeeQuery} onChange={setEmployeeQuery} count={employees.length} total={orgData.employees.length} />
               <div className="overflow-x-auto max-h-96">
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
@@ -2970,23 +3095,30 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--glass-line)]">
-                    {orgData.employees.length === 0 ? (
+                    {employees.length === 0 ? (
                       <tr>
                         <td
                           colSpan={canManageInfra ? 7 : 6}
                           className="px-4 py-8 text-center text-slate-500 dark:text-slate-400"
                         >
-                          No employees configured yet. Add an employee below or use Bulk CSV Import.
+                          {orgData.employees.length ? 'No employees match your search.' : 'No employees configured yet.'}
                         </td>
                       </tr>
                     ) : (
-                      orgData.employees.map((e) => (
+                      employees.map((e) => (
                         <tr key={e.id} className="hover:bg-[var(--glass-hover)]">
                           <td className="px-4 py-2 font-mono font-semibold whitespace-nowrap">{e.employee_code}</td>
-                          <td className="px-4 py-2 font-medium">{e.full_name}</td>
+                          <td className="px-4 py-2 font-medium">
+                            {canManageInfra ? (
+                              <button type="button" onClick={() => startEditEmployee(e)} className="text-left hover:underline"
+                                aria-label={`Edit ${e.full_name} (${e.employee_code})`}>
+                                {e.full_name} <Pencil className="inline size-3 opacity-60 sm:hidden" />
+                              </button>
+                            ) : e.full_name}
+                          </td>
                           <td className="px-4 py-2 font-mono whitespace-nowrap">
                             {e.active_extension ? (
-                              <span className="font-semibold text-slate-900 dark:text-slate-100">{e.active_extension}</span>
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">{holders.get(e.id)?.join(', ') || e.active_extension}</span>
                             ) : (
                               <span className="font-sans text-slate-500 dark:text-slate-400">Unassigned</span>
                             )}
@@ -3019,7 +3151,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                     type="button"
                                     title="Edit Employee"
                                     onClick={() => startEditEmployee(e)}
-                                    className="glass-btn-secondary p-1 rounded-[8px] text-slate-700 dark:text-slate-200"
+                                    className="hidden sm:inline-flex glass-btn-secondary p-1 rounded-[8px] text-slate-700 dark:text-slate-200"
                                   >
                                     <Pencil className="w-3 h-3" />
                                   </button>
@@ -3061,10 +3193,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       </button>
                     </div>
                   )}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-2">
+                  {multipleExtensions && <p>Manage this employee’s multiple assignments in Extensions &amp; History.</p>}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                     <input
                       type="text"
                       required
+                      ref={employeeCodeRef}
                       aria-label="Employee code"
                       placeholder="Emp Code (EMP-01)"
                       value={empCode}
@@ -3097,7 +3231,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       <option value="">No Department</option>
                       {orgData.departments.map((d) => (
                         <option key={d.id} value={String(d.id)}>
-                          {d.name}
+                          {d.name}{d.site_name ? ` · ${d.site_name}` : ''}
                         </option>
                       ))}
                     </select>
@@ -3115,6 +3249,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     </select>
                     <select
                       aria-label="Employee PBX Controller"
+                      disabled={multipleExtensions}
                       value={empPbxId}
                       onChange={(e) => setEmpPbxId(e.target.value)}
                       className="glass-input px-2.5 py-1.5 rounded-[11px]"
@@ -3128,6 +3263,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     <input
                       type="text"
                       aria-label="Employee extension"
+                      disabled={multipleExtensions}
                       placeholder="Ext # (e.g. 3400)"
                       value={empExtension}
                       onChange={(e) => setEmpExtension(e.target.value)}
@@ -3155,6 +3291,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   {orgData.extensions.length} extensions
                 </span>
               </div>
+              <DirectorySearch label="Search extensions" placeholder="Number, label, holder, PBX or site"
+                value={extensionQuery} onChange={setExtensionQuery} count={extensions.length} total={orgData.extensions.length} />
               <div className="overflow-x-auto max-h-[440px]">
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
@@ -3168,20 +3306,27 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--glass-line)]">
-                    {orgData.extensions.length === 0 ? (
+                    {extensions.length === 0 ? (
                       <tr>
                         <td
                           colSpan={canManageInfra ? 6 : 5}
                           className="px-4 py-8 text-center text-slate-500 dark:text-slate-400"
                         >
-                          No extensions configured yet. Add an extension below or assign one during employee import.
+                          {orgData.extensions.length ? 'No extensions match your search.' : 'No extensions configured yet.'}
                         </td>
                       </tr>
                     ) : (
-                      orgData.extensions.map((ext) => (
+                      extensions.map((ext) => (
                         <tr key={ext.id} className="hover:bg-[var(--glass-hover)]">
                           <td className="px-4 py-2.5">
-                            <div className="font-mono font-semibold">{ext.extension_number}</div>
+                            <div className="font-mono font-semibold">
+                              {canManageInfra ? (
+                                <button type="button" className="hover:underline" onClick={() => startEditExtension(ext)}
+                                  aria-label={`Edit extension ${ext.extension_number} on ${ext.pbx_name}`}>
+                                  {ext.extension_number} <Pencil className="inline size-3 opacity-60 sm:hidden" />
+                                </button>
+                              ) : ext.extension_number}
+                            </div>
                             {ext.label && ext.label !== ext.extension_number && (
                               <div className="text-[11px] text-slate-500 dark:text-slate-400">{ext.label}</div>
                             )}
@@ -3237,7 +3382,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                       <select
                                         aria-label={`Assign employee to extension ${ext.extension_number}`}
                                         value={assignEmpSelection[ext.id] ?? ''}
-                                        disabled={assigningExtId === ext.id}
+                                        disabled={assigningExtId !== null}
                                         onChange={(e) => {
                                           const empVal = e.target.value;
                                           setAssignEmpSelection((prev) => ({ ...prev, [ext.id]: empVal }));
@@ -3270,7 +3415,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                     type="button"
                                     title="Edit Extension"
                                     onClick={() => startEditExtension(ext)}
-                                    className="glass-btn-secondary p-1 rounded-[8px] text-slate-700 dark:text-slate-200"
+                                    className="hidden sm:inline-flex glass-btn-secondary p-1 rounded-[8px] text-slate-700 dark:text-slate-200"
                                   >
                                     <Pencil className="w-3 h-3" />
                                   </button>
@@ -3327,6 +3472,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     <input
                       type="text"
                       required
+                      ref={extensionNumberRef}
                       aria-label="Extension number"
                       placeholder="Extension # (e.g. 3400)"
                       value={newExtNumber}
@@ -3356,7 +3502,13 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     <select
                       aria-label="Assigned Employee"
                       value={extEmployeeId}
-                      onChange={(e) => setExtEmployeeId(e.target.value)}
+                      onChange={e => {
+                        const employee = e.target.value;
+                        const original = orgData.extensions.find(ext => ext.id === editingExtId);
+                        setExtEmployeeId(employee);
+                        setExtEffectiveFrom(original?.assigned_employee_id === Number(employee) ? original.effective_from ?? '' : '');
+                        if (original?.assigned_employee && newExtLabel === original.assigned_employee) setNewExtLabel('');
+                      }}
                       className="glass-input px-2.5 py-1.5 rounded-[11px]"
                     >
                       <option value="">Unassigned</option>
@@ -3398,7 +3550,21 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   </p>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 text-xs">
+                <label className="grid gap-1 text-xs">
+                  Dialing profile
+                  <select aria-label="Dialing profile" className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
+                    value={testController?.id ?? ''} onChange={event => {
+                      const pbx = pbxData.controllers.find(c => c.id === Number(event.target.value));
+                      if (pbx) {
+                        setTestPbxId(pbx.id);
+                        setTestHomeArea(pbx.home_area_code);
+                        setTestDigitMode(pbx.digit_input_mode);
+                      }
+                    }}>
+                    {pbxData.controllers.map(pbx => <option key={pbx.id} value={pbx.id}>{pbx.name} · {pbx.site_name}</option>)}
+                  </select>
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div>
                     <label htmlFor="org-testHomeArea" className="block text-slate-600 dark:text-slate-400 mb-1">PBX Home Area</label>
                     <select
@@ -3422,7 +3588,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       onChange={(e) => setTestDigitMode(e.target.value as 'user' | 'smdr')}
                       className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
                     >
-                      <option value="user">User-dialed (requires 9)</option>
+                      <option value="user">User-dialed {testAccess ? `(prefix ${testAccess})` : '(no prefix)'}</option>
                       <option value="smdr">SMDR trunk digits</option>
                     </select>
                   </div>
@@ -3433,21 +3599,21 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   <input
                     id="org-testDialed"
                     type="text"
-                    value={testDialed}
+                    value={dialedNumber}
                     onChange={(e) => setTestDialed(e.target.value)}
                     className="glass-input w-full px-3 py-2 rounded-[11px] font-mono"
                   />
                   <div className="flex flex-wrap gap-1.5 mt-2">
                     {[
-                      ['Manila', '912345678'],
-                      ['Cebu NDD', '90321234567'],
-                      ['Mobile', '909989448018'],
-                      ['IDD', '90012121234567'],
+                      ['Manila', '12345678'],
+                      ['Cebu NDD', '0321234567'],
+                      ['Mobile', '09989448018'],
+                      ['IDD', '0012121234567'],
                     ].map(([label, num]) => (
                       <button
                         key={label}
                         type="button"
-                        onClick={() => setTestDialed(testDigitMode === 'user' ? num : num.slice(1))}
+                        onClick={() => setTestDialed(testPrefix + num)}
                         className="glass-btn-secondary px-2 py-1 text-xs rounded-[11px]"
                       >
                         {label}
@@ -3456,6 +3622,13 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   </div>
                 </div>
 
+                {testError ? (
+                  <div role="alert" className="flex items-center gap-2 text-xs text-red-700 dark:text-red-300">
+                    {testError}
+                    <button type="button" className="glass-btn-secondary px-3 py-1.5"
+                      onClick={() => setTestVersion(version => version + 1)}>Retry</button>
+                  </div>
+                ) : !testResult && dialedNumber.trim() && <p role="status" className="text-xs">Classifying…</p>}
                 {testResult && (
                   <div className="border-t border-[var(--glass-line)] pt-3">
                     <div className="text-xs text-slate-600 dark:text-slate-400">Classification Result</div>

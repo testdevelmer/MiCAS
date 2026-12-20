@@ -21,7 +21,9 @@ seedInitialData({ cleanProduction: false });
 db.prepare("INSERT INTO users(username,full_name,email,role,password_hash) VALUES ('demo','Demo','demo@example.invalid','Super Administrator',?)")
   .run(hashPassword(process.env.TEST_PASSWORD));
 db.exec(`
-  UPDATE pbx_systems SET collection_enabled = 0;
+  UPDATE pbx_systems SET collection_enabled = 0, trunk_access_code='81';
+  INSERT INTO pbx_systems (name, site_id, ip_address, system_id, collection_enabled, trunk_access_code)
+    VALUES ('Test controller', 1, '192.0.2.10', '099', 0, '81');
   UPDATE report_schedules SET enabled = 0;
   INSERT INTO saved_reports (owner_id, name, report_type, filters_json)
     SELECT id, 'Damaged template', 'detailed_calls', '{broken' FROM users WHERE username = 'demo';
@@ -245,6 +247,60 @@ def check_ui(page, url, password):
     expect(button("Export CSV")).to_be_enabled()
     expect(page.get_by_text("Smoke test credit", exact=True)).to_have_count(0)
     expect(page.get_by_text("LOGIN", exact=True).first).to_be_visible()
+    button("PBX Systems").click()
+    port = page.get_by_label("SMDR port", exact=True)
+    port.fill("")
+    expect(button("Test connection")).to_be_disabled()
+    button("Save changes").click()
+    expect(page.get_by_role("alert")).to_contain_text("SMDR port")
+    resize(320)
+    button("Remove controller").click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog).to_contain_text("call records and charges")
+    expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    resize(1440)
+
+    button("Organization").click()
+    page.get_by_role("tab", name="Employees & Import").click()
+    resize(390)
+    page.get_by_label("Employee code", exact=True).fill("DRAFT")
+    page.get_by_label("Employee Department").select_option("")
+    button("Bulk CSV Import").click()
+    rows = page.get_by_label("Paste employee rows")
+    header = "employeeCode,fullName,email,department,extension"
+    bad = "new01,Duplicate,,,9902"
+    rows.fill(header + '\nNEW01,"Santos, Maria",,Finance,9901\n' + bad)
+    button("Import Employee Rows").click()
+    expect(page.get_by_text("1 imported, 1 skipped.")).to_be_visible()
+    expect(rows).to_have_value(header + "\n" + bad)
+    search = page.get_by_role("searchbox", name="Search employees")
+    search.fill("9901")
+    employee = button("Edit Santos, Maria (NEW01)")
+    expect(employee).to_be_visible()
+    expect(page.get_by_label("Employee code", exact=True)).to_have_value("DRAFT")
+    expect(page.get_by_label("Employee Department")).to_have_value("")
+    employee.click()
+    expect(page.get_by_label("Employee code", exact=True)).to_be_focused()
+    page.get_by_role("tab", name="Extensions & History").click()
+    page.get_by_role("searchbox", name="Search extensions").fill("9901")
+    page.get_by_role("button", name=re.compile("^Edit extension 9901 on")).click()
+    expect(page.get_by_label("Extension number", exact=True)).to_be_focused()
+    expect(page.get_by_label("Assignment Effective From")).not_to_have_value("")
+    page.get_by_label("Assigned Employee", exact=True).select_option("")
+    expect(page.get_by_label("Assignment Effective From")).to_have_value("")
+    page.get_by_role("tab", name="PH Numbering & Classifier").click()
+    button("Mobile").click()
+    expect(page.get_by_label("Dialed Number", exact=True)).to_have_value("8109989448018")
+    expect(page.get_by_text("MOBILE", exact=True)).to_be_visible()
+    page.route("**/classification/test", lambda route: route.fulfill(status=503, json={"error": "Classifier offline"}), times=1)
+    button("Cebu NDD").click()
+    expect(page.get_by_role("alert")).to_contain_text("Classifier offline")
+    expect(page.get_by_text("MOBILE", exact=True)).to_have_count(0)
+    button("Retry").click()
+    expect(page.get_by_text("NDD", exact=True)).to_be_visible()
+    resize(320)
     assert not errors, errors
 
 

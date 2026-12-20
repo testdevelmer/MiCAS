@@ -1,3 +1,4 @@
+import { parseDelimitedRows } from './delimited.ts';
 import crypto from 'crypto';
 import { phpToCentavos } from '../lib/money.ts';
 import { db } from './db.ts';
@@ -92,66 +93,8 @@ export interface PeriodReconciliationSummary {
   unreconciledPeriod: boolean;
 }
 
-const MAX_CSV_ROWS = 25000;
-
 export function parseCsvRecords(input: string): ParsedCarrierCsv {
-  const text = input.replace(/^\uFEFF/, '');
-  if (!text.trim()) {
-    throw new Error('The uploaded CSV file is empty.');
-  }
-
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let field = '';
-  let inQuotes = false;
-
-  function finishRow() {
-    row.push(field.trim());
-    field = '';
-    if (row.some((cell) => cell.length > 0)) {
-      rows.push(row);
-      if (rows.length > MAX_CSV_ROWS + 1) {
-        throw new Error(`CSV exceeds the maximum supported limit of ${MAX_CSV_ROWS.toLocaleString()} data rows.`);
-      }
-    }
-    row = [];
-  }
-
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') {
-          field += '"';
-          i++;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        field += ch;
-      }
-      continue;
-    }
-
-    if (ch === '"' && field.length === 0) {
-      inQuotes = true;
-    } else if (ch === ',') {
-      row.push(field.trim());
-      field = '';
-    } else if (ch === '\r' || ch === '\n') {
-      if (ch === '\r' && text[i + 1] === '\n') i++;
-      finishRow();
-    } else {
-      field += ch;
-    }
-  }
-
-  if (inQuotes) {
-    throw new Error('Malformed CSV: unclosed quoted field detected.');
-  }
-
-  finishRow();
-
+  const rows = parseDelimitedRows(input).map(row => row.values);
   if (rows.length < 2) {
     throw new Error('CSV must include a header row and at least one call record.');
   }
