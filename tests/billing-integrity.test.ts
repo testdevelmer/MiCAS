@@ -1,4 +1,5 @@
 import express from 'express';
+import { fmtPhpCentavos } from '../src/lib/charge.ts';
 import fs from 'node:fs';
 import http from 'node:http';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
@@ -715,4 +716,78 @@ it('excludes both login and logout sessions from audit change counts and downloa
   const csv = await fetch(base + '/audit-logs/export' + query, {headers:{Authorization:'Bearer ' + admin}}).then(r=>r.text());
   expect(csv).toContain('Session test change');
   expect(csv).not.toContain('LOGOUT');
+});
+
+it('matches literal account codes across searches, exceptions and report drill-throughs', async () => {
+  const code = 'R!_7%';
+  for (const value of [code, 'R!X7%', 'R!_700']) {
+    db.prepare('UPDATE logical_calls SET account_code=? WHERE id=?').run(value, call(value));
+  }
+  const search = encodeURIComponent(code);
+  for (const op of ['contains', 'starts', 'ends', 'exact']) {
+    const result = await request('/calls?searchField=acct&searchOp=' + op + '&search=' + search);
+    expect(result.items.map((row: {account_code:string}) => row.account_code), op).toEqual([code]);
+  }
+  expect((await request('/calls/exceptions?view=unknown_account_codes&search=' + search)).total).toBe(1);
+  const reportType = 'account_code_accounting';
+  expect((await request('/calls?reportType=' + reportType + '&search=' + search)).total).toBe(1);
+  expect((await request('/reports/preview', { reportType, search: code })).totalCalls).toBe(1);
+  expect((await request('/reports/drilldown', { reportType, search: code })).total).toBe(1);
+});
+
+it.each(['/calls?', '/calls/exceptions?view=zero_usage&', '/calls/exceptions?view=unknown_extensions&',
+  '/calls/exceptions?view=unknown_trunks&', '/calls/exceptions?view=unknown_account_codes&'])(
+  'rejects reversed date filters on %s', async path => {
+    const response = await fetch(base + path + 'startDate=2026-02-28&endDate=2026-02-01',
+      { headers: { Authorization: 'Bearer ' + admin } });
+    expect(response.status).toBe(400);
+  }
+);
+
+it('opens malformed historical charge traces without replacing stored charges or inventing a mismatched breakdown', async () => {
+  const leg = captureLeg();
+  const path = '/calls/' + leg.logicalCallId;
+  const original = (await request(path)).charges[0];
+  const change = db.prepare('UPDATE call_charges SET trace_json=? WHERE id=?');
+  change.run('null', original.id);
+  const restored = (await request(path)).charges[0];
+  expect(restored.computed_trace.reconstructed).toBe(true);
+  expect(restored.computed_trace.traceSteps.length).toBeGreaterThan(0);
+  expect(restored.computed_trace.taxPercent).toBe(original.computed_trace.taxPercent);
+  db.prepare('UPDATE digit_patterns SET initial_charge_centavos=777777 WHERE id=?').run(original.digit_pattern_id);
+  change.run('{"traceSteps":[null],"reason":{}}', original.id);
+  const historical = (await request(path)).charges[0];
+  expect(historical.subscriber_charge_centavos).toBe(original.subscriber_charge_centavos);
+  expect(historical.computed_trace.breakdownUnavailable).toBe(true);
+  expect(historical.computed_trace.traceSteps).toEqual([
+    ['Recorded carrier cost', fmtPhpCentavos(original.base_cost_centavos)],
+    ['Recorded subscriber subtotal', fmtPhpCentavos(original.subscriber_charge_centavos)],
+    ['Recorded VAT', fmtPhpCentavos(original.tax_centavos)],
+    ['Recorded total incl. VAT', fmtPhpCentavos(original.subscriber_charge_centavos + original.tax_centavos)],
+  ]);
+  expect(historical.computed_trace.reason).toBeTypeOf('string');
+});
+
+it('counts receiving extensions on internal and transferred calls in the zero-usage inventory', async () => {
+  assignCallerDepartment();
+  for (const extension of ['1002','1003','1004']) {
+    const id = db.prepare("INSERT INTO extensions(pbx_id,extension_number) VALUES (?,?)").run(pbx,extension).lastInsertRowid;
+    db.prepare(`INSERT INTO extension_assignments(extension_id,employee_id,effective_from)
+      SELECT ?,id,'2026-01-01' FROM employees WHERE employee_code='E'`).run(id);
+  }
+  captureLeg({call_identifier:'A1111001', called_party:'1002', dialed_digits:'1002', transfer_flag:''});
+  captureLeg({called_party:'1003', dialed_digits:'1003'});
+  captureLeg({calling_party:'1003',start_time:'11:59:10P'});
+  const result = await request('/calls/exceptions?view=zero_usage&startDate=2026-02-01&endDate=2026-02-28');
+  expect(result.items.map((row: {extensionNumber:string}) => row.extensionNumber)).toEqual(['1004']);
+});
+
+it('isolates a failing PBX from healthy extensions on another controller at the same site', async () => {
+  assignCallerDepartment();
+  db.prepare("UPDATE pbx_systems SET status='connected', collection_enabled=1 WHERE id=?").run(pbx);
+  db.prepare("INSERT INTO pbx_systems(site_id,name,ip_address,system_id,collection_enabled) VALUES (?,'Silent','192.0.2.4','999',0)").run(site);
+  call('other-extension');
+  const result = await request('/calls/exceptions?view=zero_usage&startDate=2026-02-01&endDate=2026-02-28');
+  expect(result.summary.sitesWithGapsCount).toBeGreaterThan(0);
+  expect(result.items).toMatchObject([{extensionNumber:'1001', hasCollectionGap:false}]);
 });

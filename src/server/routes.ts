@@ -1,3 +1,5 @@
+import { fmtPhpCentavos } from '../lib/charge.ts';
+import { likeLiteral, literalSearch } from './search.ts';
 import { alertDestinationSql, repeatedDestinationsSql } from './alert-rules.ts';
 import { accountCenterSql, accountCodeJoinSql, callAttributionSql, callIsOpenSql, callExtExpr, effectiveEmpIdSql, effectiveEmpNameSql, resolvedExtSql } from './call-attribution.ts';
 import { parseDelimitedRows } from './delimited.ts';
@@ -1003,6 +1005,11 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     baseWhere.push('lc.started_at <= ?');
     baseParams.push(`${req.query.endDate}T23:59:59Z`);
   }
+  if (typeof req.query.startDate === 'string' && typeof req.query.endDate === 'string' &&
+      req.query.endDate && req.query.startDate > req.query.endDate) {
+    res.status(400).json({ error: 'Start date must be on or before end date.' });
+    return;
+  }
   if (req.query.minDur !== undefined && req.query.minDur !== '') {
     if (typeof req.query.minDur !== 'string' || !/^\d+$/.test(req.query.minDur.trim())) {
       res.status(400).json({ error: 'Invalid minDur query parameter' });
@@ -1223,16 +1230,8 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     const searchField = typeof req.query.searchField === 'string' ? req.query.searchField : 'any';
     const searchOp = typeof req.query.searchOp === 'string' ? req.query.searchOp : 'contains';
 
-    const matchOp =
-      searchOp === 'exact' ? '= ?' : 'LIKE ?';
-    const matchVal =
-      searchOp === 'exact'
-        ? rawTerm
-        : searchOp === 'starts'
-          ? `${rawTerm}%`
-          : searchOp === 'ends'
-            ? `%${rawTerm}`
-            : `%${rawTerm}%`;
+    const matchOp = searchOp === 'exact' ? '= ?' : likeLiteral;
+    const matchVal = literalSearch(rawTerm, searchOp);
 
     if (searchField === 'ext') {
       baseWhere.push(`(${callExtExpr} ${matchOp} OR lc.calling_party ${matchOp} OR (lc.direction = 'INTERNAL' AND lc.called_party ${matchOp}))`);
@@ -1468,6 +1467,10 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
   }
   const startDate = typeof req.query.startDate === 'string' && req.query.startDate ? req.query.startDate : '';
   const endDate = typeof req.query.endDate === 'string' && req.query.endDate ? req.query.endDate : '';
+  if (startDate && endDate && startDate > endDate) {
+    res.status(400).json({ error: 'Start date must be on or before end date.' });
+    return;
+  }
   const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
   const deptScope = getDepartmentScope(req.user);
 
@@ -1492,8 +1495,8 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
       params.push(endDate);
     }
     if (search) {
-      where.push('(src.value LIKE ? OR p.name LIKE ? OR s.name LIKE ?)');
-      params.push(...Array(3).fill('%' + search + '%'));
+      where.push(`(src.value ${likeLiteral} OR p.name ${likeLiteral} OR s.name ${likeLiteral})`);
+      params.push(...Array(3).fill(literalSearch(search)));
     }
     // Include secondary legs on transferred calls. Count each logical call only once per identifier.
     const grouped = `
@@ -1567,9 +1570,9 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
       baseParams.push(`${endDate}T23:59:59Z`);
     }
     if (search) {
-      const q = `%${search}%`;
+      const q = literalSearch(search);
       baseWhere.push(
-        `(${candExpr} LIKE ? OR lc.calling_party LIKE ? OR lc.called_party LIKE ? OR COALESCE(lc.dialed_digits, '') LIKE ? OR p.name LIKE ?)`
+        `(${candExpr} ${likeLiteral} OR lc.calling_party ${likeLiteral} OR lc.called_party ${likeLiteral} OR COALESCE(lc.dialed_digits, '') ${likeLiteral} OR p.name ${likeLiteral})`
       );
       baseParams.push(q, q, q, q, q);
     }
@@ -1771,7 +1774,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     gap_events_in_period: number;
   }>;
 
-  const pbxGapMap = new Map<number, { hasGap: boolean; reasons: string[] }>();
+  const pbxGapMap = new Map<number, string[]>();
   const siteGaps = siteList.map((site) => {
     const sitePbxs = pbxStats.filter((p) => p.site_id === site.id);
     const reasons: string[] = [];
@@ -1806,7 +1809,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
       if (Number(p.gap_events_in_period || 0) > 0 && Number(p.calls_in_period || 0) === 0) {
         pReasons.push(`${p.name}: collector disconnect/error event logged during period`);
       }
-      pbxGapMap.set(p.id, { hasGap: pReasons.length > 0, reasons: pReasons });
+      pbxGapMap.set(p.id, pReasons);
       for (const r of pReasons) reasons.push(r);
     }
 
@@ -1857,9 +1860,9 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     }
   }
   if (search) {
-    const q = `%${search}%`;
+    const q = literalSearch(search);
     invWhere.push(
-      `(ext.extension_number LIKE ? OR COALESCE(ext.label, '') LIKE ? OR emp.full_name LIKE ? OR COALESCE(d.name, '') LIKE ? OR s.name LIKE ?)`
+      `(ext.extension_number ${likeLiteral} OR COALESCE(ext.label, '') ${likeLiteral} OR emp.full_name ${likeLiteral} OR COALESCE(d.name, '') ${likeLiteral} OR s.name ${likeLiteral})`
     );
     invParams.push(q, q, q, q, q);
   }
@@ -1873,9 +1876,32 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
   }
 
   const invWhereSql = invWhere.join(' AND ');
+  // Count extension activity, not just the party responsible for the bill.
+  // Keep scope on the parent call and deduplicate repeated legs before counting.
   const inventoryRows = db
     .prepare(
-      `SELECT ext.id as extensionId,
+      `WITH participants AS (
+         SELECT lc.id, lc.pbx_id, lc.started_at, ${callExtExpr} AS number
+         FROM logical_calls lc WHERE 1=1 ${deptFilter}
+         UNION ALL
+         SELECT lc.id, lc.pbx_id, lc.started_at, TRIM(lc.called_party)
+         FROM logical_calls lc WHERE lc.direction='INTERNAL' ${deptFilter}
+         UNION ALL
+         SELECT lc.id, lc.pbx_id, lc.started_at, TRIM(cl.calling_party)
+         FROM call_legs cl JOIN logical_calls lc ON lc.id=cl.logical_call_id
+         WHERE lc.leg_count>1 AND cl.record_type='call' ${deptFilter}
+         UNION ALL
+         SELECT lc.id, lc.pbx_id, lc.started_at, TRIM(cl.called_party)
+         FROM call_legs cl JOIN logical_calls lc ON lc.id=cl.logical_call_id
+         WHERE lc.leg_count>1 AND cl.record_type='call' ${deptFilter}
+       ), activity AS (
+         SELECT pbx_id, number, MAX(started_at) AS lastCallAt,
+                COUNT(DISTINCT id) FILTER (WHERE started_at >= ? AND started_at <= ?) AS callsInPeriod
+         FROM participants
+         WHERE number != '' AND number NOT GLOB '[TtXxCc][0-9]*'
+         GROUP BY pbx_id, number
+       )
+       SELECT ext.id as extensionId,
               ext.pbx_id as pbxId,
               p.name as pbxName,
               p.site_id as siteId,
@@ -1891,15 +1917,9 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
               COALESCE(d.name, 'Unassigned') as departmentName,
               ea.effective_from as effectiveFrom,
               ea.effective_to as effectiveTo,
-              (SELECT COUNT(*) FROM logical_calls lc
-               WHERE lc.pbx_id = ext.pbx_id
-                 AND ${callExtExpr} = TRIM(ext.extension_number)
-                 AND lc.started_at >= ?
-                 AND lc.started_at <= ? ${deptFilter}) as callsInPeriod,
-              (SELECT MAX(lc.started_at) FROM logical_calls lc
-               WHERE lc.pbx_id = ext.pbx_id
-                 AND ${callExtExpr} = TRIM(ext.extension_number) ${deptFilter}) as lastCallAt
+              COALESCE(a.callsInPeriod,0) AS callsInPeriod, a.lastCallAt
        FROM extensions ext
+       LEFT JOIN activity a ON a.pbx_id=ext.pbx_id AND a.number=TRIM(ext.extension_number)
        JOIN pbx_systems p ON p.id = ext.pbx_id
        JOIN sites s ON s.id = p.site_id
        JOIN extension_assignments ea ON ea.extension_id = ext.id
@@ -1908,7 +1928,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
        WHERE ${invWhereSql}
        ORDER BY ext.id ASC, ea.effective_from DESC`
     )
-    .all(periodStart, periodEndTs, ...deptParams, ...deptParams, ...invParams) as Array<{
+    .all(...deptParams, ...deptParams, ...deptParams, ...deptParams, periodStart, periodEndTs, ...invParams) as Array<{
     extensionId: number;
     pbxId: number;
     pbxName: string;
@@ -1943,10 +1963,10 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     .map((r) => {
       const siteGap = siteGapMap.get(r.siteId);
       const pbxGap = pbxGapMap.get(r.pbxId);
-      const gapReasons = Array.from(
-        new Set([...(pbxGap?.reasons ?? []), ...(siteGap?.gapReasons ?? [])])
-      );
-      const hasCollectionGap = Boolean(pbxGap?.hasGap || siteGap?.hasCollectionGap);
+      // A sibling controller can be down while this extension's PBX is healthy.
+      const gapReasons = pbxGap?.length ? pbxGap :
+        siteGap?.callsInPeriod === 0 ? ['Zero SMDR calls collected site-wide in period'] : [];
+      const hasCollectionGap = gapReasons.length > 0;
       return {
         ...r,
         hasCollectionGap,
@@ -2076,14 +2096,24 @@ apiRouter.get('/calls/:id', requireAuth, (req, res) => {
   const charges = rawCharges.map((ch) => {
     let parsedTrace: Record<string, unknown> = {};
     try {
-      parsedTrace = typeof ch.trace_json === 'string' ? JSON.parse(ch.trace_json) : {};
+      const parsed: unknown = typeof ch.trace_json === 'string' ? JSON.parse(ch.trace_json) : null;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        // Legacy traces can have valid JSON with missing or malformed fields.
+        parsedTrace = Object.fromEntries(Object.entries(parsed).filter(([key, value]) =>
+          key === 'traceSteps'
+            ? Array.isArray(value) && value.every(step => Array.isArray(step) && step.length === 2 &&
+                step.every(part => typeof part === 'string'))
+            : value === null || ['string', 'number', 'boolean'].includes(typeof value)));
+      }
     } catch {
       parsedTrace = {};
     }
     const hasRule = Boolean(ch.digit_pattern_id && ch.rule_rate_name);
-    const recomputed = hasRule
+    const savedSteps = Array.isArray(parsedTrace.traceSteps) && parsedTrace.traceSteps.length > 0;
+    const ruleTax = Number(ch.rule_tax_percent ?? ch.plan_tax_percent ?? 12);
+    const calculated = hasRule && !savedSteps
       ? calculateChargeFromRule({
-          durationSec: Number(parsedTrace.durationSec ?? callDur),
+          durationSec: Number.isSafeInteger(parsedTrace.durationSec) ? Number(parsedTrace.durationSec) : callDur,
           initialChargeCentavos: Number(ch.rule_initial_charge_centavos ?? 0),
           initialIntervalSec: Number(ch.rule_initial_interval_sec ?? 60),
           subsequentChargeCentavos: Number(ch.rule_subsequent_charge_centavos ?? 0),
@@ -2091,15 +2121,36 @@ apiRouter.get('/calls/:id', requireAuth, (req, res) => {
           connectionFeeCentavos: Number(ch.rule_connection_fee_centavos ?? 0),
           subscriberMarkupPct: Number(ch.rule_subscriber_markup_pct ?? 0),
           roundingMode: ch.rule_rounding_mode === 'proportional' ? 'proportional' : 'ceil',
-          taxPercent: Number(ch.rule_tax_percent ?? parsedTrace.taxPercent ?? 12),
+          taxPercent: ruleTax,
           minDurationSec: Number(ch.rule_min_duration_sec ?? 1),
           minimumChargeCentavos: Number(ch.rule_minimum_charge_centavos ?? 0),
           fixedFeeCentavos: Number(ch.rule_fixed_fee_centavos ?? 0),
         })
       : null;
 
+    // Current tariff data can differ from the historical bill. A reconstructed
+    // breakdown is only usable if all three stored amounts reconcile exactly.
+    const recomputed = calculated && calculated.baseCostCentavos === ch.base_cost_centavos &&
+      calculated.subscriberChargeCentavos === ch.subscriber_charge_centavos &&
+      calculated.taxCentavos === ch.tax_centavos ? calculated : null;
+    const breakdownUnavailable = !savedSteps && !recomputed;
+    const savedSubtotal = Number(ch.subscriber_charge_centavos);
+    const savedTax = Number(ch.tax_centavos);
+    // Preserve the API's itemized response even when the original intervals
+    // can't be recovered. The subtotal already includes any markup and fees.
+    const savedAmounts = [
+      ['Recorded carrier cost', fmtPhpCentavos(Number(ch.base_cost_centavos))],
+      ['Recorded subscriber subtotal', fmtPhpCentavos(savedSubtotal)],
+      ['Recorded VAT', fmtPhpCentavos(savedTax)],
+      ['Recorded total incl. VAT', fmtPhpCentavos(savedSubtotal + savedTax)],
+    ];
+
     const enrichedTrace = {
       ...parsedTrace,
+      breakdownUnavailable,
+      reconstructed: !savedSteps && !!recomputed,
+      reason: typeof parsedTrace.reason === 'string' ? parsedTrace.reason : '',
+      taxPercent: recomputed ? ruleTax : Number.isFinite(parsedTrace.taxPercent) ? parsedTrace.taxPercent : undefined,
       matchedRateName: parsedTrace.matchedRateName ?? ch.rule_rate_name ?? null,
       matchedPattern: parsedTrace.matchedPattern ?? ch.rule_pattern ?? null,
       matchedCallType: parsedTrace.matchedCallType ?? ch.rule_call_type ?? null,
@@ -2114,11 +2165,9 @@ apiRouter.get('/calls/:id', requireAuth, (req, res) => {
         recomputed?.markupAmountCentavos ??
         Math.max(0, Number(ch.subscriber_charge_centavos ?? 0) - Number(ch.base_cost_centavos ?? 0) - Number(parsedTrace.fixedFeeCentavos ?? 0)),
       traceSteps:
-        Array.isArray(parsedTrace.traceSteps) && parsedTrace.traceSteps.length > 0
-          ? parsedTrace.traceSteps
-          : recomputed?.traceSteps ?? [],
-      totalSubscriberWithTaxCentavos:
-        Number(parsedTrace.totalSubscriberWithTaxCentavos ?? (Number(ch.subscriber_charge_centavos ?? 0) + Number(ch.tax_centavos ?? 0))),
+        savedSteps ? parsedTrace.traceSteps
+          : recomputed?.traceSteps ?? savedAmounts,
+      totalSubscriberWithTaxCentavos: savedSubtotal + savedTax,
     };
 
     return {
@@ -9451,9 +9500,9 @@ function parseAuditQueryFilters(req: Request, res: Response): {
   }
   if (typeof req.query.search === 'string' && req.query.search.trim() !== '') {
     // Audit text often contains underscores in action names or percentages in rate changes.
-    const term = `%${req.query.search.trim().replace(/[!%_]/g, '!$&')}%`;
+    const term = literalSearch(req.query.search);
     const fields = ['al.username', 'u.full_name', 'al.action', 'al.entity_type', 'al.entity_id', 'al.details'];
-    contextWhere.push('(' + fields.map(field => `${field} LIKE ? ESCAPE '!'`).join(' OR ') + ')');
+    contextWhere.push('(' + fields.map(field => `${field} ${likeLiteral}`).join(' OR ') + ')');
     contextParams.push(...fields.map(() => term));
   }
 

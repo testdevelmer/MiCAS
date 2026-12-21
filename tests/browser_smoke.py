@@ -45,11 +45,20 @@ db.exec(`
   INSERT INTO alert_events(pbx_id,logical_call_id,severity,title,details)
     SELECT 1,1,'warning','Sample '||n,'Details' FROM counts;
   WITH RECURSIVE counts(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM counts WHERE n<105)
-  INSERT INTO logical_calls (correlation_key,pbx_id,site_id,department_id,started_at,ended_at,
+  INSERT INTO logical_calls (id,correlation_key,pbx_id,site_id,department_id,started_at,ended_at,
     total_duration_sec,billable_duration_sec,direction,destination_type,outcome,billing_status,
     calling_party,called_party,billing_period_id,base_cost_centavos,subscriber_charge_centavos,tax_centavos)
-    SELECT 'test'||n,1,1,1,'2026-12-11T08:00:00Z','2026-12-11T08:01:00Z',60,60,
+    SELECT 8100+n,'test'||n,1,1,1,'2026-12-11T08:00:00Z','2026-12-11T08:01:00Z',60,60,
       'OUTBOUND','MOBILE','ANSWERED','RATED','5500','T001',2,1000,1200,144 FROM counts;
+  UPDATE logical_calls SET leg_count=2, has_transfer=1 WHERE id=8103;
+  INSERT INTO raw_smdr_records(id,pbx_id,raw_text,record_length,parse_status)
+    VALUES(8001,1,printf('%160s','') || '8899',164,'parsed');
+  INSERT INTO call_legs(raw_record_id,logical_call_id,pbx_id,parser_profile,started_at,duration_sec,
+      calling_party,called_party,completion_status,parsed_fields_json,diagnostics_json)
+    VALUES (8000,8103,1,'level2_207','2026-12-11T08:00:00Z',10,'5500','8899','A','null','{}'),
+           (8001,8103,1,'level2_207','2026-12-11T08:00:10Z',50,'8899','T001','A',
+            '[{"name":"calling_party","label":"Calling party","start":160,"end":164,"rawSlice":"8899","value":"8899"}]',
+            '["Second leg warning"]');
   UPDATE logical_calls SET account_code='TEAM', ani='5559876' WHERE correlation_key IN ('test1', 'test2');
   UPDATE logical_calls SET direction='INBOUND' WHERE correlation_key='test2';
 `);
@@ -216,10 +225,49 @@ def check_ui(page, url, password):
     expect(page.get_by_role("alert").filter(has_text="two decimal places")).to_be_visible()
     expect(button("Export")).to_be_disabled()
 
-    navigate("#/calls?call=3")
-    expect(page.get_by_text("Call Record #3", exact=True)).to_be_visible()
+    # The first leg has expired raw data and unreadable legacy fields. The second is intact.
+    page.route("**/calls/8103", lambda route: route.fulfill(status=503, json={"error":"Detail unavailable"}), times=1)
+    navigate("#/calls?call=8103")
+    detail = page.get_by_role("dialog", name="Call Record #8103")
+    expect(detail.get_by_role("alert")).to_contain_text("Detail unavailable")
+    detail.get_by_role("button", name="Retry loading").click()
+    detail.get_by_role("tab", name="Timeline (2)").click()
+    detail.get_by_role("button", name="Inspect leg 2").click()
+    leg = detail.get_by_label("Call leg", exact=True)
+    expect(leg).to_have_value("1")
+    resize(320)
+    field = detail.get_by_role("button", name="Calling party", exact=True)
+    field.focus()
+    page.keyboard.press("Enter")
+    raw = detail.get_by_role("region", name="Raw SMDR record")
+    expect(raw.locator("mark")).to_have_text("8899")
+    page.wait_for_function("""() => {
+        const mark = document.querySelector('dialog mark');
+        const field = mark?.getBoundingClientRect();
+        return field && field.right <= innerWidth && field.left >= 0;
+    }""")
+    detail.get_by_role("tab", name="Diagnostics").click()
+    expect(detail.get_by_text("Second leg warning")).to_be_visible()
+    leg.select_option("0")
+    expect(detail.get_by_text("Some saved diagnostics could not be read.")).to_be_visible()
+    detail.get_by_role("tab", name="Parsed Fields").click()
+    expect(detail.get_by_text("Some saved fields could not be read.")).to_be_visible()
+    detail.get_by_role("tab", name="Raw SMDR").click()
+    expect(detail.get_by_text("Raw capture unavailable.", exact=False)).to_be_visible()
+    detail.get_by_role("tab", name="Lifecycle").click()
+    expect(detail.get_by_text("Receipt time unavailable", exact=False)).to_be_visible()
     navigate("#/calls")
     expect(page.locator("dialog")).to_be_hidden()
+    navigate("#/calls?view=zero_usage&from=2026-12-10&to=2026-12-31")
+    inventory = page.get_by_role("table", name="Zero usage inventory")
+    expect(inventory).to_be_visible()
+    expect(inventory.get_by_text("Collection Gap", exact=False).first).to_be_visible()
+    assert inventory.evaluate("t => t.scrollWidth <= t.parentElement.clientWidth")
+    page.get_by_label("Search assigned extensions").fill("missing-team-999")
+    expect(inventory).to_contain_text("No assigned extensions match")
+    page.get_by_label("Zero usage start date").fill("2027-01-01")
+    expect(inventory).to_contain_text("Inventory unavailable.")
+    navigate("#/calls")
     resize(390)
     page.get_by_label("Sort calls by").select_option("duration")
     page.get_by_role("button", name=re.compile("Open call #")).first.click()

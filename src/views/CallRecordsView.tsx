@@ -599,6 +599,7 @@ export function CallRecordsView({
       setZeroRows([]);
       setZeroSiteGaps([]);
       setZeroSummary(EMPTY_ZERO_SUMMARY);
+      setZeroPage(1);
       setZeroTotal(0);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load zero usage inventory');
     } finally {
@@ -2248,7 +2249,7 @@ export function CallRecordsView({
           className="space-y-4"
         >
           {/* Zero Usage Summary Cards */}
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+          {!errorMsg && <div aria-busy={loading} className="grid grid-cols-2 lg:grid-cols-5 gap-3.5 aria-busy:invisible">
             <div className="glass-panel p-4">
               <div className="text-xs text-slate-600 dark:text-slate-400">Assigned Inventory</div>
               <div className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
@@ -2272,7 +2273,7 @@ export function CallRecordsView({
               <div className="text-2xl font-bold font-display tabular-nums text-emerald-700 dark:text-emerald-400 mt-1.5">
                 {zeroSummary.genuineZeroUsageCount.toLocaleString()}
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Site collector active</div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">No detected gap</div>
             </div>
             <div className="glass-panel p-4">
               <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
@@ -2282,7 +2283,7 @@ export function CallRecordsView({
               <div className="text-2xl font-bold font-display tabular-nums text-amber-700 dark:text-amber-300 mt-1.5">
                 {zeroSummary.collectionGapCount.toLocaleString()}
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Verify site ingestion</div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Check PBX collection</div>
             </div>
             <div className="glass-panel p-4">
               <div className="text-xs text-slate-600 dark:text-slate-400">Sites Flagged</div>
@@ -2299,11 +2300,11 @@ export function CallRecordsView({
                 of {zeroSiteGaps.length} sites in scope
               </div>
             </div>
-          </div>
+          </div>}
 
           {/* Site Collection Gap Audit Strip */}
-          {zeroSiteGaps.length > 0 && (
-            <div className="glass-panel overflow-hidden">
+          {!errorMsg && zeroSiteGaps.length > 0 && (
+            <div aria-busy={loading} className="glass-panel overflow-hidden aria-busy:invisible">
               <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -2374,6 +2375,7 @@ export function CallRecordsView({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
+                aria-label="Search assigned extensions"
                 placeholder="Filter by extension, employee, department, or site..."
                 className="glass-input w-full pl-9 pr-8 py-1.5 text-xs"
               />
@@ -2389,10 +2391,11 @@ export function CallRecordsView({
               )}
             </div>
 
-            <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+            <div className="date-range grid w-full grid-cols-[auto_minmax(0,1fr)] sm:flex sm:w-auto items-center gap-1.5 text-slate-600 dark:text-slate-400">
               <span>From</span>
               <input
                 type="date"
+                aria-label="Zero usage start date"
                 value={startDate || zeroPeriod.start}
                 onChange={(e) => {
                   const nextStart = e.target.value;
@@ -2404,6 +2407,7 @@ export function CallRecordsView({
               <span>To</span>
               <input
                 type="date"
+                aria-label="Zero usage end date"
                 value={endDate || zeroPeriod.end}
                 onChange={(e) => {
                   const nextEnd = e.target.value;
@@ -2426,10 +2430,10 @@ export function CallRecordsView({
           </div>
 
           {/* Assigned Inventory Zero Usage Table */}
-          <div className="glass-panel overflow-hidden">
+          <div className="@container glass-panel overflow-hidden [overflow-wrap:anywhere]">
             <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
+              <table aria-label="Zero usage inventory" className="w-full text-xs @max-[940px]:block">
+                <thead className="@max-[940px]:sr-only glass-subsurface border-b text-slate-600 dark:text-slate-400">
                   <tr>
                     <th className="text-left px-4 py-2.5 font-medium">Extension</th>
                     <th className="text-left px-4 py-2.5 font-medium">Assigned Employee</th>
@@ -2440,8 +2444,8 @@ export function CallRecordsView({
                     <th className="text-left px-4 py-2.5 font-medium">Diagnosis</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
-                  {loading && zeroRows.length === 0 ? (
+                <tbody className="@max-[940px]:block divide-y divide-slate-200/50 dark:divide-white/10">
+                  {loading ? (
                     [1, 2, 3].map((n) => (
                       <tr key={n}>
                         <td colSpan={7} className="px-4 py-3">
@@ -2452,14 +2456,18 @@ export function CallRecordsView({
                   ) : zeroRows.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
-                        Every extension in the active assigned inventory recorded at least one call during {zeroPeriod.start} to {zeroPeriod.end}.
+                        {errorMsg ? 'Inventory unavailable.' : zeroSummary.totalAssignedInventory === 0
+                          ? 'No assigned extensions match the selected period and filters.'
+                          : zeroSummary.zeroUsageCount > 0
+                            ? 'No extensions match this silence classification.'
+                            : `All matching extensions recorded activity from ${zeroPeriod.start} to ${zeroPeriod.end}.`}
                       </td>
                     </tr>
                   ) : (
                     zeroRows.map((row) => (
-                      <tr key={row.extensionId} className="hover:bg-white/45 dark:hover:bg-white/5">
+                      <tr key={row.extensionId} className="hover:bg-white/45 dark:hover:bg-white/5 @max-[940px]:grid @max-[940px]:grid-cols-2 @max-[940px]:gap-2 @max-[940px]:p-4 @max-[940px]:[&>td]:p-0 @max-[940px]:[&>td:last-child]:col-span-2">
                         <td className="px-4 py-2.5 font-mono font-semibold text-slate-900 dark:text-slate-100">
-                          {row.extensionNumber}
+                          <span className="hidden @max-[940px]:block app-muted font-sans font-normal text-[11px]">Extension</span>{row.extensionNumber}
                           {row.extensionLabel && (
                             <div className="font-sans font-normal text-[11px] text-slate-500 dark:text-slate-400">
                               {row.extensionLabel}
@@ -2467,21 +2475,21 @@ export function CallRecordsView({
                           )}
                         </td>
                         <td className="px-4 py-2.5">
-                          <div className="font-medium text-slate-900 dark:text-slate-100">{row.employeeName}</div>
+                          <span className="hidden @max-[940px]:block app-muted font-sans font-normal text-[11px]">Employee</span><div className="font-medium text-slate-900 dark:text-slate-100">{row.employeeName}</div>
                           <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
                             {row.employeeCode}
                           </div>
                         </td>
-                        <td className="px-4 py-2.5 text-slate-700 dark:text-slate-300">{row.departmentName}</td>
+                        <td className="px-4 py-2.5 text-slate-700 dark:text-slate-300"><span className="hidden @max-[940px]:block app-muted font-sans font-normal text-[11px]">Department</span>{row.departmentName}</td>
                         <td className="px-4 py-2.5 text-slate-700 dark:text-slate-300">
-                          <div>{row.siteName}</div>
+                          <span className="hidden @max-[940px]:block app-muted font-sans font-normal text-[11px]">Site / PBX</span><div>{row.siteName}</div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">{row.pbxName}</div>
                         </td>
                         <td className="px-4 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                          {row.effectiveFrom} → {row.effectiveTo || 'Present'}
+                          <span className="hidden @max-[940px]:block app-muted font-sans font-normal text-[11px]">Assigned</span>{row.effectiveFrom} → {row.effectiveTo || 'Present'}
                         </td>
                         <td className="px-4 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                          {row.lastCallAt ? formatTimestamp(row.lastCallAt) : 'Never'}
+                          <span className="hidden @max-[940px]:block app-muted font-sans font-normal text-[11px]">Last call</span>{row.lastCallAt ? formatTimestamp(row.lastCallAt) : 'Never'}
                         </td>
                         <td className="px-4 py-2.5">
                           {row.hasCollectionGap ? (
@@ -2499,7 +2507,7 @@ export function CallRecordsView({
                                 Genuine Zero Usage
                               </div>
                               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                Site stream healthy
+                                No gap detected on this PBX
                               </div>
                             </div>
                           )}

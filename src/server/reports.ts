@@ -1,3 +1,4 @@
+import { likeLiteral, literalSearch } from './search.ts';
 import { fixedReportGrouping, isNumericReportColumn } from '../lib/report-columns.ts';
 import { accountCodeJoinSql, callExtExpr, effectiveEmpIdSql, effectiveEmpNameSql } from './call-attribution.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
@@ -355,9 +356,9 @@ export function buildReportWhereClause(
     }
   }
   if (filters.search && filters.search.trim()) {
-    const q = `%${filters.search.trim()}%`;
+    const q = literalSearch(filters.search);
     where.push(
-      `(lc.calling_party LIKE ? OR lc.called_party LIKE ? OR lc.ani LIKE ? OR lc.dnis LIKE ? OR lc.extension_number LIKE ? OR COALESCE(lc.dialed_digits, '') LIKE ? OR COALESCE(lc.normalized_number, '') LIKE ? OR COALESCE(lc.account_code, '') LIKE ? OR COALESCE(${effectiveEmpNameSql}, '') LIKE ?)`
+      `(lc.calling_party ${likeLiteral} OR lc.called_party ${likeLiteral} OR lc.ani ${likeLiteral} OR lc.dnis ${likeLiteral} OR lc.extension_number ${likeLiteral} OR COALESCE(lc.dialed_digits, '') ${likeLiteral} OR COALESCE(lc.normalized_number, '') ${likeLiteral} OR COALESCE(lc.account_code, '') ${likeLiteral} OR COALESCE(${effectiveEmpNameSql}, '') ${likeLiteral})`
     );
     params.push(q, q, q, q, q, q, q, q, q);
   }

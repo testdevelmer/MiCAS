@@ -246,11 +246,11 @@ const MODULE_GUIDE: Array<{
     description:
       'High-density correlated call log with Inbound/Outbound/Internal cards, independent Carrier Cost / Subscriber Subtotal / Total incl. Tax filters, Unknown Extensions & Zero Usage exception views (with site collection gap flags), and full rating calculation trace.',
     keyActions: [
-      'Switch to Unknown Extensions to catch calls from unregistered or unassigned extensions on the call date, or Zero Usage to find quiet assigned extensions and distinguish collection gaps from genuine zero usage.',
+      'Switch to Unknown Extensions to catch calls from unregistered or unassigned extensions on the call date, or Zero Usage to find quiet assigned extensions. Internal recipients and transfer participants count as active. Check the extension’s PBX for collection gaps.',
       'In Unknown Extensions, choose Assign to select an employee or create one with a department. Review the start date. The assignment ends before any later assignment.',
       'Use Add to Organization in Unknown Trunks to map a channel on its PBX, or in Unknown Account Codes to link a code across all sites to a cost center. These changes apply to open calls.',
-      'Filter independently by Carrier Cost, Subscriber Subtotal, and Total incl. Tax ranges alongside direction, destination, outcome, and multi-operator text search.',
-      'Click any row to open the Call Detail Drawer with all correlated SMDR legs, fixed-width fields, Tariff Version, Matched Rule, and step-by-step Charge Calculation.',
+      'Filter independently by Carrier Cost, Subscriber Subtotal, and Total incl. Tax ranges alongside direction, destination, outcome, and text search. Percent signs and underscores match those characters literally.',
+      'Open a call and select Inspect leg on the Timeline to review its fields. Choose a field to highlight it in the raw record, if retained. Accounting shows the saved totals and labels any reconstructed calculation.',
     ],
   },
   {
