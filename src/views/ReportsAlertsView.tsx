@@ -1,3 +1,4 @@
+import { phpToCentavos } from '../lib/money.ts';
 import { fixedReportGrouping, isNumericReportColumn } from '../lib/report-columns.ts';
 import { ReportSummaryCharts } from '../components/charts/ReportSummaryCharts.tsx';
 import type { ReportDatasetResult as ReportPreviewData, ReportDrillFilter, ReportViewMode, ReconciliationTotals } from '../server/reports.ts';
@@ -122,7 +123,7 @@ function ruleToDisplayThreshold(rule: AlertRule): string {
     return Number.isInteger(php) ? String(php) : php.toFixed(2);
   }
   if (rule.rule_type === 'long_duration_sec') {
-    return String(Math.max(1, Math.round(rule.threshold_value / 60)));
+    return String(Number((rule.threshold_value / 60).toFixed(4)));
   }
   if (rule.rule_type === 'repeated_destination') {
     return String(Math.max(2, rule.threshold_value));
@@ -132,22 +133,23 @@ function ruleToDisplayThreshold(rule: AlertRule): string {
 
 function displayToRawThreshold(rule: AlertRule, rawInput: string): number | null {
   const num = Number(rawInput);
-  if (!Number.isFinite(num) || num <= 0) return null;
+  if (!Number.isFinite(num) || num <= 0 || num > 100000000) return null;
   if (rule.rule_type === 'high_cost_centavos' || rule.rule_type === 'dept_spend_limit') {
-    return Math.max(100, Math.round(num * 100));
+    return /^\d*(?:\.\d{1,2})?$/.test(rawInput.trim()) && num <= 1000000 ? phpToCentavos(num) : null;
   }
   if (rule.rule_type === 'long_duration_sec') {
-    return Math.max(60, Math.round(num * 60));
+    const seconds = Math.round(num * 60);
+    return seconds >= 1 && seconds <= 100000000 ? seconds : null;
   }
   if (rule.rule_type === 'repeated_destination') {
-    return Math.max(2, Math.round(num));
+    return Number.isInteger(num) && num >= 2 ? num : null;
   }
   return Math.round(num);
 }
 
 function getCallPresetForAlertRule(rule: AlertRule): CallFilterPreset {
   if (rule.rule_type === 'high_cost_centavos') {
-    return { direction: 'OUTBOUND', minCost: rule.threshold_value };
+    return { minSubtotal: rule.threshold_value };
   }
   if (rule.rule_type === 'long_duration_sec') {
     return { minDur: rule.threshold_value };
@@ -159,12 +161,10 @@ function getCallPresetForAlertRule(rule: AlertRule): CallFilterPreset {
     return { direction: 'OUTBOUND', afterHours: true };
   }
   if (rule.rule_type === 'repeated_destination') {
-    return rule.sampleTarget
-      ? { direction: 'OUTBOUND', search: rule.sampleTarget, searchField: 'party' }
-      : { direction: 'OUTBOUND' };
+    return { repeatMin: Math.max(2, rule.threshold_value) };
   }
   if (rule.rule_type === 'unrated_call') {
-    return { billingStatus: 'UNRATED' };
+    return { billingStatus: 'UNRATED', direction: 'OUTBOUND', outcome: 'ANSWERED' };
   }
   return {};
 }
@@ -733,6 +733,7 @@ export function ReportsAlertsView({
   }
 
   async function handleSaveRuleThreshold(rule: AlertRule) {
+    if (savingRuleId !== null) return;
     setErrorMsg('');
     setNotice('');
     const draft = ruleDrafts[rule.id] ?? ruleToDisplayThreshold(rule);
@@ -781,6 +782,7 @@ export function ReportsAlertsView({
       deptRule && deptRule.threshold_value > 0 ? deptRule.threshold_value : maxDeptSpend;
     const deptDraft = deptRule ? ruleDrafts[deptRule.id] ?? ruleToDisplayThreshold(deptRule) : '25000';
     const deptSavedDisplay = deptRule ? ruleToDisplayThreshold(deptRule) : '25000';
+    const invalidDeptDraft = !!deptRule && displayToRawThreshold(deptRule, deptDraft) === null;
     const deptDirty = Boolean(deptRule && deptDraft !== deptSavedDisplay);
 
     return (
@@ -855,7 +857,7 @@ export function ReportsAlertsView({
         )}
 
         {errorMsg && (
-          <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+          <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
             {errorMsg}
           </div>
         )}
@@ -990,14 +992,15 @@ export function ReportsAlertsView({
                 const draftVal = ruleDrafts[r.id] ?? ruleToDisplayThreshold(r);
                 const savedDisplay = ruleToDisplayThreshold(r);
                 const isDirty = draftVal !== savedDisplay;
+                const invalidDraft = isDirty && displayToRawThreshold(r, draftVal) === null;
                 const matches = r.matchingCount ?? 0;
                 const matchLabel =
                   r.rule_type === 'repeated_destination'
-                    ? `${matches} flagged ${matches === 1 ? 'number' : 'numbers'}`
+                    ? `${matches} flagged ${matches === 1 ? 'number' : 'numbers'} by PBX`
                     : `${matches} matching ${matches === 1 ? 'call' : 'calls'}`;
 
                 return (
-                  <div key={r.id} className="glass-panel rounded-[18px] p-4 flex flex-col justify-between gap-3">
+                  <div key={r.id} role="group" aria-label={r.name} className="glass-panel rounded-[18px] p-4 flex flex-col justify-between gap-3 min-w-0">
                     <div className="space-y-3">
                       <div className="flex items-start justify-between gap-3">
                         <div>
@@ -1009,7 +1012,7 @@ export function ReportsAlertsView({
                           role="switch"
                           aria-checked={Boolean(r.enabled)}
                           aria-label={`Enable ${r.name}`}
-                          disabled={!canManageSchedules || savingRuleId === r.id}
+                          disabled={!canManageSchedules || savingRuleId !== null}
                           onClick={() => handleToggleRule(r)}
                           className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
                             r.enabled ? 'bg-[var(--accent-primary)]' : 'bg-slate-300 dark:bg-slate-700'
@@ -1029,8 +1032,9 @@ export function ReportsAlertsView({
                             <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">{unit}</span>
                             <input
                               type="number"
-                              min={r.rule_type === 'repeated_destination' ? 2 : 1}
-                              step={unit === 'PHP' ? '1' : '1'}
+                              min={unit === 'PHP' ? 0.01 : unit === 'Calls' ? 2 : 0}
+                              step={unit === 'PHP' ? '0.01' : unit === 'Calls' ? '1' : 'any'}
+                              aria-invalid={invalidDraft}
                               disabled={!canManageSchedules}
                               value={draftVal}
                               onChange={(e) =>
@@ -1040,7 +1044,7 @@ export function ReportsAlertsView({
                                 }))
                               }
                               onKeyDown={(e) => {
-                                if (e.key === 'Enter' && canManageSchedules && isDirty) {
+                                if (e.key === 'Enter' && canManageSchedules && isDirty && !invalidDraft) {
                                   e.preventDefault();
                                   handleSaveRuleThreshold(r);
                                 }
@@ -1049,10 +1053,14 @@ export function ReportsAlertsView({
                               aria-label={`${r.name} (${unit})`}
                             />
                           </label>
+                          {invalidDraft && <span role="alert" className="text-red-700 dark:text-red-300">
+                            {unit === 'Calls' ? 'Enter a whole number of at least 2.' : unit === 'PHP'
+                              ? 'Enter ₱0.01 to ₱1,000,000 with at most two decimal places.' : 'Enter at least one second in minutes.'}
+                          </span>}
                           {canManageSchedules && isDirty && (
                             <button
                               type="button"
-                              disabled={savingRuleId === r.id}
+                              disabled={savingRuleId !== null || invalidDraft}
                               onClick={() => handleSaveRuleThreshold(r)}
                               className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold"
                             >
@@ -1097,9 +1105,7 @@ export function ReportsAlertsView({
                     {deptRule ? deptRule.name : 'Department spending limit'}
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                    {deptRule
-                      ? deptRule.description
-                      : 'Cumulative billable call spend compared against departmental spending threshold'}
+                    Alerts fire when a new call or transfer brings cumulative department charges to the limit. The chart shows the selected site scope.
                   </p>
                 </div>
                 {deptRule && (
@@ -1108,7 +1114,7 @@ export function ReportsAlertsView({
                     role="switch"
                     aria-checked={Boolean(deptRule.enabled)}
                     aria-label={`Enable ${deptRule.name}`}
-                    disabled={!canManageSchedules || savingRuleId === deptRule.id}
+                    disabled={!canManageSchedules || savingRuleId !== null}
                     onClick={() => handleToggleRule(deptRule)}
                     className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
                       deptRule.enabled ? 'bg-[var(--accent-primary)]' : 'bg-slate-300 dark:bg-slate-700'
@@ -1129,8 +1135,9 @@ export function ReportsAlertsView({
                     <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">Limit (PHP)</span>
                     <input
                       type="number"
-                      min={1}
-                      step="100"
+                      min={0.01}
+                      step="0.01"
+                      aria-invalid={invalidDeptDraft}
                       disabled={!canManageSchedules}
                       value={deptDraft}
                       onChange={(e) =>
@@ -1140,7 +1147,7 @@ export function ReportsAlertsView({
                         }))
                       }
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' && canManageSchedules && deptDirty) {
+                        if (e.key === 'Enter' && canManageSchedules && deptDirty && !invalidDeptDraft) {
                           e.preventDefault();
                           handleSaveRuleThreshold(deptRule);
                         }
@@ -1149,10 +1156,13 @@ export function ReportsAlertsView({
                       aria-label="Department spending limit (PHP)"
                     />
                   </label>
+                  {invalidDeptDraft && <span role="alert" className="text-red-700 dark:text-red-300">
+                    Enter ₱0.01 to ₱1,000,000 with at most two decimal places.
+                  </span>}
                   {canManageSchedules && deptDirty && (
                     <button
                       type="button"
-                      disabled={savingRuleId === deptRule.id}
+                      disabled={savingRuleId !== null || invalidDeptDraft}
                       onClick={() => handleSaveRuleThreshold(deptRule)}
                       className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold"
                     >
@@ -1169,7 +1179,7 @@ export function ReportsAlertsView({
                   <HorizontalAttributionChart
                     items={deptSpendList.map((dept) => {
                       const rawPct = Math.round((dept.subscriberChargeCentavos / deptLimitCentavos) * 100);
-                      const isOver = dept.subscriberChargeCentavos > deptLimitCentavos;
+                      const isOver = dept.subscriberChargeCentavos >= deptLimitCentavos;
                       const isWarn = !isOver && rawPct >= 80;
                       return {
                         id: String(dept.departmentId),
@@ -1192,15 +1202,15 @@ export function ReportsAlertsView({
                   <div className="space-y-2 border-t border-[var(--glass-line)] pt-3">
                     {deptSpendList.map((dept) => {
                       const rawPct = Math.round((dept.subscriberChargeCentavos / deptLimitCentavos) * 100);
-                      const isOver = dept.subscriberChargeCentavos > deptLimitCentavos;
+                      const isOver = dept.subscriberChargeCentavos >= deptLimitCentavos;
                       const isWarn = !isOver && rawPct >= 80;
                       return (
-                        <div key={dept.departmentId} className="flex items-center justify-between gap-2 text-xs">
+                        <div key={dept.departmentId} className="flex flex-wrap items-center justify-between gap-2 text-xs">
                           <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
                             {dept.departmentName}{' '}
                             <span className="text-slate-500 dark:text-slate-400 font-normal">({dept.division})</span>
                           </span>
-                          <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                          <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
                             {dept.callCount.toLocaleString()} calls ·{' '}
                             <strong
                               className={

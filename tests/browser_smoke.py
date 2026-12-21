@@ -34,6 +34,9 @@ db.exec(`
     SELECT id, 'Old layout', 'detailed_calls', '{"columns":["Removed column"]}' FROM users WHERE username = 'demo';
   INSERT INTO billing_periods (period_code,start_date,end_date,status)
     VALUES ('2026-10','2026-10-01','2026-10-31','open');
+  INSERT INTO notification_deliveries(channel, event_type, target, subject, payload_json, status, attempts, last_error)
+    VALUES ('webhook','alert','Former endpoint','Old destination','{}','failed',1,'Webhook endpoint was removed.'),
+           ('smtp','report','accounting@example.invalid','Monthly call report','{}','sent',1,NULL);
   DELETE FROM alert_events;
   INSERT INTO alert_events(pbx_id,logical_call_id,severity,title,details,acknowledged)
     VALUES (1,1,'warning','Older acknowledged','Check',1);
@@ -115,9 +118,45 @@ def check_ui(page, url, password):
     smtp = page.get_by_text("Direct SMTP Delivery", exact=True)
     expect(smtp).to_be_visible()
     assert smtp.bounding_box()["x"] > events.bounding_box()["x"] + 300
+    # A webhook change must not replace the operator's unfinished SMTP settings.
+    host = page.get_by_label("SMTP Host", exact=True)
+    host.fill("draft.example.invalid")
+    page.route("**/notifications/webhooks", lambda route: route.fulfill(
+        status=201, json={"webhook": {**route.request.post_data_json, "id": 99, "secretSource": "none"}}), times=1)
+    button("Add Webhook").click()
+    form = page.get_by_role("form", name="Webhook settings")
+    form.get_by_label("Name", exact=True).fill("Preview endpoint")
+    form.get_by_label("Endpoint URL", exact=False).fill("https://example.invalid/notify")
+    button("Create Webhook").click()
+    expect(page.get_by_text("Preview endpoint", exact=True)).to_be_visible()
+    expect(host).to_have_value("draft.example.invalid")
+    recipient = page.get_by_label("Test recipient email")
+    recipient.fill("unfinished")
+    expect(button("Send Test")).to_be_disabled()
+    # Test delivery has its own validation. An incomplete address cannot block the settings form.
+    button("Save SMTP").click()
+    expect(page.get_by_text("SMTP notification settings saved.", exact=True)).to_be_visible()
+    expect(recipient).to_have_value("unfinished")
     page.get_by_role("tab", name="Delivery Log & Retries").click()
     expect(page.get_by_text("Notification delivery log & retries", exact=True)).to_be_visible()
     expect(smtp).to_be_hidden()
+    log = page.get_by_role("region", name="Notification delivery log")
+    expect(log.get_by_text("Monthly call report")).to_be_visible()
+    log.get_by_label("Filter delivery status").select_option("failed")
+    expect(log.get_by_text("Monthly call report")).to_have_count(0)
+    expect(log.get_by_role("status")).to_contain_text("0 sent · 0 queued · 1 failed")
+    expect(log.get_by_role("button", name="Retry", exact=True)).to_have_count(0)
+    resize(320)
+    assert log.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert log.locator("table").evaluate("t => t.parentElement.scrollWidth <= t.parentElement.clientWidth")
+    page.route("**/notifications/deliveries?*", lambda route: route.fulfill(
+        status=503, json={"error": "Delivery log offline"}), times=1)
+    log.get_by_role("button", name="Refresh", exact=True).click()
+    expect(log.get_by_role("alert")).to_contain_text("Delivery log offline")
+    expect(log.get_by_role("status")).to_have_count(0)
+    button("Retry loading").click()
+    expect(log.get_by_text("Old destination")).to_be_visible()
+    resize(1440)
     page.get_by_role("tab", name="Alert Feed").click()
     button("Acknowledged").click()
     expect(page.get_by_text("Older acknowledged")).to_be_visible()
@@ -131,6 +170,29 @@ def check_ui(page, url, password):
     expect(page.locator("dialog")).to_be_hidden()
     page.go_back()
     expect(page.get_by_text("105 open alerts").first).to_be_visible()
+
+    page.get_by_role("tab", name="Call Accounting Rules").click()
+    high = page.get_by_role("group", name="High-cost call", exact=True)
+    high.get_by_role("spinbutton").fill("0.75")
+    with page.expect_response(lambda r: "/alerts/rules/" in r.url) as saved_threshold:
+        high.get_by_role("button", name="Save", exact=True).click()
+    assert saved_threshold.value.json()["thresholdValue"] == 75
+    repeated = page.get_by_role("group", name="Repeated destination", exact=True)
+    repeated.get_by_role("spinbutton").fill("1.5")
+    expect(repeated.get_by_role("alert")).to_contain_text("whole number")
+    expect(repeated.get_by_role("button", name="Save")).to_be_disabled()
+    repeated.get_by_role("spinbutton").fill("3")
+    resize(320)
+    repeated.get_by_role("button", name="View calls").click()
+    chip = button("Remove filter Repeated destination · 3+ calls per PBX")
+    expect(chip).to_be_visible()
+    assert query()["repeatMin"] == ["3"]
+    page.reload()
+    expect(chip).to_be_visible()
+    chip.click()
+    expect(chip).to_have_count(0)
+    assert "repeatMin" not in query()
+    resize(1440)
 
     navigate("#/calls?from=2026-12-10&departmentId=1&billingPeriodId=2"
              "&minSubtotal=1200&sort=duration:asc&limit=50&page=2")

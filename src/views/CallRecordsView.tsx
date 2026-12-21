@@ -218,6 +218,7 @@ export function CallRecordsView({
   const [scopeLabel, setScopeLabel] = useState<string>(initialFilters?.scopeLabel || '');
   const [defaultDrawerTab, setDefaultDrawerTab] = useState<CallFilterPreset['defaultDrawerTab']>(initialFilters?.defaultDrawerTab);
 
+  const [repeatMin, setRepeatMin] = useState(initialFilters?.repeatMin);
   const [afterHoursOnly, setAfterHoursOnly] = useState(Boolean(initialFilters?.afterHours));
   const [sortBy, setSortBy] = useState<SortKey>(initialRouteQuery?.sortBy || 'started_at');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>(initialRouteQuery?.sortDir || 'desc');
@@ -323,6 +324,7 @@ export function CallRecordsView({
     if (startDate) next.startDate = startDate;
     if (endDate) next.endDate = endDate;
     if (minDur.trim() !== '' && /^\d+$/.test(minDur.trim())) next.minDur = Number(minDur.trim());
+    if (repeatMin) next.repeatMin = repeatMin;
     if (afterHoursOnly) next.afterHours = true;
     if (sortBy !== 'started_at' || sortDir !== 'desc') {
       next.sortBy = sortBy;
@@ -366,6 +368,7 @@ export function CallRecordsView({
     startDate,
     endDate,
     minDur,
+    repeatMin,
     afterHoursOnly,
     sortBy,
     sortDir,
@@ -433,6 +436,7 @@ export function CallRecordsView({
       if (min !== null) qs.set('min' + field, min);
       if (max !== null) qs.set('max' + field, max);
     }
+    if (repeatMin) qs.set('repeatMin', String(repeatMin));
     if (afterHoursOnly) qs.set('afterHours', '1');
     return qs;
   }
@@ -636,6 +640,7 @@ export function CallRecordsView({
     maxSubtotalPhp,
     minTotalWithTaxPhp,
     maxTotalWithTaxPhp,
+    repeatMin,
     afterHoursOnly,
     sortBy,
     sortDir,
@@ -688,6 +693,7 @@ export function CallRecordsView({
     setTrunkLabel('');
     setScopeLabel('');
     setDefaultDrawerTab(undefined);
+    setRepeatMin(undefined);
     setAfterHoursOnly(false);
     setUnknownExceptionType('ALL');
     setZeroSilenceFilter('ALL');
@@ -865,6 +871,7 @@ export function CallRecordsView({
     (billingStatus !== 'ALL' ? 1 : 0) +
     (startDate || endDate ? 1 : 0) +
     (minDur !== '' ? 1 : 0) +
+    (repeatMin ? 1 : 0) +
     (afterHoursOnly ? 1 : 0) +
     (minBaseCostPhp || maxBaseCostPhp ? 1 : 0) +
     (minSubtotalPhp || maxSubtotalPhp ? 1 : 0) +
@@ -881,7 +888,7 @@ export function CallRecordsView({
     minDur !== '' ||
     hasFinanceFilters ||
     hasDrillScope ||
-    afterHoursOnly;
+    Boolean(repeatMin) || afterHoursOnly;
 
   const activeChips: Array<{ id: string; label: string; onRemove: () => void }> = [];
   if (direction !== 'ALL') {
@@ -915,6 +922,9 @@ export function CallRecordsView({
   }
   if (search.trim()) {
     activeChips.push({ id: 'search', label: `Search: ${search.trim()}`, onRemove: () => setSearch('') });
+  }
+  if (repeatMin) {
+    activeChips.push({ id: 'repeatMin', label: `Repeated destination · ${repeatMin}+ calls per PBX`, onRemove: () => setRepeatMin(undefined) });
   }
   if (afterHoursOnly) {
     activeChips.push({ id: 'afterHours', label: 'After hours', onRemove: () => setAfterHoursOnly(false) });

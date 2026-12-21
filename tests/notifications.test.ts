@@ -366,3 +366,49 @@ it('finishes the active send and leaves subsequent deliveries pending when a bat
   expect(status.get(first)).toBe('sent');
   expect(status.get(second)).toBe('pending');
 });
+
+it('scopes status counts to the filtered delivery log across pages', async () => {
+  queueMail('one@example.invalid');
+  queueMail('two@example.invalid');
+  const sent = queueMail('sent@example.invalid');
+  db.prepare("UPDATE notification_deliveries SET status='sent' WHERE id=?").run(sent);
+  const res = await fetch(base + '/notifications/deliveries?channel=smtp&eventType=report&status=pending&pageSize=1&page=2',
+    { headers: { Authorization: 'Bearer ' + auditorToken } });
+  const log = await res.json();
+  expect(log.total).toBe(2);
+  expect(log.items).toHaveLength(1);
+  expect(log.counts).toEqual({ sent: 0, pending: 2, retrying: 0, failed: 0 });
+});
+
+it.each(['change', 'remove', 'unsubscribe'])('stops queued webhook deliveries after endpoint %s', async action => {
+  process.env.SMDR_ALLOW_PRIVATE_WEBHOOKS = 'true';
+  const id = db.prepare("INSERT INTO notification_webhooks(name,url) VALUES ('Ops','https://example.invalid/old')").run().lastInsertRowid;
+  const queued = notifyCollectorEvent(pbxId, 'disconnected', 'offline')[0];
+  const webhook = vi.fn(async () => ({ status: 200, ok: true }));
+  setNotificationTransportsForTest({ webhook });
+  const res = await fetch(base + '/notifications/webhooks/' + id, {
+    method: action === 'remove' ? 'DELETE' : 'PUT',
+    headers: { Authorization: 'Bearer ' + sysAdminToken, 'Content-Type': 'application/json' },
+    body: action === 'remove' ? undefined : JSON.stringify({ name: 'Ops', format: 'json', enabled: true,
+      url: action === 'change' ? 'https://example.invalid/new' : 'https://example.invalid/old',
+      events: action === 'unsubscribe' ? ['alert'] : ['alert', 'collector'] }),
+  });
+  expect(res.ok).toBe(true);
+  await processDueNotificationDeliveries();
+  expect(webhook).not.toHaveBeenCalled();
+  expect(db.prepare("SELECT status FROM notification_deliveries WHERE id=?").pluck().get(queued)).toBe('failed');
+  await expect(retryDeliveryManually(queued)).rejects.toMatchObject({ status: 409 });
+  expect(webhook).not.toHaveBeenCalled();
+});
+
+it('keeps webhook paths out of read-only settings and new delivery log entries', async () => {
+  const url = 'https://example.invalid/private/path?key=hidden';
+  db.prepare("INSERT INTO notification_webhooks(name,url) VALUES ('Ops',?)").run(url);
+  const settings = async (token: string) => (await fetch(base + '/notifications/settings', {
+    headers: { Authorization: 'Bearer ' + token }
+  })).json();
+  expect((await settings(sysAdminToken)).webhooks[0].url).toBe(url);
+  expect((await settings(auditorToken)).webhooks[0].url).toBe('https://example.invalid');
+  const queued = notifyCollectorEvent(pbxId, 'disconnected', 'offline')[0];
+  expect(db.prepare('SELECT target FROM notification_deliveries WHERE id=?').pluck().get(queued)).toBe('Ops (https://example.invalid)');
+});

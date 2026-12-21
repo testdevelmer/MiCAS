@@ -210,6 +210,8 @@ export function parseRouteHash(rawHash: string): RouteState | null {
   if (to && validDate(to)) {
     calls.endDate = to;
   }
+  const repeatMin = integer(params.get('repeatMin'), 2);
+  if (repeatMin !== undefined && repeatMin <= 100000000) calls.repeatMin = repeatMin;
   const minSec = integer(params.get('minSec'), 0);
   if (minSec !== undefined) calls.minDur = minSec;
   const q = params.get('q');
@@ -283,6 +285,9 @@ export function formatRouteHash(state: RouteState): string {
     if (c.search && c.search.trim()) params.set('q', c.search.trim());
     if (c.searchField && c.searchField !== 'any') params.set('sf', c.searchField);
     if (c.searchOp && c.searchOp !== 'contains') params.set('so', c.searchOp);
+    if (c.repeatMin !== undefined && Number.isSafeInteger(c.repeatMin) && c.repeatMin >= 2) {
+      params.set('repeatMin', String(c.repeatMin));
+    }
     if (c.afterHours) params.set('afterHours', '1');
     if (c.sortBy && c.sortDir && !(c.sortBy === 'started_at' && c.sortDir === 'desc')) {
       params.set('sort', `${c.sortBy}:${c.sortDir}`);

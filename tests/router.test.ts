@@ -140,3 +140,10 @@ it('keeps the selected extension source and the dashboard System bucket after re
     expect(parseRouteHash(link)?.calls).toEqual(calls);
   }
 });
+
+it('preserves the repeated destination threshold across reloads', () => {
+  const calls = { repeatMin: 3, direction: 'OUTBOUND' };
+  const hash = formatRouteHash({ module: 'calls', siteFilter: '2', calls });
+  expect(parseRouteHash(hash)?.calls).toEqual(calls);
+  expect(parseRouteHash('#/calls?repeatMin=1')?.calls?.repeatMin).toBeUndefined();
+});

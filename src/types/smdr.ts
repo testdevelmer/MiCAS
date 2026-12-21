@@ -70,6 +70,7 @@ export interface CallFilterPreset {
   startDate?: string;
   endDate?: string;
   minDur?: number;
+  repeatMin?: number;
   minCost?: number;
   minBaseCost?: number;
   maxBaseCost?: number;

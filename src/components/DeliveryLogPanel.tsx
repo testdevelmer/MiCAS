@@ -4,6 +4,7 @@ import { apiFetch, formatTimestamp } from '../lib/api.ts';
 
 interface DeliveryItem {
   id: number;
+  webhook_id: number | null;
   channel: 'smtp' | 'sendmail' | 'webhook';
   event_type: 'report' | 'alert' | 'collector' | 'test';
   target: string;
@@ -38,7 +39,8 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelP
   const [channelFilter, setChannelFilter] = useState('all');
   const [eventFilter, setEventFilter] = useState('all');
   const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [retryingId, setRetryingId] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [notice, setNotice] = useState('');
@@ -51,7 +53,9 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelP
     const request = new AbortController();
     requestRef.current = request;
     setLoading(true);
-    setErrorMsg('');
+    setLoadError('');
+    setItems([]);
+    setTotal(0);
     try {
       const qs = new URLSearchParams({
         page: String(page),
@@ -75,7 +79,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelP
       if (request.signal.aborted) return;
       setItems([]);
       setTotal(0);
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load delivery logs.');
+      setLoadError(err instanceof Error ? err.message : 'Unable to load delivery logs.');
     } finally {
       if (!request.signal.aborted) setLoading(false);
     }
@@ -99,38 +103,38 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelP
           ? `Delivery #${id} succeeded on retry.`
           : `Retry attempted for #${id}: ${res.delivery.status}${res.delivery.last_error ? ` (${res.delivery.last_error})` : ''}.`
       );
-      setRefresh(value => value + 1);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Manual retry failed.');
     } finally {
       setRetryingId(null);
+      setRefresh(value => value + 1);
     }
   }
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   return (
-    <section className="glass-panel rounded-[18px] overflow-hidden text-xs">
+    <section aria-label="Notification delivery log" className="@container glass-panel rounded-[18px] overflow-hidden text-xs">
       <div className="px-4 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
             Notification delivery log &amp; retries
           </h2>
           <p className="text-xs text-slate-600 dark:text-slate-400">
-            SMTP and webhook delivery attempts with automatic exponential backoff (up to 3 tries) and manual retry.
+            Email and webhook deliveries. Counts reflect all pages matching your filters. Tests run once.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
+          {!loading && !loadError && <span role="status" className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
             {counts.sent} sent · {counts.pending + counts.retrying} queued ·{' '}
             <span className={counts.failed > 0 ? 'text-red-700 dark:text-red-300 font-semibold' : ''}>
               {counts.failed} failed
             </span>
-          </span>
+          </span>}
           <button
             type="button"
-            onClick={() => void loadDeliveries()}
+            onClick={() => { setNotice(''); setErrorMsg(''); void loadDeliveries(); }}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] font-medium"
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -141,9 +145,9 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelP
 
       {(notice || errorMsg) && (
         <div className="px-4 pt-3 space-y-2">
-          {notice && <div className="glass-notice px-3 py-1.5 rounded-[10px] text-slate-900 dark:text-slate-100">{notice}</div>}
+          {notice && <div role="status" className="glass-notice px-3 py-1.5 rounded-[10px] text-slate-900 dark:text-slate-100">{notice}</div>}
           {errorMsg && (
-            <div className="px-3 py-1.5 rounded-[10px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200">
+            <div role="alert" className="px-3 py-1.5 rounded-[10px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200">
               {errorMsg}
             </div>
           )}
@@ -195,11 +199,19 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelP
           <option value="collector">PBX collector</option>
           <option value="test">Tests</option>
         </select>
+        {(statusFilter !== 'all' || channelFilter !== 'all' || eventFilter !== 'all') && (
+          <button type="button" className="underline underline-offset-2" onClick={() => {
+            setPage(1);
+            setStatusFilter('all');
+            setChannelFilter('all');
+            setEventFilter('all');
+          }}>Clear filters</button>
+        )}
       </div>
 
       <div className="overflow-x-auto">
-        <table className="w-full text-xs">
-          <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)]">
+        <table className="w-full text-xs @max-[760px]:block" aria-label="Delivery attempts">
+          <thead className="@max-[760px]:sr-only glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)]">
             <tr>
               <th className="text-left px-4 py-2 font-medium">Time (UTC)</th>
               <th className="text-left px-3 py-2 font-medium">Channel / Event</th>
@@ -209,11 +221,18 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelP
               {canRetry && <th className="text-right px-4 py-2 font-medium">Action</th>}
             </tr>
           </thead>
-          <tbody className="divide-y divide-[var(--glass-line)]">
+          <tbody className="@max-[760px]:block divide-y divide-[var(--glass-line)]">
             {loading && items.length === 0 ? (
               <tr>
                 <td colSpan={canRetry ? 6 : 5} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
                   Loading delivery log…
+                </td>
+              </tr>
+            ) : loadError ? (
+              <tr>
+                <td colSpan={canRetry ? 6 : 5} className="p-4 text-center">
+                  <span role="alert">{loadError}</span>
+                  <button type="button" onClick={() => void loadDeliveries()} className="glass-btn-secondary ml-2 p-2">Retry loading</button>
                 </td>
               </tr>
             ) : items.length === 0 ? (
@@ -224,11 +243,11 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelP
               </tr>
             ) : (
               items.map((item) => (
-                <tr key={item.id} className="align-top hover:bg-[var(--glass-hover)]">
-                  <td className="px-4 py-2 font-mono tabular-nums whitespace-nowrap text-slate-600 dark:text-slate-400">
-                    {formatTimestamp(item.created_at)}
+                <tr key={item.id} className="align-top hover:bg-[var(--glass-hover)] @max-[760px]:grid @max-[760px]:grid-cols-[minmax(0,1fr)_auto] @max-[760px]:gap-2 @max-[760px]:p-4 @max-[760px]:[&>td]:p-0">
+                  <td className="@max-[760px]:col-span-full px-4 py-2 font-mono tabular-nums whitespace-nowrap text-slate-600 dark:text-slate-400">
+                    {formatTimestamp(item.created_at)} <span className="@min-[760px]:hidden">UTC</span>
                   </td>
-                  <td className="px-3 py-2 whitespace-nowrap">
+                  <td className="@max-[760px]:flex @max-[760px]:items-center @max-[760px]:gap-2 px-3 py-2 whitespace-nowrap">
                     <div className="uppercase font-mono font-semibold text-slate-900 dark:text-slate-100">
                       {item.channel}
                     </div>
@@ -236,12 +255,12 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelP
                       {item.event_type}
                     </div>
                   </td>
-                  <td className="px-3 py-2 max-w-xs">
-                    <div className="font-mono text-slate-900 dark:text-slate-100 truncate">{item.target}</div>
-                    <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate">{item.subject}</div>
+                  <td className="@max-[760px]:col-span-full @max-[760px]:max-w-none [overflow-wrap:anywhere] px-3 py-2 max-w-xs">
+                    <div className="font-mono text-slate-900 dark:text-slate-100 [overflow-wrap:anywhere]">{item.target}</div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400 [overflow-wrap:anywhere]">{item.subject}</div>
                   </td>
-                  <td className="px-3 py-2 text-center font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300">
-                    {item.attempts}/{item.max_attempts}
+                  <td className="@max-[760px]:col-start-2 @max-[760px]:row-start-2 px-3 py-2 text-center font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300">
+                    <span className="@min-[760px]:hidden">Attempts </span>{item.attempts}/{item.max_attempts}
                   </td>
                   <td className="px-3 py-2 max-w-xs">
                     <div className={`font-semibold capitalize ${STATUS_STYLE[item.status]}`}>
@@ -261,7 +280,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelP
                   </td>
                   {canRetry && (
                     <td className="px-4 py-2 text-right whitespace-nowrap">
-                      {item.status !== 'sent' && (
+                      {item.status !== 'sent' && (item.channel !== 'webhook' || item.webhook_id) && (
                         <button
                           type="button"
                           disabled={retryingId !== null || loading}
@@ -282,7 +301,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelP
       </div>
 
       {total > pageSize && (
-        <div className="px-4 py-2.5 border-t border-[var(--glass-line)] flex items-center justify-between text-slate-600 dark:text-slate-400">
+        <div className="px-4 py-2.5 border-t border-[var(--glass-line)] flex flex-wrap gap-2 items-center justify-between text-slate-600 dark:text-slate-400">
           <span>
             Showing {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total}
           </span>

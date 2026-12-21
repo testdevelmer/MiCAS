@@ -1238,9 +1238,9 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                         ['Long Duration Call', 'Call talk duration meets or exceeds threshold.', 'Minutes'],
                         ['International IDD Call', 'Any correlated outbound call classified as IDD.', 'Toggle On/Off'],
                         ['After-Hours Outbound Call', 'Outbound call placed on Sat/Sun or before 07:00 / from 20:00 onward.', 'Toggle On/Off'],
-                        ['Repeated Destination', 'Same normalized outbound destination dialed >= N times.', 'Call count (>= 2)'],
-                        ['Department Spend Limit', 'Department total subscriber spend exceeds budget limit.', 'PHP'],
-                        ['Unrated Call Exception', 'Answered outbound call has no matching enabled tariff rule.', 'Automatic'],
+                        ['Repeated Destination', 'Same normalized outbound number dialed at least N times on one PBX.', 'Call count (>= 2)'],
+                        ['Department Spend Limit', 'Cumulative subscriber charges reach the department limit during call processing.', 'PHP'],
+                        ['Unrated Call Exception', 'Answered outbound call has no applicable tariff. Off by default.', 'Toggle On/Off'],
                       ].map(([rule, cond, unit]) => (
                         <tr key={rule}>
                           <td className="px-3 py-2 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">{rule}</td>

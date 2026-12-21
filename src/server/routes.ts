@@ -1,3 +1,4 @@
+import { alertDestinationSql, repeatedDestinationsSql } from './alert-rules.ts';
 import { accountCenterSql, accountCodeJoinSql, callAttributionSql, callIsOpenSql, callExtExpr, effectiveEmpIdSql, effectiveEmpNameSql, resolvedExtSql } from './call-attribution.ts';
 import { parseDelimitedRows } from './delimited.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
@@ -1264,6 +1265,29 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     } else {
       baseWhere.push('1 = 0');
     }
+  }
+
+  if (req.query.repeatMin !== undefined) {
+    const repeatMin = parsePositiveInt(req.query.repeatMin);
+    if (!repeatMin || repeatMin < 2 || repeatMin > 100000000) {
+      res.status(400).json({ error: 'Repeated destinations require at least two calls.' });
+      return;
+    }
+    // Scope the aggregate itself, so calls outside the visible department
+    // cannot qualify a number. Additional filters narrow the resulting calls.
+    const scope = ['1=1'];
+    const params: number[] = [];
+    if (deptScope.scoped) {
+      scope.push('lc.department_id = ?');
+      params.push(deptScope.departmentId ?? -1);
+    }
+    if (req.query.siteId) {
+      scope.push('lc.site_id = ?');
+      params.push(Number(req.query.siteId));
+    }
+    baseWhere.push(`lc.direction = 'OUTBOUND' AND (lc.pbx_id, ${alertDestinationSql})
+      IN (${repeatedDestinationsSql(scope.join(' AND '))})`);
+    baseParams.push(...params, repeatMin);
   }
 
   const baseWhereSql = baseWhere.join(' AND ');
@@ -8527,7 +8551,7 @@ apiRouter.get('/alerts', requireAuth, (req, res) => {
     } else if (rule.rule_type === 'unrated_call') {
       matchingCount = (
         db
-          .prepare(`SELECT COUNT(*) as c FROM logical_calls lc WHERE ${scopeWhere} AND lc.billing_status = 'UNRATED'`)
+          .prepare(`SELECT COUNT(*) as c FROM logical_calls lc WHERE ${scopeWhere} AND lc.direction = 'OUTBOUND' AND lc.outcome = 'ANSWERED' AND lc.billing_status = 'UNRATED'`)
           .get(...scopeParams) as { c: number }
       ).c;
     } else if (rule.rule_type === 'after_hours') {
@@ -8547,20 +8571,10 @@ apiRouter.get('/alerts', requireAuth, (req, res) => {
       ).c;
     } else if (rule.rule_type === 'repeated_destination') {
       const minRep = Math.max(2, rule.threshold_value);
-      const repRows = db
-        .prepare(
-          `SELECT COALESCE(NULLIF(TRIM(lc.normalized_number), ''), NULLIF(TRIM(lc.dialed_digits), ''), lc.called_party) as target,
-                  COUNT(*) as cnt
-           FROM logical_calls lc
-           WHERE ${scopeWhere}
-             AND lc.direction = 'OUTBOUND'
-           GROUP BY target
-           HAVING cnt >= ?
-           ORDER BY cnt DESC`
-        )
-        .all(...scopeParams, minRep) as Array<{ target: string; cnt: number }>;
-      matchingCount = repRows.length;
-      sampleTarget = repRows[0]?.target ?? null;
+      const repeated = db.prepare(`SELECT COUNT(*) AS count, MIN(target) AS sample
+        FROM (${repeatedDestinationsSql(scopeWhere)})`).get(...scopeParams, minRep) as { count: number; sample: string | null };
+      matchingCount = repeated.count;
+      sampleTarget = repeated.sample;
     } else if (rule.rule_type === 'dept_spend_limit') {
       matchingCount = departmentSpend.filter((d) => d.subscriberChargeCentavos >= rule.threshold_value).length;
     }
@@ -8598,7 +8612,7 @@ apiRouter.put(
       return;
     }
     const existing = db.prepare('SELECT * FROM alert_rules WHERE id = ?').get(id) as
-      | { id: number; name: string; threshold_value: number; enabled: number }
+      | { id: number; name: string; rule_type: string; threshold_value: number; enabled: number }
       | undefined;
     if (!existing) {
       res.status(404).json({ error: 'Alert rule not found' });
@@ -8606,7 +8620,7 @@ apiRouter.put(
     }
     const schema = z.object({
       enabled: z.boolean().optional(),
-      thresholdValue: z.number().int().min(0).max(100000000).optional(),
+      thresholdValue: z.number().int().min(existing.rule_type === 'repeated_destination' ? 2 : 1).max(100000000).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -9649,10 +9663,10 @@ apiRouter.get(
   '/notifications/settings',
   requireAuth,
   requireRole('System Administrator', 'Billing Administrator', 'Auditor'),
-  (_req, res) => {
+  (req, res) => {
     res.json({
       smtp: getSmtpSettingsPublic(),
-      webhooks: listWebhooks(),
+      webhooks: listWebhooks(['System Administrator', 'Super Administrator'].includes(req.user!.role)),
     });
   }
 );

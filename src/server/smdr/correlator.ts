@@ -1,3 +1,4 @@
+import { alertDestinationSql } from '../alert-rules.ts';
 import { accountCenterSql } from '../call-attribution.ts';
 import { db } from '../db.ts';
 import { classifyCallLeg, type AreaCodeRule } from './classifier.ts';
@@ -219,6 +220,8 @@ export function processAndCorrelateParsedLeg(params: {
           base_cost_centavos: number;
           subscriber_charge_centavos: number;
           billing_period_id: number | null;
+          billing_status: string;
+          department_id: number | null;
         }
       | undefined;
 
@@ -236,7 +239,7 @@ export function processAndCorrelateParsedLeg(params: {
          SELECT lc.id, lc.total_duration_sec, lc.billable_duration_sec, lc.leg_count, lc.has_transfer,
                 lc.has_conference, lc.started_at, lc.ended_at, lc.direction, lc.destination_type,
                 lc.outcome, lc.normalized_number, lc.trunk_identifier, lc.trunk_group_id,
-                lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.billing_period_id
+                lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.billing_period_id, lc.billing_status, lc.department_id
          FROM matching_calls m JOIN logical_calls lc ON lc.id = m.id
          WHERE julianday(lc.started_at) <= julianday(@latestStart)
            AND julianday(lc.ended_at) >= julianday(@earliestEnd)
@@ -420,6 +423,7 @@ export function processAndCorrelateParsedLeg(params: {
           rateResult.subscriberChargeCentavos,
           {
             direction: classification.direction,
+            previousDepartmentCharge: logicalCall.department_id === null ? 0 : logicalCall.subscriber_charge_centavos,
             startedAtIso: minStart,
             targetNumber: classification.normalizedDigits || parsed.dialedDigits || parsed.calledParty,
           }
@@ -460,6 +464,7 @@ export function processAndCorrelateParsedLeg(params: {
         );
         // Late internal legs can move the logical start into a different tariff day.
         // Keep the original trunk leg and never replace an explicit price override.
+        let becameUnrated = false;
         let subscriberCharge = logicalCall.subscriber_charge_centavos;
         if (minStart.slice(0, 10) !== logicalCall.started_at.slice(0, 10)) {
           const overridden = db.prepare(`SELECT CASE WHEN json_valid(trace_json) THEN json_extract(trace_json, '$.overrideUsed') END
@@ -473,18 +478,19 @@ export function processAndCorrelateParsedLeg(params: {
               const trace = rateStoredCall(logicalCall, ctx);
               saveRepricedCharge(logicalCallId, ctx, trace);
               subscriberCharge = trace.subscriberChargeCentavos;
+              becameUnrated = trace.status === 'UNRATED' && logicalCall.billing_status !== 'UNRATED';
             }
           }
         }
-        // Even an uncharged transfer can cross the duration threshold or
-        // move the start outside business hours. A reprice can also cross
-        // a high-cost threshold. Leave other destination rules alone.
+        // A late transfer can change the timing, identify the paying
+        // department, or move the call to a day without a matching tariff.
         evaluateAlertsForCall(
           logicalCallId, params.pbxId, logicalCall.destination_type, newTotalDuration,
           subscriberCharge,
           {
             direction: logicalCall.direction, startedAtIso: minStart,
-            transferUpdate: subscriberCharge > logicalCall.subscriber_charge_centavos ? 'price-increased' : 'timing',
+            previousDepartmentCharge: logicalCall.department_id === null ? 0 : logicalCall.subscriber_charge_centavos,
+            transferUpdate: becameUnrated ? 'unrated' : subscriberCharge > logicalCall.subscriber_charge_centavos ? 'price-increased' : 'timing',
           }
         );
       }
@@ -562,7 +568,6 @@ export function processAndCorrelateParsedLeg(params: {
         JSON.stringify({ ...rateResult, sourceRawRecordId: params.rawRecordId })
       );
 
-      // Evaluate Alert Rules (High Cost, Long Duration, IDD Calls, After Hours, Repeated Destination)
       evaluateAlertsForCall(
         logicalCallId,
         params.pbxId,
@@ -644,7 +649,8 @@ function evaluateAlertsForCall(
     direction?: string;
     startedAtIso?: string;
     targetNumber?: string | null;
-    transferUpdate?: 'timing' | 'price-increased';
+    previousDepartmentCharge?: number;
+    transferUpdate?: 'timing' | 'price-increased' | 'unrated';
   }
 ): void {
   const rules = db.prepare('SELECT id, name, rule_type, threshold_value, severity FROM alert_rules WHERE enabled = 1').all() as Array<{
@@ -659,8 +665,10 @@ function evaluateAlertsForCall(
   const targetNum = context?.targetNumber?.trim() || '';
 
   for (const r of rules) {
-    if (context?.transferUpdate && r.rule_type !== 'long_duration_sec' && r.rule_type !== 'after_hours'
-        && !(context.transferUpdate === 'price-increased' && r.rule_type === 'high_cost_centavos')) continue;
+    if (r.rule_type === 'dept_spend_limit' && chargeCentavos <= (context?.previousDepartmentCharge ?? 0)) continue;
+    if (context?.transferUpdate && !['long_duration_sec', 'after_hours', 'dept_spend_limit'].includes(r.rule_type)
+        && !(context.transferUpdate === 'price-increased' && r.rule_type === 'high_cost_centavos')
+        && !(context.transferUpdate === 'unrated' && r.rule_type === 'unrated_call')) continue;
     const existingAlert = db
       .prepare('SELECT id FROM alert_events WHERE alert_rule_id = ? AND logical_call_id = ? LIMIT 1')
       .get(r.id, logicalCallId);
@@ -686,7 +694,30 @@ function evaluateAlertsForCall(
       );
     };
 
-    if (r.rule_type === 'high_cost_centavos' && chargeCentavos >= r.threshold_value) {
+    if (r.rule_type === 'dept_spend_limit') {
+      const increase = chargeCentavos - (context?.previousDepartmentCharge ?? 0);
+      // Avoid re-summing a busy department on every call once it is over budget.
+      // Its largest 128 charges plus all credits give a lower bound on spend.
+      // If crossing is still possible, use the full total, just like the chart.
+      const spend = db.prepare(`
+        SELECT d.name, (SELECT SUM(subscriber_charge_centavos) FROM logical_calls WHERE department_id=d.id) AS total
+        FROM logical_calls current_call JOIN departments d ON d.id=current_call.department_id
+        WHERE current_call.id=? AND
+          (SELECT SUM(subscriber_charge_centavos) FROM (
+            SELECT subscriber_charge_centavos FROM logical_calls
+            WHERE department_id=d.id AND subscriber_charge_centavos>0
+            ORDER BY subscriber_charge_centavos DESC LIMIT 128
+          )) + COALESCE((SELECT SUM(subscriber_charge_centavos) FROM logical_calls
+                         WHERE department_id=d.id AND subscriber_charge_centavos<0), 0) < ?
+      `).get(logicalCallId, r.threshold_value + increase) as { name: string; total: number } | undefined;
+      if (spend && spend.total >= r.threshold_value && spend.total - increase < r.threshold_value) {
+        emitAlert(r.severity, r.name,
+          `${spend.name} reached ₱${(spend.total / 100).toFixed(2)} against a ₱${(r.threshold_value / 100).toFixed(2)} limit on call #${logicalCallId}.`);
+      }
+    } else if (r.rule_type === 'unrated_call' && isOutbound &&
+        db.prepare("SELECT 1 FROM logical_calls WHERE id=? AND outcome='ANSWERED' AND billing_status='UNRATED'").get(logicalCallId)) {
+      emitAlert(r.severity, r.name, `Outbound call #${logicalCallId} has no applicable tariff.`);
+    } else if (r.rule_type === 'high_cost_centavos' && chargeCentavos >= r.threshold_value) {
       emitAlert(
         r.severity,
         r.name,
@@ -715,7 +746,7 @@ function evaluateAlertsForCall(
         .prepare(
           `SELECT COUNT(*) as cnt FROM logical_calls
            WHERE pbx_id = ? AND direction = 'OUTBOUND'
-             AND COALESCE(NULLIF(TRIM(normalized_number), ''), NULLIF(TRIM(dialed_digits), ''), called_party) = ?`
+             AND ${alertDestinationSql} = ?`
         )
         .get(pbxId, targetNum) as { cnt: number };
       if ((cntRow?.cnt ?? 0) >= r.threshold_value) {

@@ -1,5 +1,5 @@
 import { Mail, Plus, Send, Trash2, Webhook, X } from 'lucide-react';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
 import { apiFetch } from '../lib/api.ts';
 
 interface SmtpConfig {
@@ -39,6 +39,8 @@ const EVENT_OPTIONS: Array<{ key: 'alert' | 'collector' | 'report'; label: strin
 ];
 
 export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: NotificationSettingsPanelProps) {
+  const smtpFormId = useId();
+  const [settingsError, setSettingsError] = useState('');
   const [smtp, setSmtp] = useState<SmtpConfig | null>(null);
   const [webhooks, setWebhooks] = useState<WebhookItem[]>([]);
   const [notice, setNotice] = useState('');
@@ -72,9 +74,18 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
   const [testingWhId, setTestingWhId] = useState<number | null>(null);
   const [confirmDeleteWhId, setConfirmDeleteWhId] = useState<number | null>(null);
 
-  const loadSettings = useCallback(async () => {
+  const smtpDirty = !!smtp && (smtp.enabled !== smtpEnabled || smtp.host !== smtpHost.trim() ||
+    smtp.port !== Number(smtpPort) || smtp.security !== smtpSecurity || smtp.username !== smtpUsername.trim() ||
+    smtp.fromAddress !== smtpFrom.trim() || smtp.alertRecipients !== alertRecipients.trim() ||
+    !!smtpPassword || smtpClearPassword);
+
+  const canTestSmtp = canEdit && !testingSmtp && !savingSmtp && smtp?.enabled && !smtpDirty && !!testEmail.trim();
+
+  const loadSettings = useCallback(async (signal?: AbortSignal) => {
+    setSettingsError('');
     try {
-      const res = await apiFetch<{ smtp: SmtpConfig; webhooks: WebhookItem[] }>('/api/v1/notifications/settings');
+      const res = await apiFetch<{ smtp: SmtpConfig; webhooks: WebhookItem[] }>('/api/v1/notifications/settings', { signal });
+      if (signal?.aborted) return;
       setSmtp(res.smtp);
       setWebhooks(res.webhooks);
       setSmtpEnabled(res.smtp.enabled);
@@ -87,12 +98,14 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
       setSmtpPassword('');
       setSmtpClearPassword(false);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load notification settings.');
+      if (!signal?.aborted) setSettingsError(err instanceof Error ? err.message : 'Unable to load notification settings.');
     }
   }, []);
 
   useEffect(() => {
-    void loadSettings();
+    const controller = new AbortController();
+    void loadSettings(controller.signal);
+    return () => controller.abort();
   }, [loadSettings]);
 
   async function handleSaveSmtp(e: FormEvent) {
@@ -197,21 +210,15 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
         ...(whSecret ? { signingSecret: whSecret } : {}),
         clearSecret: whClearSecret,
       };
-      if (editingWebhookId) {
-        await apiFetch(`/api/v1/notifications/webhooks/${editingWebhookId}`, {
-          method: 'PUT',
-          body: JSON.stringify(payload),
-        });
-        setNotice(`Updated webhook "${whName.trim()}".`);
-      } else {
-        await apiFetch('/api/v1/notifications/webhooks', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
-        setNotice(`Added webhook "${whName.trim()}".`);
-      }
+      const url = '/api/v1/notifications/webhooks' + (editingWebhookId ? '/' + editingWebhookId : '');
+      const { webhook } = await apiFetch<{ webhook: WebhookItem }>(url, {
+        method: editingWebhookId ? 'PUT' : 'POST',
+        body: JSON.stringify(payload),
+      });
+      setWebhooks(prev => editingWebhookId ? prev.map(item => item.id === webhook.id ? webhook : item) : [webhook, ...prev]);
+      setNotice(`${editingWebhookId ? 'Updated' : 'Added'} webhook "${webhook.name}".`);
       resetWebhookForm();
-      await loadSettings();
+      onDeliveryActivity?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save webhook.');
     } finally {
@@ -241,11 +248,21 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
       await apiFetch(`/api/v1/notifications/webhooks/${id}`, { method: 'DELETE' });
       setConfirmDeleteWhId(null);
       setNotice('Webhook endpoint deleted.');
-      await loadSettings();
+      setWebhooks(prev => prev.filter(wh => wh.id !== id));
+      if (editingWebhookId === id) resetWebhookForm();
+      onDeliveryActivity?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to delete webhook.');
     }
   }
+
+  if (!smtp) return (
+    <div className="glass-panel p-4 text-xs rounded-[18px]">
+      {settingsError ? <><span role="alert">{settingsError}</span>
+        <button type="button" className="glass-btn-secondary ml-2 p-2" onClick={() => loadSettings()}>Retry settings</button>
+      </> : <span role="status">Loading notification settings…</span>}
+    </div>
+  );
 
   return (
     <div className="space-y-4">
@@ -253,16 +270,16 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
         <div className="space-y-2">
           {notice && (
             <div className="glass-notice px-4 py-2 text-xs rounded-[12px] text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2">
-              <span>{notice}</span>
-              <button type="button" onClick={() => setNotice('')} className="text-slate-500">
+              <span role="status">{notice}</span>
+              <button type="button" aria-label="Dismiss notice" onClick={() => setNotice('')} className="text-slate-500">
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
           )}
           {errorMsg && (
             <div className="px-4 py-2 text-xs rounded-[12px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200 flex items-center justify-between gap-2">
-              <span>{errorMsg}</span>
-              <button type="button" onClick={() => setErrorMsg('')} className="text-red-700 dark:text-red-300">
+              <span role="alert">{errorMsg}</span>
+              <button type="button" aria-label="Dismiss error" onClick={() => setErrorMsg('')} className="text-red-700 dark:text-red-300">
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -272,163 +289,175 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
 
       <div className="grid grid-cols-1 gap-5">
         {/* Direct SMTP Settings */}
-        <form onSubmit={handleSaveSmtp} className="@container min-w-0 glass-panel rounded-[18px] p-5 space-y-4 text-xs">
-          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
-            <div className="flex items-start gap-2">
-              <Mail className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Direct SMTP Delivery
-                </h2>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  Send scheduled reports, alert events, and PBX collector alerts directly over SMTP with automatic retries.
-                </p>
+        <div className="@container min-w-0 glass-panel rounded-[18px] p-5 space-y-4 text-xs">
+          <form id={smtpFormId} aria-label="SMTP settings" onSubmit={handleSaveSmtp} className="space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
+              <div className="flex items-start gap-2">
+                <Mail className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Direct SMTP Delivery
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                    Send scheduled reports, alert events, and PBX collector alerts directly over SMTP with automatic retries.
+                  </p>
+                </div>
               </div>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-slate-800 dark:text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={smtpEnabled}
+                  disabled={!canEdit}
+                  onChange={(e) => setSmtpEnabled(e.target.checked)}
+                />
+                <span>Enabled</span>
+              </label>
             </div>
-            <label className="inline-flex items-center gap-1.5 cursor-pointer font-medium text-slate-800 dark:text-slate-200">
-              <input
-                type="checkbox"
-                checked={smtpEnabled}
-                disabled={!canEdit}
-                onChange={(e) => setSmtpEnabled(e.target.checked)}
-              />
-              <span>Enabled</span>
-            </label>
-          </div>
 
-          <div className="grid grid-cols-1 @min-[350px]:grid-cols-3 gap-3">
-            <label className="flex flex-col gap-1 @min-[350px]:col-span-2">
-              <span className="text-[11px] text-slate-600 dark:text-slate-400">SMTP Host</span>
-              <input
-                type="text"
-                disabled={!canEdit}
-                placeholder="smtp.office365.com"
-                value={smtpHost}
-                onChange={(e) => setSmtpHost(e.target.value)}
-                className="glass-input px-2.5 py-1.5 rounded-[10px]"
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-slate-600 dark:text-slate-400">Port</span>
-              <input
-                type="number"
-                min={1}
-                max={65535}
-                disabled={!canEdit}
-                value={smtpPort}
-                onChange={(e) => setSmtpPort(e.target.value)}
-                className="glass-input px-2.5 py-1.5 rounded-[10px] font-mono tabular-nums"
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-slate-600 dark:text-slate-400">Security</span>
-              <select
-                disabled={!canEdit}
-                value={smtpSecurity}
-                onChange={(e) => setSmtpSecurity(e.target.value as 'none' | 'starttls' | 'smtps')}
-                className="glass-input px-2.5 py-1.5 rounded-[10px]"
-              >
-                <option value="starttls">STARTTLS (587)</option>
-                <option value="smtps">SSL/TLS (465)</option>
-                <option value="none">Plain / Relay (25)</option>
-              </select>
-            </label>
-            <label className="flex flex-col gap-1 @min-[350px]:col-span-2">
-              <span className="text-[11px] text-slate-600 dark:text-slate-400">From address</span>
-              <input
-                type="email"
-                disabled={!canEdit}
-                placeholder="micas-alerts@company.local"
-                value={smtpFrom}
-                onChange={(e) => setSmtpFrom(e.target.value)}
-                className="glass-input px-2.5 py-1.5 rounded-[10px]"
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-slate-600 dark:text-slate-400">Username (optional)</span>
-              <input
-                type="text"
-                disabled={!canEdit}
-                value={smtpUsername}
-                onChange={(e) => setSmtpUsername(e.target.value)}
-                className="glass-input px-2.5 py-1.5 rounded-[10px]"
-              />
-            </label>
-            <label className="flex flex-col gap-1 @min-[350px]:col-span-2">
-              <span className="text-[11px] text-slate-600 dark:text-slate-400">
-                Password{' '}
-                {smtp?.passwordSource === 'env'
-                  ? '(overridden by SMDR_SMTP_PASSWORD env)'
-                  : smtp?.passwordSource === 'stored'
-                    ? '(saved encrypted)'
-                    : '(optional; prefer SMDR_SMTP_PASSWORD env)'}
-              </span>
-              <input
-                type="password"
-                autoComplete="new-password"
-                disabled={!canEdit || smtp?.passwordSource === 'env'}
-                placeholder={smtp?.passwordSource === 'stored' ? 'Leave blank to keep current password' : 'Enter SMTP password'}
-                value={smtpPassword}
-                onChange={(e) => setSmtpPassword(e.target.value)}
-                className="glass-input px-2.5 py-1.5 rounded-[10px]"
-              />
-            </label>
-            <label className="flex flex-col gap-1 @min-[350px]:col-span-3">
-              <span className="text-[11px] text-slate-600 dark:text-slate-400">
-                Alert &amp; PBX collector email recipients (comma-separated)
-              </span>
-              <input
-                type="text"
-                disabled={!canEdit}
-                placeholder="noc@company.com, telecom-admin@company.com"
-                value={alertRecipients}
-                onChange={(e) => setAlertRecipients(e.target.value)}
-                className="glass-input px-2.5 py-1.5 rounded-[10px]"
-              />
-            </label>
-          </div>
-
-          {canEdit && smtp?.passwordSource === 'stored' && (
-            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
-              <input
-                type="checkbox"
-                checked={smtpClearPassword}
-                onChange={(e) => setSmtpClearPassword(e.target.checked)}
-              />
-              <span>Clear stored SMTP password on save</span>
-            </label>
-          )}
-
-          {smtp && (
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              Sendmail fallback: {smtp.sendmailFallbackConfigured ? 'Configured via environment' : 'Not configured'}.
-              {!smtp.secretsKeyConfigured && ' Set SMDR_SECRETS_KEY or SMDR_SMTP_PASSWORD in server env so stored secrets persist across restarts.'}
+            <div className="grid grid-cols-1 @min-[350px]:grid-cols-3 gap-3">
+              <label className="flex flex-col gap-1 @min-[350px]:col-span-2">
+                <span className="text-[11px] text-slate-600 dark:text-slate-400">SMTP Host</span>
+                <input
+                  type="text"
+                  disabled={!canEdit}
+                  placeholder="smtp.office365.com"
+                  value={smtpHost}
+                  onChange={(e) => setSmtpHost(e.target.value)}
+                  className="glass-input px-2.5 py-1.5 rounded-[10px]"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-slate-600 dark:text-slate-400">Port</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  disabled={!canEdit}
+                  value={smtpPort}
+                  onChange={(e) => setSmtpPort(e.target.value)}
+                  className="glass-input px-2.5 py-1.5 rounded-[10px] font-mono tabular-nums"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-slate-600 dark:text-slate-400">Security</span>
+                <select
+                  disabled={!canEdit}
+                  value={smtpSecurity}
+                  onChange={(e) => setSmtpSecurity(e.target.value as 'none' | 'starttls' | 'smtps')}
+                  className="glass-input px-2.5 py-1.5 rounded-[10px]"
+                >
+                  <option value="starttls">STARTTLS (587)</option>
+                  <option value="smtps">SSL/TLS (465)</option>
+                  <option value="none">Plain / Relay (25)</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 @min-[350px]:col-span-2">
+                <span className="text-[11px] text-slate-600 dark:text-slate-400">From address</span>
+                <input
+                  type="email"
+                  disabled={!canEdit}
+                  placeholder="micas-alerts@company.local"
+                  value={smtpFrom}
+                  onChange={(e) => setSmtpFrom(e.target.value)}
+                  className="glass-input px-2.5 py-1.5 rounded-[10px]"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-slate-600 dark:text-slate-400">Username (optional)</span>
+                <input
+                  type="text"
+                  disabled={!canEdit}
+                  value={smtpUsername}
+                  onChange={(e) => setSmtpUsername(e.target.value)}
+                  className="glass-input px-2.5 py-1.5 rounded-[10px]"
+                />
+              </label>
+              <label className="flex flex-col gap-1 @min-[350px]:col-span-2">
+                <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                  Password{' '}
+                  {smtp?.passwordSource === 'env'
+                    ? '(overridden by SMDR_SMTP_PASSWORD env)'
+                    : smtp?.passwordSource === 'stored'
+                      ? '(saved encrypted)'
+                      : '(optional; prefer SMDR_SMTP_PASSWORD env)'}
+                </span>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  disabled={!canEdit || savingSmtp || smtp?.passwordSource === 'env'}
+                  placeholder={smtp?.passwordSource === 'stored' ? 'Leave blank to keep current password' : 'Enter SMTP password'}
+                  value={smtpPassword}
+                  onChange={(e) => setSmtpPassword(e.target.value)}
+                  className="glass-input px-2.5 py-1.5 rounded-[10px]"
+                />
+              </label>
+              <label className="flex flex-col gap-1 @min-[350px]:col-span-3">
+                <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                  Alert &amp; PBX collector email recipients (comma-separated)
+                </span>
+                <input
+                  type="text"
+                  disabled={!canEdit}
+                  placeholder="noc@company.com, telecom-admin@company.com"
+                  value={alertRecipients}
+                  onChange={(e) => setAlertRecipients(e.target.value)}
+                  className="glass-input px-2.5 py-1.5 rounded-[10px]"
+                />
+              </label>
             </div>
-          )}
+
+            {canEdit && smtp?.passwordSource === 'stored' && (
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
+                <input
+                  type="checkbox"
+                  checked={smtpClearPassword}
+                  disabled={savingSmtp}
+                  onChange={(e) => setSmtpClearPassword(e.target.checked)}
+                />
+                <span>Clear stored SMTP password on save</span>
+              </label>
+            )}
+
+            {smtp && (
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                Sendmail fallback: {smtp.sendmailFallbackConfigured ? 'Configured via environment' : 'Not configured'}.
+                {!smtp.secretsKeyConfigured && ' Set SMDR_SECRETS_KEY or SMDR_SMTP_PASSWORD in server env so stored secrets persist across restarts.'}
+              </div>
+            )}
+          </form>
 
           {canEdit && (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--glass-line)]">
-              <div className="flex flex-wrap items-center gap-2">
+              {smtpDirty && <span role="status" className="w-full app-muted">Save SMTP changes before sending a test.</span>}
+              <form
+                aria-label="Test SMTP delivery"
+                className="flex flex-wrap items-center gap-2"
+                onSubmit={event => {
+                  event.preventDefault();
+                  if (canTestSmtp) void handleTestSmtp();
+                }}
+              >
                 <input
                   type="email"
+                  required
                   aria-label="Test recipient email"
                   placeholder="Test recipient email"
                   value={testEmail}
                   onChange={(e) => setTestEmail(e.target.value)}
-                  className="glass-input px-2.5 py-1.5 rounded-[10px] w-48"
+                  className="glass-input px-2.5 py-1.5 rounded-[10px] w-48 max-w-full"
                 />
                 <button
-                  type="button"
-                  disabled={testingSmtp}
-                  onClick={handleTestSmtp}
+                  type="submit"
+                  disabled={!canTestSmtp}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] font-medium"
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span>{testingSmtp ? 'Sending…' : 'Send Test'}</span>
                 </button>
-              </div>
+              </form>
               <button
                 type="submit"
+                form={smtpFormId}
                 disabled={savingSmtp}
                 className="glass-btn-primary px-3.5 py-1.5 rounded-[10px] font-semibold disabled:opacity-60"
               >
@@ -436,7 +465,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
               </button>
             </div>
           )}
-        </form>
+        </div>
 
         {/* Webhook Endpoints */}
         <div className="@container min-w-0 glass-panel rounded-[18px] p-5 space-y-4 text-xs flex flex-col">
@@ -472,7 +501,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
           </div>
 
           {showWebhookForm && canEdit && (
-            <form onSubmit={handleSaveWebhook} className="glass-subsurface border border-[var(--glass-line)] rounded-[12px] p-3.5 space-y-3">
+            <form aria-label="Webhook settings" onSubmit={handleSaveWebhook} className="glass-subsurface border border-[var(--glass-line)] rounded-[12px] p-3.5 space-y-3">
               <div className="grid grid-cols-1 @min-[350px]:grid-cols-2 gap-2.5">
                 <label className="flex flex-col gap-1">
                   <span className="text-[11px] text-slate-600 dark:text-slate-400">Name</span>
@@ -555,7 +584,8 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                 </label>
               )}
 
-              <div className="flex items-center justify-end gap-2">
+              {editingWebhookId && <p className="app-muted">Changing the URL stops outstanding deliveries. Removing an event stops its outstanding deliveries.</p>}
+              <div className="flex flex-wrap items-center justify-end gap-2">
                 <button type="button" onClick={resetWebhookForm} className="glass-btn-secondary px-3 py-1 rounded-[9px]">
                   Cancel
                 </button>

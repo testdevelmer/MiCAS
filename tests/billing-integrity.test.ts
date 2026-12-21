@@ -582,3 +582,98 @@ it('raises a high-cost alert once if a late leg moves the call to a more expensi
   captureLeg({ called_party: '1003', dialed_digits: '1003', start_time: '11:59:10P' });
   expect(count()).toBe(1);
 });
+
+function assignCallerDepartment() {
+  db.exec(`
+    INSERT INTO employees(employee_code,full_name,department_id,site_id) VALUES ('E','Pat',${dept},${site});
+    INSERT INTO extensions(pbx_id,extension_number) VALUES (${pbx}, '1001');
+    INSERT INTO extension_assignments(extension_id,employee_id,effective_from)
+      SELECT x.id,e.id,'2026-01-01' FROM extensions x, employees e WHERE x.extension_number='1001' AND e.employee_code='E';
+  `);
+}
+
+it('emits one department alert at the exact limit, including the notification and triggering call', async () => {
+  db.exec(`
+    UPDATE alert_rules SET enabled = (rule_type='dept_spend_limit'), threshold_value=1000;
+    INSERT INTO notification_webhooks(name,url,events_json) VALUES ('Test','https://example.invalid/hook','["alert"]');
+  `);
+  assignCallerDepartment();
+  const first = captureLeg({ call_identifier: 'A0010001', transfer_flag: '' });
+  const price = db.prepare('SELECT subscriber_charge_centavos FROM logical_calls WHERE id=?').pluck().get(first.logicalCallId) as number;
+  expect(price).toBeGreaterThan(0);
+  db.prepare("UPDATE alert_rules SET threshold_value=? WHERE rule_type='dept_spend_limit'").run(2 * price);
+  db.exec('DELETE FROM notification_deliveries; DELETE FROM alert_events');
+  const second = captureLeg({ call_identifier: 'A0010002', transfer_flag: '' });
+  captureLeg({ call_identifier: 'A0010003', transfer_flag: '' });
+  const alerts = await request('/alerts', undefined, supervisor);
+  expect(alerts.events.map((e: {logical_call_id: number}) => e.logical_call_id)).toEqual([second.logicalCallId]);
+  expect(db.prepare("SELECT source_id FROM notification_deliveries WHERE event_type='alert'").pluck().all())
+    .toEqual(['alert:' + alerts.events[0].id]);
+});
+
+it('drills into every repeated destination by PBX within the operator scope', async () => {
+  const other = db.prepare("INSERT INTO pbx_systems(site_id,name,ip_address,system_id,collection_enabled) VALUES (?,'Second','192.0.2.4','999',0)").run(site).lastInsertRowid;
+  db.exec("UPDATE alert_rules SET threshold_value=2 WHERE rule_type='repeated_destination'");
+  for (const [index, phone] of ['1111111','1111111','2222222','2222222','11111112','3333333','3333333','4444444','4444444'].entries()) {
+    const id = call('repeat-' + index, index === 8 ? null : dept);
+    db.prepare('UPDATE logical_calls SET normalized_number=?, pbx_id=? WHERE id=?').run(phone, index === 6 ? other : pbx, id);
+  }
+  const alerts = await request('/alerts', undefined, supervisor);
+  expect(alerts.rules.find((r: {rule_type:string}) => r.rule_type === 'repeated_destination').matchingCount).toBe(2);
+  const rows = await request('/calls?repeatMin=2', undefined, supervisor);
+  expect(rows.total).toBe(4);
+  expect(rows.items.map((r: {normalized_number:string}) => r.normalized_number).sort()).toEqual(['1111111','1111111','2222222','2222222']);
+  expect((await request('/calls?repeatMin=2')).total).toBe(6);
+});
+
+it.each([['high_cost_centavos', 0], ['dept_spend_limit', 0], ['repeated_destination', 1]])(
+  'rejects invalid %s thresholds without changing the saved rule', async (type, thresholdValue) => {
+    const id = db.prepare('SELECT id FROM alert_rules WHERE rule_type=?').pluck().get(type);
+    const res = await fetch(base + '/alerts/rules/' + id, { method: 'PUT',
+      headers: { Authorization: 'Bearer ' + admin, 'Content-Type': 'application/json' }, body: JSON.stringify({ thresholdValue }) });
+    expect(res.status).toBe(400);
+    expect(db.prepare('SELECT threshold_value FROM alert_rules WHERE id=?').pluck().get(id)).not.toBe(thresholdValue);
+  }
+);
+
+it('keeps unrated alerts opt-in and links the alert to the newly unrated call', async () => {
+  expect(db.prepare("SELECT enabled FROM alert_rules WHERE rule_type='unrated_call'").pluck().get()).toBe(0);
+  db.exec("UPDATE rate_versions SET effective_from='2026-03-01'; UPDATE alert_rules SET enabled=0");
+  captureLeg({ call_identifier: 'A0010001', transfer_flag: '' });
+  db.exec("UPDATE alert_rules SET enabled=1 WHERE rule_type='unrated_call'");
+  const second = captureLeg({ call_identifier: 'A0010002', transfer_flag: '' });
+  const alerts = await request('/alerts');
+  expect(alerts.rules.find((r: {rule_type: string}) => r.rule_type === 'unrated_call').matchingCount).toBe(2);
+  expect(alerts.events.map((e: {logical_call_id: number}) => e.logical_call_id)).toEqual([second.logicalCallId]);
+});
+
+it('counts existing charges when a late leg first identifies the department', () => {
+  db.exec(`
+    UPDATE alert_rules SET threshold_value=1, enabled=(rule_type='dept_spend_limit');
+  `);
+  assignCallerDepartment();
+  const external = captureLeg({ calling_party: '1002' });
+  expect(db.prepare('SELECT COUNT(*) FROM alert_events').pluck().get()).toBe(0);
+  captureLeg({ called_party: '1002', dialed_digits: '1002', start_time: '11:59:10P' });
+  expect(db.prepare('SELECT logical_call_id FROM alert_events').pluck().all()).toEqual([external.logicalCallId]);
+});
+
+it('alerts when a late transfer moves an answered trunk call into a tariff gap', () => {
+  marchPeriod();
+  db.exec("UPDATE rate_versions SET effective_from='2026-03-01'; UPDATE alert_rules SET enabled=(rule_type='unrated_call')");
+  const external = captureLeg({ date: '03/01', start_time: '12:01:00A', calling_party: '1002', duration: '0000:05:15' });
+  expect(db.prepare('SELECT COUNT(*) FROM alert_events').pluck().get()).toBe(0);
+  captureLeg({ called_party: '1002', dialed_digits: '1002' });
+  expect(db.prepare('SELECT logical_call_id FROM alert_events').pluck().all()).toEqual([external.logicalCallId]);
+});
+
+it('checks full department spend near the limit even with a large history and a credit', () => {
+  assignCallerDepartment();
+  for (let i = 0; i < 150; i++) call('history-' + i);
+  const credit = call('credit');
+  db.prepare('UPDATE logical_calls SET subscriber_charge_centavos=? WHERE id=?').run(-50 * 780, credit);
+  db.exec("UPDATE alert_rules SET threshold_value=78001, enabled=(rule_type='dept_spend_limit')");
+  const crossing = captureLeg({ call_identifier: 'A0010001', transfer_flag: '' });
+  captureLeg({ call_identifier: 'A0010002', transfer_flag: '' });
+  expect(db.prepare('SELECT logical_call_id FROM alert_events').pluck().all()).toEqual([crossing.logicalCallId]);
+});

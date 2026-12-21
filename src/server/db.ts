@@ -1,3 +1,4 @@
+import { alertDestinationSql } from './alert-rules.ts';
 import crypto from 'crypto';
 import Database from 'better-sqlite3';
 import fs from 'fs';
@@ -714,6 +715,11 @@ function initializeSchema(db: Database.Database): void {
   migrateTariffVersioningFields(db);
   migrateSipTrunkFields(db);
   migrateAlertRuleDefaults(db);
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_outbound_target ON logical_calls(pbx_id, ${alertDestinationSql})
+      WHERE direction = 'OUTBOUND';
+    CREATE INDEX IF NOT EXISTS idx_department_spend ON logical_calls(department_id, subscriber_charge_centavos);
+  `);
   migrateUserSecurityFields(db);
   migrateCallLegRetention(db);
   migrateRawImportFields(db);
@@ -1177,6 +1183,14 @@ function migrateAlertRuleDefaults(db: Database.Database): void {
       'warning',
       1,
       'Billed price per department against the configured spending limit.',
+    ],
+    [
+      'Unrated call exception',
+      'unrated_call',
+      1,
+      'warning',
+      0,
+      'Answered outbound calls with no applicable tariff.',
     ],
   ];
 

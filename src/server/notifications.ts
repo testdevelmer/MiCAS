@@ -274,9 +274,13 @@ function mapWebhookRow(row: WebhookRow): WebhookPublic {
   };
 }
 
-export function listWebhooks(): WebhookPublic[] {
+export function listWebhooks(includeEndpoint = false): WebhookPublic[] {
   const rows = db.prepare('SELECT * FROM notification_webhooks ORDER BY id DESC').all() as WebhookRow[];
-  return rows.map(mapWebhookRow);
+  return rows.map(row => {
+    const webhook = mapWebhookRow(row);
+    if (!includeEndpoint) webhook.url = maskUrlTarget(row.url);
+    return webhook;
+  });
 }
 
 function isPrivateOrBlockedIpv4(ip: string): boolean {
@@ -466,34 +470,45 @@ export async function createWebhook(
   return mapWebhookRow(row);
 }
 
+// A queued event belongs to the original address and subscription. Detach
+// obsolete work so neither the worker nor a manual retry can redirect it.
+function retireWebhookDeliveries(id: number, reason: string, keepEvents: string[] = []) {
+  db.prepare(`UPDATE notification_deliveries SET webhook_id = NULL, status = 'failed',
+      last_error = ?, updated_at = datetime('now')
+    WHERE webhook_id = ? AND status != 'sent'
+      AND event_type NOT IN (SELECT value FROM json_each(?))`)
+    .run(reason, id, JSON.stringify(keepEvents));
+}
+
 export async function updateWebhook(
   id: number,
   input: z.infer<typeof webhookInputSchema>
 ): Promise<WebhookPublic | null> {
-  const existing = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(id) as WebhookRow | undefined;
-  if (!existing) return null;
   await validateWebhookUrl(input.url);
-
-  let nextSecretEnc = existing.signing_secret_enc;
-  if (input.clearSecret) {
-    nextSecretEnc = null;
-  } else if (input.signingSecret && input.signingSecret.length > 0) {
-    nextSecretEnc = encryptSecret(input.signingSecret);
-  }
-
-  db.prepare(
-    `UPDATE notification_webhooks
-     SET name = ?, url = ?, format = ?, events_json = ?, signing_secret_enc = ?, enabled = ?, updated_at = datetime('now')
-     WHERE id = ?`
-  ).run(input.name, input.url, input.format, JSON.stringify(input.events), nextSecretEnc, input.enabled ? 1 : 0, id);
-
-  const row = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(id) as WebhookRow;
-  return mapWebhookRow(row);
+  return db.transaction(() => {
+    const existing = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(id) as WebhookRow | undefined;
+    if (!existing) return null;
+    const nextSecretEnc = input.clearSecret ? null : input.signingSecret
+      ? encryptSecret(input.signingSecret) : existing.signing_secret_enc;
+    if (existing.url !== input.url) {
+      retireWebhookDeliveries(id, 'Delivery stopped because the webhook URL changed.');
+    } else {
+      retireWebhookDeliveries(id, 'Delivery stopped because the event subscription was removed.', [...input.events, 'test']);
+    }
+    const row = db.prepare(
+      `UPDATE notification_webhooks
+       SET name = ?, url = ?, format = ?, events_json = ?, signing_secret_enc = ?, enabled = ?, updated_at = datetime('now')
+       WHERE id = ? RETURNING *`
+    ).get(input.name, input.url, input.format, JSON.stringify(input.events), nextSecretEnc, input.enabled ? 1 : 0, id) as WebhookRow;
+    return mapWebhookRow(row);
+  })();
 }
 
 export function deleteWebhook(id: number): boolean {
-  const result = db.prepare('DELETE FROM notification_webhooks WHERE id = ?').run(id);
-  return result.changes > 0;
+  return db.transaction(() => {
+    retireWebhookDeliveries(id, 'Delivery stopped because the webhook was removed.');
+    return db.prepare('DELETE FROM notification_webhooks WHERE id = ?').run(id).changes > 0;
+  })();
 }
 
 // Test hooks to verify real delivery, signatures, retries, and backoff without external servers.
@@ -701,10 +716,9 @@ function getEnabledWebhooksForEvent(eventType: NotificationEventType): WebhookRo
 function maskUrlTarget(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl);
-    const tail = parsed.pathname.length > 24 ? `${parsed.pathname.slice(0, 24)}…` : parsed.pathname;
-    return `${parsed.origin}${tail}`;
+    return parsed.origin;
   } catch {
-    return rawUrl.slice(0, 64);
+    return 'Webhook';
   }
 }
 
@@ -880,7 +894,12 @@ async function deliver(deliveryId: number): Promise<NotificationDeliveryRow | nu
       ? (err as { statusCode: number }).statusCode
       : null;
     const errMessage = err instanceof Error ? err.message.slice(0, 400) : 'Delivery failed.';
-    if (nextAttempts >= row.max_attempts) {
+    // An endpoint can be retired while its transport is awaiting a response.
+    if (row.channel === 'webhook' && !db.prepare('SELECT webhook_id FROM notification_deliveries WHERE id=?').pluck().get(deliveryId)) {
+      db.prepare(`UPDATE notification_deliveries SET status='failed', attempts=?,
+        last_error=COALESCE(last_error, 'Webhook endpoint was removed.'), updated_at=datetime('now') WHERE id=?`)
+        .run(nextAttempts, deliveryId);
+    } else if (nextAttempts >= row.max_attempts) {
       db.prepare(
         `UPDATE notification_deliveries
          SET status = 'failed', attempts = ?, last_error = ?, response_code = ?, updated_at = datetime('now')
@@ -934,6 +953,10 @@ export async function retryDeliveryManually(deliveryId: number): Promise<Notific
   if (!existing) return null;
   if (inFlightDeliveries.has(deliveryId) || existing.status === 'sent') {
     throw Object.assign(new Error(existing.status === 'sent' ? 'This delivery was already sent.' : 'Delivery is already in progress.'), { status: 409 });
+  }
+
+  if (existing.channel === 'webhook' && !existing.webhook_id) {
+    throw Object.assign(new Error('The original webhook destination is no longer available.'), { status: 409 });
   }
 
   // Reset attempt allowance for a deliberate operator retry so backoff restarts cleanly.
@@ -1020,7 +1043,9 @@ export function listNotificationDeliveries(opts: {
   const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const limit = Math.min(200, Math.max(1, opts.limit ?? 50));
 
-  const total = (db.prepare(`SELECT COUNT(*) as c FROM notification_deliveries ${whereSql}`).get(...params) as { c: number }).c;
+  const countRows = db.prepare(`SELECT status, COUNT(*) as c FROM notification_deliveries ${whereSql} GROUP BY status`)
+    .all(...params) as Array<{ status: DeliveryStatus; c: number }>;
+  const total = countRows.reduce((sum, row) => sum + row.c, 0);
   const offset = Math.min(Math.max(0, opts.offset ?? 0), Math.max(0, Math.ceil(total / limit) - 1) * limit);
   const items = db.prepare(`
     SELECT id, channel, webhook_id, event_type, source_id, target, subject, attachment_filename,
@@ -1028,9 +1053,6 @@ export function listNotificationDeliveries(opts: {
     FROM notification_deliveries ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?
   `).all(...params, limit, offset) as Omit<NotificationDeliveryRow, 'payload_json'>[];
 
-  const countRows = db
-    .prepare('SELECT status, COUNT(*) as c FROM notification_deliveries GROUP BY status')
-    .all() as Array<{ status: DeliveryStatus; c: number }>;
   const counts: Record<DeliveryStatus, number> = { pending: 0, retrying: 0, sent: 0, failed: 0 };
   for (const r of countRows) {
     if (r.status in counts) counts[r.status] = r.c;
