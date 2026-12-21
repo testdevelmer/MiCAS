@@ -377,6 +377,25 @@ def check_ui(page, url, password):
     expect(button("Inspect matching calls (2)")).to_be_visible()
     search.fill("")
     expect(button("Inspect matching calls (105)")).to_be_visible()
+    # Preserve the full selected range, including empty days at either end.
+    picker.select_option("daily_usage")
+    page.get_by_label("Report end date").fill("2026-12-12")
+    expect(slider).to_have_attribute("max", "2")
+    slider.press("Home")
+    expect(slider).to_have_attribute("aria-valuetext", "2026-12-10 · 0")
+    expect(button("Inspect calls on 2026-12-10")).to_be_disabled()
+    slider.press("End")
+    expect(slider).to_have_attribute("aria-valuetext", "2026-12-12 · 0")
+    slider.press("ArrowLeft")
+    resize(320)
+    with page.expect_response(lambda r: r.url.endswith("/reports/drilldown")) as day:
+        button("Inspect calls on 2026-12-11").click()
+    day_filters = day.value.request.post_data_json
+    assert day_filters["startDate"] == day_filters["endDate"] == "2026-12-11"
+    assert day.value.json()["total"] == 105
+    button("Close drill-down").click()
+    resize(390)
+    page.get_by_label("Report end date").fill("2026-12-11")
     picker.select_option("account_code_accounting")
     page.get_by_role("combobox", name="Direction", exact=True).select_option("OUTBOUND")
     button("Inspect matching calls (1)").click()

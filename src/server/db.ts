@@ -343,6 +343,8 @@ function initializeSchema(db: Database.Database): void {
       billable INTEGER NOT NULL DEFAULT 1
     );
 
+    CREATE INDEX IF NOT EXISTS idx_account_codes_normalized ON account_codes(LOWER(TRIM(code)));
+
     CREATE TABLE IF NOT EXISTS area_codes (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       country TEXT NOT NULL DEFAULT 'Philippines',

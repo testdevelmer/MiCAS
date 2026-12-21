@@ -33,3 +33,13 @@ export const callAttributionSql = `
     CASE WHEN lc.direction != 'INBOUND' AND TRIM(lc.calling_party) = ${callExtExpr} THEN emp.full_name END) AS calling_employee_name,
   COALESCE(${assignment('owner.full_name', 'TRIM(lc.called_party)')},
     CASE WHEN lc.direction = 'INBOUND' AND TRIM(lc.called_party) = ${callExtExpr} THEN emp.full_name END) AS called_employee_name`;
+
+// Legacy installations could store differently cased or padded aliases.
+// Use the oldest mapping consistently and never multiply a logical call.
+export const accountCodeJoinSql = `LEFT JOIN account_codes ac ON ac.id = (
+  SELECT a.id FROM account_codes a
+  WHERE LOWER(TRIM(a.code)) = LOWER(NULLIF(TRIM(lc.account_code), ''))
+  ORDER BY a.id LIMIT 1
+)`;
+export const accountCenterSql =
+  'SELECT cost_center_id FROM account_codes WHERE LOWER(TRIM(code)) = LOWER(TRIM(?)) ORDER BY id LIMIT 1';

@@ -550,3 +550,15 @@ it.each(['plan', 'version'])('protects recorded charges linked by %s when deleti
   expect((await remove()).status).toBe(200);
   expect(db.prepare('SELECT id FROM rate_versions WHERE id=?').get(version)).toBeUndefined();
 });
+
+it.each([true, false])('keeps the first account and its cost center together across transfers (internal first %s)', internalFirst => {
+  const center = db.prepare('INSERT INTO cost_centers (code,name) VALUES (?,?)');
+  const first = center.run('A','Alpha').lastInsertRowid;
+  const second = center.run('B','Bravo').lastInsertRowid;
+  db.prepare("INSERT INTO account_codes(code,description,cost_center_id) VALUES ('111','Alpha',?), ('222','Bravo',?)").run(first,second);
+  const internal = { called_party:'1002', dialed_digits:'1002' };
+  expect(captureLeg({...(internalFirst ? internal : {}), account_code:'111'}).parseStatus).toBe('parsed');
+  expect(captureLeg({...(internalFirst ? {} : internal), account_code:'222', start_time:'11:59:30P'}).parseStatus).toBe('parsed');
+  expect(db.prepare('SELECT leg_count,account_code,cost_center_id FROM logical_calls').all())
+    .toEqual([{leg_count:2,account_code:'111',cost_center_id:first}]);
+});

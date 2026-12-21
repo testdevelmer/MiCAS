@@ -1,3 +1,4 @@
+import { fixedReportGrouping, isNumericReportColumn } from '../lib/report-columns.ts';
 import { ReportSummaryCharts } from '../components/charts/ReportSummaryCharts.tsx';
 import type { ReportDatasetResult as ReportPreviewData, ReportDrillFilter, ReportViewMode, ReconciliationTotals } from '../server/reports.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
@@ -1255,11 +1256,14 @@ export function ReportsAlertsView({
     .sort((a, b) => viewMode === 'usage' ? b.calls - a.calls : b.totalWithTaxCentavos - a.totalWithTaxCentavos)
     .slice(0, 6);
 
-  const isRightAlignedCol = (colName: string, idx: number, isCallMode: boolean) => {
-    if (isCallMode) {
-      return idx >= 5 || colName === 'Duration' || colName === 'Cost' || colName === 'Billed price';
-    }
-    return idx > 0;
+  const fixedGrouping = fixedReportGrouping(selectedReport, viewMode);
+  const reportDrillFilter: ReportDrillFilter = {
+    reportType: selectedReport,
+    startDate: filters.startDate, endDate: filters.endDate, siteId: reportSiteId,
+    departmentId: typeof filters.departmentId === 'number' ? filters.departmentId : undefined,
+    departmentUnassigned: filters.departmentId === 'unassigned' || undefined,
+    direction: filters.direction, destinationType: filters.destinationType,
+    search: filters.search, trunkKey: filters.trunkKey,
   };
 
   return (
@@ -1558,7 +1562,9 @@ export function ReportsAlertsView({
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3 items-end">
                 <label className="flex flex-col gap-1">
                   <span className="text-[11px] text-slate-600 dark:text-slate-400">Group by</span>
-                  <select
+                  {fixedGrouping ? (
+                    <input className="glass-input px-2.5 py-1.5 rounded-[11px]" readOnly value={fixedGrouping} />
+                  ) : <select
                     value={groupBy}
                     onChange={(e) => {
                       const nextGroup = e.target.value;
@@ -1588,7 +1594,7 @@ export function ReportsAlertsView({
                         {opt.label}
                       </option>
                     ))}
-                  </select>
+                  </select>}
                 </label>
 
                 <label className="flex flex-col gap-1">
@@ -1714,21 +1720,7 @@ export function ReportsAlertsView({
                     type="button"
                     onClick={() =>
                       openReconciliationDrilldown(
-                        {
-                          reportType: selectedReport,
-                          startDate: startDate || undefined,
-                          endDate: endDate || undefined,
-                          siteId: reportSiteId,
-                          departmentId:
-                            departmentFilter && departmentFilter !== 'unassigned'
-                              ? Number(departmentFilter)
-                              : undefined,
-                          departmentUnassigned: departmentFilter === 'unassigned' ? true : undefined,
-                          direction: directionFilter || undefined,
-                          destinationType: destinationFilter || undefined,
-                          search: searchFilter.trim() || undefined,
-                          trunkKey: trunkFilter || undefined,
-                        },
+                        reportDrillFilter,
                         `${currentDef?.name || 'Report'} · All Matching Calls`
                       )
                     }
@@ -1743,6 +1735,7 @@ export function ReportsAlertsView({
               {viewMode === 'standard' && preview && rawPreview && (
                 <ReportSummaryCharts
                   report={rawPreview}
+                  filter={reportDrillFilter}
                   financial={currentDef?.category === 'Financial'}
                   dark={docTheme.dark}
                   accentHue={docTheme.accentHue}
@@ -2139,7 +2132,7 @@ export function ReportsAlertsView({
                               <th
                                 key={col}
                                 className={`px-3 py-2 font-medium whitespace-nowrap ${
-                                  isRightAlignedCol(col, idx, preview.groupBy === 'call') ? 'text-right' : 'text-left'
+                                  isNumericReportColumn(col) ? 'text-right' : 'text-left'
                                 }`}
                               >
                                 {col}
@@ -2161,11 +2154,7 @@ export function ReportsAlertsView({
                             preview.rows.slice(0, rowLimit).map((row, rIdx) => (
                               <tr key={rIdx} className="hover:bg-[var(--glass-hover)]">
                                 {row.map((cell, cIdx) => {
-                                  const right = isRightAlignedCol(
-                                    preview.columns[cIdx] || '',
-                                    cIdx,
-                                    preview.groupBy === 'call'
-                                  );
+                                  const right = isNumericReportColumn(preview.columns[cIdx]);
                                   return (
                                     <td
                                       key={cIdx}
@@ -2188,7 +2177,7 @@ export function ReportsAlertsView({
                                 <td
                                   key={cIdx}
                                   className={`px-3 py-2 whitespace-nowrap ${
-                                    cIdx > 0 ? 'text-right font-mono tabular-nums' : 'text-left'
+                                    isNumericReportColumn(preview.columns[cIdx]) ? 'text-right font-mono tabular-nums' : 'text-left'
                                   }`}
                                 >
                                   {String(cell)}

@@ -1,4 +1,5 @@
-import { callExtExpr, effectiveEmpNameSql } from './call-attribution.ts';
+import { fixedReportGrouping, isNumericReportColumn } from '../lib/report-columns.ts';
+import { accountCodeJoinSql, callExtExpr, effectiveEmpIdSql, effectiveEmpNameSql } from './call-attribution.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
 import writeXlsxFile, { type SheetData } from 'write-excel-file/node';
 import fs from 'fs';
@@ -176,29 +177,43 @@ function formatDuration(sec: number): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function getGroupMetadata(groupBy: ReportGroupBy): { label: string; sqlExpr: string; ascSort: boolean } {
+function getGroupMetadata(groupBy: ReportGroupBy): {
+  label: string;
+  sqlExpr: string;
+  ascSort: boolean;
+  identity?: string;
+  qualifier?: string;
+} {
   switch (groupBy) {
     case 'ext':
       return {
         label: 'Extension',
+        identity: 'lc.pbx_id',
+        qualifier: "p.name || ' #' || p.id",
         sqlExpr: `COALESCE(NULLIF(${callExtExpr}, ''), 'Trunk/System')`,
         ascSort: false,
       };
     case 'emp':
       return {
         label: 'Employee',
-        sqlExpr: `COALESCE(${effectiveEmpNameSql}, 'Unassigned')`,
+        sqlExpr: "COALESCE(owner.full_name, 'Unassigned')",
+        identity: 'owner.id',
+        qualifier: 'owner.employee_code',
         ascSort: false,
       };
     case 'dept':
       return {
         label: 'Department',
+        identity: 'lc.department_id',
+        qualifier: "COALESCE(deptSite.site_code || ' ', '') || '#' || d.id",
         sqlExpr: "COALESCE(d.name, 'Unassigned Department')",
         ascSort: false,
       };
     case 'site':
       return {
         label: 'Site',
+        identity: 'lc.site_id',
+        qualifier: 's.site_code',
         sqlExpr: "COALESCE(s.name, 'Unknown Site')",
         ascSort: false,
       };
@@ -223,6 +238,8 @@ function getGroupMetadata(groupBy: ReportGroupBy): { label: string; sqlExpr: str
     case 'tg':
       return {
         label: 'Trunk group',
+        identity: "CASE WHEN lc.trunk_group_id IS NOT NULL THEN 'TG:' || lc.trunk_group_id WHEN NULLIF(TRIM(lc.trunk_identifier),'') IS NOT NULL THEN 'PBX:' || lc.pbx_id END",
+        qualifier: "p.name || ' #' || p.id || COALESCE(' / ' || tg.group_code, '')",
         sqlExpr: "COALESCE(tg.name, NULLIF(TRIM(lc.trunk_identifier), ''), 'Internal / None')",
         ascSort: false,
       };
@@ -230,7 +247,7 @@ function getGroupMetadata(groupBy: ReportGroupBy): { label: string; sqlExpr: str
       return {
         label: 'Account code',
         sqlExpr:
-          "CASE WHEN NULLIF(TRIM(lc.account_code), '') IS NULL THEN 'None' WHEN ac.description IS NOT NULL AND TRIM(ac.description) != '' THEN TRIM(lc.account_code) || ' — ' || ac.description ELSE TRIM(lc.account_code) END",
+          "CASE WHEN NULLIF(TRIM(lc.account_code), '') IS NULL THEN 'None' WHEN ac.description IS NOT NULL AND TRIM(ac.description) != '' THEN TRIM(ac.code) || ' — ' || ac.description ELSE COALESCE(TRIM(ac.code), UPPER(TRIM(lc.account_code))) END",
         ascSort: false,
       };
     case 'div':
@@ -395,6 +412,16 @@ export function buildReportWhereClause(
   return { whereSql: where.join(' AND '), params };
 }
 
+function repeatedLabels(labels: string[]) {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const label of labels) {
+    if (seen.has(label)) duplicates.add(label);
+    seen.add(label);
+  }
+  return duplicates;
+}
+
 function buildReconciliationData(
   reportType: string,
   filters: ReportFilterInput,
@@ -479,12 +506,15 @@ function buildReconciliationData(
     tax_c: number;
   }>;
 
+  const repeatedSites = repeatedLabels(siteRows.map(row => row.site_name));
+  const siteLabels = new Map(siteRows.map(row => [row.site_id,
+    repeatedSites.has(row.site_name) ? `${row.site_name} · ${row.site_code}` : row.site_name]));
   const bySite: ReconciliationBreakdownRow[] = siteRows.map((r) => ({
     dimension: 'site',
-    label: r.site_name,
+    label: siteLabels.get(r.site_id)!,
     subLabel: r.site_code || undefined,
     siteId: r.site_id,
-    siteName: r.site_name,
+    siteName: siteLabels.get(r.site_id)!,
     calls: Number(r.calls ?? 0),
     answeredCalls: Number(r.answered_calls ?? 0),
     durationSec: Number(r.duration_sec ?? 0),
@@ -524,11 +554,14 @@ function buildReconciliationData(
     tax_c: number;
   }>;
 
+  const repeatedTrunks = repeatedLabels(trunkRows.map(row => row.trunk_label));
+  const trunkLabels = new Map(trunkRows.map(row => [row.trunk_key,
+    repeatedTrunks.has(row.trunk_label) ? `${row.trunk_label} · ${row.trunk_key}` : row.trunk_label]));
   const byTrunk: ReconciliationBreakdownRow[] = trunkRows.map((r) => ({
     dimension: 'trunk',
-    label: r.trunk_label,
+    label: trunkLabels.get(r.trunk_key)!,
     trunkKey: r.trunk_key,
-    trunkLabel: r.trunk_label,
+    trunkLabel: trunkLabels.get(r.trunk_key)!,
     calls: Number(r.calls ?? 0),
     answeredCalls: Number(r.answered_calls ?? 0),
     durationSec: Number(r.duration_sec ?? 0),
@@ -623,11 +656,11 @@ function buildReconciliationData(
 
   const combined: ReconciliationBreakdownRow[] = combinedRows.map((r) => ({
     dimension: 'combined',
-    label: `${r.site_name} · ${r.trunk_label} · ${r.dest_label}`,
+    label: `${siteLabels.get(r.site_id)} · ${trunkLabels.get(r.trunk_key)} · ${r.dest_label}`,
     siteId: r.site_id,
-    siteName: r.site_name,
+    siteName: siteLabels.get(r.site_id)!,
     trunkKey: r.trunk_key,
-    trunkLabel: r.trunk_label,
+    trunkLabel: trunkLabels.get(r.trunk_key)!,
     destinationType: r.dest_type,
     destinationLabel: r.dest_label,
     calls: Number(r.calls ?? 0),
@@ -731,7 +764,7 @@ export function queryReportDrilldownCalls(params: {
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        LEFT JOIN departments d ON d.id = lc.department_id
        LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
-       LEFT JOIN account_codes ac ON LOWER(TRIM(ac.code)) = LOWER(TRIM(lc.account_code))
+       ${accountCodeJoinSql}
        WHERE ${whereSql}
        ORDER BY lc.started_at DESC, lc.id DESC
        LIMIT ? OFFSET ?`
@@ -968,11 +1001,13 @@ function buildUnprojectedReportDataset(reportType: string, filters: ReportFilter
   const groupMeta = getGroupMetadata(effectiveGroupBy);
   const orderClause = groupMeta.ascSort
     ? 'group_key ASC'
-    : 'base_c DESC, total_calls DESC, group_key ASC';
+    : 'base_c DESC, total_calls DESC, group_key ASC, group_identity ASC';
 
   const groupedRows = db
     .prepare(
       `SELECT ${groupMeta.sqlExpr} as group_key,
+              ${groupMeta.identity ?? 'NULL'} as group_identity,
+              ${groupMeta.qualifier ?? 'NULL'} as qualifier,
               COUNT(*) as total_calls,
               SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END) as answered_calls,
               SUM(lc.total_duration_sec) as total_sec,
@@ -985,13 +1020,16 @@ function buildUnprojectedReportDataset(reportType: string, filters: ReportFilter
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        LEFT JOIN departments d ON d.id = lc.department_id
        LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
-       LEFT JOIN account_codes ac ON LOWER(TRIM(ac.code)) = LOWER(TRIM(lc.account_code))
+       ${effectiveGroupBy === 'acct' ? accountCodeJoinSql : ''}
+       ${effectiveGroupBy === 'dept' ? 'LEFT JOIN sites deptSite ON deptSite.id = d.site_id' : ''}
+       ${effectiveGroupBy === 'emp' ? `LEFT JOIN employees owner ON owner.id = ${effectiveEmpIdSql}` : ''}
        WHERE ${whereSql}
-       GROUP BY group_key
+       GROUP BY group_key, group_identity
        ORDER BY ${orderClause}`
     )
     .all(...params) as Array<{
     group_key: string;
+    qualifier: string | null;
     total_calls: number;
     answered_calls: number;
     total_sec: number;
@@ -999,6 +1037,15 @@ function buildUnprojectedReportDataset(reportType: string, filters: ReportFilter
     sub_c: number;
     tax_c: number;
   }>;
+
+  // Names are display text, not identities. Qualify only collisions so
+  // familiar unique labels stay compact in charts and exported tables.
+  if (groupMeta.identity) {
+    const duplicates = repeatedLabels(groupedRows.map(row => row.group_key));
+    for (const row of groupedRows) {
+      if (duplicates.has(row.group_key)) row.group_key += ' · ' + (row.qualifier ?? 'Unassigned');
+    }
+  }
 
   const totals = groupedRows.reduce(
     (acc, r) => ({
@@ -1089,6 +1136,7 @@ async function createReportExport(params: {
     throw new Error('Invalid report path');
   }
 
+  const grouping = fixedReportGrouping(dataset.reportType, dataset.viewMode) ?? dataset.groupBy;
   const allExportRows = dataset.footer ? [...dataset.rows, dataset.footer] : dataset.rows;
 
   if (params.format === 'csv') {
@@ -1100,7 +1148,7 @@ async function createReportExport(params: {
   } else if (params.format === 'xlsx') {
     const data: SheetData = [
       [{ value: `${companyName} — ${dataset.title}` }],
-      [{ value: `Generated: ${new Date().toISOString()} by ${params.generatedBy} (Grouped by: ${dataset.groupBy})` }],
+      [{ value: `Generated: ${new Date().toISOString()} by ${params.generatedBy} (Grouped by: ${grouping})` }],
       [],
       dataset.columns.map((value) => ({ value, fontWeight: 'bold' })),
       ...dataset.rows.map((row) => row.map((value) => ({ value }))),
@@ -1112,10 +1160,13 @@ async function createReportExport(params: {
     }).toFile(fullPath);
   } else {
     await new Promise<void>((resolve, reject) => {
-      const doc = new PDFDocument({ margin: 32, size: 'A4', layout: 'landscape', bufferPages: true });
+      const doc = new PDFDocument({ margins: { top: 32, left: 32, right: 32, bottom: 12 }, size: 'A4', layout: 'landscape', bufferPages: true });
       const stream = fs.createWriteStream(fullPath);
       const theme = getUiThemeSettings();
       const accentHex = ACCENT_HEX_MAP[theme.accentHue]?.primary ?? '#881337';
+      stream.on('finish', () => resolve());
+      stream.on('error', reject);
+      doc.on('error', reject);
       doc.pipe(stream);
 
       const pdfSafeText = (val: unknown): string => String(val ?? '').replace(/₱/g, 'PHP ');
@@ -1124,16 +1175,17 @@ async function createReportExport(params: {
       const usableWidth = doc.page.width - margin * 2;
       const colCount = Math.max(1, dataset.columns.length);
 
-      const weights = dataset.columns.map((col, idx) => {
-        let maxLen = col.length;
-        for (let r = 0; r < Math.min(allExportRows.length, 40); r++) {
-          const valLen = pdfSafeText(allExportRows[r]?.[idx] ?? '').length;
-          if (valLen > maxLen) maxLen = valLen;
-        }
-        return Math.min(28, Math.max(7, maxLen));
-      });
-      const weightSum = weights.reduce((a, b) => a + b, 0) || colCount;
-      const colWidths = weights.map((w) => (w / weightSum) * usableWidth);
+      const fontSize = colCount > 9 ? 7 : 7.7;
+      // Size using printed glyphs, including the usually larger totals row.
+      doc.font('Helvetica-Bold').fontSize(fontSize);
+      const sample = dataset.rows.slice(0, 40);
+      if (dataset.footer) sample.push(dataset.footer);
+      const weights = dataset.columns.map((col, i) => Math.min(160, Math.max(
+        32, doc.widthOfString(col) + 8, ...sample.map(row => doc.widthOfString(pdfSafeText(row[i])) + 8)
+      )));
+      const weightSum = weights.reduce((a, b) => a + b, 0);
+      const colWidths = weights.map(w => usableWidth * w / weightSum);
+      const alignments = dataset.columns.map(col => isNumericReportColumn(col) ? 'right' : 'left');
       const colOffsets: number[] = [];
       let cursorX = margin;
       for (const w of colWidths) {
@@ -1148,85 +1200,49 @@ async function createReportExport(params: {
         .fontSize(8.5)
         .fillColor(surface.mutedInk)
         .text(
-          `Generated: ${new Date().toISOString()} · By: ${params.generatedBy} · Grouped by: ${dataset.groupBy} · Calls: ${dataset.totalCalls}`
+          `Generated: ${new Date().toISOString()} · By: ${params.generatedBy} · Grouped by: ${grouping} · Calls: ${dataset.totalCalls}`
         );
       doc.moveDown(0.75);
 
-      const headerHeight = 18;
-      const rowHeight = 14;
-      const fontSize = colCount > 9 ? 6.8 : 7.5;
       const bottomLimit = doc.page.height - 42;
-
-      const drawHeaderRow = (yPos: number): number => {
-        doc.save();
-        doc.rect(margin, yPos, usableWidth, headerHeight).fill(surface.surface);
-        doc.restore();
-        doc.font('Helvetica-Bold').fontSize(fontSize).fillColor(surface.ink);
-        dataset.columns.forEach((col, i) => {
-          doc.text(col, colOffsets[i] + 3, yPos + 5, {
-            width: Math.max(20, colWidths[i] - 6),
-            height: headerHeight - 4,
-            ellipsis: true,
-            lineBreak: false,
+      const drawRow = (cells: (string | number)[], y: number, kind: 'header' | 'data' | 'total', stripe = false): number => {
+        const values = cells.map(pdfSafeText);
+        const bold = kind !== 'data';
+        doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(fontSize);
+        const heights = values.map((value, i) => {
+          const width = colWidths[i] - 6;
+          return doc.widthOfString(value) > width || value.includes('\n')
+            ? doc.heightOfString(value, { width }) : doc.currentLineHeight(true);
+        });
+        const height = Math.min(400, Math.ceil(Math.max(...heights)) + (bold ? 9 : 6));
+        if (kind !== 'header' && y + height > bottomLimit) {
+          doc.addPage();
+          y = drawRow(dataset.columns, margin, 'header');
+          doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(fontSize);
+        }
+        if (kind === 'header' || stripe) {
+          doc.rect(margin, y, usableWidth, height).fill(kind === 'header' ? surface.surface : surface.base);
+        }
+        if (bold) {
+          const edge = kind === 'header' ? y + height : y;
+          doc.moveTo(margin, edge).lineTo(margin + usableWidth, edge)
+            .strokeColor(kind === 'header' ? surface.border : surface.footerBorder).lineWidth(0.7).stroke();
+        }
+        doc.fillColor(bold ? surface.ink : '#334155');
+        values.forEach((value, i) => {
+          doc.text(value, colOffsets[i] + 3, y + (bold ? 4 : 3), {
+            width: colWidths[i] - 6, height: height - 4, align: alignments[i], ellipsis: true,
           });
         });
-        doc
-          .moveTo(margin, yPos + headerHeight)
-          .lineTo(margin + usableWidth, yPos + headerHeight)
-          .strokeColor(surface.border)
-          .lineWidth(0.6)
-          .stroke();
-        return yPos + headerHeight + 3;
+        return y + height;
       };
 
-      let y = drawHeaderRow(doc.y);
-      if (dataset.rows.length === 0) {
+      let y = drawRow(dataset.columns, doc.y, 'header');
+      if (!dataset.rows.length) {
         doc.font('Helvetica').fontSize(9).fillColor(surface.mutedInk).text('No matching call records for the selected filters.', margin, y + 6);
       } else {
-        dataset.rows.forEach((row, rowIdx) => {
-          if (y + rowHeight > bottomLimit) {
-            doc.addPage();
-            y = drawHeaderRow(margin);
-          }
-          if (rowIdx % 2 === 1) {
-            doc.save();
-            doc.rect(margin, y - 1, usableWidth, rowHeight).fill(surface.base);
-            doc.restore();
-          }
-          doc.font('Helvetica').fontSize(fontSize).fillColor('#334155');
-          row.slice(0, colCount).forEach((cell, i) => {
-            doc.text(pdfSafeText(cell), colOffsets[i] + 3, y + 2, {
-              width: Math.max(20, colWidths[i] - 6),
-              height: rowHeight - 2,
-              ellipsis: true,
-              lineBreak: false,
-            });
-          });
-          y += rowHeight;
-        });
-
-        if (dataset.footer) {
-          if (y + rowHeight + 2 > bottomLimit) {
-            doc.addPage();
-            y = drawHeaderRow(margin);
-          }
-          doc
-            .moveTo(margin, y)
-            .lineTo(margin + usableWidth, y)
-            .strokeColor(surface.footerBorder)
-            .lineWidth(0.7)
-            .stroke();
-          y += 3;
-          doc.font('Helvetica-Bold').fontSize(fontSize).fillColor(surface.ink);
-          dataset.footer.slice(0, colCount).forEach((cell, i) => {
-            doc.text(pdfSafeText(cell), colOffsets[i] + 3, y + 2, {
-              width: Math.max(20, colWidths[i] - 6),
-              height: rowHeight - 2,
-              ellipsis: true,
-              lineBreak: false,
-            });
-          });
-        }
+        dataset.rows.forEach((row, i) => { y = drawRow(row, y, 'data', i % 2 === 1); });
+        if (dataset.footer) drawRow(dataset.footer, y, 'total');
       }
 
       const range = doc.bufferedPageRange();
@@ -1245,8 +1261,6 @@ async function createReportExport(params: {
       }
 
       doc.end();
-      stream.on('finish', () => resolve());
-      stream.on('error', reject);
     });
   }
 

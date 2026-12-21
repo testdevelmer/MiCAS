@@ -22,6 +22,7 @@ type Metric = keyof typeof metrics;
 type Point = { label: string; value: number; detail?: string; totals?: ReconciliationTotals; drillFilter?: ReportDrillFilter };
 type Props = {
   report: ReportDatasetResult;
+  filter: ReportDrillFilter;
   financial: boolean;
   dark: boolean;
   accentHue: UiAccentHue;
@@ -29,21 +30,22 @@ type Props = {
 };
 
 // The table omits empty buckets. Keep time spacing uniform in the graph.
-function trendPoints(rows: Point[], hourly: boolean): Point[] {
+function trendPoints(rows: Point[], hourly: boolean, startDate?: string, endDate?: string): Point[] {
   if (!rows.length) return [];
   const byLabel = new Map(rows.map(row => [row.label, row]));
   const at = (label: string) => byLabel.get(label) ?? { label, value: 0 };
   if (hourly) return Array.from({ length: 24 }, (_, hour) => at(String(hour).padStart(2, '0') + ':00'));
 
-  const start = Date.parse(rows[0].label);
-  const end = Date.parse(rows[rows.length - 1].label);
+  const start = Date.parse(startDate || rows[0].label);
+  const end = Date.parse(endDate || rows[rows.length - 1].label);
   const days = (end - start) / 86_400_000 + 1;
   // Guard against malformed or extremely distant timestamps in historical imports.
   if (!Number.isInteger(days) || days < rows.length || days > 10_000) return rows;
   return Array.from({ length: days }, (_, i) => at(new Date(start + i * 86_400_000).toISOString().slice(0, 10)));
 }
 
-function Trend({ points, title, dark, accentHue, format }: Pick<Props, 'dark' | 'accentHue'> & {
+function Trend({ points, title, dark, accentHue, format, onInspectDay }: Pick<Props, 'dark' | 'accentHue'> & {
+  onInspectDay?: (day: string) => void;
   points: Point[]; title: string; format: (value: number) => string;
 }) {
   const [index, setIndex] = useState(() => {
@@ -86,14 +88,21 @@ function Trend({ points, title, dark, accentHue, format }: Pick<Props, 'dark' | 
         {points.length > 1 && (
           <input type="range" aria-label="Inspect trend point" aria-valuetext={point.label + ' · ' + format(point.value)}
             min={0} max={points.length - 1} value={activeIndex} onChange={e => setIndex(e.target.valueAsNumber)}
-            className="min-w-0 flex-1 accent-[var(--dashboard-accent)]" />
+            className="min-w-20 flex-1 accent-[var(--dashboard-accent)]" />
+        )}
+        {onInspectDay && (
+          <button type="button" aria-label={`Inspect calls on ${point.label}`} disabled={!point.totals?.calls}
+            className="glass-btn-secondary inline-flex items-center gap-1 px-2 py-1 disabled:opacity-50"
+            onClick={() => onInspectDay(point.label)}>
+            <ExternalLink className="w-3 h-3" /> View calls
+          </button>
         )}
       </div>
     </>
   );
 }
 
-export function ReportSummaryCharts({ report, financial, dark, accentHue, onDrill }: Props) {
+export function ReportSummaryCharts({ report, filter, financial, dark, accentHue, onDrill }: Props) {
   const { reconciliation, summaryGroups, summaryPeaks, groupBy } = report;
   const theme = useMemo(() => getChartTheme(dark, accentHue), [dark, accentHue]);
   const [metric, setMetric] = useState<Metric>(() => {
@@ -126,8 +135,8 @@ export function ReportSummaryCharts({ report, financial, dark, accentHue, onDril
       label: row.label, drillFilter: row.drillFilter, totals: row,
       value: metric === 'margin' ? row.subscriberChargeCentavos - row.baseCostCentavos : row[metric],
     }));
-    return trend ? trendPoints(result, groupBy === 'hour') : result.sort((a, b) => b.value - a.value);
-  }, [reconciliation, summaryGroups, summaryPeaks, channels, metric, trend, groupBy]);
+    return trend ? trendPoints(result, groupBy === 'hour', filter.startDate, filter.endDate) : result.sort((a, b) => b.value - a.value);
+  }, [reconciliation, summaryGroups, summaryPeaks, channels, metric, trend, groupBy, filter.startDate, filter.endDate]);
 
   if (!points.length && !reconciliation.totals.calls) return null;
   const bars = trend ? [] : points.slice(0, 5);
@@ -160,7 +169,10 @@ export function ReportSummaryCharts({ report, financial, dark, accentHue, onDril
             </div>
             {trend ? (
               <Trend points={points} title={metricName + ' by ' + dimension.toLowerCase()}
-                format={format} dark={dark} accentHue={accentHue} />
+                format={format} dark={dark} accentHue={accentHue}
+                onInspectDay={groupBy === 'day' ? day => onDrill(
+                  { ...filter, startDate: day, endDate: day }, `Daily calls · ${day}`
+                ) : undefined} />
             ) : (
               <div className="grid grow content-stretch gap-1" role="group" aria-label={metricName + ' by ' + dimension.toLowerCase()}>
                 {bars.map((point, i) => (

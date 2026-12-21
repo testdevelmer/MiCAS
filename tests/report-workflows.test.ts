@@ -435,3 +435,65 @@ it('requires a session for the SMDR reference guide', async () => {
   expect(guide.headers.get('content-type')).toBe('application/pdf');
   expect(Buffer.from(await guide.arrayBuffer()).subarray(0, 5).toString()).toBe('%PDF-');
 });
+
+it('keeps distinct people, departments, sites, extensions and routes separate when labels match', () => {
+  db.exec('SAVEPOINT namesakes');
+  try {
+    for (const code of ['EAST', 'WEST']) {
+      const site = db.prepare("INSERT INTO sites(enterprise_id,site_code,name) VALUES (1,?,'Office')").run(code).lastInsertRowid;
+      const controller = db.prepare("INSERT INTO pbx_systems(site_id,name,ip_address,system_id,collection_enabled) VALUES (?,?,'192.0.2.1',?,0)")
+        .run(site, code, code).lastInsertRowid;
+      const dept = db.prepare("INSERT INTO departments(site_id,name) VALUES (?,'Service')").run(site).lastInsertRowid;
+      const emp = db.prepare("INSERT INTO employees(site_id,department_id,employee_code,full_name) VALUES (?,?,?,'Alex Cruz')")
+        .run(site, dept, code).lastInsertRowid;
+      const trunk = db.prepare("INSERT INTO trunk_groups(pbx_id,group_code,name) VALUES (?,'01','Carrier')").run(controller).lastInsertRowid;
+      db.prepare(`INSERT INTO logical_calls(pbx_id,site_id,department_id,employee_id,trunk_group_id,extension_number,
+        correlation_key,started_at,ended_at,direction,destination_type,outcome,billing_status,calling_party,called_party,base_cost_centavos)
+        VALUES (?,?,?,?,?,'3100',?,'2021-02-12','2021-02-12','OUTBOUND','MOBILE','ANSWERED','RATED','3100','T001',?)`)
+        .run(controller, site, dept, emp, trunk, code, code === 'EAST' ? 100 : 200);
+    }
+    for (const groupBy of ['emp', 'dept', 'site', 'ext', 'tg'] as const) {
+      const filters = { startDate: '2021-02-12', endDate: '2021-02-12', groupBy };
+      const data = buildReportDataset('custom_builder', filters);
+      expect(data.rows, groupBy).toHaveLength(2);
+      expect(data.summaryGroups?.map(row => row.baseCostCentavos)).toEqual([200, 100]);
+      expect(new Set(data.rows.map(row => row[0])).size).toBe(2);
+      expect(data.rows.map(row => row[0])).toEqual(data.summaryGroups?.map(g => g.label));
+      expect(buildReportDataset('custom_builder', filters, {fullExport:true}).rows).toEqual(data.rows);
+    }
+  } finally {
+    db.exec('ROLLBACK TO namesakes; RELEASE namesakes');
+  }
+});
+
+it('counts each call once with legacy duplicate account mappings and unifies case variants', async () => {
+  db.exec('SAVEPOINT legacy_codes');
+  try {
+    db.exec(`INSERT INTO account_codes(code,description) VALUES ('ABC','First project'),(' abc ','Old alias');
+      INSERT INTO logical_calls(pbx_id,site_id,correlation_key,started_at,ended_at,direction,destination_type,
+        outcome,billing_status,calling_party,called_party,account_code,subscriber_charge_centavos)
+      VALUES (1,1,'acct-A','2021-03-09','2021-03-09','OUTBOUND','LOCAL','ANSWERED','RATED','301','T001','ABC',123),
+             (1,1,'acct-B','2021-03-09','2021-03-09','OUTBOUND','LOCAL','ANSWERED','RATED','302','T001','abc',234)`);
+    const filters = { startDate: '2021-03-09', endDate: '2021-03-09' };
+    const data = buildReportDataset('account_code_accounting', filters);
+    expect(data.totalCalls).toBe(2);
+    expect(data.rows).toHaveLength(1);
+    expect(data.summaryGroups?.[0]).toMatchObject({label:'ABC — First project', subscriberChargeCentavos:357});
+    const drill = await (await post('/reports/drilldown', {reportType:'account_code_accounting', ...filters})).json();
+    const list = await fetch(base + '/calls?' + new URLSearchParams(filters), {headers}).then(r => r.json());
+    for (const result of [drill, list]) {
+      expect(result.total).toBe(2);
+      expect(result.items).toHaveLength(2);
+      expect(result.items[0].account_code_description).toBe('First project');
+    }
+  } finally {
+    db.exec('ROLLBACK TO legacy_codes; RELEASE legacy_codes');
+  }
+});
+
+it('keeps PDF page numbers on their data page', async () => {
+  const job = await writeReportExportFile({reportType:'detailed_calls',format:'pdf',
+    filters:{startDate:'2002-01-01',endDate:'2002-01-01'},generatedBy:'test'});
+  const pdf = fs.readFileSync(path.join(REPORTS_DIR, job.fileName), 'latin1');
+  expect(pdf.match(/\/Type\s*\/Page\b/g)).toHaveLength(1);
+});

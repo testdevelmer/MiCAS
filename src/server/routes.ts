@@ -1,4 +1,4 @@
-import { callAttributionSql, callIsOpenSql, callExtExpr, effectiveEmpIdSql, effectiveEmpNameSql, resolvedExtSql } from './call-attribution.ts';
+import { accountCenterSql, accountCodeJoinSql, callAttributionSql, callIsOpenSql, callExtExpr, effectiveEmpIdSql, effectiveEmpNameSql, resolvedExtSql } from './call-attribution.ts';
 import { parseDelimitedRows } from './delimited.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
 import { phpToCentavos } from '../lib/money.ts';
@@ -1377,7 +1377,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        LEFT JOIN departments d ON d.id = lc.department_id
        LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
-       LEFT JOIN account_codes ac ON LOWER(TRIM(ac.code)) = LOWER(TRIM(lc.account_code))
+       ${accountCodeJoinSql}
        WHERE ${whereSql}
        ORDER BY ${sortKey} ${sortDir}, lc.id ${sortDir}
        LIMIT ? OFFSET ?`
@@ -1984,7 +1984,7 @@ apiRouter.get('/calls/:id', requireAuth, (req, res) => {
        LEFT JOIN departments d ON d.id = lc.department_id
        LEFT JOIN cost_centers cc ON cc.id = lc.cost_center_id
        LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
-       LEFT JOIN account_codes ac ON LOWER(TRIM(ac.code)) = LOWER(TRIM(lc.account_code))
+       ${accountCodeJoinSql}
        WHERE lc.id = ?`
     )
     .get(id);
@@ -6840,6 +6840,11 @@ const accountCodeMutationSchema = z.object({
 // An account mapping overrides the employee default. Releasing the mapping
 // restores that default, without disturbing separately assigned cost centers.
 function syncAccountCenter(code: string, previous: number | null, next: number | null): number {
+  // An older database can have another alias left after a rename or deletion.
+  if (next === null) {
+    const remaining = db.prepare(accountCenterSql).get(code) as { cost_center_id: number | null } | undefined;
+    next = remaining?.cost_center_id ?? null;
+  }
   if (previous === null && next === null) return 0;
   const inherited = '(SELECT e.cost_center_id FROM employees e WHERE e.id = lc.employee_id)';
   return db.prepare(`
@@ -7109,7 +7114,7 @@ function syncOpenCallsForExtension(pbxId: number, extensionNumber: string, from 
        AND (ea.effective_to IS NULL OR ea.effective_to >= ?)
      ORDER BY ea.effective_from DESC, ea.id DESC LIMIT 1`
   );
-  const acLookup = db.prepare('SELECT cost_center_id FROM account_codes WHERE LOWER(TRIM(code)) = LOWER(TRIM(?)) LIMIT 1');
+  const acLookup = db.prepare(accountCenterSql);
   const updateCall = db.prepare(
     'UPDATE logical_calls SET employee_id = ?, department_id = ?, cost_center_id = ? WHERE id = ?'
   );

@@ -1,3 +1,4 @@
+import { accountCenterSql } from '../call-attribution.ts';
 import { db } from '../db.ts';
 import { classifyCallLeg, type AreaCodeRule } from './classifier.ts';
 import type { ParsedSmdrResult } from './parser.ts';
@@ -56,7 +57,7 @@ function resolveEmployeeForExtension(
 function resolveAccountCodeCostCenter(accountCode: string | null): number | null {
   if (!accountCode || !accountCode.trim()) return null;
   const row = db
-    .prepare('SELECT cost_center_id FROM account_codes WHERE LOWER(TRIM(code)) = LOWER(TRIM(?)) LIMIT 1')
+    .prepare(accountCenterSql)
     .get(accountCode) as { cost_center_id: number | null } | undefined;
   return row?.cost_center_id ?? null;
 }
@@ -314,6 +315,8 @@ export function processAndCorrelateParsedLeg(params: {
         : parsed.callingParty ?? '';
 
     const owner = resolveEmployeeForExtension(params.pbxId, primaryExt, startedAtIso);
+    // A transfer retains the first nonblank account code. Apply a later
+    // leg's account mapping only when accepting its code for the first time.
     const accountCodeCostCenterId = resolveAccountCodeCostCenter(parsed.accountCode ?? null);
     const resolvedCostCenterId = accountCodeCostCenterId ?? owner.costCenterId;
 
@@ -354,11 +357,12 @@ export function processAndCorrelateParsedLeg(params: {
                dialed_digits = ?,
                normalized_number = ?, classification_reason = ?, trunk_identifier = ?,
                trunk_group_id = ?,
-               account_code = COALESCE(account_code, ?),
+               account_code = COALESCE(NULLIF(TRIM(account_code), ''), ?),
                extension_number = COALESCE(extension_number, ?),
                employee_id = COALESCE(employee_id, ?),
                department_id = COALESCE(department_id, ?),
-               cost_center_id = COALESCE(?, cost_center_id, ?)
+               cost_center_id = CASE WHEN NULLIF(TRIM(account_code), '') IS NULL
+                                     THEN COALESCE(?, cost_center_id, ?) ELSE cost_center_id END
            WHERE id = ?`
         ).run(
           minStart,
@@ -428,11 +432,12 @@ export function processAndCorrelateParsedLeg(params: {
                dialed_digits = COALESCE(dialed_digits, ?),
                trunk_identifier = COALESCE(trunk_identifier, ?),
                trunk_group_id = COALESCE(trunk_group_id, ?),
-               account_code = COALESCE(account_code, ?),
+               account_code = COALESCE(NULLIF(TRIM(account_code), ''), ?),
                extension_number = COALESCE(extension_number, ?),
                employee_id = COALESCE(employee_id, ?),
                department_id = COALESCE(department_id, ?),
-               cost_center_id = COALESCE(?, cost_center_id, ?)
+               cost_center_id = CASE WHEN NULLIF(TRIM(account_code), '') IS NULL
+                                     THEN COALESCE(?, cost_center_id, ?) ELSE cost_center_id END
            WHERE id = ?`
         ).run(
           minStart,
