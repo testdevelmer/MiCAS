@@ -323,7 +323,10 @@ const MODULE_GUIDE: Array<{
       'Switch any report—including Department Accounting Summary and Outbound Call Detail—between Summary, Usage View (telecom), and Cost View (finance).',
       'In Summary, change the chart metric, expand a bar for details, or move the slider to inspect a day or hour. Select a ring segment or its legend entry to open the matching calls.',
       'Click any Site, Trunk / Route, Destination, or combined breakdown row in either Usage or Cost view to drill into the exact same underlying call records.',
-      'Save filtered reports and columns, compare periods, configure scheduled exports (Direct SMTP or sendmail fallback + webhooks), and review the notification delivery log.',
+      'Save filtered reports and columns, compare periods, and configure scheduled exports via SMTP or sendmail.',
+      'The weekly and monthly presets use the selected site. Current and saved reports keep their own filters. Each run covers the previous completed period.',
+      'Edit recipients to stop queued deliveries to removed addresses. Pause stops future automatic runs. Run now sends a one-time report even when paused.',
+      'Open History to check mail submission and download exports. If mail is unconfigured, the file is still available. Review email and webhook retries in the delivery log.',
     ],
   },
   {
@@ -366,7 +369,7 @@ const MODULE_GUIDE: Array<{
       'Dedicated accountability ledger tracking security events, configuration updates, sign-ins, tariff edits, billing locks, carrier reconciliations, user changes, notification tests, and exports across all operators.',
     keyActions: [
       'Switch to Other Users Only to isolate actions made by colleagues separate from your own session.',
-      'Toggle Changes Only (Hide Logins) to focus strictly on configuration, data, and billing modifications.',
+      'Changes Only hides both sign-ins and sign-outs. Operator names match the capitalization used at sign-in.',
       'Filter by specific operator, module category, date range, or text search, and export up to 5,000 events as CSV.',
     ],
   },

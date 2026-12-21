@@ -78,6 +78,7 @@ export interface NotificationDeliveryRow {
   response_code: number | null;
   created_at: string;
   sent_at: string | null;
+  retired_at: string | null;
   updated_at: string;
 }
 
@@ -822,6 +823,20 @@ export function processDeliveryById(deliveryId: number): Promise<NotificationDel
   return runDatabaseTask(() => deliver(deliveryId));
 }
 
+// Existing queues and restored snapshots may predate recipient retirement.
+// Check the current schedule before a worker or manual retry can send a report.
+function isRetiredReportDelivery(row: NotificationDeliveryRow): boolean {
+  if (row.retired_at) return true;
+  if (row.event_type !== 'report' || row.channel === 'webhook' || !row.source_id?.startsWith('schedule-run:')) return false;
+  const recipients = db.prepare(`SELECT s.recipients FROM report_schedule_runs r
+    JOIN report_schedules s ON s.id=r.schedule_id WHERE r.id=?`)
+    .pluck().get(row.source_id.slice('schedule-run:'.length)) as string | undefined;
+  if (recipients && parseEmailList(recipients)?.includes(row.target.trim().toLowerCase())) return false;
+  db.prepare(`UPDATE notification_deliveries SET status='failed', retired_at=datetime('now'),
+    last_error='Recipient removed from report schedule.', updated_at=datetime('now') WHERE id=?`).run(row.id);
+  return true;
+}
+
 async function deliver(deliveryId: number): Promise<NotificationDeliveryRow | null> {
   if (inFlightDeliveries.has(deliveryId)) {
     return (db.prepare('SELECT * FROM notification_deliveries WHERE id = ?').get(deliveryId) as NotificationDeliveryRow | undefined) ?? null;
@@ -830,6 +845,9 @@ async function deliver(deliveryId: number): Promise<NotificationDeliveryRow | nu
     .prepare('SELECT * FROM notification_deliveries WHERE id = ?')
     .get(deliveryId) as NotificationDeliveryRow | undefined;
   if (!row || row.status === 'sent') return row ?? null;
+  if (isRetiredReportDelivery(row)) {
+    return db.prepare('SELECT * FROM notification_deliveries WHERE id=?').get(deliveryId) as NotificationDeliveryRow;
+  }
 
   inFlightDeliveries.add(deliveryId);
   try {
@@ -852,6 +870,9 @@ async function deliver(deliveryId: number): Promise<NotificationDeliveryRow | nu
         throw new Error('Invalid report attachment path.');
       }
       attachment = { filename: path.basename(safePath), content: await readFile(safePath) };
+      // A recipient can be removed while the attachment is being read.
+      const current = db.prepare('SELECT * FROM notification_deliveries WHERE id=?').get(deliveryId) as NotificationDeliveryRow;
+      if (current.retired_at) return current;
     }
 
     const detailLines = Object.entries(payload.details ?? {})
@@ -894,8 +915,10 @@ async function deliver(deliveryId: number): Promise<NotificationDeliveryRow | nu
       ? (err as { statusCode: number }).statusCode
       : null;
     const errMessage = err instanceof Error ? err.message.slice(0, 400) : 'Delivery failed.';
-    // An endpoint can be retired while its transport is awaiting a response.
-    if (row.channel === 'webhook' && !db.prepare('SELECT webhook_id FROM notification_deliveries WHERE id=?').pluck().get(deliveryId)) {
+    // A destination can be retired while the transport is awaiting a response.
+    const destination = db.prepare('SELECT webhook_id, retired_at FROM notification_deliveries WHERE id=?')
+      .get(deliveryId) as Pick<NotificationDeliveryRow, 'webhook_id' | 'retired_at'>;
+    if (destination.retired_at || (row.channel === 'webhook' && !destination.webhook_id)) {
       db.prepare(`UPDATE notification_deliveries SET status='failed', attempts=?,
         last_error=COALESCE(last_error, 'Webhook endpoint was removed.'), updated_at=datetime('now') WHERE id=?`)
         .run(nextAttempts, deliveryId);
@@ -955,6 +978,9 @@ export async function retryDeliveryManually(deliveryId: number): Promise<Notific
     throw Object.assign(new Error(existing.status === 'sent' ? 'This delivery was already sent.' : 'Delivery is already in progress.'), { status: 409 });
   }
 
+  if (isRetiredReportDelivery(existing)) {
+    throw Object.assign(new Error('This recipient was removed from the schedule.'), { status: 409 });
+  }
   if (existing.channel === 'webhook' && !existing.webhook_id) {
     throw Object.assign(new Error('The original webhook destination is no longer available.'), { status: 409 });
   }
@@ -1049,7 +1075,7 @@ export function listNotificationDeliveries(opts: {
   const offset = Math.min(Math.max(0, opts.offset ?? 0), Math.max(0, Math.ceil(total / limit) - 1) * limit);
   const items = db.prepare(`
     SELECT id, channel, webhook_id, event_type, source_id, target, subject, attachment_filename,
-           status, attempts, max_attempts, next_attempt_at, last_error, response_code, created_at, updated_at, sent_at
+           status, attempts, max_attempts, next_attempt_at, last_error, response_code, created_at, updated_at, sent_at, retired_at
     FROM notification_deliveries ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?
   `).all(...params, limit, offset) as Omit<NotificationDeliveryRow, 'payload_json'>[];
 

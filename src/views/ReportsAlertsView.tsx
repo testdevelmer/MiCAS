@@ -4,7 +4,7 @@ import { ReportSummaryCharts } from '../components/charts/ReportSummaryCharts.ts
 import type { ReportDatasetResult as ReportPreviewData, ReportDrillFilter, ReportViewMode, ReconciliationTotals } from '../server/reports.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
 import { PeriodComparison } from '../components/PeriodComparison.tsx';
-import { Check, ChevronDown, Columns3, Copy, Download, ExternalLink, FileSpreadsheet, FileText, GitCompareArrows, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, Columns3, Copy, Download, ExternalLink, FileSpreadsheet, FileText, GitCompareArrows, RefreshCw, Trash2, X } from 'lucide-react';
 import { type FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CallDetailDrawer } from '../components/CallDetailDrawer.tsx';
 import { Modal } from '../components/ui/Modal.tsx';
@@ -16,7 +16,8 @@ import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } fro
 import { destinationColor, getChartTheme, useDocumentTheme } from '../lib/chart-theme.ts';
 import { isDepartmentScopedRole } from '../lib/permissions.ts';
 import { formatEmployeeExtension } from '../lib/formatEmployeeExtension.ts';
-import type { CallFilterPreset, CallRecordRow, ReportScheduleRun, ReportSettings, SavedReport, UserRole } from '../types/smdr.ts';
+import type { CallFilterPreset, CallRecordRow, ReportSettings, SavedReport, UserRole } from '../types/smdr.ts';
+import { ReportSchedulesPanel, type ReportSchedule } from '../components/ReportSchedulesPanel.tsx';
 import { DeliveryLogPanel } from '../components/DeliveryLogPanel.tsx';
 import { NotificationSettingsPanel } from '../components/NotificationSettingsPanel.tsx';
 
@@ -55,18 +56,6 @@ interface ReportJob {
   row_count: number;
   generated_by: string;
   created_at: string;
-}
-
-interface ReportSchedule {
-  id: number;
-  name: string;
-  report_type: string;
-  frequency: string;
-  format: string;
-  recipients: string;
-  enabled: number;
-  configured?: number;
-  missing_settings?: number;
 }
 
 interface AlertRule {
@@ -232,16 +221,6 @@ export function ReportsAlertsView({
     totals: ReconciliationTotals;
   } | null>(null);
   const [selectedDrillCallId, setSelectedDrillCallId] = useState<number | null>(null);
-  const [showAddSchedule, setShowAddSchedule] = useState(false);
-  const [schedName, setSchedName] = useState('Monthly department chargeback');
-  const [schedFrequency, setSchedFrequency] = useState('monthly');
-  const [scheduleTemplate, setScheduleTemplate] = useState('monthly');
-  const [historySchedule, setHistorySchedule] = useState<number | null>(null);
-  const [scheduleRuns, setScheduleRuns] = useState<ReportScheduleRun[]>([]);
-  const [scheduleBusy, setScheduleBusy] = useState<number | null>(null);
-  const [schedFormat, setSchedFormat] = useState<'pdf' | 'xlsx' | 'csv'>('pdf');
-  const [schedRecipients, setSchedRecipients] = useState('');
-
   // Alerts state
   const [alertTab, setAlertTab] = useState<'feed' | 'rules' | 'delivery'>('feed');
   const [alertFilter, setAlertFilter] = useState<'all' | 'open' | 'ack'>('all');
@@ -268,7 +247,6 @@ export function ReportsAlertsView({
   const [errorMsg, setErrorMsg] = useState('');
   const catalogSectionRef = useRef<HTMLElement | null>(null);
   const catalogRequest = useRef(0);
-  const historyRequest = useRef(0);
   const drillRequestRef = useRef(0);
   const [catalogHeight, setCatalogHeight] = useState<number | null>(null);
 
@@ -587,95 +565,6 @@ export function ReportsAlertsView({
       await loadReports();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to remove saved report.');
-    }
-  }
-
-  async function loadScheduleHistory(id: number) {
-    const requestId = ++historyRequest.current;
-    setHistorySchedule(id);
-    setScheduleRuns([]);
-    try {
-      const response = await apiFetch<{ runs: ReportScheduleRun[] }>(`/api/v1/reports/schedules/${id}/runs`);
-      if (requestId === historyRequest.current) setScheduleRuns(response.runs);
-    } catch (err) {
-      if (requestId === historyRequest.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to load run history.');
-    }
-  }
-
-  async function executeSchedule(schedule: ReportSchedule) {
-    setScheduleBusy(schedule.id);
-    setErrorMsg('');
-    try {
-      if (!schedule.configured) {
-        await apiFetch(`/api/v1/reports/schedules/${schedule.id}`, {
-          method: 'PUT', body: JSON.stringify({ activateExecution: true, enabled: true }),
-        });
-        setNotice('Automatic execution enabled.');
-        await loadReports();
-      } else {
-        await apiFetch(`/api/v1/reports/schedules/${schedule.id}/run`, { method: 'POST' });
-        setDeliveryRefreshKey((k) => k + 1);
-        await loadScheduleHistory(schedule.id);
-        await loadReports();
-      }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to execute the schedule.');
-    } finally {
-      setScheduleBusy(null);
-    }
-  }
-
-  async function handleToggleSchedule(s: ReportSchedule) {
-    setErrorMsg('');
-    setNotice('');
-    try {
-      const res = await apiFetch<{ ok: boolean; enabled: boolean }>(`/api/v1/reports/schedules/${s.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ enabled: !s.enabled }),
-      });
-      setNotice(`Scheduled report "${s.name}" ${res.enabled ? 'activated' : 'paused'}.`);
-      await loadReports();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to update scheduled report');
-    }
-  }
-
-  async function handleCreateSchedule(e: FormEvent) {
-    e.preventDefault();
-    setErrorMsg('');
-    setNotice('');
-    const createdName = schedName.trim();
-    const saved = availableReports.find((report) => `saved:${report.id}` === scheduleTemplate);
-    if (scheduleTemplate === 'current' && !preview) return;
-    if (scheduleTemplate.startsWith('saved:') && !saved) {
-      setErrorMsg('Select an available saved report before scheduling.');
-      return;
-    }
-    const templateReport = scheduleTemplate === 'monthly' ? 'monthly_accounting'
-      : scheduleTemplate === 'weekly' ? 'unanswered_failed' : selectedReport;
-    try {
-      await apiFetch('/api/v1/reports/schedules', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: createdName,
-          reportType: saved?.reportType ?? templateReport,
-          filters: saved?.filters ?? (scheduleTemplate === 'current' ? currentReportSettings : {
-            groupBy: scheduleTemplate === 'weekly' ? 'call' : 'dept',
-          }),
-          frequency: schedFrequency,
-          activateExecution: true,
-          format: schedFormat,
-          recipients: schedRecipients,
-          enabled: true,
-        }),
-      });
-      setSchedName(scheduleTemplate === 'weekly' ? 'Weekly call exceptions' : 'Monthly department chargeback');
-      setSchedRecipients('');
-      setShowAddSchedule(false);
-      setNotice(`Added scheduled report "${createdName}".`);
-      await loadReports();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to add scheduled report');
     }
   }
 
@@ -2263,216 +2152,15 @@ export function ReportsAlertsView({
             </div>
           </section>
 
-          {/* Scheduled Reports Card */}
-          <section className="glass-panel rounded-[18px] overflow-hidden">
-            <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Scheduled reports</h2>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  Runs at 06:00 in the enterprise time zone. Reports cover the previous completed calendar period.
-                </p>
-              </div>
-              {canManageSchedules && (
-                <button
-                  type="button"
-                  onClick={() => setShowAddSchedule((v) => !v)}
-                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{showAddSchedule ? 'Close' : 'Add schedule'}</span>
-                </button>
-              )}
-            </div>
-
-            {showAddSchedule && canManageSchedules && (
-              <form
-                onSubmit={handleCreateSchedule}
-                className="p-4 border-b border-[var(--glass-line)] glass-subsurface grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs items-end ui-notice-enter"
-              >
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Report preset</span>
-                  <select value={scheduleTemplate} className="glass-input px-2.5 py-1.5"
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setScheduleTemplate(value);
-                      if (value === 'monthly' || value === 'weekly') {
-                        setSchedFrequency(value);
-                        setSchedName(value === 'monthly' ? 'Monthly department chargeback' : 'Weekly call exceptions');
-                      }
-                    }}>
-                    <option value="monthly">Monthly department chargeback</option>
-                    <option value="weekly">Weekly call exceptions</option>
-                    <option value="current">Current report settings</option>
-                    {availableReports.map((report) => <option key={report.id} value={`saved:${report.id}`}>{report.name}</option>)}
-                  </select>
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Schedule name</span>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Monthly Department Rollup"
-                    value={schedName}
-                    onChange={(e) => setSchedName(e.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Cadence</span>
-                  <select value={schedFrequency} onChange={(event) => setSchedFrequency(event.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]">
-                    <option value="daily">Daily</option>
-                    <option value="weekly">Weekly · Monday</option>
-                    <option value="monthly">Monthly · First day</option>
-                  </select>
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Format</span>
-                  <select
-                    value={schedFormat}
-                    onChange={(e) => setSchedFormat(e.target.value as 'pdf' | 'xlsx' | 'csv')}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                  >
-                    <option value="pdf">PDF</option>
-                    <option value="xlsx">Excel (.xlsx)</option>
-                    <option value="csv">CSV</option>
-                  </select>
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Recipients</span>
-                  <input
-                    type="text"
-                    required
-                    placeholder="finance@example.com"
-                    value={schedRecipients}
-                    onChange={(e) => setSchedRecipients(e.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                  />
-                </label>
-                <button
-                  type="submit"
-                  disabled={scheduleTemplate === 'current' && !preview}
-                  className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
-                >
-                  Save schedule
-                </button>
-              </form>
-            )}
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)]">
-                  <tr>
-                    <th className="text-left px-4 py-2 font-medium">Report</th>
-                    <th className="text-left px-4 py-2 font-medium">Schedule</th>
-                    <th className="text-left px-4 py-2 font-medium">Format</th>
-                    <th className="text-left px-4 py-2 font-medium">Recipients</th>
-                    <th className="text-right px-4 py-2 font-medium">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--glass-line)]">
-                  {schedules.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
-                        No scheduled deliveries configured.
-                      </td>
-                    </tr>
-                  ) : (
-                    schedules.map((s) => (
-                      <tr key={s.id} className="hover:bg-[var(--glass-hover)]">
-                        <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">
-                          {s.name}
-                          {Boolean(s.missing_settings) && (
-                            <p className="mt-1 max-w-xs whitespace-normal text-xs text-amber-800 dark:text-amber-200">
-                              This older schedule has no saved filters. Enabling it includes all sites and departments.
-                              Create a new schedule to limit the results.
-                            </p>
-                          )}
-                        </td>
-                        <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">{s.frequency}</td>
-                        <td className="px-4 py-2.5 font-mono uppercase text-slate-600 dark:text-slate-300">
-                          {s.format}
-                        </td>
-                        <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">{s.recipients}</td>
-                        <td className="px-4 py-2.5 text-right">
-                          {canManageSchedules && (
-                            <div className="mb-1 flex flex-wrap justify-end gap-2">
-                              <button type="button" className="glass-btn-secondary px-2 py-1"
-                                onClick={() => void loadScheduleHistory(s.id)}>History</button>
-                              <button type="button" className="glass-btn-secondary px-2 py-1"
-                                disabled={scheduleBusy !== null}
-                                onClick={() => void executeSchedule(s)}>
-                                {scheduleBusy === s.id ? 'Working…' : s.configured ? 'Run now' : 'Enable runs'}
-                              </button>
-                            </div>
-                          )}
-                          {canManageSchedules && s.configured ? (
-                            <button
-                              type="button"
-                              onClick={() => handleToggleSchedule(s)}
-                              className={`font-semibold hover:underline ${
-                                s.enabled
-                                  ? 'text-emerald-700 dark:text-emerald-400'
-                                  : 'text-slate-500 dark:text-slate-400'
-                              }`}
-                              title="Click to toggle schedule Active / Paused"
-                            >
-                              {s.enabled ? 'Active' : 'Paused'}
-                            </button>
-                          ) : (
-                            <span
-                              className={`font-semibold ${
-                                s.enabled
-                                  ? 'text-emerald-700 dark:text-emerald-400'
-                                  : 'text-slate-500 dark:text-slate-400'
-                              }`}
-                            >
-                              {s.configured ? (s.enabled ? 'Active' : 'Paused') : 'Setup required'}
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          {historySchedule !== null && (
-            <section className="glass-panel space-y-2 rounded-[18px] p-4 text-xs">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold">{schedules.find((schedule) => schedule.id === historySchedule)?.name} · Run history</h2>
-                <button type="button" className="glass-btn-secondary px-2 py-1"
-                  onClick={() => setHistorySchedule(null)}>Close history</button>
-              </div>
-              {!scheduleRuns.length && <p>No recorded runs.</p>}
-              <ul className="max-h-80 divide-y divide-[var(--glass-line)] overflow-auto">
-                {scheduleRuns.map((run) => (
-                  <li key={run.id} className="space-y-1 py-2">
-                    <div className="flex flex-wrap justify-between gap-2">
-                      <span>{formatTimestamp(run.started_at)} UTC · {run.start_date} to {run.end_date} · {run.status}</span>
-                      {run.job_id && <button type="button" className="glass-btn-secondary px-2 py-1"
-                        onClick={() => {
-                          apiDownload(`/api/v1/reports/${run.job_id}/download`, run.file_name || 'scheduled-report')
-                            .catch((error) => setErrorMsg(error.message));
-                        }}>Download export</button>}
-                    </div>
-                    {run.error && <p>{run.error}</p>}
-                    {run.deliveries.map((delivery) => (
-                      <p key={delivery.recipient}>{delivery.recipient} · {delivery.status === 'unconfigured'
-                        ? 'Mail transport unconfigured'
-                        : delivery.status === 'submitted' ? 'Accepted by mail transport'
-                          : delivery.status === 'retrying' ? 'Queued for automatic retry' : delivery.status === 'pending' ? 'Pending delivery' : 'Delivery failed'}
-                        {delivery.error && ` · ${delivery.error}`}</p>
-                    ))}
-                  </li>
-                ))}
-              </ul>
-            </section>
+          {canManageSchedules && (
+            <ReportSchedulesPanel schedules={schedules} sites={reportSites} departments={departments}
+              siteId={numericSiteId} reportType={selectedReport} reportName={currentDef?.name ?? selectedReport}
+              current={preview ? currentReportSettings : undefined} saved={availableReports} reload={loadReports}
+              refreshKey={deliveryRefreshKey} onDeliveryActivity={() => setDeliveryRefreshKey(k => k + 1)} />
           )}
 
-          {canViewDeliveries && <DeliveryLogPanel canRetry={canManageSchedules} refreshKey={deliveryRefreshKey} />}
+          {canViewDeliveries && <DeliveryLogPanel canRetry={canManageSchedules} refreshKey={deliveryRefreshKey}
+            onRetry={() => setDeliveryRefreshKey(k => k + 1)} />}
 
           {/* Export Archive Card (Retained for re-downloading past CSV / XLSX / PDF artifacts) */}
           <section className="glass-panel rounded-[18px] overflow-hidden">

@@ -48,7 +48,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
   const [actors, setActors] = useState<AuditLogActorOption[]>([]);
 
   const [scope, setScope] = useState<AuditScope>('all');
-  const [selectedUser, setSelectedUser] = useState('all');
+  const [selectedUser, setSelectedUser] = useState('');
   const [category, setCategory] = useState('all');
   const [excludeLogins, setExcludeLogins] = useState(false);
   const [startDate, setStartDate] = useState('');
@@ -77,7 +77,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
       qs.set('page', String(targetPage));
       qs.set('limit', '30');
     }
-    if (selectedUser !== 'all') qs.set('username', selectedUser);
+    if (selectedUser !== '') qs.set('username', selectedUser);
     if (excludeLogins) qs.set('excludeLogins', '1');
     if (startDate) qs.set('startDate', startDate);
     if (endDate) qs.set('endDate', endDate);
@@ -139,7 +139,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
 
   function handleResetFilters() {
     setScope('all');
-    setSelectedUser('all');
+    setSelectedUser('');
     setCategory('all');
     setExcludeLogins(false);
     setStartDate('');
@@ -151,7 +151,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
   const totalPages = Math.max(1, Math.ceil(total / 30));
   const hasFilters =
     scope !== 'all' ||
-    selectedUser !== 'all' ||
+    selectedUser !== '' ||
     category !== 'all' ||
     excludeLogins ||
     startDate !== '' ||
@@ -159,7 +159,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
     search.trim() !== '';
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Audit Logs</h1>
@@ -204,16 +204,16 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             onClick={() => {
               setScope('others');
               setExcludeLogins(true);
-              setSelectedUser('all');
+              setSelectedUser('');
             }}
             className={`glass-panel p-4 text-left transition-all cursor-pointer ${
-              scope === 'others' && excludeLogins
+              scope === 'others' && selectedUser === '' && excludeLogins
                 ? 'ring-2 ring-[var(--dashboard-accent)]/70'
                 : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
             }`}
           >
             <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
-              <span className="font-medium truncate">Changes by Other Users</span>
+              <span className="font-medium">Others’ changes</span>
               <UserCheck className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0" />
             </div>
             <div className="mt-2 text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
@@ -228,24 +228,24 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             type="button"
             onClick={() => {
               setScope('all');
-              setSelectedUser('all');
+              setSelectedUser('');
               setExcludeLogins(true);
             }}
             className={`glass-panel p-4 text-left transition-all cursor-pointer ${
-              scope === 'all' && selectedUser === 'all' && excludeLogins
+              scope === 'all' && selectedUser === '' && excludeLogins
                 ? 'ring-2 ring-[var(--dashboard-accent)]/70'
                 : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
             }`}
           >
             <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
-              <span className="font-medium truncate">All Config &amp; Data Changes</span>
+              <span className="font-medium">All changes</span>
               <ShieldCheck className="w-4 h-4 text-sky-700 dark:text-sky-300 shrink-0" />
             </div>
             <div className="mt-2 text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
               {summary.changeEvents.toLocaleString()}
             </div>
             <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              Excludes sign-in sessions
+              Excludes sign-ins and sign-outs
             </div>
           </button>
 
@@ -253,37 +253,37 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             type="button"
             onClick={() => {
               setScope('all');
-              setSelectedUser('all');
+              setSelectedUser('');
               setExcludeLogins(false);
             }}
             className={`glass-panel p-4 text-left transition-all cursor-pointer ${
-              scope === 'all' && selectedUser === 'all' && !excludeLogins
+              scope === 'all' && selectedUser === '' && !excludeLogins
                 ? 'ring-2 ring-[var(--dashboard-accent)]/70'
                 : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
             }`}
           >
             <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
-              <span className="font-medium truncate">Total Recorded Events</span>
+              <span className="font-medium">Total events</span>
               <ScrollText className="w-4 h-4 text-indigo-700 dark:text-indigo-300 shrink-0" />
             </div>
             <div className="mt-2 text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
               {summary.totalEvents.toLocaleString()}
             </div>
             <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              Matching date &amp; module filters
+              Before operator filters
             </div>
           </button>
 
           <div className="glass-panel p-4">
             <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
-              <span className="font-medium truncate">Active Operators</span>
+              <span className="font-medium">Operators</span>
               <Users className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0" />
             </div>
             <div className="mt-2 text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
               {summary.distinctActors.toLocaleString()}
             </div>
             <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              Distinct accounts in scope
+              Distinct accounts
             </div>
           </div>
         </div>
@@ -307,7 +307,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
                 onClick={() => {
                   setScope(val);
                   if (val === 'others' || val === 'mine') {
-                    setSelectedUser('all');
+                    setSelectedUser('');
                   }
                 }}
                 className="glass-seg-btn text-slate-700 dark:text-slate-300 whitespace-nowrap"
@@ -369,14 +369,14 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             onChange={(e) => {
               const nextUser = e.target.value;
               setSelectedUser(nextUser);
-              if (nextUser !== 'all') {
+              if (nextUser !== '') {
                 setScope('all');
               }
             }}
             aria-label="Filter by operator"
-            className="glass-input px-2.5 py-1.5 text-xs"
+            className="glass-input max-w-full min-w-0 px-2.5 py-1.5 text-xs max-sm:w-full"
           >
-            <option value="all">All Operators</option>
+            <option value="">All Operators</option>
             {actors.map((a) => (
               <option key={a.username} value={a.username}>
                 {a.fullName ? `${a.fullName} (${a.username})` : a.username}
@@ -389,7 +389,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             value={category}
             onChange={(e) => setCategory(e.target.value)}
             aria-label="Filter by module category"
-            className="glass-input px-2.5 py-1.5 text-xs"
+            className="glass-input max-w-full min-w-0 px-2.5 py-1.5 text-xs max-sm:w-full"
           >
             {CATEGORY_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -398,14 +398,14 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             ))}
           </select>
 
-          <div className="date-range flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
+          <div className="date-range grid w-full grid-cols-[auto_minmax(0,1fr)] sm:flex sm:w-auto items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
             <span>From</span>
             <input
               type="date"
               value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
               aria-label="Audit log start date"
-              className="glass-input px-2 py-1 text-xs font-mono"
+              className="glass-input min-w-0 w-full sm:w-auto px-2 py-1 text-xs font-mono"
             />
             <span>To</span>
             <input
@@ -413,7 +413,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
               aria-label="Audit log end date"
-              className="glass-input px-2 py-1 text-xs font-mono"
+              className="glass-input min-w-0 w-full sm:w-auto px-2 py-1 text-xs font-mono"
             />
           </div>
 
@@ -436,10 +436,10 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
       )}
 
       {/* Audit Event Table */}
-      <div className="glass-panel overflow-hidden">
+      <div className="glass-panel overflow-hidden @container">
         <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
+          <table aria-label="Audit events" className="w-full text-xs @max-[850px]:block">
+            <thead className="@max-[850px]:sr-only glass-subsurface border-b text-slate-600 dark:text-slate-400">
               <tr>
                 <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">Timestamp (UTC)</th>
                 <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">Operator</th>
@@ -447,7 +447,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
                 <th className="text-left px-4 py-2.5 font-medium">Change Details</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
+            <tbody className="@max-[850px]:block divide-y divide-slate-200/50 dark:divide-white/10">
               {loading ? (
                 [1, 2, 3, 4, 5].map((n) => (
                   <tr key={n}>
@@ -473,12 +473,12 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
                 </tr>
               ) : (
                 items.map((log) => (
-                  <tr key={log.id} className="hover:bg-white/45 dark:hover:bg-white/5 transition-colors align-top">
-                    <td className="px-4 py-2.5 font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300">
-                      <div>{formatTimestamp(log.created_at)}</div>
+                  <tr key={log.id} className="hover:bg-white/45 dark:hover:bg-white/5 transition-colors align-top @max-[850px]:grid @max-[850px]:gap-2 @max-[850px]:py-3 @max-[850px]:[&>td]:py-0">
+                    <td className="px-4 py-2.5 font-mono tabular-nums text-slate-700 dark:text-slate-300 @max-[850px]:flex @max-[850px]:flex-wrap @max-[850px]:justify-between">
+                      <div>{formatTimestamp(log.created_at)}<span className="@min-[850px]:hidden"> UTC</span></div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">#{log.id}</div>
                     </td>
-                    <td className="px-4 py-2.5 whitespace-nowrap">
+                    <td className="px-4 py-2.5 min-w-0">
                       <div className="font-medium text-slate-900 dark:text-slate-100">
                         {log.actor_full_name || log.username}
                         {!log.is_other_user && (
@@ -492,14 +492,14 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
                         {log.actor_role ? ` · ${log.actor_role}` : ''}
                       </div>
                     </td>
-                    <td className="px-4 py-2.5 whitespace-nowrap">
+                    <td className="px-4 py-2.5 min-w-0">
                       <div className="font-mono font-semibold text-slate-900 dark:text-slate-100">{log.action}</div>
                       <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400">
                         {log.entity_type}
                         {log.entity_id ? ` · #${log.entity_id}` : ''}
                       </div>
                     </td>
-                    <td className="px-4 py-2.5 text-slate-700 dark:text-slate-300 min-w-[260px]">
+                    <td className="px-4 py-2.5 text-slate-700 dark:text-slate-300 @min-[850px]:min-w-[260px]">
                       {log.details}
                     </td>
                   </tr>
@@ -509,7 +509,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
           </table>
         </div>
 
-        <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+        <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex flex-wrap gap-2 items-center justify-between text-xs text-slate-600 dark:text-slate-400">
           <span className="tabular-nums">
             {loading ? 'Loading audit events…' : summaryLoaded ? (
               <>Showing {items.length} of {total.toLocaleString()} audit events · Page {page} of {totalPages}</>
@@ -520,7 +520,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
               type="button"
               disabled={filtersPending || page <= 1}
               onClick={() => loadAuditLogs(page - 1)}
-              className="glass-btn-secondary p-1.5 disabled:opacity-40"
+              className="glass-btn-secondary p-2.5 disabled:opacity-40"
               aria-label="Previous audit page"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
@@ -529,7 +529,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
               type="button"
               disabled={filtersPending || page >= totalPages}
               onClick={() => loadAuditLogs(page + 1)}
-              className="glass-btn-secondary p-1.5 disabled:opacity-40"
+              className="glass-btn-secondary p-2.5 disabled:opacity-40"
               aria-label="Next audit page"
             >
               <ChevronRight className="w-3.5 h-3.5" />

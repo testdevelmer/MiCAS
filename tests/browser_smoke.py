@@ -27,6 +27,7 @@ db.exec(`
   INSERT INTO sites (enterprise_id, name, site_code) VALUES (1, 'Branch', 'BRANCH');
   UPDATE pbx_systems SET site_id = (SELECT id FROM sites WHERE site_code='BRANCH') WHERE system_id='099';
   UPDATE report_schedules SET enabled = 0;
+  INSERT INTO audit_logs(username,action,entity_type,details) VALUES ('all','UPDATE','users','Single operator event');
   INSERT INTO tariff_plans (name) VALUES ('Alternate plan');
   INSERT INTO saved_reports (owner_id, name, report_type, filters_json)
     SELECT id, 'Damaged template', 'detailed_calls', '{broken' FROM users WHERE username = 'demo';
@@ -364,6 +365,50 @@ def check_ui(page, url, password):
 
     # A failed preview must never leave previous rows or downloads active.
     button("Reports").click()
+    # Both calendar presets honor the global site, even without a preview.
+    locations = page.get_by_label("Global site filter")
+    locations.select_option(label="Branch")
+    branch = int(locations.input_value())
+    panel = page.get_by_role("region", name="Scheduled reports", exact=True)
+    panel.get_by_role("button", name="Add schedule").click()
+    form = panel.get_by_role("form", name="New schedule")
+    expect(form).to_contain_text("Branch · All departments")
+    form.get_by_label("Report preset").select_option("weekly")
+    form.get_by_label("Schedule name").fill("Branch weekly")
+    form.get_by_label("Format").select_option("csv")
+    form.get_by_label("Recipients").fill("finance@example.invalid")
+    resize(320)
+    assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
+    with page.expect_request(lambda r: r.url.endswith("/reports/schedules") and r.method == "POST") as created:
+        form.get_by_role("button", name="Save schedule").click()
+    assert created.value.post_data_json["filters"]["siteId"] == branch
+    schedule = panel.get_by_role("article", name="Branch weekly")
+    expect(schedule).to_contain_text("Branch · All departments")
+    schedule.get_by_role("button", name="Edit recipients").click()
+    expect(schedule.get_by_role("button", name="Run now")).to_be_disabled()
+    address = "billing-team-with-long-alias-at-the-branch@example.invalid"
+    schedule.get_by_label("Recipients", exact=True).fill(address)
+    schedule.get_by_role("button", name="Save recipients").click()
+    expect(schedule.get_by_text(address, exact=True)).to_be_visible()
+    schedule.get_by_role("button", name="Pause", exact=True).click()
+    expect(schedule.get_by_role("button", name="Resume")).to_be_enabled()
+    schedule.get_by_role("button", name="Run now").click()
+    history = schedule.get_by_role("region", name="Run history")
+    expect(history).to_contain_text("Export only · Mail not configured")
+    expect(history).to_contain_text(address)
+    expect(history.get_by_role("button", name="Download export")).to_be_visible()
+    assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
+    page.route("**/reports/schedules/*/runs", lambda route: route.fulfill(
+        status=503, json={"error": "History offline"}), times=1)
+    history.get_by_role("button", name="Refresh history").click()
+    expect(history.get_by_role("alert")).to_contain_text("History offline")
+    expect(history.get_by_text("No recorded runs.")).to_have_count(0)
+    history.get_by_role("button", name="Retry history").click()
+    expect(history).to_contain_text("Mail not configured")
+    schedule.get_by_role("button", name="Close history").click()
+    resize(1440)
+    locations.select_option("all")
+    expect(schedule).to_contain_text("Branch · All departments")
     resize(1920)
     toolbar = page.get_by_role("region", name="Saved reports", exact=True)
     columns = toolbar.get_by_role("button", name=re.compile("^Report columns"))
@@ -553,6 +598,16 @@ def check_ui(page, url, password):
     resize(1440)
 
     button("Audit Logs").click()
+    events_table = page.get_by_role("table", name="Audit events")
+    operators = page.get_by_label("Filter by operator")
+    operators.select_option("all")
+    expect(events_table.get_by_text("Single operator event")).to_be_visible()
+    expect(events_table.get_by_text("LOGIN", exact=True)).to_have_count(0)
+    resize(320)
+    assert events_table.evaluate("table => table.scrollWidth <= table.parentElement.clientWidth")
+    expect(events_table.get_by_text("UPDATE", exact=True)).to_be_visible()
+    resize(1440)
+    operators.select_option("")
     page.get_by_label("Filter by module category").select_option("accounting")
     expect(page.get_by_text("Smoke test credit", exact=True)).to_be_visible()
     # A completed export must not restore the previous filter.

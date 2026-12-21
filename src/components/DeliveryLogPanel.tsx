@@ -17,11 +17,13 @@ interface DeliveryItem {
   response_code: number | null;
   created_at: string;
   sent_at: string | null;
+  retired_at: string | null;
 }
 
 interface DeliveryLogPanelProps {
   canRetry: boolean;
   refreshKey?: number;
+  onRetry?: () => void;
 }
 
 const STATUS_STYLE: Record<DeliveryItem['status'], string> = {
@@ -31,7 +33,7 @@ const STATUS_STYLE: Record<DeliveryItem['status'], string> = {
   failed: 'text-red-700 dark:text-red-300',
 };
 
-export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelProps) {
+export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: DeliveryLogPanelProps) {
   const [items, setItems] = useState<DeliveryItem[]>([]);
   const [total, setTotal] = useState(0);
   const [counts, setCounts] = useState({ pending: 0, retrying: 0, sent: 0, failed: 0 });
@@ -107,7 +109,8 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelP
       setErrorMsg(err instanceof Error ? err.message : 'Manual retry failed.');
     } finally {
       setRetryingId(null);
-      setRefresh(value => value + 1);
+      if (onRetry) onRetry();
+      else setRefresh(value => value + 1);
     }
   }
 
@@ -280,7 +283,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0 }: DeliveryLogPanelP
                   </td>
                   {canRetry && (
                     <td className="px-4 py-2 text-right whitespace-nowrap">
-                      {item.status !== 'sent' && (item.channel !== 'webhook' || item.webhook_id) && (
+                      {item.status !== 'sent' && !item.retired_at && (item.channel !== 'webhook' || item.webhook_id) && (
                         <button
                           type="button"
                           disabled={retryingId !== null || loading}

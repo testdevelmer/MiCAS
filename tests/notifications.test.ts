@@ -412,3 +412,91 @@ it('keeps webhook paths out of read-only settings and new delivery log entries',
   const queued = notifyCollectorEvent(pbxId, 'disconnected', 'offline')[0];
   expect(db.prepare('SELECT target FROM notification_deliveries WHERE id=?').pluck().get(queued)).toBe('Ops (https://example.invalid)');
 });
+
+function fixtureSchedule(recipients = 'ops@example.invalid') {
+  const id = db.prepare(`INSERT INTO report_schedules(name,report_type,frequency,recipients,format)
+    VALUES ('Branch daily','department_summary','daily',?,'csv')`).run(recipients).lastInsertRowid;
+  db.prepare("INSERT INTO report_schedule_settings(schedule_id,filters_json) VALUES (?, '{}')").run(id);
+  return id;
+}
+
+const scheduleHeaders = () => ({ Authorization: 'Bearer ' + sysAdminToken, 'Content-Type': 'application/json' });
+async function latestRun(id: number | bigint) {
+  return (await (await fetch(base + '/reports/schedules/' + id + '/runs', { headers: scheduleHeaders() })).json()).runs[0];
+}
+
+it('keeps an export available but never labels unconfigured email as completed', async () => {
+  vi.stubEnv('SMDR_REPORT_SENDMAIL', '');
+  try {
+    const id = fixtureSchedule();
+    const result = await fetch(base + '/reports/schedules/' + id + '/run', { method: 'POST', headers: scheduleHeaders() });
+    expect(result.status).toBe(201);
+    expect(await latestRun(id)).toMatchObject({ status: 'unconfigured', job_id: expect.any(Number),
+      deliveries: [{status: 'unconfigured'}] });
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it('shows report retries, exhausted attempts and successful recovery in run history', async () => {
+  const id = fixtureSchedule();
+  saveSmtpSettings({ enabled: true, host: 'mail.example.invalid', port: 587, security: 'starttls', username: '',
+    fromAddress: 'operator@example.invalid', alertRecipients: '' });
+  setNotificationTransportsForTest({ smtp: async () => { throw new Error('Temporary error'); } });
+  const result = await fetch(base + '/reports/schedules/' + id + '/run', { method: 'POST', headers: scheduleHeaders() });
+  const { runId } = await result.json();
+  const delivery = db.prepare("SELECT id FROM notification_deliveries WHERE source_id=? AND channel='smtp'")
+    .pluck().get('schedule-run:' + runId) as number;
+  expect(await latestRun(id)).toMatchObject({ status: 'retrying', deliveries: [{status: 'retrying'}] });
+  await processDeliveryById(delivery);
+  await processDeliveryById(delivery);
+  expect(await latestRun(id)).toMatchObject({ status: 'failed', deliveries: [{status: 'failed'}] });
+  setNotificationTransportsForTest({ smtp: async () => {} });
+  await retryDeliveryManually(delivery);
+  expect(await latestRun(id)).toMatchObject({ status: 'completed', error: null, deliveries: [{status: 'submitted'}] });
+});
+
+it('retires outstanding reports only for removed recipients, even after they are added back', async () => {
+  const original = 'old@example.invalid, keep@example.invalid';
+  const id = fixtureSchedule(original);
+  const run = db.prepare(`INSERT INTO report_schedule_runs(schedule_id,run_key,start_date,end_date,status,finished_at)
+    VALUES (?,'run','2026-02-01','2026-02-01','completed',datetime('now'))`).run(id).lastInsertRowid;
+  const removed = queueMail('old@example.invalid', 'schedule-run:' + run);
+  const retained = queueMail('keep@example.invalid', 'schedule-run:' + run);
+  const smtp = vi.fn(async () => {});
+  setNotificationTransportsForTest({ smtp });
+  for (const recipients of ['KEEP@example.invalid', original]) {
+    const result = await fetch(base + '/reports/schedules/' + id, {
+      method: 'PUT', headers: scheduleHeaders(), body: JSON.stringify({ recipients }),
+    });
+    expect(result.status).toBe(200);
+  }
+  await processDueNotificationDeliveries();
+  expect(smtp).toHaveBeenCalledTimes(1);
+  expect(smtp).toHaveBeenCalledWith(expect.objectContaining({to:'keep@example.invalid'}));
+  await expect(retryDeliveryManually(removed)).rejects.toMatchObject({ status: 409 });
+  expect(db.prepare('SELECT status FROM notification_deliveries WHERE id=?').pluck().get(retained)).toBe('sent');
+});
+
+it('rejects recipient replacement during a running export and leaves its settings intact', async () => {
+  const id = fixtureSchedule();
+  db.prepare(`INSERT INTO report_schedule_runs(schedule_id,run_key,start_date,end_date)
+    VALUES (?,'active','2026-02-01','2026-02-01')`).run(id);
+  const result = await fetch(base + '/reports/schedules/' + id, { method: 'PUT', headers: scheduleHeaders(),
+    body: JSON.stringify({ recipients:'new@example.invalid' }) });
+  expect(result.status).toBe(409);
+  expect(db.prepare('SELECT recipients FROM report_schedules WHERE id=?').pluck().get(id)).toBe('ops@example.invalid');
+});
+
+it('rechecks legacy queued report addresses before automatic and manual delivery', async () => {
+  const id = fixtureSchedule();
+  const run = db.prepare(`INSERT INTO report_schedule_runs(schedule_id,run_key,start_date,end_date,status,finished_at)
+    VALUES (?,'old','2026-03-01','2026-03-01','completed',datetime('now'))`).run(id).lastInsertRowid;
+  const stale = queueMail('removed@example.invalid', 'schedule-run:' + run);
+  const manual = queueMail('old@example.invalid', 'schedule-run:' + run);
+  const smtp = vi.fn(async () => {});
+  setNotificationTransportsForTest({smtp});
+  await expect(retryDeliveryManually(manual)).rejects.toMatchObject({status:409});
+  await processDueNotificationDeliveries();
+  expect(smtp).not.toHaveBeenCalled();
+  expect(db.prepare('SELECT status,retired_at FROM notification_deliveries WHERE id=?').get(stale))
+    .toMatchObject({status:'failed',retired_at:expect.any(String)});
+});

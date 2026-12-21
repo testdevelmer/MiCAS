@@ -704,6 +704,9 @@ function initializeSchema(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_notification_deliveries_created ON notification_deliveries(created_at DESC);
   `);
 
+  if (!hasColumn(db, 'notification_deliveries', 'retired_at')) {
+    db.exec('ALTER TABLE notification_deliveries ADD COLUMN retired_at TEXT');
+  }
   // Prior versions only stored settings once execution had been activated.
   if (!hasColumn(db, 'report_schedule_settings', 'configured')) {
     db.exec('ALTER TABLE report_schedule_settings ADD COLUMN configured INTEGER NOT NULL DEFAULT 1');

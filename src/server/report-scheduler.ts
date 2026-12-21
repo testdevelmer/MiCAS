@@ -10,6 +10,7 @@ import {
   enqueueEventNotifications,
   isSmtpEnabled,
   processDeliveryById,
+  parseEmailList,
 } from './notifications.ts';
 
 export const REPORT_CADENCES = ['daily', 'weekly', 'monthly'] as const;
@@ -68,10 +69,18 @@ export function getReportSchedulePeriod(cadence: Cadence, now: Date, timezone: s
 }
 
 export function reportRecipients(value: string) {
-  const addresses = value.split(/[;,]/).map((address) => address.trim()).filter(Boolean);
-  if (!addresses.length || addresses.length > 20 ||
-      addresses.some((address) => !/^[a-z\d.!#$%&'*+/=?^_`{|}~-]+@[a-z\d-]+(?:\.[a-z\d-]+)+$/i.test(address))) return null;
-  return [...new Set(addresses.map((address) => address.toLowerCase()))];
+  const addresses = parseEmailList(value);
+  return addresses?.length ? addresses : null;
+}
+
+// The export can finish before its mail. Use the same outcome for the
+// initial run and for history after automatic or operator retries.
+export function scheduleMailOutcome(deliveries: Array<{ status: string }>) {
+  const failures = deliveries.filter(item => item.status === 'failed').length;
+  if (failures) return { status: 'failed', error: `Mail submission failed for ${failures} of ${deliveries.length} recipients.` };
+  if (deliveries.some(item => item.status === 'unconfigured')) return { status: 'unconfigured', error: null };
+  if (deliveries.some(item => item.status === 'retrying' || item.status === 'pending')) return { status: 'retrying', error: null };
+  return { status: 'completed', error: null };
 }
 
 async function submitReportMail(recipient: string, name: string, fileName: string, file: Buffer) {
@@ -229,9 +238,9 @@ async function executeReportSchedule(scheduleId: number, manual: boolean, now: D
       await processDeliveryById(whDeliveryId);
     }
 
-    const failures = deliveries.filter((delivery) => delivery.status === 'failed').length;
-    if (failures) throw new Error(`Mail submission failed for ${failures} of ${deliveries.length} recipients.`);
-    db.prepare("UPDATE report_schedule_runs SET status = 'completed', finished_at = datetime('now') WHERE id = ?").run(id);
+    const outcome = scheduleMailOutcome(deliveries);
+    db.prepare("UPDATE report_schedule_runs SET status = ?, error = ?, finished_at = datetime('now') WHERE id = ?")
+      .run(outcome.status, outcome.error, id);
   } catch (error) {
     db.prepare("UPDATE report_schedule_runs SET status = 'failed', error = ?, finished_at = datetime('now') WHERE id = ?")
       .run(error instanceof Error ? error.message : 'Report run failed.', id);
@@ -249,7 +258,7 @@ export function startReportScheduler() {
     running = true;
     try {
       db.prepare(`UPDATE report_schedule_runs SET status = 'interrupted', finished_at = datetime('now')
-        WHERE status IN ('running','exported') AND started_at < datetime('now','-30 minutes')`).run();
+        WHERE finished_at IS NULL AND status IN ('running','exported') AND started_at < datetime('now','-30 minutes')`).run();
       const schedules = db.prepare(`SELECT s.id FROM report_schedules s
         JOIN report_schedule_settings c ON c.schedule_id = s.id WHERE s.enabled = 1 AND c.configured = 1`).all() as Array<{ id: number }>;
       for (const { id } of schedules) {

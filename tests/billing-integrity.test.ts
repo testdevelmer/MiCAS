@@ -677,3 +677,42 @@ it('checks full department spend near the limit even with a large history and a 
   captureLeg({ call_identifier: 'A0010002', transfer_flag: '' });
   expect(db.prepare('SELECT logical_call_id FROM alert_events').pluck().all()).toEqual([crossing.logicalCallId]);
 });
+
+it('keeps case-sensitive operator accounts distinct in audit counts, filters and CSV', async () => {
+  db.exec(`
+    INSERT INTO users(username,full_name,email,role,password_hash) VALUES
+      ('super administrator','Peer','','Auditor',''),('all','Allan','','Auditor','');
+    INSERT INTO audit_logs(username,action,entity_type,details) VALUES
+      ('Super Administrator','UPDATE','users','Case check by owner'),
+      ('super administrator','UPDATE','users','Case check by peer'),
+      ('all','UPDATE','users','Case check by Allan');
+  `);
+  const query = '?search=Case%20check';
+  const all = await request('/audit-logs' + query);
+  expect(all.summary).toMatchObject({totalEvents:3, otherUsersEvents:2, distinctActors:3});
+  expect(all.items).toHaveLength(3);
+  expect((await request('/audit-logs' + query + '&scope=mine')).items)
+    .toMatchObject([{actor_full_name:'Super Administrator', is_other_user:false}]);
+  expect((await request('/audit-logs' + query + '&username=super%20administrator')).items)
+    .toMatchObject([{actor_full_name:'Peer', is_other_user:true}]);
+  expect((await request('/audit-logs' + query + '&username=all')).items)
+    .toMatchObject([{actor_full_name:'Allan'}]);
+  const csv = await fetch(base + '/audit-logs/export' + query + '&username=all',
+    { headers: {Authorization:'Bearer ' + admin} }).then(res => res.text());
+  expect(csv).toContain('Case check by Allan');
+  expect(csv).not.toContain('Case check by peer');
+  expect(csv).not.toContain('Case check by owner');
+});
+
+it('excludes both login and logout sessions from audit change counts and downloads', async () => {
+  db.exec(`INSERT INTO audit_logs(username,action,entity_type,details) VALUES
+    ('Pat','LOGIN','session','Session test entry'), ('Pat','LOGOUT','session','Session test exit'),
+    ('Pat','UPDATE','users','Session test change')`);
+  const query = '?search=Session%20test&excludeLogins=1';
+  const result = await request('/audit-logs' + query);
+  expect(result.summary).toMatchObject({totalEvents:3, changeEvents:1, otherUsersChangeEvents:1});
+  expect(result.items).toMatchObject([{action:'UPDATE'}]);
+  const csv = await fetch(base + '/audit-logs/export' + query, {headers:{Authorization:'Bearer ' + admin}}).then(r=>r.text());
+  expect(csv).toContain('Session test change');
+  expect(csv).not.toContain('LOGOUT');
+});

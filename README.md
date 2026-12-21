@@ -76,7 +76,7 @@ Existing Linux installations continue to use their current systemd units, settin
 
 ### Optional browser checks
 
-After `npm run build`, run `python3 tests/browser_smoke.py` with Python Playwright and Chromium installed (`python3 -m pip install playwright` in a virtual environment, then `python3 -m playwright install chromium`). Set `CHROMIUM_PATH` to use an existing Chromium executable. The test starts a loopback server with a temporary database, collection and scheduled reports disabled. It checks dashboard resizing, color preferences, alert navigation, call filters, CSV downloads and mobile navigation. It also tests report preview recovery, mobile report selection, drill-through totals, chart recovery after a failed request, re-rating, billing adjustments across periods and changing audit filters during an export.
+After `npm run build`, run `python3 tests/browser_smoke.py` with Python Playwright and Chromium installed (`python3 -m pip install playwright` in a virtual environment, then `python3 -m playwright install chromium`). Set `CHROMIUM_PATH` to use an existing Chromium executable. The test starts a loopback server with a temporary database and collection disabled. It uses disposable schedules and runs an export without a live mail transport. It checks dashboard resizing, color preferences, alert navigation, call filters, CSV downloads and mobile navigation. It also tests report preview recovery, mobile report selection, drill-through totals, chart recovery after a failed request, re-rating, billing adjustments across periods and changing audit filters during an export. Schedule checks cover site selection, recipient editing, run history recovery and narrow screens.
 
 ## Operations dashboard
 

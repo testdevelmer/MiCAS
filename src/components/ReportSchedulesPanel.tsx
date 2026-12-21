@@ -1,0 +1,297 @@
+import { Plus, RefreshCw } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { apiDownload, apiFetch, formatTimestamp } from '../lib/api.ts';
+import type { ReportScheduleRun, ReportSettings, SavedReport } from '../types/smdr.ts';
+
+export interface ReportSchedule {
+  id: number;
+  name: string;
+  report_type: string;
+  frequency: string;
+  format: string;
+  recipients: string;
+  enabled: number;
+  configured: number;
+  missing_settings: number;
+  site_id: number | null;
+  department_id: number | null;
+  department_unassigned: number | null;
+}
+
+interface Props {
+  schedules: ReportSchedule[];
+  sites: { id: number; name: string }[];
+  departments: { id: number; name: string }[];
+  siteId?: number;
+  reportType: string;
+  reportName: string;
+  current?: ReportSettings;
+  saved: SavedReport[];
+  refreshKey: number;
+  reload: () => Promise<void>;
+  onDeliveryActivity: () => void;
+}
+
+const button = 'glass-btn-secondary rounded-[10px] px-3 py-2 font-medium disabled:opacity-50';
+const primary = 'glass-btn-primary rounded-[10px] px-3 py-2 font-semibold disabled:opacity-50';
+const input = 'glass-input min-w-0 w-full rounded-[10px] px-2.5 py-2';
+const label = 'flex flex-col gap-1 min-w-0 font-medium';
+const errorStyle = 'text-red-700 dark:text-red-300';
+const monthly = 'Monthly department chargeback';
+const weekly = 'Weekly call exceptions';
+
+const runLabels: Record<string, string> = {
+  completed: 'Mail submitted', failed: 'Failed', interrupted: 'Interrupted', running: 'Generating report',
+  exported: 'Preparing delivery', retrying: 'Delivery queued', unconfigured: 'Export only · Mail not configured',
+};
+const deliveryLabels: Record<string, string> = {
+  unconfigured: 'Mail not configured', submitted: 'Accepted by mail transport',
+  retrying: 'Queued for automatic retry', pending: 'Pending delivery', failed: 'Delivery failed',
+};
+
+function RunHistory({ id, refreshKey }: { id: number; refreshKey: number }) {
+  const [runs, setRuns] = useState<ReportScheduleRun[]>();
+  const [error, setError] = useState('');
+  const [version, setVersion] = useState(0);
+  const [downloadError, setDownloadError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    setError('');
+    setRuns(undefined);
+    apiFetch<{ runs: ReportScheduleRun[] }>(`/api/v1/reports/schedules/${id}/runs`, { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setRuns(data.runs); })
+      .catch(err => { if (!controller.signal.aborted) setError(err.message || 'Unable to load run history.'); });
+    return () => controller.abort();
+  }, [id, refreshKey, version]);
+
+  return (
+    <section aria-label="Run history" className="glass-subsurface rounded-xl p-3 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">Run history</h3>
+        <button type="button" className={button} disabled={!runs && !error} onClick={() => setVersion(v => v + 1)}>
+          <RefreshCw className="inline size-3 mr-1" />{error ? 'Retry history' : 'Refresh history'}
+        </button>
+      </div>
+      {error ? <p className={errorStyle} role="alert">{error}</p> :
+        !runs ? <p role="status">Loading run history…</p> :
+        !runs.length ? <p>No recorded runs.</p> :
+        <ul className="max-h-80 overflow-auto divide-y divide-[var(--glass-line)]">
+          {runs.map(run => (
+            <li key={run.id} className="space-y-1.5 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <strong className={run.status === 'failed' ? errorStyle : ''}>{runLabels[run.status] ?? run.status}</strong>
+                  <p>{run.start_date} to {run.end_date}</p>
+                  <p className="app-muted">Started {formatTimestamp(run.started_at)} UTC</p>
+                </div>
+                {run.job_id && <button type="button" className={button} onClick={() => {
+                  setDownloadError('');
+                  apiDownload(`/api/v1/reports/${run.job_id}/download`, run.file_name || 'scheduled-report')
+                    .catch(err => setDownloadError(err.message));
+                }}>Download export</button>}
+              </div>
+              {run.error && <p className={errorStyle}>{run.error}</p>}
+              {run.deliveries.map(delivery => (
+                <p key={delivery.recipient}>{delivery.recipient} · {deliveryLabels[delivery.status] ?? delivery.status}
+                  {delivery.error && ` · ${delivery.error}`}</p>
+              ))}
+            </li>
+          ))}
+        </ul>}
+      {downloadError && <p className={errorStyle} role="alert">{downloadError}</p>}
+    </section>
+  );
+}
+
+export function ReportSchedulesPanel({
+  schedules, sites, departments, siteId, reportType, reportName, current, saved, refreshKey, reload, onDeliveryActivity,
+}: Props) {
+  const [adding, setAdding] = useState(false);
+  const [preset, setPreset] = useState('monthly');
+  const [name, setName] = useState(monthly);
+  const [frequency, setFrequency] = useState('monthly');
+  const [historyId, setHistoryId] = useState<number>();
+  const [editing, setEditing] = useState<number>();
+  const [busy, setBusy] = useState<number>();
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const waiting = busy !== undefined;
+  const selected = saved.find(item => 'saved:' + item.id === preset);
+  const settings = preset === 'current' ? current : preset.startsWith('saved:') ? selected?.filters :
+    { siteId, groupBy: preset === 'weekly' ? 'call' : 'dept' };
+  const template = preset === 'monthly' ? 'monthly_accounting' : preset === 'weekly' ? 'unanswered_failed' :
+    selected?.reportType ?? reportType;
+
+  function scope(site?: number | null, department?: ReportSettings['departmentId'] | null) {
+    const location = site ? sites.find(s => s.id === site)?.name ?? `Site #${site}` : 'All sites';
+    const team = department === 'unassigned' ? 'Unassigned' : department
+      ? departments.find(d => d.id === department)?.name ?? `Department #${department}` : 'All departments';
+    return location + ' · ' + team;
+  }
+
+  async function change(id: number, task: () => Promise<string>) {
+    if (waiting) return;
+    setBusy(id);
+    setError('');
+    setMessage('');
+    try {
+      setMessage(await task());
+      await reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update schedule.');
+    } finally {
+      setBusy(undefined);
+    }
+  }
+
+  function create(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!settings) return;
+    const fields = new FormData(event.currentTarget);
+    void change(0, async () => {
+      await apiFetch('/api/v1/reports/schedules', {
+        method: 'POST',
+        body: JSON.stringify({ name: name.trim(), reportType: template, filters: settings, frequency,
+          activateExecution: true, format: fields.get('format'), recipients: fields.get('recipients'), enabled: true }),
+      });
+      setAdding(false);
+      setPreset('monthly');
+      setName(monthly);
+      setFrequency('monthly');
+      return `Added schedule “${name.trim()}”.`;
+    });
+  }
+
+  function update(schedule: ReportSchedule, changes: { recipients?: string; enabled?: boolean; activateExecution?: boolean }) {
+    void change(schedule.id, async () => {
+      await apiFetch(`/api/v1/reports/schedules/${schedule.id}`, { method: 'PUT', body: JSON.stringify(changes) });
+      if (changes.recipients !== undefined) {
+        setEditing(undefined);
+        onDeliveryActivity();
+        return `Updated recipients for “${schedule.name}”.`;
+      }
+      return `“${schedule.name}” ${changes.enabled ? 'activated' : 'paused'}.`;
+    });
+  }
+
+  function run(schedule: ReportSchedule) {
+    void change(schedule.id, async () => {
+      await apiFetch(`/api/v1/reports/schedules/${schedule.id}/run`, { method: 'POST' });
+      setHistoryId(schedule.id);
+      onDeliveryActivity();
+      return '';
+    });
+  }
+
+  return (
+    <section aria-label="Scheduled reports" className="@container glass-panel rounded-[18px] text-xs [overflow-wrap:anywhere]">
+      <header className="flex flex-wrap items-center justify-between gap-3 px-4 py-4">
+        <div className="space-y-1">
+          <h2 className="text-sm font-semibold">Scheduled reports</h2>
+          <p className="app-muted">Runs at 06:00 in the enterprise time zone for the previous completed period.</p>
+        </div>
+        <button type="button" className={button} disabled={waiting} aria-expanded={adding} onClick={() => setAdding(!adding)}>
+          {!adding && <Plus className="inline size-3.5 mr-1" />}{adding ? 'Close' : 'Add schedule'}
+        </button>
+      </header>
+      {message && <p className="px-4 pb-3" role="status">{message}</p>}
+      {error && <p className={errorStyle + ' px-4 pb-3'} role="alert">{error}</p>}
+      {adding && <form aria-label="New schedule" onSubmit={create}>
+        <fieldset disabled={waiting} className="glass-subsurface p-4 min-w-0 grid grid-cols-1 @min-[450px]:grid-cols-2 @min-[820px]:grid-cols-4 gap-3 items-end">
+          <label className={label}>Report preset
+            <select value={preset} className={input} onChange={e => {
+              const value = e.target.value;
+              setPreset(value);
+              if (value === 'monthly' || value === 'weekly') {
+                setFrequency(value);
+                setName(value === 'weekly' ? weekly : monthly);
+              } else {
+                setName(value === 'current' ? reportName : saved.find(item => 'saved:' + item.id === value)?.name ?? '');
+              }
+            }}>
+              <option value="monthly">{monthly}</option>
+              <option value="weekly">{weekly}</option>
+              <option value="current">Current report settings</option>
+              {saved.map(item => <option key={item.id} value={'saved:' + item.id}>{item.name}</option>)}
+            </select>
+          </label>
+          <label className={label}>Schedule name
+            <input className={input} required minLength={2} maxLength={100} value={name} onChange={e => setName(e.target.value)} />
+          </label>
+          <label className={label}>Cadence
+            <select value={frequency} onChange={e => setFrequency(e.target.value)} className={input}>
+              <option value="daily">Daily</option>
+              <option value="weekly">Weekly · Monday</option>
+              <option value="monthly">Monthly · First day</option>
+            </select>
+          </label>
+          <label className={label}>Format
+            <select name="format" className={input}>
+              <option value="pdf">PDF</option><option value="xlsx">Excel (.xlsx)</option><option value="csv">CSV</option>
+            </select>
+          </label>
+          <label className={label + ' @min-[450px]:col-span-2'}>Recipients
+            <input className={input} name="recipients" required maxLength={1000} placeholder="finance@example.com, ops@example.com" />
+          </label>
+          <div className="flex flex-wrap gap-3 items-center justify-between @min-[450px]:col-span-2">
+            <p className="flex-1 min-w-32">{settings ? scope(settings.siteId, settings.departmentId) :
+              preset === 'current' ? 'A valid preview is required.' : 'Choose an available saved report.'}</p>
+            <button type="submit" className={primary} disabled={!settings || name.trim().length < 2}>
+              {busy === 0 ? 'Saving…' : 'Save schedule'}
+            </button>
+          </div>
+        </fieldset>
+      </form>}
+      {!schedules.length && <p className="px-4 pb-4 app-muted">No scheduled deliveries configured.</p>}
+      {schedules.map(s => (
+        <article key={s.id} aria-label={s.name} className="space-y-3 border-t border-[var(--glass-line)] px-4 py-3">
+          <div className="grid grid-cols-1 @min-[760px]:grid-cols-[minmax(0,1fr)_auto] gap-3 items-center">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                <h3 className="font-semibold">{s.name}</h3>
+                <span className="app-muted capitalize">{s.frequency} · {s.format.toUpperCase()}</span>
+                <span className={s.configured && s.enabled ? 'text-emerald-700 dark:text-emerald-400' : 'app-muted'}>
+                  {s.configured ? s.enabled ? 'Active' : 'Paused' : 'Setup required'}
+                </span>
+              </div>
+              <p className="app-muted">{scope(s.site_id, s.department_unassigned ? 'unassigned' : s.department_id)}</p>
+              <p>{s.recipients}</p>
+              {Boolean(s.missing_settings) && <p className="text-amber-800 dark:text-amber-200">
+                This older schedule has no saved filters. Enabling it includes all sites and departments.
+              </p>}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className={button} aria-expanded={historyId === s.id} disabled={waiting}
+                onClick={() => setHistoryId(historyId === s.id ? undefined : s.id)}>
+                {historyId === s.id ? 'Close history' : 'History'}
+              </button>
+              <button type="button" className={button} disabled={waiting || editing !== undefined}
+                onClick={() => setEditing(s.id)}>Edit recipients</button>
+              {s.configured ? <>
+                <button type="button" className={button} disabled={waiting || editing === s.id}
+                  onClick={() => update(s, { enabled: !s.enabled })}>{s.enabled ? 'Pause' : 'Resume'}</button>
+                <button type="button" className={button} disabled={waiting || editing === s.id}
+                  onClick={() => run(s)}>Run now</button>
+              </> : <button type="button" className={button} disabled={waiting || editing === s.id}
+                onClick={() => update(s, { activateExecution: true, enabled: true })}>Enable runs</button>}
+            </div>
+          </div>
+          {editing === s.id && <form aria-label="Edit recipients" className="space-y-2" onSubmit={event => {
+            event.preventDefault();
+            update(s, { recipients: String(new FormData(event.currentTarget).get('recipients')) });
+          }}>
+            <label className={label}>Recipients
+              <input className={input} name="recipients" defaultValue={s.recipients} required maxLength={1000} disabled={waiting} />
+            </label>
+            <p className="app-muted">Use commas to separate up to 20 addresses. Removing an address stops its queued reports.</p>
+            <div className="flex gap-2 flex-wrap">
+              <button type="submit" className={primary} disabled={waiting}>Save recipients</button>
+              <button type="button" className={button} disabled={waiting} onClick={() => setEditing(undefined)}>Cancel</button>
+            </div>
+          </form>}
+          {historyId === s.id && <RunHistory id={s.id} refreshKey={refreshKey} />}
+        </article>
+      ))}
+    </section>
+  );
+}

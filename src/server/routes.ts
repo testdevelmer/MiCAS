@@ -49,7 +49,7 @@ import {
   REPORT_GROUP_OPTIONS,
   writeReportExportFile,
 } from './reports.ts';
-import { scheduleFilters, normalizeReportCadence, reportRecipients, runReportSchedule } from './report-scheduler.ts';
+import { scheduleFilters, normalizeReportCadence, reportRecipients, runReportSchedule, scheduleMailOutcome } from './report-scheduler.ts';
 import { classifyPhilippineNumber, getSmdrOutcome, type AreaCodeRule } from './smdr/classifier.ts';
 import {
   dismissQuarantinedOverlapRecords,
@@ -8176,7 +8176,10 @@ apiRouter.get('/reports/catalog', requireAuth, (req, res) => {
     }
   }
   const schedules = ['Super Administrator', 'System Administrator', 'Billing Administrator'].includes(req.user!.role)
-    ? db.prepare(`SELECT s.*, COALESCE(c.configured, 0) AS configured, c.schedule_id IS NULL AS missing_settings
+    ? db.prepare(`SELECT s.*, COALESCE(c.configured, 0) AS configured, c.schedule_id IS NULL AS missing_settings,
+          CASE WHEN json_valid(c.filters_json) THEN json_extract(c.filters_json, '$.siteId') END AS site_id,
+          CASE WHEN json_valid(c.filters_json) THEN json_extract(c.filters_json, '$.departmentId') END AS department_id,
+          CASE WHEN json_valid(c.filters_json) THEN json_extract(c.filters_json, '$.departmentUnassigned') END AS department_unassigned
        FROM report_schedules s LEFT JOIN report_schedule_settings c ON c.schedule_id = s.id ORDER BY s.id DESC`).all()
     : [];
   const sites = db.prepare('SELECT id, name, site_code FROM sites ORDER BY id ASC').all();
@@ -8340,7 +8343,22 @@ apiRouter.put('/reports/schedules/:id', requireAuth, manageReportSchedules, (req
     return;
   }
   const enabled = d.enabled ?? Boolean(existing.enabled);
+  const changingRecipients = recipients !== existing.recipients;
+  if (changingRecipients && db.prepare('SELECT 1 FROM report_schedule_runs WHERE schedule_id = ? AND finished_at IS NULL').get(id)) {
+    res.status(409).json({ error: 'Wait for the current run to finish before changing recipients.' });
+    return;
+  }
   db.transaction(() => {
+    if (changingRecipients) {
+      // Retire only unsent copies for removed addresses. Re-adding an address
+      // must not resurrect attachments from earlier reporting periods.
+      db.prepare(`UPDATE notification_deliveries SET status='failed', retired_at=datetime('now'),
+          last_error='Recipient removed from report schedule.', updated_at=datetime('now')
+        WHERE event_type='report' AND channel IN ('smtp','sendmail') AND status!='sent' AND retired_at IS NULL
+          AND source_id IN (SELECT 'schedule-run:' || id FROM report_schedule_runs WHERE schedule_id=?)
+          AND LOWER(TRIM(target)) NOT IN (SELECT value FROM json_each(?))`)
+        .run(id, JSON.stringify(reportRecipients(recipients)));
+    }
     db.prepare('UPDATE report_schedules SET enabled = ?, frequency = ?, recipients = ? WHERE id = ?')
       .run(Number(enabled), d.activateExecution ? cadence : frequency, recipients, id);
     if (d.activateExecution) db.prepare(
@@ -8375,10 +8393,11 @@ apiRouter.get('/reports/schedules/:id/runs', requireAuth, manageReportSchedules,
     }>;
   const latest = new Map(outcomes.map(item => [`${item.source_id}:${item.target}`, item]));
   res.json({ runs: rows.map(({ delivery_json, ...row }) => {
-    let deliveries: unknown[] = [];
+    let deliveries: Array<{ recipient: string; status: string }> = [];
     try {
       const parsed = JSON.parse(delivery_json || '[]');
-      if (Array.isArray(parsed)) deliveries = parsed.map(item => {
+      if (Array.isArray(parsed)) deliveries = parsed.filter(item =>
+        typeof item?.recipient === 'string' && typeof item.status === 'string').map(item => {
         const current = latest.get(`schedule-run:${row.id}:${item?.recipient}`);
         if (!current) return item;
         const status = current.status === 'sent' ? 'submitted' : current.status;
@@ -8387,7 +8406,10 @@ apiRouter.get('/reports/schedules/:id/runs', requireAuth, manageReportSchedules,
     } catch {
       deliveries = [];
     }
-    return { ...row, deliveries };
+    // Never hide an export failure or interruption behind a later mail result.
+    const mailResult = ['completed', 'retrying', 'unconfigured'].includes(String(row.status)) ||
+      (row.status === 'failed' && String(row.error).startsWith('Mail submission failed for '));
+    return { ...row, ...(mailResult && deliveries.length ? scheduleMailOutcome(deliveries) : {}), deliveries };
   }) });
 });
 
@@ -9440,22 +9462,24 @@ function parseAuditQueryFilters(req: Request, res: Response): {
   const currentUsername = req.user!.username;
 
   if (scope === 'others') {
-    where.push('LOWER(TRIM(al.username)) != LOWER(TRIM(?))');
+    where.push('TRIM(al.username) != TRIM(?)');
     params.push(currentUsername);
   } else if (scope === 'mine') {
-    where.push('LOWER(TRIM(al.username)) = LOWER(TRIM(?))');
+    where.push('TRIM(al.username) = TRIM(?)');
     params.push(currentUsername);
   }
 
+  // Sign-in treats usernames as case-sensitive. Omit the filter for all
+  // operators so that an account literally named "all" is selectable too.
   const usernameFilter = typeof req.query.username === 'string' ? req.query.username.trim() : '';
-  if (usernameFilter !== '' && usernameFilter.toLowerCase() !== 'all') {
-    where.push('LOWER(TRIM(al.username)) = LOWER(TRIM(?))');
+  if (usernameFilter !== '') {
+    where.push('TRIM(al.username) = TRIM(?)');
     params.push(usernameFilter);
   }
 
   const excludeLogins = req.query.excludeLogins === '1' || req.query.excludeLogins === 'true';
   if (excludeLogins) {
-    where.push("al.action != 'LOGIN'");
+    where.push("al.action NOT IN ('LOGIN', 'LOGOUT')");
   }
 
   return {
@@ -9493,17 +9517,17 @@ apiRouter.get('/audit-logs', requireAuth, requireRole('System Administrator', 'A
   if (!filters) return;
 
   const currentUsername = req.user!.username;
-  const currentUserNorm = currentUsername.trim().toLowerCase();
+  const currentUserNorm = currentUsername.trim();
 
   const summaryRow = db
     .prepare(
       `SELECT COUNT(*) as totalEvents,
-              COALESCE(SUM(CASE WHEN LOWER(TRIM(al.username)) != LOWER(TRIM(?)) THEN 1 ELSE 0 END), 0) as otherUsersEvents,
-              COALESCE(SUM(CASE WHEN al.action != 'LOGIN' THEN 1 ELSE 0 END), 0) as changeEvents,
-              COALESCE(SUM(CASE WHEN LOWER(TRIM(al.username)) != LOWER(TRIM(?)) AND al.action != 'LOGIN' THEN 1 ELSE 0 END), 0) as otherUsersChangeEvents,
-              COUNT(DISTINCT LOWER(TRIM(al.username))) as distinctActors
+              COALESCE(SUM(CASE WHEN TRIM(al.username) != TRIM(?) THEN 1 ELSE 0 END), 0) as otherUsersEvents,
+              COALESCE(SUM(CASE WHEN al.action NOT IN ('LOGIN', 'LOGOUT') THEN 1 ELSE 0 END), 0) as changeEvents,
+              COALESCE(SUM(CASE WHEN TRIM(al.username) != TRIM(?) AND al.action NOT IN ('LOGIN', 'LOGOUT') THEN 1 ELSE 0 END), 0) as otherUsersChangeEvents,
+              COUNT(DISTINCT TRIM(al.username)) as distinctActors
        FROM audit_logs al
-       LEFT JOIN users u ON LOWER(TRIM(u.username)) = LOWER(TRIM(al.username))
+       LEFT JOIN users u ON u.username = TRIM(al.username)
        WHERE ${filters.contextWhereSql}`
     )
     .get(currentUsername, currentUsername, ...filters.contextParams) as {
@@ -9519,7 +9543,7 @@ apiRouter.get('/audit-logs', requireAuth, requireRole('System Administrator', 'A
       .prepare(
         `SELECT COUNT(*) as cnt
          FROM audit_logs al
-         LEFT JOIN users u ON LOWER(TRIM(u.username)) = LOWER(TRIM(al.username))
+         LEFT JOIN users u ON u.username = TRIM(al.username)
          WHERE ${filters.whereSql}`
       )
       .get(...filters.params) as { cnt: number }
@@ -9534,7 +9558,7 @@ apiRouter.get('/audit-logs', requireAuth, requireRole('System Administrator', 'A
       `SELECT al.id, al.username, u.full_name as actor_full_name, u.role as actor_role,
               al.action, al.entity_type, al.entity_id, al.details, al.created_at
        FROM audit_logs al
-       LEFT JOIN users u ON LOWER(TRIM(u.username)) = LOWER(TRIM(al.username))
+       LEFT JOIN users u ON u.username = TRIM(al.username)
        WHERE ${filters.whereSql}
        ORDER BY al.created_at DESC, al.id DESC
        LIMIT ? OFFSET ?`
@@ -9553,7 +9577,7 @@ apiRouter.get('/audit-logs', requireAuth, requireRole('System Administrator', 'A
 
   const items = rawItems.map((row) => ({
     ...row,
-    is_other_user: row.username.trim().toLowerCase() !== currentUserNorm,
+    is_other_user: row.username.trim() !== currentUserNorm,
   }));
 
   const rawActors = db
@@ -9563,8 +9587,8 @@ apiRouter.get('/audit-logs', requireAuth, requireRole('System Administrator', 'A
               MAX(u.role) as role,
               COUNT(*) as eventCount
        FROM audit_logs al
-       LEFT JOIN users u ON LOWER(TRIM(u.username)) = LOWER(TRIM(al.username))
-       GROUP BY LOWER(TRIM(al.username))
+       LEFT JOIN users u ON u.username = TRIM(al.username)
+       GROUP BY TRIM(al.username)
        ORDER BY eventCount DESC, username ASC`
     )
     .all() as Array<{
@@ -9576,7 +9600,7 @@ apiRouter.get('/audit-logs', requireAuth, requireRole('System Administrator', 'A
 
   const actors = rawActors.map((a) => ({
     ...a,
-    isOtherUser: a.username.trim().toLowerCase() !== currentUserNorm,
+    isOtherUser: a.username.trim() !== currentUserNorm,
   }));
 
   res.json({
@@ -9600,13 +9624,13 @@ apiRouter.get('/audit-logs/export', requireAuth, requireRole('System Administrat
   const filters = parseAuditQueryFilters(req, res);
   if (!filters) return;
 
-  const currentUserNorm = req.user!.username.trim().toLowerCase();
+  const currentUserNorm = req.user!.username.trim();
   const rows = db
     .prepare(
       `SELECT al.id, al.created_at, al.username, u.full_name as actor_full_name, u.role as actor_role,
               al.action, al.entity_type, al.entity_id, al.details
        FROM audit_logs al
-       LEFT JOIN users u ON LOWER(TRIM(u.username)) = LOWER(TRIM(al.username))
+       LEFT JOIN users u ON u.username = TRIM(al.username)
        WHERE ${filters.whereSql}
        ORDER BY al.created_at DESC, al.id DESC
        LIMIT 5000`
@@ -9633,7 +9657,7 @@ apiRouter.get('/audit-logs/export', requireAuth, requireRole('System Administrat
         r.username,
         r.actor_full_name || '',
         r.actor_role || '',
-        r.username.trim().toLowerCase() !== currentUserNorm ? 'Yes' : 'No',
+        r.username.trim() !== currentUserNorm ? 'Yes' : 'No',
         r.action,
         r.entity_type,
         r.entity_id || '',
