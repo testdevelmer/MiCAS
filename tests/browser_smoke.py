@@ -448,6 +448,48 @@ def check_ui(page, url, password):
     amount.locator("xpath=ancestor::form").get_by_role("button", name="Add", exact=True).click()
     expect(amount).to_have_value("")
 
+    # Invoice review must stay usable on a phone with long batch names.
+    panel = page.get_by_role("region", name="Carrier invoice reconciliation")
+    resize(320)
+    button("Upload Carrier CSV").click()
+    panel.locator("input[type=file]").set_input_files({
+        "name": "December-2026-SIP-provider-invoice-long-label.csv", "mimeType": "text/csv",
+        "buffer": (b"Timestamp,Called,Duration,Amount,Ref\n"
+                   b"2026-12-01 10:00,09175550111,20,3.00,TEST_1\n"
+                   b"2026-12-02 11:00,09175550222,20,4.00,TESTX1\n"),
+    })
+    panel.get_by_placeholder("e.g. Primary SIP Provider").fill("Telephone and SIP Provider")
+    button("Run Reconciliation").click()
+    search_items = panel.get_by_label("Search reconciliation items")
+    search_items.fill("TEST_1")
+    expect(panel.get_by_text("1 result", exact=True)).to_be_visible()
+    expect(panel.get_by_text("Ref: TESTX1")).to_have_count(0)
+    queue = panel.get_by_role("table", name="Invoice review queue")
+    for element in [panel, queue.locator("..")]:
+        assert element.evaluate("el => el.scrollWidth <= el.clientWidth")
+    queue.get_by_role("button", name="Review").click()
+    queue.get_by_label("Item resolution status").select_option("disputed")
+    queue.get_by_role("button", name="Save").click()
+    expect(queue.get_by_text("disputed", exact=True)).to_be_visible()
+    page.route("**/reconciliation/invoices/*/items?*", lambda route: route.fulfill(
+        status=503, json={"error": "Queue offline"}), times=1)
+    panel.get_by_label("Resolution status filter").select_option("disputed")
+    expect(panel.get_by_role("alert")).to_contain_text("Queue offline")
+    export_results = button("Export results as CSV")
+    expect(export_results).to_be_disabled()
+    button("Retry queue").click()
+    expect(export_results).to_be_enabled()
+    with page.expect_download() as invoice_csv:
+        export_results.click()
+    data = list(csv.DictReader(invoice_csv.value.path().read_text(encoding="utf-8-sig").splitlines()))
+    assert [row["Carrier Ref"] for row in data] == ["TEST_1"]
+    search_items.fill("absent-ref")
+    expect(panel.get_by_text("0 results", exact=True)).to_be_visible()
+    expect(export_results).to_be_disabled()
+    panel.get_by_role("button", name="Clear filters").click()
+    expect(panel.get_by_text("Ref: TESTX1")).to_be_visible()
+    resize(1440)
+
     button("Audit Logs").click()
     page.get_by_label("Filter by module category").select_option("accounting")
     expect(page.get_by_text("Smoke test credit", exact=True)).to_be_visible()

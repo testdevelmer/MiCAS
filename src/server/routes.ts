@@ -71,6 +71,7 @@ import { emitSimulatedBurst, getSimulatorStatus } from './smdr/simulator.ts';
 import type { SmdrLiveCapture, SmdrLiveController } from '../types/smdr.ts';
 import { appearanceSchema, getUiThemeSettings, getUserAppearance, saveUiThemeSettings, saveUserAppearance } from './theme.ts';
 import {
+  carrierDuration, carrierLegJoin, carrierNumber, carrierTime,
   computeCsvChecksum,
   getPeriodReconciliationSummary,
   listPeriodCarrierInvoices,
@@ -4664,12 +4665,11 @@ apiRouter.post(
   }
 );
 
-function buildReconciliationItemsQuery(
-  invoiceId: number,
-  matchStatus: string,
-  resolutionStatus: string,
-  search: string
-): { whereSql: string; params: Array<string | number> } {
+function buildReconciliationItemsQuery(invoiceId: number, query: Request['query']) {
+  const rawMatch = query.matchStatus ?? query.filter;
+  const matchStatus = typeof rawMatch === 'string' ? rawMatch : 'all'; // Support older export links.
+  const resolutionStatus = typeof query.resolutionStatus === 'string' ? query.resolutionStatus : 'all';
+  const search = typeof query.search === 'string' ? query.search.trim().slice(0, 100) : '';
   const conditions = ['ri.invoice_id = ?'];
   const params: Array<string | number> = [invoiceId];
 
@@ -4686,15 +4686,26 @@ function buildReconciliationItemsQuery(
   }
 
   if (search) {
-    const like = `%${search}%`;
-    conditions.push(
-      `(COALESCE(cil.called_number_raw, '') LIKE ? OR COALESCE(lc.called_party, '') LIKE ? OR COALESCE(lc.dialed_digits, '') LIKE ? OR COALESCE(cil.external_ref, '') LIKE ? OR COALESCE(lc.extension_number, '') LIKE ? OR COALESCE(emp.full_name, '') LIKE ? OR COALESCE(ri.resolution_note, '') LIKE ? OR COALESCE(ri.match_reason, '') LIKE ?)`
-    );
-    params.push(like, like, like, like, like, like, like, like);
+    const fields = ['cil.called_number_raw', 'lc.called_party', 'lc.dialed_digits', 'lc.normalized_number',
+      'billed.dialed_digits', 'cil.external_ref', 'lc.extension_number', 'emp.full_name', 'ri.resolution_note', 'ri.match_reason'];
+    conditions.push('(' + fields.map(field => `instr(lower(${field}), lower(?)) > 0`).join(' OR ') + ')');
+    params.push(...fields.map(() => search));
   }
 
-  return { whereSql: conditions.join(' AND '), params };
+  return { whereSql: conditions.join(' AND '), params, filter: matchStatus };
 }
+
+const reconciliationOrder = `ORDER BY
+  CASE ri.resolution_status WHEN 'disputed' THEN 0 WHEN 'open' THEN 1 WHEN 'accepted' THEN 2 ELSE 3 END,
+  CASE ri.match_status WHEN 'carrier_only' THEN 0 WHEN 'variance' THEN 1 WHEN 'smdr_only' THEN 2 ELSE 3 END,
+  ABS(ri.amount_delta_centavos) DESC, ri.id ASC`;
+
+const reconciliationTables = `FROM carrier_reconciliation_items ri
+  LEFT JOIN carrier_invoice_lines cil ON cil.id = ri.invoice_line_id
+  LEFT JOIN logical_calls lc ON lc.id = ri.logical_call_id
+  ${carrierLegJoin}
+  LEFT JOIN employees emp ON emp.id = lc.employee_id
+  LEFT JOIN departments dept ON dept.id = lc.department_id`;
 
 apiRouter.get(
   '/accounting/reconciliation/invoices/:id/items',
@@ -4719,27 +4730,12 @@ apiRouter.get(
       return;
     }
 
-    const matchStatus = typeof req.query.matchStatus === 'string' ? req.query.matchStatus : 'all';
-    const resolutionStatus = typeof req.query.resolutionStatus === 'string' ? req.query.resolutionStatus : 'all';
-    const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 100) : '';
     const page = Math.max(1, parsePositiveInt(req.query.page) ?? 1);
     const pageSize = Math.min(200, Math.max(1, parsePositiveInt(req.query.pageSize) ?? 50));
     const offset = (page - 1) * pageSize;
 
-    const { whereSql, params } = buildReconciliationItemsQuery(invoiceId, matchStatus, resolutionStatus, search);
-
-    const total = (
-      db
-        .prepare(
-          `SELECT COUNT(*) as c
-           FROM carrier_reconciliation_items ri
-           LEFT JOIN carrier_invoice_lines cil ON cil.id = ri.invoice_line_id
-           LEFT JOIN logical_calls lc ON lc.id = ri.logical_call_id
-           LEFT JOIN employees emp ON emp.id = lc.employee_id
-           WHERE ${whereSql}`
-        )
-        .get(...params) as { c: number }
-    ).c;
+    const { whereSql, params } = buildReconciliationItemsQuery(invoiceId, req.query);
+    const total = db.prepare(`SELECT COUNT(*) ${reconciliationTables} WHERE ${whereSql}`).pluck().get(...params);
 
     const items = db
       .prepare(
@@ -4752,37 +4748,19 @@ apiRouter.get(
                 cil.call_type as carrier_call_type,
                 cil.external_ref as carrier_ref,
                 cil.duration_sec as carrier_duration_sec,
-                lc.started_at as smdr_started_at,
-                lc.called_party as smdr_called_number,
+                ${carrierTime} as smdr_started_at,
+                ${carrierNumber} as smdr_called_number,
                 lc.dialed_digits as smdr_dialed_digits,
                 lc.extension_number as smdr_extension,
                 lc.destination_type as smdr_call_type,
                 lc.billing_status as smdr_billing_status,
-                lc.trunk_identifier as smdr_trunk,
-                COALESCE(lc.billable_duration_sec, lc.total_duration_sec) as smdr_duration_sec,
+                COALESCE(billed.trunk_number, lc.trunk_identifier) as smdr_trunk,
+                ${carrierDuration} as smdr_duration_sec,
                 emp.full_name as smdr_employee_name,
                 dept.name as smdr_department_name
-         FROM carrier_reconciliation_items ri
-         LEFT JOIN carrier_invoice_lines cil ON cil.id = ri.invoice_line_id
-         LEFT JOIN logical_calls lc ON lc.id = ri.logical_call_id
-         LEFT JOIN employees emp ON emp.id = lc.employee_id
-         LEFT JOIN departments dept ON dept.id = lc.department_id
+         ${reconciliationTables}
          WHERE ${whereSql}
-         ORDER BY
-           CASE ri.resolution_status
-             WHEN 'disputed' THEN 0
-             WHEN 'open' THEN 1
-             WHEN 'accepted' THEN 2
-             ELSE 3
-           END,
-           CASE ri.match_status
-             WHEN 'carrier_only' THEN 0
-             WHEN 'variance' THEN 1
-             WHEN 'smdr_only' THEN 2
-             ELSE 3
-           END,
-           ABS(ri.amount_delta_centavos) DESC,
-           ri.id ASC
+         ${reconciliationOrder}
          LIMIT ? OFFSET ?`
       )
       .all(...params, pageSize, offset);
@@ -5058,8 +5036,7 @@ apiRouter.get(
       return;
     }
 
-    const filter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
-    const { whereSql, params } = buildReconciliationItemsQuery(invoiceId, filter, 'all', '');
+    const { whereSql, params, filter } = buildReconciliationItemsQuery(invoiceId, req.query);
 
     const rows = db
       .prepare(
@@ -5079,20 +5056,16 @@ apiRouter.get(
                 cil.called_number_raw as carrier_called_number,
                 cil.duration_sec as carrier_duration_sec,
                 cil.external_ref as carrier_ref,
-                lc.started_at as smdr_started_at,
-                lc.called_party as smdr_called_number,
+                ${carrierTime} as smdr_started_at,
+                ${carrierNumber} as smdr_called_number,
                 lc.extension_number as smdr_extension,
                 lc.billing_status as smdr_billing_status,
-                COALESCE(lc.billable_duration_sec, lc.total_duration_sec) as smdr_duration_sec,
+                ${carrierDuration} as smdr_duration_sec,
                 emp.full_name as smdr_employee_name,
                 dept.name as smdr_department_name
-         FROM carrier_reconciliation_items ri
-         LEFT JOIN carrier_invoice_lines cil ON cil.id = ri.invoice_line_id
-         LEFT JOIN logical_calls lc ON lc.id = ri.logical_call_id
-         LEFT JOIN employees emp ON emp.id = lc.employee_id
-         LEFT JOIN departments dept ON dept.id = lc.department_id
+         ${reconciliationTables}
          WHERE ${whereSql}
-         ORDER BY ri.match_status ASC, ABS(ri.amount_delta_centavos) DESC, ri.id ASC`
+         ${reconciliationOrder}`
       )
       .all(...params) as Array<Record<string, string | number | null>>;
 

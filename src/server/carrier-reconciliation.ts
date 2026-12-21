@@ -30,6 +30,7 @@ export interface ReconciliationTolerances {
 export interface ParsedCarrierCsv {
   headers: string[];
   rows: string[][];
+  lineNumbers?: number[];
   totalRows: number;
 }
 
@@ -94,7 +95,8 @@ export interface PeriodReconciliationSummary {
 }
 
 export function parseCsvRecords(input: string): ParsedCarrierCsv {
-  const rows = parseDelimitedRows(input).map(row => row.values);
+  const records = parseDelimitedRows(input);
+  const rows = records.map(row => row.values);
   if (rows.length < 2) {
     throw new Error('CSV must include a header row and at least one call record.');
   }
@@ -117,6 +119,7 @@ export function parseCsvRecords(input: string): ParsedCarrierCsv {
   return {
     headers,
     rows: dataRows,
+    lineNumbers: records.slice(1).map(record => record.line),
     totalRows: dataRows.length,
   };
 }
@@ -383,12 +386,17 @@ export function parseCarrierInvoiceLines(
   if (durationIdx < 0) throw new Error('Map the Duration column.');
   if (chargeIdx < 0) throw new Error('Map the Charge / Amount column.');
 
+  const required = [calledIdx, durationIdx, chargeIdx, ...(startedIdx >= 0 ? [startedIdx] : [dateIdx, timeIdx])];
+  if (new Set(required).size !== required.length) {
+    throw new Error('Use different columns for timestamp, called number, duration and charge.');
+  }
+
   const lines: ParsedCarrierLineInput[] = [];
   const skippedErrors: string[] = [];
 
   for (let i = 0; i < parsed.rows.length; i++) {
     const r = parsed.rows[i];
-    const lineNumber = i + 2; // 1-indexed including header row
+    const lineNumber = parsed.lineNumbers?.[i] ?? i + 2;
     if (r.length > parsed.headers.length) {
       skippedErrors.push(`Line ${lineNumber}: too many columns. Quote values containing commas.`);
       continue;
@@ -461,6 +469,20 @@ export function parseCarrierInvoiceLines(
   return { lines, skippedErrors };
 }
 
+// Keep the billing period on the logical call. The carrier sees the external
+// leg, which can start minutes later (even on a different calendar day).
+export const carrierLegJoin = `LEFT JOIN call_legs billed ON billed.logical_call_id = lc.id
+  AND billed.raw_record_id = (
+    SELECT CASE WHEN json_valid(cc.trace_json) THEN json_extract(cc.trace_json, '$.sourceRawRecordId') END
+    FROM call_charges cc WHERE cc.logical_call_id = lc.id ORDER BY cc.id DESC LIMIT 1
+  )`;
+export const carrierTime = 'COALESCE(billed.started_at, lc.started_at)';
+export const carrierDuration = 'COALESCE(NULLIF(lc.billable_duration_sec, 0), billed.duration_sec, lc.total_duration_sec)';
+export const carrierNumber = `CASE WHEN lc.direction = 'OUTBOUND' THEN
+  COALESCE(NULLIF(TRIM(lc.normalized_number), ''), NULLIF(TRIM(billed.dialed_digits), ''),
+    NULLIF(TRIM(lc.dialed_digits), ''), billed.called_party, lc.called_party)
+  ELSE COALESCE(billed.called_party, lc.called_party) END`;
+
 interface CandidateSmdrCall {
   id: number;
   billing_period_id: number | null;
@@ -470,8 +492,10 @@ interface CandidateSmdrCall {
   dialed_digits: string | null;
   normalized_number: string | null;
   called_norm_set: string[];
-  billable_duration_sec: number;
-  total_duration_sec: number;
+  duration_sec: number;
+  calling_party: string;
+  trunk_identifier: string | null;
+  logical_start: string;
   base_cost_centavos: number;
   billing_status: string;
   direction: string;
@@ -577,6 +601,8 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
     started_at_ms: number;
     called_number_raw: string;
     called_number_norm: string;
+    calling_number: string | null;
+    trunk_identifier: string | null;
     duration_sec: number;
     charge_centavos: number;
   }>;
@@ -605,15 +631,20 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
   // Pull candidate SMDR calls in the billing period (include 1-day padding around boundary for clock skew matching).
   const rawCalls = db
     .prepare(
-      `SELECT id, billing_period_id, started_at, called_party, dialed_digits, normalized_number,
-              billable_duration_sec, total_duration_sec, base_cost_centavos,
-              billing_status, direction, destination_type, outcome
-       FROM logical_calls
-       WHERE direction != 'INTERNAL'
-         AND outcome = 'ANSWERED'
+      `SELECT lc.id, lc.billing_period_id, lc.started_at AS logical_start, ${carrierTime} AS started_at,
+              COALESCE(billed.called_party, lc.called_party) AS called_party,
+              COALESCE(billed.calling_party, lc.calling_party) AS calling_party,
+              COALESCE(billed.trunk_number, lc.trunk_identifier) AS trunk_identifier,
+              COALESCE(billed.dialed_digits, lc.dialed_digits) AS dialed_digits, lc.normalized_number,
+              ${carrierDuration} AS duration_sec, lc.base_cost_centavos,
+              lc.billing_status, lc.direction, lc.destination_type, lc.outcome
+       FROM logical_calls lc
+       ${carrierLegJoin}
+       WHERE lc.direction != 'INTERNAL'
+         AND lc.outcome = 'ANSWERED'
          AND (
-           billing_period_id = ?
-           OR (substr(started_at, 1, 10) >= date(?, '-1 day') AND substr(started_at, 1, 10) <= date(?, '+1 day'))
+           lc.billing_period_id = ?
+           OR (substr(lc.started_at, 1, 10) >= date(?, '-1 day') AND substr(lc.started_at, 1, 10) <= date(?, '+1 day'))
          )`
     )
     .all(period.id, period.start_date, period.end_date) as Array<
@@ -650,6 +681,10 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
     }
   });
 
+  // For frequently called destinations search just the requested time window.
+  for (const bucket of callIndex.values()) {
+    bucket.sort((a, b) => calls[a].started_at_ms - calls[b].started_at_ms || calls[a].id - calls[b].id);
+  }
   const timeWindowMs = tolerances.timeToleranceSec * 1000;
   interface MatchCandidate {
     lineIdx: number;
@@ -659,6 +694,7 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
     durationDeltaSec: number;
     amountDeltaCentavos: number;
     phonePenalty: number;
+    tieBreak: number;
   }
 
   const candidates: MatchCandidate[] = [];
@@ -668,17 +704,26 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
     const bucket = callIndex.get(bucketKey);
     if (!bucket) continue;
 
-    for (const callIdx of bucket) {
+    let lo = 0;
+    let hi = bucket.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (calls[bucket[mid]].started_at_ms < line.started_at_ms - timeWindowMs) lo = mid + 1;
+      else hi = mid;
+    }
+    const caller = normalizePhoneForMatch(line.calling_number);
+    const trunk = line.trunk_identifier?.trim().toUpperCase();
+    for (let i = lo; i < bucket.length; i++) {
+      const callIdx = bucket[i];
       const call = calls[callIdx];
       const deltaMs = line.started_at_ms - call.started_at_ms;
-      if (Math.abs(deltaMs) > timeWindowMs) continue;
+      if (deltaMs < -timeWindowMs) break;
 
       const phonePenalty = phoneMatchPenalty(line.called_number_norm, call.called_norm_set);
       if (phonePenalty === null) continue;
 
       const timeDeltaSec = Math.round(deltaMs / 1000);
-      const callDuration = call.billable_duration_sec || call.total_duration_sec;
-      const durationDeltaSec = line.duration_sec - callDuration;
+      const durationDeltaSec = line.duration_sec - call.duration_sec;
       const amountDeltaCentavos = line.charge_centavos - call.base_cost_centavos;
 
       // Score favors exact phone match, closest start time, closest duration, and closest base cost.
@@ -696,11 +741,15 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
         durationDeltaSec,
         amountDeltaCentavos,
         phonePenalty,
+        // Optional carrier labels may differ from PBX conventions. Use only
+        // affirmative matches to distinguish otherwise equally good calls.
+        tieBreak: Number(!!caller && caller === normalizePhoneForMatch(call.calling_party))
+          + Number(!!trunk && trunk === call.trunk_identifier?.trim().toUpperCase()),
       });
     }
   }
 
-  candidates.sort((a, b) => a.score - b.score);
+  candidates.sort((a, b) => a.score - b.score || b.tieBreak - a.tieBreak);
 
   const matchedLines = new Set<number>();
   const matchedCalls = new Set<number>();
@@ -801,7 +850,7 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
     for (let callIdx = 0; callIdx < calls.length; callIdx++) {
       if (matchedCalls.has(callIdx)) continue;
       const call = calls[callIdx];
-      const callDate = call.started_at.slice(0, 10);
+      const callDate = call.logical_start.slice(0, 10);
       const belongsToPeriod =
         call.billing_period_id === period.id ||
         (call.billing_period_id === null && callDate >= period.start_date && callDate <= period.end_date);
@@ -883,8 +932,7 @@ export function getPeriodReconciliationSummary(periodId: number): PeriodReconcil
               COALESCE(SUM(carrier_only_count), 0) as carrierOnlyCount,
               COALESCE(SUM(smdr_only_count), 0) as smdrOnlyCount,
               COALESCE(SUM(carrier_total_centavos), 0) as carrierTotalCentavos,
-              COALESCE(SUM(smdr_total_centavos), 0) as smdrTotalCentavos,
-              COALESCE(SUM(variance_total_centavos), 0) as varianceTotalCentavos
+              COALESCE(SUM(smdr_total_centavos), 0) as smdrTotalCentavos
        FROM carrier_invoices
        WHERE billing_period_id = ?`
     )
@@ -896,9 +944,23 @@ export function getPeriodReconciliationSummary(periodId: number): PeriodReconcil
     smdrOnlyCount: number;
     carrierTotalCentavos: number;
     smdrTotalCentavos: number;
-    varianceTotalCentavos: number;
+
   };
 
+  // Each batch independently compares against the period. Sum carrier lines
+  // across batches, but use only the latest reconciliation snapshot per call.
+  // Deleted calls have no surviving identity and must not be grouped together.
+  const smdrTotalCentavos = row.invoiceCount <= 1 ? row.smdrTotalCentavos : db.prepare(`
+    SELECT COALESCE(SUM(smdr_base_cost_centavos), 0)
+    FROM carrier_reconciliation_items
+    WHERE id IN (
+      SELECT MAX(ri.id) FROM carrier_reconciliation_items ri
+      JOIN carrier_invoices ci ON ci.id = ri.invoice_id
+      WHERE ci.billing_period_id = ?
+      GROUP BY COALESCE(ri.logical_call_id, -ri.id)
+    )`).pluck().get(periodId) as number;
+
+  // Queue counts describe individual review decisions, including disputes.
   const itemCounts = db
     .prepare(
       `SELECT SUM(CASE WHEN ri.match_status != 'matched' AND ri.resolution_status = 'open' THEN 1 ELSE 0 END) as openDiscrepancyCount,
@@ -925,8 +987,8 @@ export function getPeriodReconciliationSummary(periodId: number): PeriodReconcil
     disputedCount: itemCounts.disputedCount ?? 0,
     resolvedCount: itemCounts.resolvedCount ?? 0,
     carrierTotalCentavos: row.carrierTotalCentavos ?? 0,
-    smdrTotalCentavos: row.smdrTotalCentavos ?? 0,
-    varianceTotalCentavos: row.varianceTotalCentavos ?? 0,
+    smdrTotalCentavos,
+    varianceTotalCentavos: row.carrierTotalCentavos - smdrTotalCentavos,
     unreconciledPeriod: (row.invoiceCount ?? 0) === 0,
   };
 }

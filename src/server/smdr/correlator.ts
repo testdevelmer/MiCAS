@@ -477,11 +477,15 @@ export function processAndCorrelateParsedLeg(params: {
           }
         }
         // Even an uncharged transfer can cross the duration threshold or
-        // move the start outside business hours. Keep the rated direction.
+        // move the start outside business hours. A reprice can also cross
+        // a high-cost threshold. Leave other destination rules alone.
         evaluateAlertsForCall(
           logicalCallId, params.pbxId, logicalCall.destination_type, newTotalDuration,
           subscriberCharge,
-          { direction: logicalCall.direction, startedAtIso: minStart, timingOnly: true }
+          {
+            direction: logicalCall.direction, startedAtIso: minStart,
+            transferUpdate: subscriberCharge > logicalCall.subscriber_charge_centavos ? 'price-increased' : 'timing',
+          }
         );
       }
     } else {
@@ -640,7 +644,7 @@ function evaluateAlertsForCall(
     direction?: string;
     startedAtIso?: string;
     targetNumber?: string | null;
-    timingOnly?: boolean;
+    transferUpdate?: 'timing' | 'price-increased';
   }
 ): void {
   const rules = db.prepare('SELECT id, name, rule_type, threshold_value, severity FROM alert_rules WHERE enabled = 1').all() as Array<{
@@ -655,7 +659,8 @@ function evaluateAlertsForCall(
   const targetNum = context?.targetNumber?.trim() || '';
 
   for (const r of rules) {
-    if (context?.timingOnly && r.rule_type !== 'long_duration_sec' && r.rule_type !== 'after_hours') continue;
+    if (context?.transferUpdate && r.rule_type !== 'long_duration_sec' && r.rule_type !== 'after_hours'
+        && !(context.transferUpdate === 'price-increased' && r.rule_type === 'high_cost_centavos')) continue;
     const existingAlert = db
       .prepare('SELECT id FROM alert_events WHERE alert_rule_id = ? AND logical_call_id = ? LIMIT 1')
       .get(r.id, logicalCallId);

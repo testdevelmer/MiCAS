@@ -562,3 +562,23 @@ it.each([true, false])('keeps the first account and its cost center together acr
   expect(db.prepare('SELECT leg_count,account_code,cost_center_id FROM logical_calls').all())
     .toEqual([{leg_count:2,account_code:'111',cost_center_id:first}]);
 });
+
+it('raises a high-cost alert once if a late leg moves the call to a more expensive day', () => {
+  marchPeriod();
+  db.exec(`
+    UPDATE alert_rules SET threshold_value=2500, enabled=1 WHERE rule_type='high_cost_centavos';
+    INSERT INTO rate_versions (tariff_plan_id, version_name, effective_from, is_active)
+      SELECT id, 'March rate', '2026-03-01', 1 FROM tariff_plans;
+    INSERT INTO digit_patterns (rate_version_id, rate_name, call_type, pattern, initial_charge_centavos, subsequent_charge_centavos)
+      SELECT id, 'March mobile', 'MOBILE', '^09', 100, 100 FROM rate_versions WHERE version_name='March rate';
+  `);
+  const external = captureLeg({ date: '03/01', start_time: '12:01:00A', calling_party: '1002', duration: '0000:05:15' });
+  const count = () => db.prepare(`SELECT COUNT(*) FROM alert_events e JOIN alert_rules r ON r.id = e.alert_rule_id
+    WHERE e.logical_call_id = ? AND r.rule_type = 'high_cost_centavos'`).pluck().get(external.logicalCallId);
+  expect(count()).toBe(0);
+  expect(captureLeg({ called_party: '1002', dialed_digits: '1002' }).logicalCallId).toBe(external.logicalCallId);
+  expect(db.prepare('SELECT subscriber_charge_centavos FROM logical_calls').pluck().get()).toBeGreaterThan(2500);
+  expect(count()).toBe(1);
+  captureLeg({ called_party: '1003', dialed_digits: '1003', start_time: '11:59:10P' });
+  expect(count()).toBe(1);
+});

@@ -437,3 +437,85 @@ it('rolls back the upload if matching fails and lets the same invoice be retried
   expect((await send()).status).toBe(201);
   expect(db.prepare('SELECT count(*) FROM carrier_reconciliation_items').pluck().get()).toBe(1);
 });
+
+const reviewHeaders = () => ({ Authorization: 'Bearer ' + billingToken });
+async function reconcileLines(lines: string[], invoiceNumber = 'Review') {
+  const csv = ['Timestamp,Called,Duration,Amount,Ref,Calling,Trunk', ...lines].join('\n');
+  const response = await fetch(base + '/accounting/reconciliation/invoices', {
+    method: 'POST', headers: reviewHeaders(),
+    body: makeCsvForm(csv, 'test.csv', {
+      billingPeriodId: String(periodId), providerName: 'Test', invoiceNumber,
+      mapping: JSON.stringify(suggestColumnMapping(parseCsvRecords(csv).headers)),
+    }),
+  });
+  expect(response.status).toBe(201);
+  const { invoice } = await response.json();
+  return base + '/accounting/reconciliation/invoices/' + invoice.id;
+}
+
+it('exports the same resolution, literal search and row order as the review queue', async () => {
+  const url = await reconcileLines([
+    '2026-11-01 10:00,09175550111,20,3.00,ABC_1,,',
+    '2026-11-01 11:00,09175550222,20,3.00,ABCX1,,',
+    '2026-11-01 12:00,09175550333,20,3.00,ABC_12,,',
+  ]);
+  db.exec("UPDATE carrier_reconciliation_items SET resolution_status='accepted' WHERE id=(SELECT max(id) FROM carrier_reconciliation_items)");
+  const filters = '?matchStatus=discrepancies&resolutionStatus=open&search=ABC_1';
+  const csv = await (await fetch(url + '/export.csv' + filters, { headers: reviewHeaders() })).text();
+  expect(parseCsvRecords(csv).rows.map(row => row[7])).toEqual(['ABC_1']);
+  const page = await (await fetch(url + '/items' + filters, { headers: reviewHeaders() })).json();
+  expect(page.items.map((r: { carrier_ref: string }) => r.carrier_ref)).toEqual(['ABC_1']);
+});
+
+it('breaks simultaneous call ties using mapped caller and trunk instead of file order', async () => {
+  for (const ext of ['2011', '2022']) {
+    const id = insertCall({ key: ext, startedAt: '2026-11-01T10:00:00Z', calledParty: '09175550111',
+      durationSec: 20, baseCostCentavos: 300, subscriberChargeCentavos: 400, extensionNumber: ext });
+    db.prepare('UPDATE logical_calls SET trunk_identifier=?, calling_party=?, billable_duration_sec=0 WHERE id=?')
+      .run('T' + ext, ext, id);
+  }
+  const url = await reconcileLines([
+    '2026-11-01 10:00,09175550111,20,3.00,Second,2022,T2022',
+    '2026-11-01 10:00,09175550111,20,3.00,First,2011,T2011',
+  ]);
+  const { items } = await (await fetch(url + '/items', { headers: reviewHeaders() })).json();
+  expect(items).toContainEqual(expect.objectContaining({ carrier_ref: 'Second', smdr_extension: '2022' }));
+  expect(items[0].smdr_duration_sec).toBe(20);
+});
+
+it('matches and displays the charged external leg of a transfer while retaining the logical billing period', async () => {
+  const id = insertCall({ key: 'transfer', startedAt: '2026-11-30T23:50:00Z', calledParty: '2005',
+    durationSec: 60, baseCostCentavos: 300, subscriberChargeCentavos: 400 });
+  db.prepare("UPDATE logical_calls SET normalized_number='09175550111', total_duration_sec=720, leg_count=2 WHERE id=?").run(id);
+  db.prepare(`INSERT INTO call_legs(raw_record_id,logical_call_id,pbx_id,parser_profile,started_at,duration_sec,
+    calling_party,called_party,dialed_digits,completion_status,parsed_fields_json)
+    VALUES (401,?,?,'test','2026-12-01T00:01:00Z',60,'2005','T001','09175550111','A','[]')`).run(id, pbxId);
+  db.prepare(`INSERT INTO call_charges(logical_call_id,trace_json) VALUES (?, '{"sourceRawRecordId":401}')`).run(id);
+  const url = await reconcileLines(['2026-12-01 00:01,09175550111,60,3.00,Transfer,2005,T001']);
+  const { items } = await (await fetch(url + '/items', { headers: reviewHeaders() })).json();
+  expect(items).toHaveLength(1);
+  expect(items[0]).toMatchObject({ match_status: 'matched', smdr_called_number: '09175550111',
+    smdr_started_at: '2026-12-01T00:01:00Z', smdr_duration_sec: 60, time_delta_sec: 0 });
+});
+
+it('rejects conflicting column mappings and points to the physical CSV line after empty or multiline rows', () => {
+  const parsed = parseCsvRecords('Timestamp,Called,Duration,Amount,Ref\n\n2026-11-02,2001,15,1,"two\nlines"\n2026-11-03,2001,60,bad,X');
+  const mapping = { startedAtColumn: 'Timestamp', calledNumberColumn: 'Called', durationColumn: 'Duration', chargeColumn: 'Amount' };
+  expect(() => parseCarrierInvoiceLines(parsed, { ...mapping, chargeColumn: 'Duration' })).toThrow(/different columns/i);
+  const { lines, skippedErrors } = parseCarrierInvoiceLines(parsed, mapping);
+  expect(lines[0].lineNumber).toBe(3);
+  expect(skippedErrors[0]).toContain('Line 5:');
+});
+
+it('counts each SMDR cost once across invoice batches while keeping each review queue intact', async () => {
+  for (const phone of ['09175550111', '09175550222']) {
+    insertCall({ key: phone, startedAt: '2026-11-01T10:00:00Z', calledParty: phone,
+      durationSec: 20, baseCostCentavos: 300, subscriberChargeCentavos: 400 });
+    await reconcileLines([`2026-11-01 10:00,${phone},20,3.00,Ref,,`], phone);
+  }
+  const summaryUrl = base + '/accounting/reconciliation/summary?periodId=' + periodId;
+  const { summary, invoices } = await (await fetch(summaryUrl, { headers: reviewHeaders() })).json();
+  expect(summary).toMatchObject({ invoiceCount: 2, carrierTotalCentavos: 600, smdrTotalCentavos: 600,
+    varianceTotalCentavos: 0, openDiscrepancyCount: 1 });
+  expect(invoices.map((i: { smdr_total_centavos: number }) => i.smdr_total_centavos)).toEqual([600, 300]);
+});
