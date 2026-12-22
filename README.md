@@ -129,7 +129,9 @@ EMP-101,"Santos, Maria",maria@example.com,Finance,0042
 EMP-102,Jamie Cruz,,Operations,
 ```
 
-MiCAS creates missing departments at the selected site. After a partial import, only skipped rows remain in the editor. Correct them and submit again. If a number is already in use, manage its holder in **Extensions & History**. Use that tab for employees with several extensions. Assignment dates cover whole days, so a same-day correction replaces the holder for that day.
+MiCAS creates missing departments at the selected site. After a partial import, only skipped rows remain in the editor. Correct them and submit again. If a number is already in use, manage its holder in **Extensions & History**. Use that tab for employees with several extensions. Assignment dates cover whole UTC days, including the end date. A same-day correction replaces the holder for that day.
+
+In **Extensions & History**, select the extension number, review the employee and start date, then choose **Save Extension**. Selecting **Unassigned** and saving ends the current assignment today and preserves any scheduled handoff. Operators with enterprise-wide access can open **View history** to check past, current and scheduled holders. Department-scoped operators see only currently assigned extensions in their department.
 
 ### Checking billing after an upgrade
 

@@ -315,3 +315,26 @@ it('returns every capture in order across a burst larger than the live cursor pa
     db.exec('ROLLBACK TO burst; RELEASE burst');
   }
 });
+
+it('shows a supervisor only their current holder and withholds other departments’ assignment history', async () => {
+  db.exec('SAVEPOINT holder_scope');
+  try {
+    const { id, site_id } = db.prepare('SELECT id, site_id FROM pbx_systems LIMIT 1').get() as { id: number; site_id: number };
+    const add = db.prepare('INSERT INTO employees(employee_code,full_name,department_id,site_id) VALUES(?,?,?,?)');
+    const first = add.run('A22', 'Present Employee', own, site_id).lastInsertRowid;
+    const second = add.run('B22', 'Scheduled Employee', other, site_id).lastInsertRowid;
+    const ext = db.prepare("INSERT INTO extensions(pbx_id,extension_number,label) VALUES(?,'9922','Scheduled Employee')").run(id).lastInsertRowid;
+    const assign = db.prepare('INSERT INTO extension_assignments(extension_id,employee_id,effective_from,effective_to) VALUES(?,?,?,?)');
+    assign.run(ext, second, '2000-01-01', '2002-01-01');
+    assign.run(ext, first, '2002-01-02', '2098-12-31');
+    assign.run(ext, second, '2099-01-01', null);
+    const scoped = await supervisor.json('/organization');
+    expect(scoped.extensions.find((e: { id: number }) => e.id === ext)).toMatchObject({
+      assigned_employee: 'Present Employee', previous_employee: null, history_count: 0,
+    });
+    expect(JSON.stringify(scoped)).not.toContain('Scheduled Employee');
+    const path = '/organization/extensions/' + ext + '/history';
+    expect((await supervisor.request(path)).status).toBe(403);
+    expect((await admin.json(path)).assignments).toHaveLength(3);
+  } finally { db.exec('ROLLBACK TO holder_scope; RELEASE holder_scope'); }
+});

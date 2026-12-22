@@ -135,3 +135,114 @@ it('rejects unknown time zones before changing enterprise, site or controller se
     expect((await response.json()).error).toContain('time zone');
   }
 });
+
+const today = new Date().toISOString().slice(0, 10);
+async function directory(path = '') {
+  const res = await fetch(base + '/organization' + path, { headers: { Authorization: 'Bearer ' + token } });
+  expect(res.status).toBe(200);
+  return res.json();
+}
+
+async function scheduleTransfer() {
+  const profile = { siteId, pbxId, departmentId: null, extensionNumber: '5100' };
+  const first = await send('/organization/employees', { ...profile, employeeCode: 'FIRST', fullName: 'First Holder', effectiveFrom: '2020-01-01' });
+  const current = await send('/organization/employees', { ...profile, employeeCode: 'NOW', fullName: 'Current Holder', effectiveFrom: '2021-01-01' });
+  const next = await send('/organization/employees', { ...profile, employeeCode: 'NEXT', fullName: 'Next Holder', effectiveFrom: '2099-07-01' });
+  expect([first.status, current.status, next.status]).toEqual([201, 201, 201]);
+  const ext = db.prepare("SELECT id FROM extensions WHERE extension_number = '5100'").pluck().get() as number;
+  return { ext, current: (await current.json()).id, next: (await next.json()).id };
+}
+
+it('distinguishes the current holder, scheduled handoff and completed assignments on both directory tabs', async () => {
+  const { ext, current, next } = await scheduleTransfer();
+  const org = await directory();
+  expect(org.extensions).toMatchObject([{ id: ext, assigned_employee_id: current, effective_to: '2099-06-30',
+    history_count: 1, previous_employee: 'First Holder', next_employee: 'Next Holder', next_effective_from: '2099-07-01' }]);
+  expect(org.employees.find((e: { id: number }) => e.id === current).active_extension).toBe('5100');
+  expect(org.employees.find((e: { id: number }) => e.id === next).active_extension).toBeNull();
+  const history = await directory('/extensions/' + ext + '/history');
+  expect(history.assignments).toMatchObject([
+    { full_name: 'Next Holder', status: 'scheduled' }, { full_name: 'Current Holder', status: 'current' },
+    { full_name: 'First Holder', status: 'past', effective_to: '2020-12-31' },
+  ]);
+});
+
+it('unassigns today without dropping a scheduled handoff and caps a replacement at the next start', async () => {
+  const { ext, next } = await scheduleTransfer();
+  const path = '/organization/extensions/' + ext;
+  expect((await send(path + '/unassign', {})).status).toBe(200);
+  const list = () => db.prepare('SELECT employee_id, effective_from, effective_to FROM extension_assignments WHERE extension_id=? ORDER BY effective_from').all(ext);
+  expect(list().at(-1)).toMatchObject({ employee_id: next, effective_from: '2099-07-01', effective_to: null });
+  expect((await directory()).extensions[0].assigned_employee_id).toBeNull();
+  const id = (await (await send('/organization/employees', { siteId, departmentId: null, employeeCode: 'REP', fullName: 'Replacement' })).json()).id;
+  expect((await send(path + '/assign', { employeeId: id })).status).toBe(200);
+  expect(list().slice(-2)).toEqual([
+    { employee_id: id, effective_from: today, effective_to: '2099-06-30' },
+    { employee_id: next, effective_from: '2099-07-01', effective_to: null },
+  ]);
+});
+
+it('skips a bounded assignment ending today without rolling back unrelated employee imports', async () => {
+  const { next } = await scheduleTransfer();
+  db.prepare('DELETE FROM extension_assignments WHERE employee_id=?').run(next);
+  db.prepare("UPDATE extension_assignments SET effective_to=? WHERE effective_to='2099-06-30'").run(today);
+  const result = await importRows('GOOD,Row One,,,5101\nBAD,Row Two,,,5100');
+  expect(result).toMatchObject({ imported: 1, skipped: 1, retryText: 'BAD,Row Two,,,5100' });
+  expect((await directory()).extensions[0].assigned_employee).toBe('Current Holder');
+});
+
+it('does not move a scheduled extension when editing another extension of the same employee', async () => {
+  const { next, ext } = await scheduleTransfer();
+  const profile = { siteId, pbxId, employeeCode: 'NEXT', fullName: 'Next Holder', departmentId: null };
+  await send('/organization/extensions', { pbxId, employeeId: next, extensionNumber: '5200', effectiveFrom: '2023-01-01' });
+  const moved = await send('/organization/employees/' + next, { ...profile, extensionNumber: '5201' }, 'PUT');
+  expect(moved.status).toBe(200);
+  expect(db.prepare('SELECT employee_id FROM extension_assignments WHERE extension_id=? AND effective_to IS NULL').pluck().get(ext)).toBe(next);
+});
+
+it('ignores calls locked by date when choosing the first automatic assignment day', async () => {
+  db.exec("INSERT INTO billing_periods(period_code,start_date,end_date,status) VALUES('2020-01','2020-01-01','2020-01-31','locked')");
+  const call = db.prepare(`INSERT INTO logical_calls(correlation_key, pbx_id, site_id, started_at, ended_at, direction,
+    destination_type, outcome, billing_status, calling_party, called_party)
+    VALUES (?, ?, ?, ?, ?, 'OUTBOUND','LOCAL','ANSWERED','RATED','5700','T001')`);
+  for (const day of ['2020-01-01','2020-02-02']) call.run(day, pbxId, siteId, day+'T08:00:00Z', day+'T08:01:00Z');
+  await importRows('OLD,Older Calls,,,5700');
+  expect((await directory()).extensions[0].effective_from).toBe('2020-02-02');
+});
+
+it('rejects an outdated edit after a same-day handoff without changing the label or reclaiming the number', async () => {
+  const { ext, current } = await scheduleTransfer();
+  const original = (await directory()).extensions[0];
+  const newEmployee = await send('/organization/employees', { siteId, departmentId: null, employeeCode: 'NEW', fullName: 'New Holder' });
+  const employeeId = (await newEmployee.json()).id;
+  const path = '/organization/extensions/' + ext;
+  expect((await send(path + '/assign', { employeeId })).status).toBe(200);
+  const response = await send(path, { pbxId, employeeId: current, expectedAssignmentId: original.assignment_id,
+    extensionNumber: '5100', label: 'Stale edit' }, 'PUT');
+  expect(response.status).toBe(409);
+  expect((await directory()).extensions[0]).toMatchObject({ label: 'New Holder', assigned_employee_id: employeeId });
+});
+
+it('keeps a later holder intact when today’s employee moves after their assignment ends', async () => {
+  const { current, next, ext } = await scheduleTransfer();
+  const response = await send('/organization/employees/' + current, {
+    siteId, pbxId, employeeCode: 'NOW', fullName: 'Current Holder', departmentId: null,
+    extensionNumber: '5222', effectiveFrom: '2099-08-01',
+  }, 'PUT');
+  expect(response.status).toBe(200);
+  expect(db.prepare('SELECT effective_to FROM extension_assignments WHERE extension_id=? AND employee_id=?')
+    .get(ext, next)).toEqual({ effective_to: null });
+});
+
+it('updates open call owners on each side of a scheduled transfer and leaves locked calls untouched', async () => {
+  const { ext, current, next } = await scheduleTransfer();
+  const insert = db.prepare(`INSERT INTO logical_calls(correlation_key, pbx_id, site_id, started_at, ended_at, direction,
+    destination_type, outcome, billing_status, calling_party, called_party, employee_id)
+    VALUES (?, ?, ?, ?, ?, 'INBOUND','LOCAL','ANSWERED','RATED','T004','5100',?)`);
+  db.exec("INSERT INTO billing_periods(period_code,start_date,end_date,status) VALUES('2099-06','2099-06-01','2099-06-30','locked')");
+  for (const day of ['2099-05-31','2099-06-30','2099-07-01']) insert.run(day, pbxId, siteId, day+'T08:00:00Z', day+'T08:01:00Z', current);
+  const response = await send('/organization/extensions/' + ext + '/unassign', {});
+  expect(response.status).toBe(200);
+  expect(db.prepare("SELECT employee_id FROM logical_calls WHERE called_party='5100' ORDER BY started_at").pluck().all())
+    .toEqual([null, current, next]);
+});

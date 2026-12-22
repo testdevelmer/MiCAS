@@ -1,3 +1,5 @@
+import { ExtensionHistory } from '../components/ExtensionHistory.tsx';
+import { isDepartmentScopedRole } from '../lib/permissions.ts';
 import {
   AlertTriangle,
   Check,
@@ -8,7 +10,6 @@ import {
   RefreshCw,
   Trash2,
   Upload,
-  UserMinus,
   XCircle,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
@@ -92,6 +93,7 @@ interface EmployeeImportResult {
 }
 
 export interface OrgData {
+  asOf?: string;
   enterprise: { name: string; currency: string; timezone: string };
   sites: Array<{ id: number; name: string; site_code: string; home_area_code: string; timezone: string }>;
   departments: Array<{
@@ -129,6 +131,10 @@ export interface OrgData {
     assigned_employee: string | null;
     assigned_employee_id?: number | null;
     effective_from?: string | null;
+    assignment_id?: number | null;
+    effective_to?: string | null;
+    next_employee?: string | null;
+    next_effective_from?: string | null;
     history_count?: number;
     previous_employee?: string | null;
     previous_effective_to?: string | null;
@@ -303,8 +309,9 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   const [editingExtId, setEditingExtId] = useState<number | null>(null);
   const [confirmDeleteExtId, setConfirmDeleteExtId] = useState<number | null>(null);
   const [savingExt, setSavingExt] = useState(false);
-  const [assignEmpSelection, setAssignEmpSelection] = useState<Record<number, string>>({});
-  const [assigningExtId, setAssigningExtId] = useState<number | null>(null);
+  const [historyExt, setHistoryExt] = useState<OrgData['extensions'][number] | null>(null);
+  const [originalExtension, setOriginalExtension] = useState<OrgData['extensions'][number] | null>(null);
+  const canReadHistory = !isDepartmentScopedRole(userRole);
 
   // Inline PBX configuration editor state (synced when selected controller changes)
   const [pbxForm, setPbxForm] = useState({
@@ -987,6 +994,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }
 
   function resetExtensionForm() {
+    setOriginalExtension(null);
     setEditingExtId(null);
     setNewExtPbxId(pbxData?.controllers[0] ? String(pbxData.controllers[0].id) : '');
     setNewExtNumber('');
@@ -997,6 +1005,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }
 
   function startEditExtension(ext: OrgData['extensions'][number]) {
+    setOriginalExtension(ext);
     setEditingExtId(ext.id);
     setConfirmDeleteExtId(null);
     setNewExtPbxId(ext.pbx_id ? String(ext.pbx_id) : pbxData?.controllers[0] ? String(pbxData.controllers[0].id) : '');
@@ -1015,15 +1024,20 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     e.preventDefault();
     setErrorMsg('');
     setNotice('');
+    if (savingExt) return;
     setSavingExt(true);
     try {
+      const original = originalExtension;
+      const changed = !original || String(original.assigned_employee_id ?? '') !== extEmployeeId ||
+        (original.effective_from ?? '') !== extEffectiveFrom;
       const payload = {
         pbxId: Number(newExtPbxId),
         extensionNumber: newExtNumber.trim(),
         label: newExtLabel.trim(),
         extensionType: newExtType,
-        employeeId: extEmployeeId ? Number(extEmployeeId) : null,
-        effectiveFrom: extEmployeeId && extEffectiveFrom ? extEffectiveFrom : '',
+        expectedAssignmentId: original ? original.assignment_id ?? null : undefined,
+        employeeId: changed ? (extEmployeeId ? Number(extEmployeeId) : null) : undefined,
+        effectiveFrom: changed && extEmployeeId && extEffectiveFrom ? extEffectiveFrom : undefined,
       };
       if (editingExtId) {
         await apiFetch(`/api/v1/organization/extensions/${editingExtId}`, {
@@ -1058,42 +1072,6 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete extension.');
-    }
-  }
-
-  async function handleAssignExtension(extId: number, extNumber: string, employeeIdValue: string) {
-    if (!employeeIdValue) return;
-    setErrorMsg('');
-    setNotice('');
-    setAssigningExtId(extId);
-    try {
-      await apiFetch(`/api/v1/organization/extensions/${extId}/assign`, {
-        method: 'POST',
-        body: JSON.stringify({ employeeId: Number(employeeIdValue) }),
-      });
-      setNotice(`Assigned extension ${extNumber}.`);
-      await loadAll();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to assign extension.');
-    } finally {
-      setAssignEmpSelection(prev => {
-        const next = { ...prev };
-        delete next[extId];
-        return next;
-      });
-      setAssigningExtId(null);
-    }
-  }
-
-  async function handleUnassignExtension(id: number, extNumber: string) {
-    setErrorMsg('');
-    setNotice('');
-    try {
-      await apiFetch(`/api/v1/organization/extensions/${id}/unassign`, { method: 'POST' });
-      setNotice(`Unassigned active holder from extension ${extNumber}.`);
-      await loadAll();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to unassign extension.');
     }
   }
 
@@ -1536,7 +1514,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   const extensions = useMemo(() => {
     const query = extensionQuery.trim().toLowerCase();
     return (orgData?.extensions ?? []).filter(e => !query || [
-      e.extension_number, e.label, e.pbx_name, e.site_name, e.assigned_employee, e.previous_employee, e.extension_type,
+      e.extension_number, e.label, e.pbx_name, e.site_name, e.assigned_employee, e.previous_employee, e.next_employee, e.extension_type,
     ].some(value => value?.toLowerCase().includes(query)));
   }, [orgData, extensionQuery]);
 
@@ -3289,155 +3267,100 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
               <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold">Directory Extensions &amp; Assignment History</h2>
                 <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-                  {orgData.extensions.length} extensions
+                  {orgData.extensions.length} extensions · As of {orgData.asOf} UTC
                 </span>
               </div>
               <DirectorySearch label="Search extensions" placeholder="Number, label, holder, PBX or site"
                 value={extensionQuery} onChange={setExtensionQuery} count={extensions.length} total={orgData.extensions.length} />
-              <div className="overflow-x-auto max-h-[440px]">
-                <table className="w-full text-xs">
-                  <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
+              <div className="@container overflow-auto max-h-[480px]">
+                <table aria-label="Extension directory" className="w-full text-xs @max-[920px]:block [overflow-wrap:anywhere]">
+                  <thead className="glass-subsurface app-muted border-b sticky top-0 @max-[920px]:sr-only">
                     <tr>
-                      <th className="text-left px-4 py-2 font-medium">Extension</th>
-                      <th className="text-left px-4 py-2 font-medium">Type</th>
-                      <th className="text-left px-4 py-2 font-medium">PBX Controller</th>
-                      <th className="text-left px-4 py-2 font-medium">Current Holder</th>
-                      <th className="text-left px-4 py-2 font-medium">Past Holder History</th>
-                      {canManageInfra && <th className="text-right px-4 py-2 font-medium">Action</th>}
+                      {['Extension', 'PBX controller', 'Current holder', 'Other assignments'].map(title =>
+                        <th key={title} scope="col" className="text-left px-4 py-2 font-medium">{title}</th>)}
+                      {canManageInfra && <th scope="col" className="text-right px-4 py-2 font-medium">Actions</th>}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[var(--glass-line)]">
-                    {extensions.length === 0 ? (
+                  <tbody className="divide-y divide-[var(--glass-line)] @max-[920px]:block">
+                    {!extensions.length ? (
                       <tr>
-                        <td
-                          colSpan={canManageInfra ? 6 : 5}
-                          className="px-4 py-8 text-center text-slate-500 dark:text-slate-400"
-                        >
+                        <td colSpan={canManageInfra ? 5 : 4} className="px-4 py-8 text-center app-muted">
                           {orgData.extensions.length ? 'No extensions match your search.' : 'No extensions configured yet.'}
                         </td>
                       </tr>
-                    ) : (
-                      extensions.map((ext) => (
-                        <tr key={ext.id} className="hover:bg-[var(--glass-hover)]">
-                          <td className="px-4 py-2.5">
-                            <div className="font-mono font-semibold">
-                              {canManageInfra ? (
-                                <button type="button" className="hover:underline" onClick={() => startEditExtension(ext)}
-                                  aria-label={`Edit extension ${ext.extension_number} on ${ext.pbx_name}`}>
-                                  {ext.extension_number} <Pencil className="inline size-3 opacity-60 sm:hidden" />
+                    ) : extensions.map(ext => (
+                      <tr key={ext.id} className="hover:bg-[var(--glass-hover)] @max-[920px]:grid @max-[920px]:grid-cols-2 @max-[920px]:p-4 @max-[920px]:gap-3 @max-[920px]:[&>td]:p-0">
+                        <td className="px-4 py-3">
+                          <div className="font-mono font-semibold">
+                            {canManageInfra ? (
+                              <button type="button" className="underline underline-offset-2" disabled={savingExt}
+                                onClick={() => startEditExtension(ext)} aria-label={`Edit extension ${ext.extension_number} on ${ext.pbx_name}`}>
+                                {ext.extension_number}
+                              </button>
+                            ) : ext.extension_number}
+                          </div>
+                          {ext.label && ext.label !== ext.extension_number && ext.label !== ext.assigned_employee && <div>{ext.label}</div>}
+                          <div className="app-muted capitalize">{ext.extension_type || 'station'}</div>
+                        </td>
+                        <td className="px-4 py-3">{ext.pbx_name}<div className="app-muted">{ext.site_name}</div></td>
+                        <td className="px-4 py-3">
+                          <span aria-hidden="true" className="hidden @max-[920px]:block app-muted text-[11px]">Current holder</span>
+                          <strong>{ext.assigned_employee || 'Unassigned'}</strong>
+                          {ext.effective_from && <div className="app-muted tabular-nums">From {ext.effective_from}</div>}
+                          {ext.effective_to && <div className="app-muted tabular-nums">Through {ext.effective_to}</div>}
+                        </td>
+                        <td className="px-4 py-3">
+                          {canReadHistory ? (
+                            <>
+                              {ext.next_employee && <div className="mb-1">
+                                <strong>Next · {ext.next_employee}</strong>
+                                <div className="app-muted tabular-nums">From {ext.next_effective_from}</div>
+                              </div>}
+                              {ext.previous_employee && <div className="app-muted">Previous · {ext.previous_employee}</div>}
+                              {ext.assigned_employee || ext.next_employee || ext.previous_employee ? (
+                                <button type="button" className="py-1 font-semibold underline underline-offset-2 text-[var(--dashboard-accent)]"
+                                  aria-label={`View history for ${ext.extension_number} on ${ext.pbx_name}`} onClick={() => setHistoryExt(ext)}>
+                                  View history
                                 </button>
-                              ) : ext.extension_number}
-                            </div>
-                            {ext.label && ext.label !== ext.extension_number && (
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400">{ext.label}</div>
-                            )}
-                          </td>
-                          <td className="px-4 py-2.5 capitalize">{ext.extension_type || 'station'}</td>
-                          <td className="px-4 py-2.5">
-                            {ext.pbx_name} <span className="text-slate-500">({ext.site_name})</span>
-                          </td>
-                          <td className="px-4 py-2.5">
-                            {ext.assigned_employee ? (
-                              <span>
-                                {ext.assigned_employee}
-                                {ext.effective_from ? (
-                                  <span className="text-slate-500 dark:text-slate-400 font-mono ml-1.5">
-                                    (since {ext.effective_from})
-                                  </span>
-                                ) : null}
-                              </span>
-                            ) : (
-                              <span className="text-slate-500 dark:text-slate-400">Unassigned</span>
-                            )}
-                          </td>
-                          <td className="px-4 py-2.5 text-slate-600 dark:text-slate-400">
-                            {ext.previous_employee
-                              ? `${ext.previous_employee} (ended ${ext.previous_effective_to || '—'})${
-                                  (ext.history_count ?? 0) > 1 ? ` +${(ext.history_count ?? 1) - 1} more` : ''
-                                }`
-                              : 'No prior holder'}
-                          </td>
-                          {canManageInfra && (
-                            <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                              ) : <span className="app-muted">No assignments</span>}
+                            </>
+                          ) : <span className="app-muted">History restricted</span>}
+                        </td>
+                        {canManageInfra && (
+                          <td className="px-4 py-3 text-right @max-[920px]:col-span-2">
+                            <div className="flex items-center flex-wrap gap-2 justify-end">
                               {confirmDeleteExtId === ext.id ? (
-                                <span className="inline-flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteExtension(ext.id, ext.extension_number)}
-                                    className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700"
-                                  >
-                                    Confirm
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteExtId(null)}
-                                    className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-                                  >
-                                    Cancel
-                                  </button>
-                                </span>
+                                <>
+                                  <span>Delete {ext.extension_number} and its history?</span>
+                                  <button type="button" disabled={savingExt} onClick={() => handleDeleteExtension(ext.id, ext.extension_number)}
+                                    className="px-3 py-2 rounded-[9px] bg-red-700 text-white font-semibold">Confirm</button>
+                                  <button type="button" onClick={() => setConfirmDeleteExtId(null)} className="glass-btn-secondary px-3 py-2">Cancel</button>
+                                </>
                               ) : (
-                                <div className="inline-flex items-center gap-2 justify-end">
-                                  {orgData.employees.length > 0 && (
-                                    <div className="inline-flex items-center gap-1">
-                                      <select
-                                        aria-label={`Assign employee to extension ${ext.extension_number}`}
-                                        value={assignEmpSelection[ext.id] ?? ''}
-                                        disabled={assigningExtId !== null}
-                                        onChange={(e) => {
-                                          const empVal = e.target.value;
-                                          setAssignEmpSelection((prev) => ({ ...prev, [ext.id]: empVal }));
-                                          if (empVal) {
-                                            void handleAssignExtension(ext.id, ext.extension_number, empVal);
-                                          }
-                                        }}
-                                        className="glass-input px-2 py-1 rounded-[9px] text-[11px] max-w-[140px]"
-                                      >
-                                        <option value="">{ext.assigned_employee ? 'Reassign...' : 'Assign...'}</option>
-                                        {orgData.employees.map((emp) => (
-                                          <option key={emp.id} value={String(emp.id)}>
-                                            {formatEmployeeExtension(emp.full_name, emp.active_extension)}
-                                          </option>
-                                        ))}
-                                      </select>
-                                    </div>
-                                  )}
-                                  {ext.assigned_employee && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleUnassignExtension(ext.id, ext.extension_number)}
-                                      className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300 hover:underline"
-                                    >
-                                      <UserMinus className="w-3 h-3" />
-                                      <span>Unassign</span>
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    title="Edit Extension"
-                                    onClick={() => startEditExtension(ext)}
-                                    className="hidden sm:inline-flex glass-btn-secondary p-1 rounded-[8px] text-slate-700 dark:text-slate-200"
-                                  >
-                                    <Pencil className="w-3 h-3" />
+                                <>
+                                  <button type="button" disabled={savingExt} onClick={() => startEditExtension(ext)}
+                                    aria-label={`Manage assignment for ${ext.extension_number} on ${ext.pbx_name}`}
+                                    className="glass-btn-secondary inline-flex items-center gap-1 px-3 py-2">
+                                    <Pencil className="size-3" />{ext.assigned_employee ? 'Edit / reassign' : 'Edit / assign'}
                                   </button>
-                                  <button
-                                    type="button"
-                                    title="Delete Extension"
-                                    onClick={() => setConfirmDeleteExtId(ext.id)}
-                                    className="glass-btn-secondary p-1 rounded-[8px] text-red-600 dark:text-red-400"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
+                                  <button type="button" disabled={savingExt} aria-label={`Delete extension ${ext.extension_number} on ${ext.pbx_name}`}
+                                    onClick={() => setConfirmDeleteExtId(ext.id)} className="glass-btn-secondary p-2 text-red-700 dark:text-red-400">
+                                    <Trash2 className="size-4" />
                                   </button>
-                                </div>
+                                </>
                               )}
-                            </td>
-                          )}
-                        </tr>
-                      ))
-                    )}
+                            </div>
+                          </td>
+                        )}
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
+              {canReadHistory && historyExt && (
+                <ExtensionHistory id={historyExt.id} number={historyExt.extension_number} controller={historyExt.pbx_name}
+                  onClose={() => setHistoryExt(null)} />
+              )}
               {canManageInfra && (
                 <form
                   onSubmit={handleSaveExtension}
@@ -3450,6 +3373,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       </span>
                       <button
                         type="button"
+                        disabled={savingExt}
                         onClick={resetExtensionForm}
                         className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
                       >
@@ -3457,77 +3381,102 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       </button>
                     </div>
                   )}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2">
-                    <select
-                      aria-label="Extension PBX Controller"
-                      value={newExtPbxId}
-                      onChange={(e) => setNewExtPbxId(e.target.value)}
-                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                    >
-                      {pbxData.controllers.map((c) => (
-                        <option key={c.id} value={String(c.id)}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="text"
-                      required
-                      ref={extensionNumberRef}
-                      aria-label="Extension number"
-                      placeholder="Extension # (e.g. 3400)"
-                      value={newExtNumber}
-                      onChange={(e) => setNewExtNumber(e.target.value)}
-                      className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
-                    />
-                    <input
-                      type="text"
-                      aria-label="Extension label"
-                      placeholder="Label (e.g. Receptionist)"
-                      value={newExtLabel}
-                      onChange={(e) => setNewExtLabel(e.target.value)}
-                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                    />
-                    <select
-                      aria-label="Extension Type"
-                      value={newExtType}
-                      onChange={(e) => setNewExtType(e.target.value as typeof newExtType)}
-                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                    >
-                      <option value="station">Station</option>
-                      <option value="hunt">Hunt Group</option>
-                      <option value="conference">Conference</option>
-                      <option value="hotdesk">Hot Desk</option>
-                      <option value="fax">Fax / Analog</option>
-                    </select>
-                    <select
-                      aria-label="Assigned Employee"
-                      value={extEmployeeId}
-                      onChange={e => {
-                        const employee = e.target.value;
-                        const original = orgData.extensions.find(ext => ext.id === editingExtId);
-                        setExtEmployeeId(employee);
-                        setExtEffectiveFrom(original?.assigned_employee_id === Number(employee) ? original.effective_from ?? '' : '');
-                        if (original?.assigned_employee && newExtLabel === original.assigned_employee) setNewExtLabel('');
-                      }}
-                      className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                    >
-                      <option value="">Unassigned</option>
-                      {orgData.employees.map((emp) => (
-                        <option key={emp.id} value={String(emp.id)}>
-                          {formatEmployeeExtension(emp.full_name, emp.active_extension)}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="date"
-                      aria-label="Assignment Effective From"
-                      title="Assignment Effective From (optional)"
-                      value={extEffectiveFrom}
-                      disabled={!extEmployeeId}
-                      onChange={(e) => setExtEffectiveFrom(e.target.value)}
-                      className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono disabled:opacity-50"
-                    />
+                  {originalExtension?.next_effective_from && (
+                    <p className="glass-notice rounded-xl p-3">
+                      {originalExtension.next_employee} is scheduled from {originalExtension.next_effective_from}.
+                      An earlier assignment will end before this handoff.
+                    </p>
+                  )}
+                  <fieldset disabled={savingExt} className="grid min-w-0 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-end [&_select]:min-w-0 [&_input]:min-w-0">
+                    <label className="grid min-w-0 gap-1">Extension PBX Controller
+                      <select
+                        aria-label="Extension PBX Controller"
+                        value={newExtPbxId}
+                        onChange={(e) => setNewExtPbxId(e.target.value)}
+                        className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                      >
+                        {pbxData.controllers.map((c) => (
+                          <option key={c.id} value={String(c.id)}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="grid min-w-0 gap-1">Extension number
+                      <input
+                        type="text"
+                        required
+                        ref={extensionNumberRef}
+                        aria-label="Extension number"
+                        placeholder="Extension # (e.g. 3400)"
+                        value={newExtNumber}
+                        onChange={(e) => setNewExtNumber(e.target.value)}
+                        className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
+                      />
+                    </label>
+                    <label className="grid min-w-0 gap-1">Extension label
+                      <input
+                        type="text"
+                        aria-label="Extension label"
+                        placeholder="Label (e.g. Receptionist)"
+                        value={newExtLabel}
+                        onChange={(e) => setNewExtLabel(e.target.value)}
+                        className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                      />
+                    </label>
+                    <label className="grid min-w-0 gap-1">Extension Type
+                      <select
+                        aria-label="Extension Type"
+                        value={newExtType}
+                        onChange={(e) => setNewExtType(e.target.value as typeof newExtType)}
+                        className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                      >
+                        <option value="station">Station</option>
+                        <option value="hunt">Hunt Group</option>
+                        <option value="conference">Conference</option>
+                        <option value="hotdesk">Hot Desk</option>
+                        <option value="fax">Fax / Analog</option>
+                      </select>
+                    </label>
+                    <label className="grid min-w-0 gap-1">Assigned Employee
+                      <select
+                        aria-label="Assigned Employee"
+                        value={extEmployeeId}
+                        onChange={e => {
+                          const employee = e.target.value;
+                          const original = originalExtension;
+                          setExtEmployeeId(employee);
+                          setExtEffectiveFrom(original?.assigned_employee_id === Number(employee) ? original.effective_from ?? '' : '');
+                          if (original?.assigned_employee && newExtLabel === original.assigned_employee) setNewExtLabel('');
+                        }}
+                        className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                      >
+                        <option value="">Unassigned</option>
+                        {orgData.employees.map((emp) => (
+                          <option key={emp.id} value={String(emp.id)}>
+                            {formatEmployeeExtension(emp.full_name, emp.active_extension)} · {emp.employee_code}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="grid min-w-0 gap-1">Assignment Effective From
+                      <input
+                        type="date"
+                        aria-label="Assignment Effective From"
+                        title="Assignment Effective From (optional)"
+                        value={extEffectiveFrom}
+                        disabled={!extEmployeeId}
+                        onChange={(e) => setExtEffectiveFrom(e.target.value)}
+                        className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono disabled:opacity-50"
+                      />
+                    </label>
+                  </fieldset>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <p className="app-muted flex-1 min-w-[12rem]">
+                      {editingExtId && originalExtension?.assigned_employee_id && !extEmployeeId
+                        ? 'Saving ends the current assignment today. Scheduled handoffs stay in place.'
+                        : 'With no date, a first assignment starts on the earliest open call date or today, whichever comes first. Reassignments start today.'}
+                    </p>
                     <button
                       type="submit"
                       disabled={savingExt}

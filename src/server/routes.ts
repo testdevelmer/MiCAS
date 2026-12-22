@@ -1,3 +1,4 @@
+import { activeAssignment, assignmentDay, directoryHolders, setExtensionHolder } from './extension-assignments.ts';
 import { fmtPhpCentavos } from '../lib/charge.ts';
 import { likeLiteral, literalSearch } from './search.ts';
 import { alertDestinationSql, repeatedDestinationsSql } from './alert-rules.ts';
@@ -6120,37 +6121,8 @@ apiRouter.get('/organization', requireAuth, (req, res) => {
        ORDER BY cc.code ASC`
     )
     .all(...deptParams);
-  const employees = db
-    .prepare(
-      `SELECT e.*, d.name as department_name, cc.code as cost_center_code, s.name as site_name,
-              (SELECT ext.id FROM extension_assignments ea JOIN extensions ext ON ext.id = ea.extension_id WHERE ea.employee_id = e.id AND ea.effective_to IS NULL ORDER BY ea.id DESC LIMIT 1) as active_extension_id,
-              (SELECT ext.extension_number FROM extension_assignments ea JOIN extensions ext ON ext.id = ea.extension_id WHERE ea.employee_id = e.id AND ea.effective_to IS NULL ORDER BY ea.id DESC LIMIT 1) as active_extension,
-              (SELECT ext.pbx_id FROM extension_assignments ea JOIN extensions ext ON ext.id = ea.extension_id WHERE ea.employee_id = e.id AND ea.effective_to IS NULL ORDER BY ea.id DESC LIMIT 1) as active_pbx_id,
-              (SELECT ea.effective_from FROM extension_assignments ea WHERE ea.employee_id = e.id AND ea.effective_to IS NULL ORDER BY ea.id DESC LIMIT 1) as active_effective_from
-       FROM employees e
-       LEFT JOIN departments d ON d.id = e.department_id
-       LEFT JOIN cost_centers cc ON cc.id = e.cost_center_id
-       LEFT JOIN sites s ON s.id = e.site_id
-       ${scope.scoped ? 'WHERE e.department_id = ?' : ''}
-       ORDER BY e.full_name ASC, e.id ASC`
-    )
-    .all(...deptParams);
-  // Extension history can identify previous owners in other departments.
-  const extensions = db
-    .prepare(
-      `SELECT ext.*, p.name as pbx_name, s.name as site_name, emp.full_name as assigned_employee, ea.employee_id as assigned_employee_id, ea.effective_from,
-              ${scope.scoped ? '0 as history_count, NULL as previous_employee, NULL' : `(SELECT COUNT(*) FROM extension_assignments hist WHERE hist.extension_id = ext.id AND hist.effective_to IS NOT NULL) as history_count,
-              (SELECT e2.full_name FROM extension_assignments hist JOIN employees e2 ON e2.id = hist.employee_id WHERE hist.extension_id = ext.id AND hist.effective_to IS NOT NULL ORDER BY hist.effective_to DESC, hist.id DESC LIMIT 1) as previous_employee,
-              (SELECT hist.effective_to FROM extension_assignments hist WHERE hist.extension_id = ext.id AND hist.effective_to IS NOT NULL ORDER BY hist.effective_to DESC, hist.id DESC LIMIT 1)`} as previous_effective_to
-       FROM extensions ext
-       JOIN pbx_systems p ON p.id = ext.pbx_id
-       JOIN sites s ON s.id = p.site_id
-       LEFT JOIN extension_assignments ea ON ea.extension_id = ext.id AND ea.effective_to IS NULL
-       LEFT JOIN employees emp ON emp.id = ea.employee_id
-       ${scope.scoped ? 'WHERE emp.department_id = ?' : ''}
-       ORDER BY p.id, ext.extension_number`
-    )
-    .all(...deptParams);
+  const asOf = assignmentDay();
+  const { employees, extensions } = directoryHolders(asOf, scope);
   const trunkGroups = db
     .prepare(
       `SELECT tg.*, p.name as pbx_name, tp.name as tariff_plan_name,
@@ -6233,6 +6205,7 @@ apiRouter.get('/organization', requireAuth, (req, res) => {
     sites,
     departments,
     costCenters,
+    asOf,
     employees,
     extensions,
     trunkGroups,
@@ -7025,7 +6998,7 @@ apiRouter.post('/organization/area-codes', requireAuth, requireRole('System Admi
 });
 
 function resolveDefaultEffectiveFrom(extensionId: number, pbxId: number, extensionNumber: string): string {
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = assignmentDay();
   const priorAssign = db
     .prepare('SELECT id FROM extension_assignments WHERE extension_id = ? LIMIT 1')
     .get(extensionId) as { id: number } | undefined;
@@ -7033,52 +7006,13 @@ function resolveDefaultEffectiveFrom(extensionId: number, pbxId: number, extensi
     return todayIso;
   }
   const earliestOpenCall = db
-    .prepare(
-      `SELECT MIN(substr(lc.started_at, 1, 10)) as min_date
-       FROM logical_calls lc
-       LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
-       WHERE lc.pbx_id = ?
-         AND TRIM(COALESCE(NULLIF(TRIM(lc.extension_number), ''), CASE WHEN lc.direction = 'INBOUND' THEN lc.called_party ELSE lc.calling_party END, '')) = ?
-         AND COALESCE(bp.status, 'open') = 'open'`
-    )
+    .prepare(`SELECT MIN(substr(lc.started_at, 1, 10)) as min_date FROM logical_calls lc
+       WHERE lc.pbx_id = ? AND ${callExtExpr} = ? AND ${callIsOpenSql}`)
     .get(pbxId, extensionNumber.trim()) as { min_date: string | null } | undefined;
   if (earliestOpenCall?.min_date && earliestOpenCall.min_date < todayIso) {
     return earliestOpenCall.min_date;
   }
   return todayIso;
-}
-
-// Assignment ranges are inclusive whole days. Make the holder change and
-// synchronization of open calls part of the same transaction at every entry point.
-function setExtensionHolder(extensionId: number, employeeId: number | null, from: string, explicitDate = false): number {
-  const active = db.prepare(`SELECT id, employee_id, effective_from FROM extension_assignments
-    WHERE extension_id = ? AND effective_to IS NULL ORDER BY id DESC LIMIT 1`)
-    .get(extensionId) as { id: number; employee_id: number; effective_from: string } | undefined;
-  const sameHolder = active && active.employee_id === employeeId;
-  if (sameHolder && (!explicitDate || active.effective_from === from)) return 0;
-  if (employeeId !== null && db.prepare(`SELECT 1 FROM extension_assignments
-      WHERE extension_id = ? AND effective_to >= ? AND effective_to >= effective_from LIMIT 1`).get(extensionId, from)) {
-    throw Object.assign(new Error('The effective date overlaps an earlier extension assignment.'), { status: 409 });
-  }
-  if (sameHolder) {
-    db.prepare('UPDATE extension_assignments SET effective_from = ? WHERE id = ?').run(from, active.id);
-    return 1;
-  }
-  if (active && active.effective_from > from && employeeId !== null) {
-    throw Object.assign(new Error('Choose a date on or after the current assignment starts.'), { status: 409 });
-  }
-
-  // A same-day correction (or cancellation of a future assignment) spans
-  // no billable day. Do not create a record ending before it started.
-  const removed = db.prepare(`DELETE FROM extension_assignments
-    WHERE extension_id = ? AND effective_to IS NULL AND effective_from >= ?`).run(extensionId, from);
-  const closed = db.prepare(`UPDATE extension_assignments SET effective_to = date(?, '-1 day')
-    WHERE extension_id = ? AND effective_to IS NULL`).run(from, extensionId);
-  if (employeeId !== null) {
-    db.prepare('INSERT INTO extension_assignments (extension_id, employee_id, effective_from) VALUES (?, ?, ?)')
-      .run(extensionId, employeeId, from);
-  }
-  return removed.changes + closed.changes;
 }
 
 function getActiveExtensionHolderNames(extensionId: number): string[] {
@@ -7087,9 +7021,9 @@ function getActiveExtensionHolderNames(extensionId: number): string[] {
       `SELECT DISTINCT emp.full_name
        FROM extension_assignments ea
        JOIN employees emp ON emp.id = ea.employee_id
-       WHERE ea.extension_id = ? AND ea.effective_to IS NULL`
+       WHERE ea.extension_id = @extensionId AND ${activeAssignment}`
     )
-    .all(extensionId) as Array<{ full_name: string }>;
+    .all({ extensionId, day: assignmentDay() }) as Array<{ full_name: string }>;
   return rows.map((r) => r.full_name);
 }
 
@@ -7419,9 +7353,9 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
         `SELECT ea.extension_id, ext.pbx_id, ext.extension_number
          FROM extension_assignments ea
          JOIN extensions ext ON ext.id = ea.extension_id
-         WHERE ea.employee_id = ? AND ea.effective_to IS NULL`
+         WHERE ea.employee_id = @id AND ${activeAssignment}`
       )
-      .all(id) as Array<{
+      .all({ id, day: assignmentDay() }) as Array<{
       extension_id: number;
       pbx_id: number;
       extension_number: string;
@@ -7444,7 +7378,7 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
     } else {
       // Moving an employee should not backdate the transfer to an unrelated
       // historical call on the new extension.
-      const transferDate = d.effectiveFrom || new Date().toISOString().slice(0, 10);
+      const transferDate = d.effectiveFrom || assignmentDay();
       for (const cur of currentAssigns) {
         setExtensionHolder(cur.extension_id, null, transferDate);
         syncedCalls += syncOpenCallsForExtension(cur.pbx_id, cur.extension_number);
@@ -7756,6 +7690,24 @@ apiRouter.delete('/organization/cost-centers/:id', requireAuth, requireRole('Sys
   res.json({ deleted: true });
 });
 
+apiRouter.get('/organization/extensions/:id/history', requireAuth, (req, res) => {
+  if (getDepartmentScope(req.user).scoped) {
+    res.status(403).json({ error: 'Assignment history can include employees from other departments.' });
+    return;
+  }
+  const id = parsePositiveInt(req.params.id);
+  if (!id || !db.prepare('SELECT 1 FROM extensions WHERE id = ?').get(id)) {
+    res.status(404).json({ error: 'Extension not found.' });
+    return;
+  }
+  const day = assignmentDay();
+  const assignments = db.prepare(`SELECT ea.id, e.full_name, e.employee_code, ea.effective_from, ea.effective_to,
+    CASE WHEN ea.effective_from > @day THEN 'scheduled' WHEN ea.effective_to < @day THEN 'past' ELSE 'current' END AS status
+    FROM extension_assignments ea JOIN employees e ON e.id = ea.employee_id
+    WHERE ea.extension_id = @id ORDER BY ea.effective_from DESC, ea.id DESC`).all({ id, day });
+  res.json({ asOf: day, assignments });
+});
+
 apiRouter.post('/organization/extensions', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
     pbxId: z.number().int().positive(),
@@ -7824,6 +7776,7 @@ apiRouter.put('/organization/extensions/:id', requireAuth, requireRole('System A
     extensionNumber: z.string().trim().min(2).max(16),
     label: z.string().trim().max(80).optional().or(z.literal('')).or(z.null()),
     extensionType: z.enum(['station', 'hunt', 'fax', 'conference', 'hotdesk']).default('station'),
+    expectedAssignmentId: z.number().int().positive().nullable().optional(),
     employeeId: z.number().int().positive().nullable().optional(),
     effectiveFrom: z.string().refine(isValidIsoDate).optional().or(z.literal('')),
   });
@@ -7855,6 +7808,14 @@ apiRouter.put('/organization/extensions/:id', requireAuth, requireRole('System A
 
   let syncedCalls = 0;
   db.transaction(() => {
+    if (d.expectedAssignmentId !== undefined) {
+      const current = db.prepare(`SELECT ea.id FROM extension_assignments ea
+        WHERE extension_id = @id AND ${activeAssignment}
+        ORDER BY effective_from DESC, id DESC LIMIT 1`).pluck().get({ id, day: assignmentDay() });
+      if ((current ?? null) !== d.expectedAssignmentId) {
+        throw Object.assign(new Error('The current holder changed. Refresh the directory and reopen this extension.'), { status: 409 });
+      }
+    }
     const nextLabel = d.label?.trim() || assignedEmp?.full_name || cleanExt;
     db.prepare('UPDATE extensions SET pbx_id = ?, extension_number = ?, label = ?, extension_type = ? WHERE id = ?').run(
       d.pbxId,
@@ -7865,7 +7826,7 @@ apiRouter.put('/organization/extensions/:id', requireAuth, requireRole('System A
     );
 
     if (d.employeeId !== undefined) {
-      const effFrom = d.employeeId === null ? new Date().toISOString().slice(0, 10)
+      const effFrom = d.employeeId === null ? assignmentDay()
         : d.effectiveFrom || resolveDefaultEffectiveFrom(id, d.pbxId, cleanExt);
       setExtensionHolder(id, d.employeeId, effFrom, Boolean(d.effectiveFrom));
     }
@@ -7965,7 +7926,7 @@ apiRouter.post('/organization/extensions/:id/unassign', requireAuth, requireRole
   let changes = 0;
   let syncedCalls = 0;
   db.transaction(() => {
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = assignmentDay();
     changes = setExtensionHolder(id, null, todayIso);
     syncedCalls = syncOpenCallsForExtension(ext.pbx_id, ext.extension_number);
   })();
@@ -8022,7 +7983,8 @@ apiRouter.post('/organization/employees/import', requireAuth, requireRole('Syste
   const foldCode = db.prepare('SELECT LOWER(?)').pluck();
   const findDepartments = db.prepare('SELECT id FROM departments WHERE site_id = ? AND LOWER(TRIM(name)) = LOWER(?) LIMIT 2');
   const assigned = db.prepare(`SELECT 1 FROM extensions ext JOIN extension_assignments ea ON ext.id = ea.extension_id
-    WHERE ext.pbx_id = ? AND TRIM(ext.extension_number) = ? AND ea.effective_to IS NULL`);
+    WHERE ext.pbx_id = ? AND TRIM(ext.extension_number) = ? AND (ea.effective_to IS NULL OR ea.effective_to >= ?)`);
+  const importDay = assignmentDay();
   const errors: string[] = [];
   const rejected: string[] = [];
   const columnOrder = fields.map((key, index) => header ? headings.indexOf(key) : index);
@@ -8055,7 +8017,7 @@ apiRouter.post('/organization/employees/import', requireAuth, requireRole('Syste
         skip('Select a controller to assign the extension.');
         continue;
       }
-      if (extension && pbxId && assigned.get(pbxId, extension)) {
+      if (extension && pbxId && assigned.get(pbxId, extension, importDay)) {
         skip(`Extension ${extension} is already assigned. Use Extensions & History to change the holder.`);
         continue;
       }

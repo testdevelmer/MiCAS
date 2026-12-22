@@ -307,7 +307,7 @@ const MODULE_GUIDE: Array<{
       'Enterprise profile, multi-site hierarchy, departments, cost centers, employees, effective-dated extension assignments, Philippine NTC area codes, SIP trunk groups, and account codes.',
     keyActions: [
       'Map detected SMDR Trunk IDs (such as T001) to Public SIP/PRI Trunk Groups (with optional tariff overrides) or Private Tie-Trunks (always FREE).',
-      'Assign Extensions to Employees with effective dates so re-assigning a desk phone preserves historical call attribution.',
+      'In Extensions & History, select an extension, choose an employee and an effective date, then save. Select Unassigned and save to end the current assignment today. View history lists past and scheduled holders. Assignment dates use UTC and include the end date.',
       'Bulk import employees via CSV and configure billable vs non-billable Account Codes for client/project billing.',
     ],
   },
