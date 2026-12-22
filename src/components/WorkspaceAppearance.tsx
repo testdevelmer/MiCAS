@@ -7,7 +7,7 @@ import { Modal } from './ui/Modal.tsx';
 import { useToast } from './ui/ToastRegion.tsx';
 
 const accentNames: Record<UiAccentHue, string> = {
-  burgundy: 'Burgundy', teal: 'Teal', sky: 'Sky Blue', indigo: 'Indigo', emerald: 'Emerald', wooden: 'Wooden',
+  burgundy: 'Burgundy', teal: 'Teal', sky: 'Sky Blue', purple: 'Purple', emerald: 'Emerald', wooden: 'Wooden',
 };
 
 export function AccentPicker({ value, disabled, onChange }: {

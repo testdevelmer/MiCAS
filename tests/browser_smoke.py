@@ -300,11 +300,11 @@ def check_ui(page, url, password):
     expect(root).to_have_css("--glass-blur", "20px")
     resize(1200)
     palette.click()
-    appearance.get_by_role("button", name="Indigo").click()
+    appearance.get_by_role("button", name="Purple").click()
     appearance.get_by_label("Glass opacity").press("End")
     with page.expect_response(lambda r: r.url.endswith("/me/appearance")) as personal:
         appearance.get_by_role("button", name="Save changes").click()
-    assert personal.value.json()["appearance"] == {"accentHue": "indigo", "glassTintPct": 92}
+    assert personal.value.json()["appearance"] == {"accentHue": "purple", "glassTintPct": 92}
     expect(appearance).to_be_hidden()
 
     # The toolbar shortcut updates just the account's mode.
@@ -312,7 +312,7 @@ def check_ui(page, url, password):
     expect(toggle).to_have_attribute("title", "Switch to dark mode")
     with page.expect_response(lambda r: r.url.endswith("/me/appearance")) as quick:
         toggle.click()
-    assert quick.value.json()["appearance"] == {"colorMode": "dark", "accentHue": "indigo", "glassTintPct": 92}
+    assert quick.value.json()["appearance"] == {"colorMode": "dark", "accentHue": "purple", "glassTintPct": 92}
     expect(toggle).to_have_attribute("title", "Switch to light mode")
     button("Administration").click()
     admin = page.get_by_role("heading", name="Administration & Operations")
@@ -349,14 +349,14 @@ def check_ui(page, url, password):
     expect(page.get_by_role("group", name="Surface style")).to_have_count(0)
     expect(button("Solid")).to_have_count(0)
     expect(button("Console")).to_have_count(0)
-    expect(root).to_have_attribute("data-accent-hue", "indigo")
+    expect(root).to_have_attribute("data-accent-hue", "purple")
     expect(root).to_have_css("--glass-tint", "0.92")
     expect(button("Burgundy")).to_have_attribute("aria-pressed", "true")
     button("Preview workspace defaults").click()
     expect(root).to_have_attribute("data-accent-hue", "burgundy")
     expect(root).to_have_css("--glass-tint", "0.78")
     appearance.get_by_role("button", name="Cancel").click()
-    expect(root).to_have_attribute("data-accent-hue", "indigo")
+    expect(root).to_have_attribute("data-accent-hue", "purple")
     expect(root).to_have_css("--glass-tint", "0.92")
     blur = page.get_by_label("Backdrop blur")
     blur.press("Home")
@@ -379,7 +379,7 @@ def check_ui(page, url, password):
     assert dark.value.json()["appearance"] == {"colorMode": "dark"}
     # Each palette has its own pattern, including when switching away from Wooden.
     for label, hue in [("Wooden", "wooden"), ("Burgundy", "burgundy"), ("Teal", "teal"),
-                       ("Sky Blue", "sky"), ("Indigo", "indigo"), ("Emerald", "emerald")]:
+                       ("Sky Blue", "sky"), ("Purple", "purple"), ("Emerald", "emerald")]:
         with page.expect_response(lambda r: r.url.endswith("/system/theme") and r.request.method == "PUT") as accent:
             button(label).click()
         theme = accent.value.json()["uiTheme"]
@@ -845,8 +845,11 @@ def check_ui(page, url, password):
     expect(minute.get_by_role("cell").last).to_have_text("₱0.00")
     plan = page.get_by_label("Tariff plan", exact=True)
     original_plan = plan.input_value()
-    note = page.get_by_label("Note for the history")
+    button("Save tariff changes").click()
+    save_modal = page.get_by_role("dialog", name="Save tariff changes")
+    note = save_modal.get_by_label("Note for the history")
     note.fill("Mobile VAT update")
+    save_modal.get_by_role("button", name="Close").click()
     plan.select_option(label="Alternate plan")
     button("Delete tariff plan").click()
     confirmation = page.get_by_role("group", name="Confirm tariff plan deletion")
@@ -854,8 +857,10 @@ def check_ui(page, url, password):
     confirmation.get_by_role("button", name="Cancel").click()
     expect(confirmation).to_have_count(0)
     plan.select_option(original_plan)
-    expect(note).to_have_value("Mobile VAT update")
-    note.fill("")
+    button("Save tariff changes").click()
+    expect(save_modal.get_by_label("Note for the history")).to_have_value("Mobile VAT update")
+    save_modal.get_by_label("Note for the history").fill("")
+    save_modal.get_by_role("button", name="Close").click()
     expect(page.get_by_label("Free below (s)")).to_have_value("100")
     button("Local: Bill by Rules").click()
     expect(button("Local: Bill by Rules")).to_have_attribute("aria-pressed", "true")
@@ -871,9 +876,11 @@ def check_ui(page, url, password):
     page.get_by_label("Initial interval (s)").fill("0")
     expect(result.get_by_role("alert")).to_contain_text("Intervals must be at least one second")
     rates.click()
-    button("Discard changes").click()
+    button("Save tariff changes").click()
+    save_modal.get_by_role("button", name="Discard changes").click()
+    expect(save_modal).to_be_hidden()
     editor = page.locator("section").filter(has=classification)
-    prices = page.locator("section").filter(has_text="Save tariff changes")
+    prices = page.locator("section").filter(has_text="Price preview,")
 
     def check_tariff_pair():
         left, right = editor.bounding_box(), prices.bounding_box()
@@ -884,18 +891,22 @@ def check_ui(page, url, password):
     for category in ("Local", "NDD", "Mobile", "IDD"):
         classification.get_by_text(category, exact=True).click()
         check_tariff_pair()
-    page.get_by_text("Add country profile", exact=True).click()
-    check_tariff_pair()
     resize(390)
     assert prices.bounding_box()["y"] >= editor.bounding_box()["y"] + editor.bounding_box()["height"]
     resize(1440)
-    page.get_by_placeholder("United Kingdom", exact=True).fill("United Kingdom")
-    page.get_by_placeholder("+44", exact=True).fill("+44")
-    button("Add to draft").click()
-    expect(page.get_by_label("IDD profile", exact=True)).to_have_value("country-44")
-    expect(page.get_by_role("cell", name="IDD", exact=True)).to_have_count(1)
-    expect(page.locator("section").filter(has_text="Price preview, IDD").filter(has_text="Save tariff changes")).to_be_visible()
-    button("Save as draft").click()
+    button("Add country / IDD profile").click()
+    template_panel = page.locator("section").filter(has_text="New IDD Country Profile Template")
+    template_panel.get_by_label("Country template", exact=True).select_option("GB")
+    expect(template_panel.get_by_label("Profile name", exact=True)).to_have_value("IDD United Kingdom")
+    expect(template_panel.get_by_label("Prefix / Regex", exact=True)).to_have_value("^0044")
+    template_panel.get_by_role("button", name="Add", exact=True).click()
+    expect(page.get_by_text("New IDD Country Profile Template")).to_have_count(0)
+    expect(page.get_by_label("IDD profile", exact=True)).to_have_count(0)
+    expect(page.get_by_role("cell", name="IDD", exact=True)).to_have_count(2)
+    expect(page.get_by_role("cell", name="IDD United Kingdom (^0044)")).to_be_visible()
+    expect(page.locator("section").filter(has_text="Price preview, IDD")).not_to_contain_text("Save tariff changes")
+    button("Save tariff changes").click()
+    save_modal.get_by_role("button", name="Save as draft").click()
     expect(page.get_by_text("saved as draft (not active", exact=False)).to_be_visible()
 
     button("Call Records").click()

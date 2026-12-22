@@ -1,5 +1,5 @@
 import { Check, Copy, RefreshCw, Upload } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { SmdrLiveVerification } from '../components/SmdrLiveVerification.tsx';
 import { apiFetch, formatTimestamp } from '../lib/api.ts';
 import type { UserRole } from '../types/smdr.ts';
@@ -181,6 +181,7 @@ export function SmdrInspectorView({
   const [burstSending, setBurstSending] = useState(false);
 
   const loadSequence = useRef(0);
+  const rawGridRef = useRef<HTMLDivElement | null>(null);
 
   async function loadData(page = pagination.page) {
     const sequence = ++loadSequence.current;
@@ -238,6 +239,43 @@ export function SmdrInspectorView({
   useEffect(() => {
     if (revision && subTab !== 'stream') void loadData(loadedSite === siteFilter ? pagination.page : 1);
   }, [revision]);
+
+  const dataReady = !loading && loadedSite === siteFilter;
+
+  useLayoutEffect(() => {
+    if (subTab !== 'raw' || !dataReady) return;
+    const el = rawGridRef.current;
+    if (!el) return;
+
+    const syncHeight = () => {
+      if (window.innerWidth < 1024) {
+        el.style.removeProperty('--raw-panel-height');
+        return;
+      }
+      const sidebar = document.querySelector<HTMLElement>('[data-app-sidebar="desktop"]');
+      const marginBottom = sidebar ? parseFloat(getComputedStyle(sidebar).marginBottom) || 14 : 14;
+      const targetBottom = window.innerHeight - marginBottom;
+      let docTop = 0;
+      let node: HTMLElement | null = el;
+      while (node) {
+        docTop += node.offsetTop;
+        node = node.offsetParent as HTMLElement | null;
+      }
+      const nextHeight = Math.max(320, Math.floor(targetBottom - docTop));
+      el.style.setProperty('--raw-panel-height', `${nextHeight}px`);
+    };
+
+    syncHeight();
+    const observer = new ResizeObserver(syncHeight);
+    if (el.parentElement) observer.observe(el.parentElement);
+    const header = el.parentElement?.firstElementChild;
+    if (header) observer.observe(header);
+    window.addEventListener('resize', syncHeight);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', syncHeight);
+    };
+  }, [subTab, dataReady, notice, errorMsg]);
 
   async function handleEmitBurst() {
     setBurstSending(true);
@@ -304,7 +342,6 @@ export function SmdrInspectorView({
     return { ok: true, payload: {} };
   }
 
-  const dataReady = !loading && loadedSite === siteFilter;
   const canImport = dataReady && !busy && controllers.some(c => String(c.id) === importPbxId);
 
   async function submitImport(file?: File) {
@@ -533,13 +570,16 @@ export function SmdrInspectorView({
       )}
 
       {subTab === 'raw' && dataReady && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 ui-view-enter">
-          <div className="lg:col-span-4 glass-panel rounded-[18px] overflow-hidden flex flex-col">
-            <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between">
+        <div
+          ref={rawGridRef}
+          className="grid grid-cols-1 lg:grid-cols-12 gap-4 ui-view-enter lg:h-[var(--raw-panel-height)] lg:min-h-[320px] lg:-mb-[14px]"
+        >
+          <div className="lg:col-span-4 glass-panel rounded-[18px] overflow-hidden flex flex-col min-h-0">
+            <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between shrink-0">
               <h2 className="text-sm font-semibold">Recent Raw Captures</h2>
               <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">{rawRecords.length} lines</span>
             </div>
-            <div className="max-h-[540px] overflow-y-auto divide-y divide-[var(--glass-line)] text-xs">
+            <div className="max-h-[540px] lg:max-h-none lg:flex-1 min-h-0 overflow-y-auto divide-y divide-[var(--glass-line)] text-xs">
               {rawRecords.length === 0 ? (
                 <div className="p-6 text-center text-slate-500 dark:text-slate-400">
                   No raw SMDR captures recorded yet.
@@ -577,14 +617,14 @@ export function SmdrInspectorView({
             </div>
           </div>
 
-          <div className="lg:col-span-8 min-w-0 glass-panel rounded-[18px] p-5 space-y-4">
+          <div className="lg:col-span-8 min-w-0 glass-panel rounded-[18px] p-5 flex flex-col gap-4 min-h-0">
             {!selectedRaw ? (
               <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">
                 Select a raw SMDR capture from the left to inspect its byte-level field breakdown.
               </div>
             ) : (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
                   <div>
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                       Capture #{selectedRaw.id} · {selectedRaw.pbx_name} ({selectedRaw.record_length} chars)
@@ -622,7 +662,7 @@ export function SmdrInspectorView({
                 </div>
 
                 {selectedRawError && (
-                  <div className="glass-subsurface border border-amber-500/30 rounded-[12px] px-3 py-2 text-xs text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2">
+                  <div className="glass-subsurface border border-amber-500/30 rounded-[12px] px-3 py-2 text-xs text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2 shrink-0">
                     <span>
                       <strong>{selectedRawError.error_code}:</strong> {selectedRawError.error_message}
                     </span>
@@ -645,7 +685,7 @@ export function SmdrInspectorView({
                   const raw = selectedRaw.raw_text;
                   const ruler = buildByteRuler(raw.length);
                   return (
-                    <div className="raw-smdr-block">
+                    <div className="raw-smdr-block shrink-0">
                       <div className="text-slate-400 dark:text-slate-500 select-none leading-tight">
                         {ruler.hundreds && <div>{ruler.hundreds}</div>}
                         <div>{ruler.tens}</div>
@@ -669,7 +709,7 @@ export function SmdrInspectorView({
                 })()}
 
                 {inspectSpec && (
-                  <div className="overflow-x-auto max-h-72">
+                  <div className="overflow-x-auto overflow-y-auto max-h-72 lg:max-h-none lg:flex-1 min-h-0">
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                         <tr>

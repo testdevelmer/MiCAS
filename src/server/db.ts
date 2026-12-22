@@ -1093,6 +1093,10 @@ function migrateUiThemeDefaults(db: Database.Database): void {
     // Keep every existing preference except the retired surface styles, including on older backups.
     for (const [key, value] of defaults) insert.run(key, value);
     db.prepare("UPDATE system_settings SET value = 'glass', updated_at = datetime('now') WHERE key = 'ui_design_style' AND value <> 'glass'").run();
+    db.prepare("UPDATE system_settings SET value = 'purple', updated_at = datetime('now') WHERE key = 'ui_accent_hue' AND value = 'indigo'").run();
+    if (tableExists(db, 'user_appearance')) {
+      db.prepare("UPDATE user_appearance SET settings_json = json_set(settings_json, '$.accentHue', 'purple') WHERE json_extract(settings_json, '$.accentHue') = 'indigo'").run();
+    }
   })();
 }
 

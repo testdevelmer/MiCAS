@@ -62,7 +62,7 @@ const seriesOrder: Record<UiThemeSettings['accentHue'], (keyof typeof seriesColo
   burgundy: ['cyan', 'gold', 'violet', 'slate', 'mint', 'orange', 'blue', 'pink', 'green'],
   teal: ['pink', 'gold', 'blue', 'green', 'plum', 'red', 'violet', 'mint', 'slate'],
   sky: ['red', 'green', 'plum', 'gold', 'pink', 'teal', 'cyan', 'violet', 'slate'],
-  indigo: ['green', 'red', 'cyan', 'gold', 'pink', 'plum', 'slate', 'teal', 'violet'],
+  purple: ['green', 'red', 'cyan', 'gold', 'orange', 'pink', 'slate', 'teal', 'blue'],
   emerald: ['pink', 'blue', 'orange', 'plum', 'cyan', 'gold', 'slate', 'green', 'violet'],
   wooden: ['blue', 'pink', 'mint', 'cyan', 'plum', 'red', 'slate', 'gold', 'violet'],
 };

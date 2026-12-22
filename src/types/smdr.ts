@@ -20,7 +20,7 @@ export interface SessionUser {
 
 export type UserAppearance = Partial<Pick<UiThemeSettings, 'accentHue' | 'colorMode' | 'glassBlurPx' | 'glassTintPct'>>;
 
-export const UI_ACCENT_HUES = ['burgundy', 'teal', 'sky', 'indigo', 'emerald', 'wooden'] as const;
+export const UI_ACCENT_HUES = ['burgundy', 'teal', 'sky', 'purple', 'emerald', 'wooden'] as const;
 export type UiAccentHue = (typeof UI_ACCENT_HUES)[number];
 
 export function isUiAccentHue(value: unknown): value is UiAccentHue {

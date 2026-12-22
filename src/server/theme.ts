@@ -73,7 +73,7 @@ export const ACCENT_HEX_MAP: Record<UiAccentHue, { primary: string; hover: strin
   burgundy: { primary: '#881337', hover: '#6b0f2b', softLight: '#ffe4e6', softDark: '#4c0519' },
   teal: { primary: '#0f766e', hover: '#115e59', softLight: '#ccfbf1', softDark: '#134e4a' },
   sky: { primary: '#0369a1', hover: '#075985', softLight: '#e0f2fe', softDark: '#0c4a6e' },
-  indigo: { primary: '#4338ca', hover: '#3730a3', softLight: '#e0e7ff', softDark: '#312e81' },
+  purple: { primary: '#7e22ce', hover: '#6b21a8', softLight: '#f3e8ff', softDark: '#3b0764' },
   wooden: { primary: '#804521', hover: '#613319', softLight: '#f5e2cc', softDark: '#46291e' },
   emerald: { primary: '#047857', hover: '#065f46', softLight: '#d1fae5', softDark: '#064e3b' },
 };

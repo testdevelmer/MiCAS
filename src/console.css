@@ -1505,7 +1505,7 @@
   :root[data-accent-hue='burgundy'], [data-swatch='burgundy'] { --accent-pattern: url('/accents/burgundy.svg'); }
   :root[data-accent-hue='teal'], [data-swatch='teal'] { --accent-pattern: url('/accents/teal.svg'); }
   :root[data-accent-hue='sky'], [data-swatch='sky'] { --accent-pattern: url('/accents/sky.svg'); }
-  :root[data-accent-hue='indigo'], [data-swatch='indigo'] { --accent-pattern: url('/accents/indigo.svg'); }
+  :root[data-accent-hue='purple'], [data-swatch='purple'] { --accent-pattern: url('/accents/purple.svg'); }
   :root[data-accent-hue='emerald'], [data-swatch='emerald'] { --accent-pattern: url('/accents/emerald.svg'); }
   :root[data-accent-hue='wooden'], [data-swatch='wooden'] { --accent-pattern: url('/wood-grain.svg'); }
 

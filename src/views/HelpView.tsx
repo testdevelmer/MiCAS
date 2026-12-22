@@ -278,8 +278,8 @@ const MODULE_GUIDE: Array<{
     description:
       'Carrier-neutral rate management supporting effective-dated rate versions, regex digit matching, initial/subsequent intervals, rounding modes, and pre-publish impact previews.',
     keyActions: [
-      'Create multiple Tariff Plans with custom VAT %, Local Calls Free/Billed policy, and effective-dated Rate Versions.',
-      'Select IDD and choose Add country profile. Enter a country and calling code, edit the copied rates, then review the price preview and save a version. Other countries keep the default rate.',
+      'Create multiple Tariff Plans with custom VAT % and effective-dated Rate Versions. Local landline calls are free by default; switch between Local: Free in Plan and Local: Bill by Rules (or use the toggle inside Edit Local tariff) to charge local calls per client requirements, then save your Local rates and re-rate open billing periods if needed.',
+      'Choose Add country / IDD profile in the Tariff by call classification header, pick a country template (or custom prefix/regex), set the profile name, cost per minute, and markup %, then click Add. Select any IDD row to fine-tune its rules or click Save tariff changes to save a version.',
       'Preview how draft rate edits impact historical open-period calls before publishing a new version.',
       'Test Philippine number classification (16-case verification suite) and simulate exact centavo charges in Costing Simulator.',
     ],

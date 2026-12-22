@@ -749,8 +749,8 @@ export default function App() {
             </div>
           </header>
 
-          <main id="main" ref={mainContentRef} tabIndex={-1} className="app-content flex-1 focus:outline-none">
-            <div key={activeTab} className="ui-view-enter">
+          <main id="main" ref={mainContentRef} tabIndex={-1} className="app-content flex-1 flex flex-col focus:outline-none">
+            <div key={activeTab} className="ui-view-enter flex-1 flex flex-col min-h-0">
               <ViewErrorBoundary viewKey={activeTab}>
                 <Suspense fallback={<ViewSkeleton />}>
             {activeTab === 'dashboard' && (
