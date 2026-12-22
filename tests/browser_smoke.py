@@ -47,9 +47,9 @@ db.exec(`
   WITH RECURSIVE counts(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM counts WHERE n<105)
   INSERT INTO logical_calls (id,correlation_key,pbx_id,site_id,department_id,started_at,ended_at,
     total_duration_sec,billable_duration_sec,direction,destination_type,outcome,billing_status,
-    calling_party,called_party,billing_period_id,base_cost_centavos,subscriber_charge_centavos,tax_centavos)
+    calling_party,called_party,trunk_identifier,billing_period_id,base_cost_centavos,subscriber_charge_centavos,tax_centavos)
     SELECT 8100+n,'test'||n,1,1,1,'2026-12-11T08:00:00Z','2026-12-11T08:01:00Z',60,60,
-      'OUTBOUND','MOBILE','ANSWERED','RATED','5500','T001',2,1000,1200,144 FROM counts;
+      'OUTBOUND','MOBILE','ANSWERED','RATED','5500','T001','T001',2,1000,1200,144 FROM counts;
   UPDATE logical_calls SET leg_count=2, has_transfer=1 WHERE id=8103;
   INSERT INTO raw_smdr_records(id,pbx_id,raw_text,record_length,parse_status)
     VALUES(8001,1,printf('%160s','') || '8899',164,'parsed');
@@ -60,7 +60,9 @@ db.exec(`
             '[{"name":"calling_party","label":"Calling party","start":160,"end":164,"rawSlice":"8899","value":"8899"}]',
             '["Second leg warning"]');
   UPDATE logical_calls SET account_code='TEAM', ani='5559876' WHERE correlation_key IN ('test1', 'test2');
-  UPDATE logical_calls SET direction='INBOUND' WHERE correlation_key='test2';
+  UPDATE logical_calls SET direction='INBOUND', calling_party='T001', called_party='5500'
+    WHERE correlation_key='test2';
+  UPDATE call_legs SET trunk_number='T001' WHERE raw_record_id=8001;
 `);
 db.close();
 """
@@ -548,6 +550,30 @@ def check_ui(page, url, password):
     day_filters = day.value.request.post_data_json
     assert day_filters["startDate"] == day_filters["endDate"] == "2026-12-11"
     assert day.value.json()["total"] == 105
+    matching = page.get_by_role("table", name="Matching calls")
+    expect(matching).to_be_visible()
+    assert matching.evaluate("t => t.scrollWidth <= t.parentElement.clientWidth")
+    modal = page.get_by_role("dialog")
+    page.route("**/reports/drilldown", lambda route: route.fulfill(status=503, json={"error":"Calls offline"}), times=1)
+    modal.get_by_role("button", name="Next", exact=True).click()
+    expect(modal.get_by_role("alert")).to_contain_text("Calls offline")
+    expect(matching).to_have_count(0)
+    button("Retry loading calls").click()
+    expect(modal).to_contain_text("Showing 26–50 of 105")
+    button("Close drill-down").click()
+    picker.select_option("inbound_detail")
+    button("Inspect matching calls (1)").click()
+    expect(matching.get_by_role("cell").nth(1)).to_contain_text("5500")
+    expect(matching.get_by_role("cell").nth(3)).to_contain_text("5559876")
+    matching.get_by_role("button", name="Inspect call #8102").press("Enter")
+    expect(page.get_by_role("dialog", name="Call Record #8102")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(matching).to_be_visible()
+    button("Close drill-down").click()
+    picker.select_option("trunk_concurrency")
+    expect(charts.get_by_role("group", name="Peak calls by controller / trunk")).to_contain_text("Primary Public SIP Trunk")
+    button("Inspect matching calls (1)").click()
+    expect(matching.get_by_role("button", name="Inspect call #8103")).to_be_visible()
     button("Close drill-down").click()
     resize(390)
     page.get_by_label("Report end date").fill("2026-12-11")

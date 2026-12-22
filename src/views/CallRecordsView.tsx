@@ -214,6 +214,7 @@ export function CallRecordsView({
   const employeeId = extensionScope?.employeeId;
   const [reportType, setReportType] = useState(initialFilters?.reportType || '');
   const [trunkKey, setTrunkKey] = useState<string>(initialFilters?.trunkKey || '');
+  const [primaryTrunkKey, setPrimaryTrunkKey] = useState(initialFilters?.primaryTrunkKey || '');
   const [trunkLabel, setTrunkLabel] = useState<string>(initialFilters?.trunkLabel || '');
   const [scopeLabel, setScopeLabel] = useState<string>(initialFilters?.scopeLabel || '');
   const [defaultDrawerTab, setDefaultDrawerTab] = useState<CallFilterPreset['defaultDrawerTab']>(initialFilters?.defaultDrawerTab);
@@ -343,6 +344,7 @@ export function CallRecordsView({
     if (extensionNumber !== undefined) next.extensionNumber = extensionNumber;
     if (extensionSource) next.extensionSource = extensionSource;
     if (reportType) next.reportType = reportType;
+    if (primaryTrunkKey) next.primaryTrunkKey = primaryTrunkKey;
     if (trunkKey) next.trunkKey = trunkKey;
     if (defaultDrawerTab) next.defaultDrawerTab = defaultDrawerTab;
     for (const [key, input] of [
@@ -375,7 +377,7 @@ export function CallRecordsView({
     pageSize,
     page,
     selectedCallId, unknownPage, zeroPage, unknownExceptionType, zeroSilenceFilter,
-    departmentId, billingPeriodId, overrideSiteId, pbxId, employeeId, extensionNumber, extensionSource, reportType, trunkKey, defaultDrawerTab,
+    departmentId, billingPeriodId, overrideSiteId, pbxId, employeeId, extensionNumber, extensionSource, reportType, trunkKey, primaryTrunkKey, defaultDrawerTab,
     minBaseCostPhp, maxBaseCostPhp, minSubtotalPhp, maxSubtotalPhp, minTotalWithTaxPhp, maxTotalWithTaxPhp,
   ]);
 
@@ -405,6 +407,7 @@ export function CallRecordsView({
     if (departmentId !== null) qs.set('departmentId', String(departmentId));
     if (billingPeriodId !== null) qs.set('billingPeriodId', String(billingPeriodId));
     if (reportType) qs.set('reportType', reportType);
+    if (primaryTrunkKey) qs.set('primaryTrunkKey', primaryTrunkKey);
     if (trunkKey) qs.set('trunkKey', trunkKey);
     if (debouncedSearch.trim()) {
       qs.set('search', debouncedSearch.trim());
@@ -629,6 +632,7 @@ export function CallRecordsView({
     billingPeriodId,
     reportType,
     trunkKey,
+    primaryTrunkKey,
     debouncedSearch,
     searchField,
     searchOp,
@@ -658,6 +662,7 @@ export function CallRecordsView({
     setOverrideSiteId(null);
     setExtensionScope(null);
     setReportType('');
+    setPrimaryTrunkKey('');
     setTrunkKey('');
     setTrunkLabel('');
     setScopeLabel('');
@@ -690,6 +695,7 @@ export function CallRecordsView({
     setOverrideSiteId(null);
     setExtensionScope(null);
     setReportType('');
+    setPrimaryTrunkKey('');
     setTrunkKey('');
     setTrunkLabel('');
     setScopeLabel('');
@@ -1063,9 +1069,10 @@ export function CallRecordsView({
                 Period: <strong>{periodLabel || `#${billingPeriodId}`}</strong>
               </span>
             )}
+            {primaryTrunkKey && <span>Primary route <strong>{primaryTrunkKey}</strong></span>}
             {trunkKey && (
               <span>
-                Trunk: <strong>{trunkLabel || trunkKey}</strong>
+                {reportType === 'trunk_concurrency' ? 'Occupied trunk' : 'Trunk'} <strong>{trunkLabel || trunkKey}</strong>
               </span>
             )}
             {!loading && !errorMsg && (

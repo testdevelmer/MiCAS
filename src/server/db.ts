@@ -719,6 +719,7 @@ function initializeSchema(db: Database.Database): void {
   migrateSipTrunkFields(db);
   migrateAlertRuleDefaults(db);
   db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_trunks_normalized ON trunks(pbx_id, UPPER(TRIM(trunk_identifier)));
     CREATE INDEX IF NOT EXISTS idx_outbound_target ON logical_calls(pbx_id, ${alertDestinationSql})
       WHERE direction = 'OUTBOUND';
     CREATE INDEX IF NOT EXISTS idx_department_spend ON logical_calls(department_id, subscriber_charge_centavos);

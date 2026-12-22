@@ -15,8 +15,8 @@ import {
 import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import { destinationColor, getChartTheme, useDocumentTheme } from '../lib/chart-theme.ts';
 import { isDepartmentScopedRole } from '../lib/permissions.ts';
-import { formatEmployeeExtension } from '../lib/formatEmployeeExtension.ts';
-import type { CallFilterPreset, CallRecordRow, ReportSettings, SavedReport, UserRole } from '../types/smdr.ts';
+import { ReportCallsTable, type ReportCall } from '../components/ReportCallsTable.tsx';
+import type { CallFilterPreset, ReportSettings, SavedReport, UserRole } from '../types/smdr.ts';
 import { ReportSchedulesPanel, type ReportSchedule } from '../components/ReportSchedulesPanel.tsx';
 import { DeliveryLogPanel } from '../components/DeliveryLogPanel.tsx';
 import { NotificationSettingsPanel } from '../components/NotificationSettingsPanel.tsx';
@@ -212,9 +212,10 @@ export function ReportsAlertsView({
   const [drillTitle, setDrillTitle] = useState('');
   const [drillTrunkLabel, setDrillTrunkLabel] = useState('');
   const [drillLoading, setDrillLoading] = useState(false);
+  const [drillPage, setDrillPage] = useState(1);
   const [drillError, setDrillError] = useState('');
   const [drillData, setDrillData] = useState<{
-    items: CallRecordRow[];
+    items: ReportCall[];
     total: number;
     page: number;
     limit: number;
@@ -383,6 +384,7 @@ export function ReportsAlertsView({
 
   async function openReconciliationDrilldown(filter: ReportDrillFilter, title: string, trunkLabel = '', page = 1) {
     const requestId = ++drillRequestRef.current;
+    setDrillPage(page);
     setDrillFilter(filter);
     setDrillTitle(title);
     setDrillTrunkLabel(trunkLabel);
@@ -391,7 +393,7 @@ export function ReportsAlertsView({
     setDrillError('');
     try {
       const res = await apiFetch<{
-        items: CallRecordRow[];
+        items: ReportCall[];
         total: number;
         page: number;
         limit: number;
@@ -426,7 +428,8 @@ export function ReportsAlertsView({
       direction: filter.direction,
       destinationType: filter.destinationType === 'INTERNAL' ? 'PRIVATE_NETWORK' : filter.destinationType,
       trunkKey: filter.trunkKey,
-      trunkLabel: drillTrunkLabel || filter.trunkKey,
+      primaryTrunkKey: filter.primaryTrunkKey,
+      trunkLabel: filter.primaryTrunkKey ? filter.trunkKey : drillTrunkLabel || filter.trunkKey,
       search: filter.search,
       defaultDrawerTab: 'accounting',
       scopeLabel: title,
@@ -1604,14 +1607,21 @@ export function ReportsAlertsView({
                 </div>
               </div>
 
+              {selectedReport === 'trunk_concurrency' && (
+                <p className="app-muted leading-relaxed">
+                  Peaks use public trunk activity within the selected dates, including calls already in progress.
+                  Each matching call counts once. Usage and cost show the full call under its primary route.
+                </p>
+              )}
+
               {/* Scope summary line */}
               <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600 dark:text-slate-400">
                 <span role="status">
                   {currentDef?.name || preview?.title}, {dateRangeLabel}, {currentSiteLabel}.{' '}
                   {preview && <strong className="font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                    {preview.totalCalls.toLocaleString()} calls in scope
+                    {preview.totalCalls.toLocaleString()} {preview.totalCalls === 1 ? 'call' : 'calls'} in scope
                   </strong>}
-                  {preview?.groupBy === 'call' && viewMode === 'standard' && preview.totalCalls > preview.rows.length &&
+                  {preview?.groupBy === 'call' && !fixedGrouping && viewMode === 'standard' && preview.totalCalls > preview.rows.length &&
                     ` · First ${preview.rows.length} calls in preview. Download for all calls.`}
                 </span>
                 {preview?.reconciliation && preview.reconciliation.totals.calls > 0 && (
@@ -2211,206 +2221,143 @@ export function ReportsAlertsView({
         onClose={() => setDrillFilter(null)}
         ariaLabelledBy="reconciliation-drilldown-title"
         size="6xl"
-        panelClassName="max-h-[88vh] flex flex-col overflow-hidden"
+        panelClassName="max-h-[88dvh] flex flex-col overflow-y-auto [overflow-wrap:anywhere]"
       >
-        <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
+        <div className="px-4 py-3 shrink-0 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
-            <h3 id="reconciliation-drilldown-title" className="text-sm font-semibold text-strong truncate">
+            <h3 id="reconciliation-drilldown-title" className="text-sm font-semibold text-strong">
               {drillTitle}
             </h3>
             <p className="text-xs text-muted mt-0.5">
               These calls match the selected breakdown and report filters.
             </p>
           </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {onNavigateCalls && drillData && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!drillFilter) return;
-                      const preset = buildCallPresetFromDrillFilter(drillFilter, drillTitle);
-                      setDrillFilter(null);
-                      onNavigateCalls(preset);
-                    }}
-                    className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-semibold whitespace-nowrap shrink-0"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Open in Call Records</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setDrillFilter(null)}
-                  className="glass-btn-secondary p-1.5 rounded-[11px] shrink-0"
-                  aria-label="Close drill-down"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            {drillData && (
-              <div className="px-5 py-3 glass-subsurface border-b border-[var(--glass-line)] grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 text-xs">
-                <div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Calls</div>
-                  <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                    {drillData.totals.calls.toLocaleString()}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Answered</div>
-                  <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                    {drillData.totals.answeredCalls.toLocaleString()}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Talk Time</div>
-                  <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                    {formatDuration(drillData.totals.durationSec)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Carrier Cost</div>
-                  <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                    {formatPhp(drillData.totals.baseCostCentavos)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Internal Charge</div>
-                  <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                    {formatPhp(drillData.totals.subscriberChargeCentavos)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">VAT</div>
-                  <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                    {formatPhp(drillData.totals.taxCentavos)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Total incl. VAT</div>
-                  <div className="font-mono font-bold tabular-nums text-[var(--dashboard-accent)]">
-                    {formatPhp(drillData.totals.totalWithTaxCentavos)}
-                  </div>
-                </div>
-              </div>
+          <div className="flex items-center gap-2 shrink-0 ml-auto">
+            {onNavigateCalls && drillData && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!drillFilter) return;
+                  const preset = buildCallPresetFromDrillFilter(drillFilter, drillTitle);
+                  setDrillFilter(null);
+                  onNavigateCalls(preset);
+                }}
+                className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-semibold whitespace-nowrap shrink-0"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Open in Call Records</span>
+              </button>
             )}
+            <button
+              type="button"
+              onClick={() => setDrillFilter(null)}
+              className="glass-btn-secondary p-1.5 rounded-[11px] shrink-0"
+              aria-label="Close drill-down"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
 
-            <div className="flex-1 overflow-auto">
-              {drillError ? (
-                <div className="p-6 text-xs text-red-700 dark:text-red-300">{drillError}</div>
-              ) : drillLoading && !drillData ? (
-                <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                  Loading underlying call records...
-                </div>
-              ) : !drillData || drillData.items.length === 0 ? (
-                <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                  No call records matched this slice.
-                </div>
-              ) : (
-                <table className="w-full text-xs">
-                  <thead className="glass-subsurface border-b border-[var(--glass-line)] text-slate-600 dark:text-slate-400 sticky top-0 z-10">
-                    <tr>
-                      <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Time</th>
-                      <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Extension / Employee</th>
-                      <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Site / Trunk</th>
-                      <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Other Party</th>
-                      <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Dir / Dest</th>
-                      <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Talk</th>
-                      <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Carrier Cost</th>
-                      <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Internal</th>
-                      <th className="text-right px-3 py-2 font-medium whitespace-nowrap">VAT</th>
-                      <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Total incl. VAT</th>
-                      <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Rule</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--glass-line)]">
-                    {drillData.items.map((c) => {
-                      const extLabel = c.extension_number || c.calling_party;
-                      const otherParty = c.normalized_number || c.dialed_digits || c.called_party || '-';
-                      const trunkDisplay = c.trunk_group_name
-                        ? `${c.trunk_group_name}${c.trunk_identifier ? ` (${c.trunk_identifier})` : ''}`
-                        : c.trunk_identifier || 'No Trunk';
-                      return (
-                        <tr
-                          key={c.id}
-                          onClick={() => setSelectedDrillCallId(c.id)}
-                          className="hover:bg-[var(--glass-hover)] cursor-pointer"
-                          title="Click to inspect tariff version, matched rule, and calculation trace"
-                        >
-                          <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap">
-                            <button type="button" aria-label={`Inspect call #${c.id}`} className="hover:underline">
-                              {formatTimestamp(c.started_at)}
-                            </button>
-                          </td>
-                          <td className="px-3 py-2 whitespace-nowrap">
-                            <span className={c.employee_name ? 'font-medium text-slate-900 dark:text-slate-100' : 'font-mono font-medium text-slate-900 dark:text-slate-100'}>
-                              {formatEmployeeExtension(c.employee_name, extLabel)}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2 whitespace-nowrap text-slate-600 dark:text-slate-300">
-                            {c.site_name} · {trunkDisplay}
-                          </td>
-                          <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap">{otherParty}</td>
-                          <td className="px-3 py-2 whitespace-nowrap">
-                            {c.direction} / {c.destination_type}
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                            {formatDuration(c.total_duration_sec)}
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                            {formatPhp(c.base_cost_centavos)}
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                            {formatPhp(c.subscriber_charge_centavos)}
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                            {formatPhp(c.tax_centavos)}
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-[var(--dashboard-accent)] whitespace-nowrap">
-                            {formatPhp(c.subscriber_charge_centavos + c.tax_centavos)}
-                          </td>
-                          <td className="px-3 py-2 text-slate-600 dark:text-slate-300 whitespace-nowrap max-w-[160px] truncate">
-                            {c.matched_rule_name || c.rate_version_name || '—'}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )}
-            </div>
-
-            {drillData && drillData.total > 0 && (
-              <div className="px-5 py-3 border-t border-[var(--glass-line)] flex items-center justify-between gap-3 text-xs">
-                <span className="text-slate-600 dark:text-slate-400 tabular-nums">
-                  Showing {((drillData.page - 1) * drillData.limit + 1).toLocaleString()}–
-                  {Math.min(drillData.page * drillData.limit, drillData.total).toLocaleString()} of{' '}
-                  {drillData.total.toLocaleString()} matching calls
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={drillLoading || drillData.page <= 1}
-                    onClick={() => {
-                      if (drillFilter) openReconciliationDrilldown(drillFilter, drillTitle, drillTrunkLabel, drillData.page - 1);
-                    }}
-                    className="glass-btn-secondary px-2.5 py-1 rounded-[9px] font-medium disabled:opacity-50"
-                  >
-                    Previous
-                  </button>
-                  <button
-                    type="button"
-                    disabled={drillLoading || drillData.page * drillData.limit >= drillData.total}
-                    onClick={() => {
-                      if (drillFilter) openReconciliationDrilldown(drillFilter, drillTitle, drillTrunkLabel, drillData.page + 1);
-                    }}
-                    className="glass-btn-secondary px-2.5 py-1 rounded-[9px] font-medium disabled:opacity-50"
-                  >
-                    Next
-                  </button>
+        <div className="min-h-0 overflow-y-auto @container" key={drillPage}>
+          {drillData && (
+            <div className="px-4 py-3 glass-subsurface border-b border-[var(--glass-line)] grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 text-xs">
+              <div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Calls</div>
+                <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {drillData.totals.calls.toLocaleString()}
                 </div>
               </div>
+              <div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Answered</div>
+                <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {drillData.totals.answeredCalls.toLocaleString()}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Talk Time</div>
+                <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {formatDuration(drillData.totals.durationSec)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Carrier Cost</div>
+                <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {formatPhp(drillData.totals.baseCostCentavos)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Internal Charge</div>
+                <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {formatPhp(drillData.totals.subscriberChargeCentavos)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">VAT</div>
+                <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {formatPhp(drillData.totals.taxCentavos)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Total incl. VAT</div>
+                <div className="font-mono font-bold tabular-nums text-[var(--dashboard-accent)]">
+                  {formatPhp(drillData.totals.totalWithTaxCentavos)}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {drillError ? (
+            <div role="alert" className="p-4 text-xs text-red-700 dark:text-red-300">
+              {drillError}
+              <button type="button" className="glass-btn-secondary ml-2 px-3 py-2"
+                onClick={() => drillFilter && openReconciliationDrilldown(drillFilter, drillTitle, drillTrunkLabel, drillPage)}>
+                Retry loading calls
+              </button>
+            </div>
+          ) : drillLoading && !drillData ? (
+            <div role="status" className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+              Loading underlying call records...
+            </div>
+          ) : !drillData || drillData.items.length === 0 ? (
+            <div role="status" className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+              No call records matched this slice.
+            </div>
+          ) : (
+            <ReportCallsTable calls={drillData.items} onInspect={setSelectedDrillCallId} />
+          )}
+        </div>
+
+        {drillData && drillData.total > drillData.limit && (
+          <div className="px-4 py-2 border-t border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+            <span className="text-slate-600 dark:text-slate-400 tabular-nums">
+              Showing {((drillData.page - 1) * drillData.limit + 1).toLocaleString()}–
+              {Math.min(drillData.page * drillData.limit, drillData.total).toLocaleString()} of{' '}
+              {drillData.total.toLocaleString()} matching calls
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={drillLoading || drillData.page <= 1}
+                onClick={() => {
+                  if (drillFilter) openReconciliationDrilldown(drillFilter, drillTitle, drillTrunkLabel, drillData.page - 1);
+                }}
+                className="glass-btn-secondary px-2.5 py-1 rounded-[9px] font-medium disabled:opacity-50"
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                disabled={drillLoading || drillData.page * drillData.limit >= drillData.total}
+                onClick={() => {
+                  if (drillFilter) openReconciliationDrilldown(drillFilter, drillTitle, drillTrunkLabel, drillData.page + 1);
+                }}
+                className="glass-btn-secondary px-2.5 py-1 rounded-[9px] font-medium disabled:opacity-50"
+              >
+                Next
+              </button>
+            </div>
+          </div>
         )}
       </Modal>
 

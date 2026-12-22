@@ -989,21 +989,20 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
       baseParams.push(req.query.outcome);
     }
   }
+  const callFilters: ReportFilterInput = {};
   if (req.query.startDate !== undefined && req.query.startDate !== '') {
     if (!isValidIsoDate(req.query.startDate)) {
       res.status(400).json({ error: 'Invalid startDate query parameter (expected YYYY-MM-DD)' });
       return;
     }
-    baseWhere.push('lc.started_at >= ?');
-    baseParams.push(req.query.startDate);
+    callFilters.startDate = req.query.startDate;
   }
   if (req.query.endDate !== undefined && req.query.endDate !== '') {
     if (!isValidIsoDate(req.query.endDate)) {
       res.status(400).json({ error: 'Invalid endDate query parameter (expected YYYY-MM-DD)' });
       return;
     }
-    baseWhere.push('lc.started_at <= ?');
-    baseParams.push(`${req.query.endDate}T23:59:59Z`);
+    callFilters.endDate = req.query.endDate;
   }
   if (typeof req.query.startDate === 'string' && typeof req.query.endDate === 'string' &&
       req.query.endDate && req.query.startDate > req.query.endDate) {
@@ -1168,39 +1167,26 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     );
     baseParams.push(periodRow.id, periodRow.start_date, `${periodRow.end_date}T23:59:59Z`);
   }
-  if (typeof req.query.trunkKey === 'string' && req.query.trunkKey !== '') {
-    const tk = req.query.trunkKey.trim();
-    if (tk === 'NONE') {
-      baseWhere.push("lc.trunk_group_id IS NULL AND (lc.trunk_identifier IS NULL OR TRIM(lc.trunk_identifier) = '')");
-    } else if (tk.startsWith('TG:')) {
-      const tgId = parsePositiveInt(tk.slice(3));
-      if (!tgId) {
-        res.status(400).json({ error: 'Invalid trunkKey query parameter' });
-        return;
-      }
-      baseWhere.push('lc.trunk_group_id = ?');
-      baseParams.push(tgId);
-    } else if (tk.startsWith('ID:')) {
-      baseWhere.push("lc.trunk_group_id IS NULL AND UPPER(TRIM(COALESCE(lc.trunk_identifier, ''))) = ?");
-      baseParams.push(tk.slice(3).trim().toUpperCase());
-    } else {
-      res.status(400).json({ error: 'Invalid trunkKey query parameter' });
+  for (const key of ['trunkKey', 'primaryTrunkKey'] as const) {
+    const raw = req.query[key];
+    if (raw === undefined || raw === '') continue;
+    const parsed = scheduleFilters.shape.trunkKey.safeParse(typeof raw === 'string' ? raw.trim() : raw);
+    if (!parsed.success || (key === 'primaryTrunkKey' && req.query.reportType !== 'trunk_concurrency')) {
+      res.status(400).json({ error: `Invalid ${key} query parameter` });
       return;
     }
-  } else {
+    callFilters[key] = parsed.data;
+  }
+  if (!callFilters.trunkKey) {
     if (req.query.trunkGroupId !== undefined && req.query.trunkGroupId !== '') {
       const tgId = parsePositiveInt(req.query.trunkGroupId);
       if (!tgId) {
         res.status(400).json({ error: 'Invalid trunkGroupId query parameter' });
         return;
       }
-      baseWhere.push('lc.trunk_group_id = ?');
-      baseParams.push(tgId);
+      callFilters.trunkGroupId = tgId;
     }
-    if (typeof req.query.trunkIdentifier === 'string' && req.query.trunkIdentifier.trim() !== '') {
-      baseWhere.push("UPPER(TRIM(COALESCE(lc.trunk_identifier, ''))) = ?");
-      baseParams.push(req.query.trunkIdentifier.trim().toUpperCase());
-    }
+    if (typeof req.query.trunkIdentifier === 'string') callFilters.trunkIdentifier = req.query.trunkIdentifier;
   }
   if (req.query.afterHours === '1' || req.query.afterHours === 'true') {
     baseWhere.push(
@@ -1217,13 +1203,12 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   }
   const useReportSearch = reportType && (req.query.searchField ?? 'any') === 'any'
     && (req.query.searchOp ?? 'contains') === 'contains';
-  if (reportType) {
-    const scope = buildReportWhereClause(reportType, {
-      search: useReportSearch && typeof req.query.search === 'string' ? req.query.search : undefined,
-    });
-    baseWhere.push(scope.whereSql);
-    baseParams.push(...scope.params);
-  }
+  // Capacity reports apply date and trunk constraints to overlapping legs.
+  // Ordinary call lists and other templates filter by call start and primary route.
+  if (useReportSearch && typeof req.query.search === 'string') callFilters.search = req.query.search;
+  const scope = buildReportWhereClause(reportType ?? 'detailed_calls', callFilters);
+  baseWhere.push(scope.whereSql);
+  baseParams.push(...scope.params);
 
   if (!useReportSearch && typeof req.query.search === 'string' && req.query.search.trim()) {
     const rawTerm = req.query.search.trim();
@@ -8286,16 +8271,17 @@ apiRouter.post('/reports/drilldown', requireAuth, (req, res) => {
     z.number().int().positive().optional());
   const drill = z.object({
     page: positiveId, limit: positiveId, trunkGroupId: positiveId,
+    primaryTrunkKey: scheduleFilters.shape.trunkKey,
     trunkIdentifier: z.string().trim().max(40).nullish(),
   }).safeParse(req.body);
   if (!drill.success) {
     res.status(400).json({ error: 'Invalid drill-down pagination or trunk filter.' });
     return;
   }
-  const { page, limit, trunkGroupId, trunkIdentifier } = drill.data;
+  const { page, limit, trunkGroupId, trunkIdentifier, primaryTrunkKey } = drill.data;
   res.json(queryReportDrilldownCalls({
     reportType: request.reportType, page, limit,
-    filters: { ...request.filters, trunkGroupId, trunkIdentifier: trunkIdentifier || undefined },
+    filters: { ...request.filters, primaryTrunkKey, trunkGroupId, trunkIdentifier: trunkIdentifier || undefined },
   }));
 });
 

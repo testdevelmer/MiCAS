@@ -67,9 +67,49 @@ export function measureTrunkLoad(intervals: TrunkInterval[], capacity: number | 
   return { peakCalls, peakChannels, nearCapacitySec: capacity ? nearCapacitySec : null, nearThreshold, busiest };
 }
 
-export function getTrunkConcurrency(filters: ReportFilterInput, where: { whereSql: string; params: unknown[] }) {
+// Use one half-open occupancy window for the chart and the parent-call scope.
+// A transfer can use several routes, including one different from its billed route.
+export function occupiedLegs(filters: ReportFilterInput) {
   const { startDate, endDate, trunkKey, trunkGroupId, trunkIdentifier } = filters;
-  const { whereSql, params } = where;
+  const conditions = [
+    "cl.record_type = 'call'", "cl.duration_sec > 0", "TRIM(cl.trunk_number) != ''",
+    "COALESCE(tg.trunk_type, 'public') != 'private'", "unixepoch(cl.started_at) IS NOT NULL",
+  ];
+  const params: unknown[] = [];
+  if (startDate) {
+    conditions.push("unixepoch(cl.started_at, 'subsec') + cl.duration_sec > unixepoch(?)");
+    params.push(startDate);
+  }
+  if (endDate) {
+    conditions.push("unixepoch(cl.started_at) < unixepoch(?) + 86400");
+    params.push(endDate);
+  }
+  if (trunkKey) {
+    conditions.push("CASE WHEN tg.id IS NULL THEN 'ID:' || UPPER(TRIM(cl.trunk_number)) ELSE 'TG:' || tg.id END = ?");
+    params.push(trunkKey.toUpperCase());
+  } else {
+    if (trunkGroupId) {
+      conditions.push('tg.id = ?');
+      params.push(trunkGroupId);
+    }
+    if (trunkIdentifier?.trim()) {
+      conditions.push('UPPER(TRIM(cl.trunk_number)) = ?');
+      params.push(trunkIdentifier.trim().toUpperCase());
+    }
+  }
+  const fromSql = `FROM call_legs cl
+     LEFT JOIN trunks t ON t.id = (
+       SELECT tm.id FROM trunks tm WHERE tm.pbx_id = cl.pbx_id
+       AND UPPER(TRIM(tm.trunk_identifier)) = UPPER(TRIM(cl.trunk_number))
+       ORDER BY tm.id LIMIT 1
+     )
+     LEFT JOIN trunk_groups tg ON tg.id = t.trunk_group_id`;
+  return { fromSql, whereSql: conditions.join(' AND '), params };
+}
+
+export function getTrunkConcurrency(filters: ReportFilterInput, where: { whereSql: string; params: unknown[] }) {
+  const { startDate, endDate } = filters;
+  const legs = occupiedLegs(filters);
   const from = startDate ? Date.parse(startDate) : -Infinity;
   const until = endDate ? Date.parse(endDate) + 86_400_000 : Infinity;
   const rows = db.prepare(
@@ -78,23 +118,13 @@ export function getTrunkConcurrency(filters: ReportFilterInput, where: { whereSq
             tg.id as groupId, tg.name as groupName, tg.channel_count as capacity,
             cl.call_identifier as callIdentifier, cl.transfer_flag as transferFlag,
             cl.calling_party as callingParty, cl.called_party as calledParty, cl.third_party as thirdParty
-     FROM call_legs cl
+     ${legs.fromSql}
      JOIN logical_calls lc ON lc.id = cl.logical_call_id
      JOIN pbx_systems p ON p.id = cl.pbx_id
      LEFT JOIN employees emp ON emp.id = lc.employee_id
-     LEFT JOIN trunks t ON t.id = (
-       SELECT tm.id FROM trunks tm WHERE tm.pbx_id = cl.pbx_id
-       AND UPPER(TRIM(tm.trunk_identifier)) = UPPER(TRIM(cl.trunk_number))
-       ORDER BY tm.id LIMIT 1
-     )
-     LEFT JOIN trunk_groups tg ON tg.id = t.trunk_group_id
-     WHERE cl.record_type = 'call' AND cl.duration_sec > 0 AND TRIM(cl.trunk_number) != ''
-       AND COALESCE(tg.trunk_type, 'public') != 'private' AND ${whereSql}
-       AND (? IS NULL OR cl.started_at < ?)
-       AND (? IS NULL OR datetime(cl.started_at, '+' || cl.duration_sec || ' seconds') > ?)
+     WHERE ${legs.whereSql} AND ${where.whereSql}
      ORDER BY cl.started_at, cl.id`
-  ).all(...params, endDate ?? null, endDate ? new Date(until).toISOString() : null,
-    startDate ?? null, startDate ? `${startDate} 00:00:00` : null) as Array<{
+  ).all(...legs.params, ...where.params) as Array<{
     callId: number; pbxId: number; pbxName: string; startedAt: string; durationSec: number;
     trunk: string; groupId: number | null; groupName: string | null; capacity: number | null;
     callIdentifier: string | null; transferFlag: string | null; thirdParty: string | null;
@@ -108,8 +138,6 @@ export function getTrunkConcurrency(filters: ReportFilterInput, where: { whereSq
   }>();
   for (const row of rows) {
     const route = row.groupId ? `TG:${row.groupId}` : `ID:${row.trunk}`;
-    if ((trunkKey && route !== trunkKey) || (trunkGroupId && row.groupId !== trunkGroupId) ||
-        (trunkIdentifier && row.trunk !== trunkIdentifier.trim().toUpperCase())) continue;
     const starting = Date.parse(row.startedAt);
     const start = Math.max(from, starting);
     const end = Math.min(until, starting + row.durationSec * 1000);

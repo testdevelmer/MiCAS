@@ -89,6 +89,7 @@ export interface CallFilterPreset {
   extensionSource?: 'recorded';
   reportType?: string;
   trunkKey?: string;
+  primaryTrunkKey?: string;
   trunkLabel?: string;
   afterHours?: boolean;
   defaultDrawerTab?: 'overview' | 'timeline' | 'accounting' | 'raw' | 'fields';

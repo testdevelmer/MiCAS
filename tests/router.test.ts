@@ -147,3 +147,8 @@ it('preserves the repeated destination threshold across reloads', () => {
   expect(parseRouteHash(hash)?.calls).toEqual(calls);
   expect(parseRouteHash('#/calls?repeatMin=1')?.calls?.repeatMin).toBeUndefined();
 });
+
+it('preserves the occupied channel and primary route of a transfer on reload', () => {
+  const calls = { reportType: 'trunk_concurrency', trunkKey: 'ID:T081', primaryTrunkKey: 'TG:5' };
+  expect(parseRouteHash(formatRouteHash({ module: 'calls', siteFilter: 'all', calls }))?.calls).toEqual(calls);
+});

@@ -131,6 +131,18 @@ describe('Report workflows', () => {
     }
   });
 
+  it('includes the last fractional second of the requested day across reports and Call Records', async () => {
+    db.exec('SAVEPOINT final_second');
+    try {
+      const call = capture({ date: '09/01', called_party: 'T099' });
+      db.prepare("UPDATE logical_calls SET started_at='9999-12-31T23:59:59.900Z' WHERE id=?").run(call.logicalCallId);
+      const dates = { startDate: '9999-12-31', endDate: '9999-12-31' };
+      expect(buildReportDataset('detailed_calls', dates).totalCalls).toBe(1);
+      const response = await fetch(base + '/calls?' + new URLSearchParams(dates), { headers });
+      expect((await response.json()).total).toBe(1);
+    } finally { db.exec('ROLLBACK TO final_second; RELEASE final_second'); }
+  });
+
   it('projects saved columns and compares equal date ranges with exact metric drill-downs', async () => {
     const filters = {
       startDate: '2026-09-08', endDate: '2026-09-10', siteId: pbx.site_id,
@@ -347,15 +359,19 @@ describe('Report workflows', () => {
 
 
 
-  it('keeps the receiving extension separate from withheld or available inbound ANI', () => {
+  it('keeps the receiving extension separate from withheld or available inbound ANI', async () => {
     const incoming = capture({ date: '09/01', calling_party: 'T011', called_party: '4210' });
     const filters = { startDate: '2026-09-01', endDate: '2026-09-01' };
     db.prepare("UPDATE logical_calls SET extension_number = NULL WHERE id = ?").run(incoming.logicalCallId);
     expect(buildReportDataset('inbound_detail', filters).rows[0].slice(2, 4)).toEqual(['4210', '-']);
+    expect((await (await post('/reports/drilldown', { reportType: 'inbound_detail', ...filters })).json()).items)
+      .toMatchObject([{ resolved_extension: '4210', other_party: '-' }]);
     expect(buildReportDataset('inbound_detail', { ...filters, groupBy: 'dest' }).rows[0][0]).toBe('Unknown');
     expect(buildReportDataset('extension_summary', filters).rows[0][0]).toBe('4210');
     db.prepare("UPDATE logical_calls SET ani = '09171234567' WHERE id = ?").run(incoming.logicalCallId);
     expect(buildReportDataset('inbound_detail', filters).rows[0][3]).toBe('09171234567');
+    expect((await (await post('/reports/drilldown', { reportType: 'inbound_detail', ...filters })).json()).items)
+      .toMatchObject([{ resolved_extension: '4210', other_party: '09171234567' }]);
     expect(buildReportDataset('inbound_detail', { ...filters, search: '09171234567' }).totalCalls).toBe(1);
   });
 
@@ -496,4 +512,70 @@ it('keeps PDF page numbers on their data page', async () => {
     filters:{startDate:'2002-01-01',endDate:'2002-01-01'},generatedBy:'test'});
   const pdf = fs.readFileSync(path.join(REPORTS_DIR, job.fileName), 'latin1');
   expect(pdf.match(/\/Type\s*\/Page\b/g)).toHaveLength(1);
+});
+
+describe('Trunk occupancy scope', () => {
+  const reportType = 'trunk_concurrency';
+  const dates = { startDate: '2026-08-20', endDate: '2026-08-20' };
+  const request = async (path: string, body: object) => {
+    const res = await post('/reports/' + path, { reportType, ...body });
+    expect(res.status).toBe(200);
+    return res.json();
+  };
+
+  it('counts only public channels occupied for positive time inside the window, including carry-in', async () => {
+    db.exec('SAVEPOINT occupancy');
+    try {
+      const group = db.prepare(`INSERT INTO trunk_groups(pbx_id,group_code,name,trunk_type)
+        VALUES (?, 'PRIVATE80','Private tie','private')`).run(pbx.id).lastInsertRowid;
+      db.prepare("INSERT INTO trunks (pbx_id,trunk_group_id,trunk_identifier) VALUES (?,?,'T082')").run(pbx.id, group);
+      const carry = capture({ date: '08/19', start_time: '23:59:50', called_party: 'T080' });
+      capture({ date: '08/19', start_time: '23:59:40', called_party: 'T081' });
+      capture({ date: '08/20', called_party: 'T082' });
+      capture({ date: '08/20', called_party: '4030' });
+      capture({ date: '08/20', called_party: 'T083', duration: '00:00:00' });
+      capture({ date: '08/21', start_time: '00:00:00', called_party: 'T084' });
+      const summary = await request('preview', dates);
+      expect(summary.rows).toHaveLength(1);
+      expect(summary.rows[0].slice(5, 7)).toEqual(['2026-08-20T00:00:00.000Z', '2026-08-20T00:00:10.000Z']);
+      expect(summary.totalCalls).toBe(1);
+      expect((await request('preview', { ...dates, siteId: pbx.site_id + 1000 })).summaryPeaks).toEqual([]);
+      expect((await request('preview', { ...dates, departmentId: 99999 })).totalCalls).toBe(0);
+      expect((await request('preview', { ...dates, trunkKey: 'NONE' })).totalCalls).toBe(0);
+      for (const viewMode of ['usage', 'cost'] as const) {
+        expect(buildReportDataset(reportType, { ...dates, viewMode }, { fullExport: true }).totalCalls).toBe(1);
+      }
+      expect((await request('compare', { filters: dates })).current.totals.calls).toBe(1);
+      expect((await request('drilldown', dates)).items).toMatchObject([{ id: carry.logicalCallId }]);
+      const calls = await fetch(base + '/calls?' + new URLSearchParams({ reportType, ...dates }), { headers });
+      expect((await calls.json()).items).toMatchObject([{ id: carry.logicalCallId }]);
+    } finally { db.exec('ROLLBACK TO occupancy; RELEASE occupancy'); }
+  });
+
+  it('counts a transfer once and keeps both occupied and primary trunk filters during drill-through', async () => {
+    db.exec('SAVEPOINT transfers');
+    try {
+      const first = capture({ date: '08/20', called_party: 'T080' });
+      capture({ date: '08/20', start_time: '09:30:00', called_party: 'T080' });
+      const second = capture({ date: '08/20', start_time: '10:00:00', called_party: 'T081' });
+      for (const seconds of [5, 12]) {
+        db.prepare(`INSERT INTO call_legs(raw_record_id, logical_call_id, pbx_id, parser_profile, started_at,
+          duration_sec, calling_party, called_party, trunk_number, completion_status, parsed_fields_json)
+          VALUES (?, ?, ?, 'level2_207', ?, 10, '4000', 'T081', 'T081', 'A', '[]')`)
+          .run(9000 + seconds, first.logicalCallId, pbx.id, '2026-08-20T08:31:' + String(seconds).padStart(2, '0') + 'Z');
+      }
+      const filters = { ...dates, trunkKey: 'ID:T081' };
+      const summary = await request('preview', filters);
+      expect(summary.totalCalls).toBe(2);
+      expect(summary.summaryPeaks).toMatchObject([{ calls: 1, channels: 1 }]);
+      const rows = summary.reconciliation.byTrunk;
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        const id = row.trunkKey === 'ID:T080' ? first.logicalCallId : second.logicalCallId;
+        expect((await request('drilldown', row.drillFilter)).items).toMatchObject([{ id }]);
+        const calls = await fetch(base + '/calls?' + new URLSearchParams(row.drillFilter), { headers });
+        expect((await calls.json()).items).toMatchObject([{ id }]);
+      }
+    } finally { db.exec('ROLLBACK TO transfers; RELEASE transfers'); }
+  });
 });

@@ -180,6 +180,8 @@ export function parseRouteHash(rawHash: string): RouteState | null {
   if (report && /^[a-z_]{1,64}$/.test(report)) calls.reportType = report;
   const trunk = params.get('trunkKey');
   if (trunk && /^(NONE|TG:[1-9]\d*|ID:.+)$/.test(trunk)) calls.trunkKey = trunk;
+  const primary = params.get('primaryTrunkKey');
+  if (report === 'trunk_concurrency' && primary && /^(NONE|TG:[1-9]\d*|ID:.+)$/.test(primary)) calls.primaryTrunkKey = primary;
   const tab = params.get('tab');
   if (tab === 'overview' || tab === 'timeline' || tab === 'accounting' || tab === 'raw' || tab === 'fields') calls.defaultDrawerTab = tab;
   const exception = params.get('exception');
@@ -292,7 +294,7 @@ export function formatRouteHash(state: RouteState): string {
     if (c.sortBy && c.sortDir && !(c.sortBy === 'started_at' && c.sortDir === 'desc')) {
       params.set('sort', `${c.sortBy}:${c.sortDir}`);
     }
-    for (const key of [...ID_KEYS, ...MONEY_KEYS, 'extensionNumber', 'trunkKey', 'reportType'] as const) {
+    for (const key of [...ID_KEYS, ...MONEY_KEYS, 'extensionNumber', 'trunkKey', 'primaryTrunkKey', 'reportType'] as const) {
       if (c[key] !== undefined) params.set(key, String(c[key]));
     }
     if (c.extensionNumber !== undefined && c.extensionSource) params.set('extensionSource', c.extensionSource);

@@ -322,6 +322,7 @@ const MODULE_GUIDE: Array<{
     keyActions: [
       'Switch any report—including Department Accounting Summary and Outbound Call Detail—between Summary, Usage View (telecom), and Cost View (finance).',
       'In Summary, change the chart metric, expand a bar for details, or move the slider to inspect a day or hour. Select a ring segment or its legend entry to open the matching calls.',
+      'Trunk Concurrency Analysis includes calls already in progress at the start of the period. Peaks use time on public channels within the selected dates. Usage and cost count each full call once under its primary route, even after a transfer.',
       'Click any Site, Trunk / Route, Destination, or combined breakdown row in either Usage or Cost view to drill into the exact same underlying call records.',
       'Save filtered reports and columns, compare periods, and configure scheduled exports via SMTP or sendmail.',
       'The weekly and monthly presets use the selected site. Current and saved reports keep their own filters. Each run covers the previous completed period.',

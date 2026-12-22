@@ -7,7 +7,7 @@ import fs from 'fs';
 import { randomUUID } from 'node:crypto';
 import path from 'path';
 import PDFDocument from 'pdfkit';
-import { getTrunkConcurrency } from './trunk-concurrency.ts';
+import { getTrunkConcurrency, occupiedLegs } from './trunk-concurrency.ts';
 import { db, REPORTS_DIR, runDatabaseTask } from './db.ts';
 import { ACCENT_HEX_MAP, MITEL_SURFACE_PALETTE, getUiThemeSettings } from './theme.ts';
 
@@ -84,6 +84,7 @@ export interface ReportFilterInput {
   direction?: string;
   destinationType?: string;
   trunkKey?: string;
+  primaryTrunkKey?: string;
   trunkGroupId?: number;
   trunkIdentifier?: string;
   search?: string;
@@ -103,6 +104,7 @@ export interface ReportDrillFilter {
   direction?: string;
   destinationType?: string;
   trunkKey?: string;
+  primaryTrunkKey?: string;
   trunkGroupId?: number;
   trunkIdentifier?: string;
   search?: string;
@@ -273,6 +275,11 @@ function getGroupMetadata(groupBy: ReportGroupBy): {
   }
 }
 
+const otherPartySql = `CASE WHEN lc.direction = 'INBOUND'
+  THEN COALESCE(NULLIF(TRIM(lc.normalized_number), ''), NULLIF(TRIM(lc.ani), ''), '-')
+  ELSE COALESCE(NULLIF(TRIM(lc.normalized_number), ''), NULLIF(TRIM(lc.dialed_digits), ''), lc.called_party, '-')
+END`;
+
 const TRUNK_KEY_SQL =
   "CASE WHEN lc.trunk_group_id IS NOT NULL THEN 'TG:' || lc.trunk_group_id WHEN NULLIF(TRIM(lc.trunk_identifier), '') IS NOT NULL THEN 'ID:' || UPPER(TRIM(lc.trunk_identifier)) ELSE 'NONE' END";
 
@@ -289,16 +296,26 @@ export function buildReportWhereClause(
   const where: string[] = ['1=1'];
   const params: unknown[] = [];
 
-  if (filters.startDate) {
+  const capacity = reportType === 'trunk_concurrency';
+  if (capacity) {
+    const legs = occupiedLegs(filters);
+    // Count each parent once, even for multiple overlapping legs on the same trunk.
+    where.push(`lc.id IN (SELECT cl.logical_call_id ${legs.fromSql} WHERE ${legs.whereSql})`);
+    params.push(...legs.params);
+    if (filters.primaryTrunkKey) {
+      where.push(`(${TRUNK_KEY_SQL}) = ?`);
+      params.push(filters.primaryTrunkKey.toUpperCase());
+    }
+  }
+  if (!capacity && filters.startDate) {
     where.push('lc.started_at >= ?');
     params.push(filters.startDate);
   }
-  if (filters.endDate) {
-    const endMs = Date.parse(filters.endDate);
-    if (Number.isFinite(endMs)) {
-      where.push('lc.started_at < ?');
-      params.push(new Date(endMs + 86400000).toISOString().slice(0, 10));
-    }
+  if (!capacity && filters.endDate) {
+    // ISO call times sort before hour 24, including fractional final seconds.
+    // This also keeps the upper bound valid for the last four-digit year.
+    where.push('lc.started_at < ?');
+    params.push(`${filters.endDate}T24:00:00`);
   }
   if (filters.siteId) {
     where.push('lc.site_id = ?');
@@ -329,7 +346,7 @@ export function buildReportWhereClause(
       params.push(normalizedDest);
     }
   }
-  if (filters.trunkKey) {
+  if (!capacity && filters.trunkKey) {
     if (filters.trunkKey === 'NONE') {
       where.push("lc.trunk_group_id IS NULL AND (lc.trunk_identifier IS NULL OR TRIM(lc.trunk_identifier) = '')");
     } else if (filters.trunkKey.startsWith('TG:')) {
@@ -345,7 +362,7 @@ export function buildReportWhereClause(
       where.push("lc.trunk_group_id IS NULL AND UPPER(TRIM(COALESCE(lc.trunk_identifier, ''))) = ?");
       params.push(tCode);
     }
-  } else {
+  } else if (!capacity) {
     if (filters.trunkGroupId) {
       where.push('lc.trunk_group_id = ?');
       params.push(filters.trunkGroupId);
@@ -443,6 +460,11 @@ function buildReconciliationData(
     trunkIdentifier: filters.trunkIdentifier,
     search: filters.search,
   };
+
+  // Usage and cost still group by the call's primary route. A drill into that
+  // breakdown must retain the selected occupied channel as a separate filter.
+  const routeDrill = (trunkKey: string) => reportType === 'trunk_concurrency'
+    ? { primaryTrunkKey: trunkKey } : { trunkKey };
 
   const totalsRow = db
     .prepare(
@@ -570,7 +592,7 @@ function buildReconciliationData(
     subscriberChargeCentavos: Number(r.sub_c ?? 0),
     taxCentavos: Number(r.tax_c ?? 0),
     totalWithTaxCentavos: Number(r.sub_c ?? 0) + Number(r.tax_c ?? 0),
-    drillFilter: { ...baseDrill, trunkKey: r.trunk_key },
+    drillFilter: { ...baseDrill, ...routeDrill(r.trunk_key) },
   }));
 
   const destRows = db
@@ -674,7 +696,7 @@ function buildReconciliationData(
     drillFilter: {
       ...baseDrill,
       siteId: r.site_id ?? undefined,
-      trunkKey: r.trunk_key,
+      ...routeDrill(r.trunk_key),
       destinationType: r.dest_type,
     },
   }));
@@ -753,6 +775,7 @@ export function queryReportDrilldownCalls(params: {
   const items = db
     .prepare(
       `SELECT lc.*, p.name as pbx_name, s.name as site_name,
+              ${callExtExpr} as resolved_extension, ${otherPartySql} as other_party,
               ${effectiveEmpNameSql} as employee_name, d.name as department_name,
               tg.name as trunk_group_name, tg.group_code as trunk_group_code,
               ac.description as account_code_description, ac.billable as account_code_billable,
@@ -822,7 +845,7 @@ function buildUnprojectedReportDataset(reportType: string, filters: ReportFilter
   const reconciliation = buildReconciliationData(reportType, filters, whereSql, params);
 
   if (reportType === 'trunk_concurrency' && viewMode === 'standard') {
-    const trunks = getTrunkConcurrency(filters, buildReportWhereClause(reportType, {
+    const trunks = getTrunkConcurrency(filters, buildReportWhereClause('detailed_calls', {
       ...filters, startDate: undefined, endDate: undefined, trunkKey: undefined,
       trunkIdentifier: undefined, trunkGroupId: undefined,
     }));
@@ -932,10 +955,7 @@ function buildUnprojectedReportDataset(reportType: string, filters: ReportFilter
         `SELECT lc.started_at, p.name as pbx_name,
                 COALESCE(NULLIF(${callExtExpr}, ''), 'Trunk/System') as ext,
                 COALESCE(${effectiveEmpNameSql}, '') as emp_name,
-                CASE WHEN lc.direction = 'INBOUND'
-                     THEN COALESCE(NULLIF(TRIM(lc.normalized_number), ''), NULLIF(TRIM(lc.ani), ''), '-')
-                     ELSE COALESCE(NULLIF(TRIM(lc.normalized_number), ''), NULLIF(TRIM(lc.dialed_digits), ''), lc.called_party, '-')
-                END as other_party,
+                ${otherPartySql} as other_party,
                 lc.direction, lc.destination_type, lc.outcome,
                 lc.total_duration_sec, lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.tax_centavos
          FROM logical_calls lc
