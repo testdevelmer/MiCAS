@@ -89,15 +89,21 @@ async function submitReportMail(recipient: string, name: string, fileName: strin
   if (!command || !from || reportRecipients(from)?.[0] !== from.toLowerCase().trim()) {
     return 'unconfigured';
   }
+  const safeFrom = from.trim();
+  const safeTo = recipient.trim();
+  if (/[\r\n]/.test(safeFrom) || /[\r\n]/.test(safeTo)) {
+    throw new Error('Invalid email header characters.');
+  }
+  const safeAttachName = path.basename(fileName).replace(/["\r\n]/g, '_');
   const boundary = randomUUID();
   const subject = Buffer.from(name).toString('base64');
   const attachment = file.toString('base64').match(/.{1,76}/g)?.join('\r\n') ?? '';
   const message = [
-    `From: ${from.trim()}`, `To: ${recipient}`, `Subject: =?UTF-8?B?${subject}?=`,
+    `From: ${safeFrom}`, `To: ${safeTo}`, `Subject: =?UTF-8?B?${subject}?=`,
     'MIME-Version: 1.0', `Content-Type: multipart/mixed; boundary="${boundary}"`, '',
     `--${boundary}`, 'Content-Type: text/plain; charset=UTF-8', '', 'Your scheduled MiCAS report is attached.',
     `--${boundary}`, 'Content-Type: application/octet-stream',
-    `Content-Disposition: attachment; filename="${fileName}"`, 'Content-Transfer-Encoding: base64', '',
+    `Content-Disposition: attachment; filename="${safeAttachName}"`, 'Content-Transfer-Encoding: base64', '',
     attachment, `--${boundary}--`, '',
   ].join('\r\n');
   await new Promise<void>((resolve, reject) => {

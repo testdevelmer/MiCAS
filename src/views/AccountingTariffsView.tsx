@@ -19,6 +19,7 @@ import {
 } from '../components/CarrierReconciliationPanel.tsx';
 import { CallVolumeTrendsPanel } from '../components/CallVolumeTrendsPanel.tsx';
 import { EChartPanel } from '../components/EChartPanel.tsx';
+import { formatChartTooltipHtml } from '../components/charts/TelemetryCharts.tsx';
 import { Modal } from '../components/ui/Modal.tsx';
 import { getChartTheme, rgbaFromHex, useDocumentTheme } from '../lib/chart-theme.ts';
 import { IDD_COUNTRIES } from '../lib/idd-countries.ts';
@@ -3116,14 +3117,19 @@ export function AccountingTariffsView({
                                     const items = Array.isArray(params) ? params : [];
                                     if (!items.length) return '';
                                     const title = String((items[0] as { axisValueLabel?: string }).axisValueLabel ?? '');
-                                    const rows = items
-                                      .map((item) => {
-                                        const entry = item as { marker?: string; seriesName?: string; value?: number };
+                                    return formatChartTooltipHtml(
+                                      chartTheme,
+                                      `Call length ${title}`,
+                                      items.map((item) => {
+                                        const entry = item as { color?: string; seriesName?: string; value?: number };
                                         const centavos = Math.round(Number(entry.value ?? 0) * 100);
-                                        return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:3px;"><span>${entry.marker ?? ''}${entry.seriesName ?? ''}</span><span style="font-family:monospace;font-variant-numeric:tabular-nums;font-weight:600;">${formatPhp(centavos)}</span></div>`;
+                                        return {
+                                          name: String(entry.seriesName ?? ''),
+                                          value: formatPhp(centavos),
+                                          color: typeof entry.color === 'string' ? entry.color : chartTheme.accent,
+                                        };
                                       })
-                                      .join('');
-                                    return `<div style="font-weight:600;margin-bottom:4px;">Call length ${title}</div>${rows}`;
+                                    );
                                   },
                                 },
                                 legend: {

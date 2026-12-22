@@ -73,6 +73,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
   const [savingWh, setSavingWh] = useState(false);
   const [testingWhId, setTestingWhId] = useState<number | null>(null);
   const [confirmDeleteWhId, setConfirmDeleteWhId] = useState<number | null>(null);
+  const [deletingWhId, setDeletingWhId] = useState<number | null>(null);
 
   const smtpDirty = !!smtp && (smtp.enabled !== smtpEnabled || smtp.host !== smtpHost.trim() ||
     smtp.port !== Number(smtpPort) || smtp.security !== smtpSecurity || smtp.username !== smtpUsername.trim() ||
@@ -129,6 +130,13 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
         }),
       });
       setSmtp(res.smtp);
+      setSmtpEnabled(res.smtp.enabled);
+      setSmtpHost(res.smtp.host);
+      setSmtpPort(String(res.smtp.port));
+      setSmtpSecurity(res.smtp.security);
+      setSmtpUsername(res.smtp.username);
+      setSmtpFrom(res.smtp.fromAddress);
+      setAlertRecipients(res.smtp.alertRecipients);
       setSmtpPassword('');
       setSmtpClearPassword(false);
       setNotice('SMTP notification settings saved.');
@@ -170,6 +178,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
     setWhEnabled(true);
     setWhSecret('');
     setWhClearSecret(false);
+    setErrorMsg('');
     setShowWebhookForm(false);
   }
 
@@ -242,8 +251,10 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
   }
 
   async function handleDeleteWebhook(id: number) {
+    if (deletingWhId === id) return;
     setNotice('');
     setErrorMsg('');
+    setDeletingWhId(id);
     try {
       await apiFetch(`/api/v1/notifications/webhooks/${id}`, { method: 'DELETE' });
       setConfirmDeleteWhId(null);
@@ -253,6 +264,8 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
       onDeliveryActivity?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to delete webhook.');
+    } finally {
+      setDeletingWhId(null);
     }
   }
 
@@ -643,15 +656,17 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                         <>
                           <button
                             type="button"
+                            disabled={deletingWhId === wh.id}
                             onClick={() => handleDeleteWebhook(wh.id)}
-                            className="px-2 py-1 rounded-[8px] bg-red-600 text-white text-[11px] font-semibold"
+                            className="px-2 py-1 rounded-[8px] bg-red-600 text-white text-[11px] font-semibold disabled:opacity-60"
                           >
-                            Confirm
+                            {deletingWhId === wh.id ? 'Deleting…' : 'Confirm'}
                           </button>
                           <button
                             type="button"
+                            disabled={deletingWhId === wh.id}
                             onClick={() => setConfirmDeleteWhId(null)}
-                            className="glass-btn-secondary px-2 py-1 rounded-[8px] text-[11px]"
+                            className="glass-btn-secondary px-2 py-1 rounded-[8px] text-[11px] disabled:opacity-60"
                           >
                             Cancel
                           </button>

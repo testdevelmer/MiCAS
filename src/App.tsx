@@ -613,7 +613,8 @@ export default function App() {
                 const Icon = item.icon;
                 const badge = id === 'alerts' && openAlertsCount > 0 ? openAlertsCount : null;
                 return (
-                  <button type="button" key={id} title={item.label} aria-label={item.label}
+                  <button type="button" key={id} title={item.label}
+                    aria-label={badge !== null ? `${item.label}, ${badge} open` : item.label}
                     aria-current={activeTab === id ? 'page' : undefined}
                     onMouseEnter={() => preloadNavModule(id)}
                     onFocus={() => preloadNavModule(id)}

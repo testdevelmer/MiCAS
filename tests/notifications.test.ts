@@ -16,6 +16,7 @@ import {
   buildWebhookBody,
   decryptSecret,
   encryptSecret,
+  isPrivateOrBlockedIp,
   notifyCollectorEvent,
   processDeliveryById,
   processDueNotificationDeliveries, saveSmtpSettings, enqueueDelivery, retryDeliveryManually,
@@ -101,11 +102,23 @@ describe('notification security & formatting helpers', () => {
       'http://[::ffff:127.0.0.1]/hook',
       'http://[::ffff:7f00:1]/hook',
       'http://[64:ff9b::169.254.169.254]/hook',
+      'http://[::127.0.0.1]/hook',
+      'http://[::7f00:1]/hook',
+      'http://[2002:7f00:1::]/hook',
+      'http://[2001:db8::1]/hook',
+      'http://[2001::1]/hook',
+      'http://[100::1]/hook',
       'file:///etc/passwd',
       'https://user:pass@example.com/hook',
     ]) {
       await expect(validateWebhookUrl(badUrl)).rejects.toThrow();
     }
+    expect(isPrivateOrBlockedIp('8.8.8.8')).toBe(false);
+    expect(isPrivateOrBlockedIp('2606:4700:4700::1111')).toBe(false);
+    expect(isPrivateOrBlockedIp('::127.0.0.1')).toBe(true);
+    expect(isPrivateOrBlockedIp('2002:7f00:0001::')).toBe(true);
+    expect(isPrivateOrBlockedIp('0:0:0:0:0:ffff:127.0.0.1')).toBe(true);
+    expect(isPrivateOrBlockedIp('::ffff:0808:0808')).toBe(false);
   });
 
   it('formats Slack, Teams, and HMAC-signed generic JSON payloads', () => {

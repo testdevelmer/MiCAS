@@ -179,7 +179,7 @@ export function ReportSchedulesPanel({
       await apiFetch(`/api/v1/reports/schedules/${schedule.id}/run`, { method: 'POST' });
       setHistoryId(schedule.id);
       onDeliveryActivity();
-      return '';
+      return `Run started for “${schedule.name}”.`;
     });
   }
 

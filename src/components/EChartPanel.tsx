@@ -60,6 +60,7 @@ export function EChartPanel({
   const chartRef = useRef<echarts.ECharts | null>(null);
   const clickRef = useRef(onChartClick);
   const hoverRef = useRef(onSliceHover);
+  const prevActiveRef = useRef<number | null>(null);
 
   clickRef.current = onChartClick;
   hoverRef.current = onSliceHover;
@@ -115,6 +116,7 @@ export function EChartPanel({
       chart.off('globalout', handleGlobalOut);
       chart.dispose();
       chartRef.current = null;
+      prevActiveRef.current = null;
     };
   }, [dark]);
 
@@ -134,8 +136,6 @@ export function EChartPanel({
       true
     );
   }, [option, dark]);
-
-  const prevActiveRef = useRef<number | null>(null);
 
   useEffect(() => {
     const chart = chartRef.current;

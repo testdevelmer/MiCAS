@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import { readFile } from 'node:fs/promises';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
 import nodemailer from 'nodemailer';
@@ -297,35 +299,76 @@ function isPrivateOrBlockedIpv4(ip: string): boolean {
   return false;
 }
 
-function isPrivateOrBlockedIp(ip: string): boolean {
-  const normalized = ip.trim().toLowerCase();
+function expandIpv6ToGroups(ip: string): number[] | null {
+  const clean = ip.trim().toLowerCase().split('%')[0];
+  if (!clean) return null;
+
+  let working = clean;
+  // Convert trailing dotted-quad IPv4 (e.g. ::ffff:127.0.0.1 or ::127.0.0.1) into two hex groups
+  const lastColon = working.lastIndexOf(':');
+  if (lastColon !== -1 && working.includes('.')) {
+    const ipv4Tail = working.slice(lastColon + 1);
+    if (net.isIP(ipv4Tail) !== 4) return null;
+    const octets = ipv4Tail.split('.').map(Number);
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    working = `${working.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const parts = working.split('::');
+  if (parts.length > 2) return null;
+  const left = parts[0] ? parts[0].split(':') : [];
+  const right = parts.length === 2 && parts[1] ? parts[1].split(':') : [];
+  const missing = parts.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (missing < 0 || (parts.length === 1 && left.length !== 8)) return null;
+
+  const full = [...left, ...Array<string>(missing).fill('0'), ...right];
+  if (full.length !== 8) return null;
+  const groups = full.map((g) => (/^[0-9a-f]{1,4}$/.test(g) ? parseInt(g, 16) : NaN));
+  return groups.some((n) => Number.isNaN(n)) ? null : groups;
+}
+
+export function isPrivateOrBlockedIp(ip: string): boolean {
+  const normalized = ip.trim().toLowerCase().replace(/^\[|\]$/g, '');
   const version = net.isIP(normalized);
   if (version === 4) return isPrivateOrBlockedIpv4(normalized);
   if (version === 6) {
-    if (normalized === '::' || normalized === '::1') return true;
-    // IPv4-mapped IPv6 (both dotted-quad ::ffff:127.0.0.1 and URL-normalized hex ::ffff:7f00:1)
-    if (normalized.startsWith('::ffff:')) {
-      const tail = normalized.slice(7);
-      if (net.isIP(tail) === 4) return isPrivateOrBlockedIpv4(tail);
-      const hexMatch = tail.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-      if (hexMatch) {
-        const hi = parseInt(hexMatch[1], 16);
-        const lo = parseInt(hexMatch[2], 16);
-        const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-        return isPrivateOrBlockedIpv4(ipv4);
-      }
-      return true;
+    const g = expandIpv6ToGroups(normalized);
+    if (!g) return true;
+    const [g0, g1, g2, g3, g4, g5, g6, g7] = g;
+    const isZeroPrefix5 = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
+    // Unspecified (::), loopback (::1), and deprecated IPv4-compatible (::/96)
+    if (isZeroPrefix5 && g5 === 0) return true;
+    // IPv4-mapped IPv6 (::ffff:0:0/96)
+    if (isZeroPrefix5 && g5 === 0xffff) {
+      const ipv4 = `${(g6 >> 8) & 0xff}.${g6 & 0xff}.${(g7 >> 8) & 0xff}.${g7 & 0xff}`;
+      return isPrivateOrBlockedIpv4(ipv4);
     }
-    if (normalized.startsWith('64:ff9b::')) return true; // NAT64 well-known prefix
-    if (/^(fc|fd)/.test(normalized)) return true; // Unique local fc00::/7
-    if (/^fe[89ab]/.test(normalized)) return true; // Link-local fe80::/10
-    if (normalized.startsWith('ff')) return true; // Multicast
+    // NAT64 well-known prefix (64:ff9b::/96)
+    if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) return true;
+    // Discard-only prefix (100::/64)
+    if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true;
+    // Teredo (2001:0000::/32) and Documentation (2001:db8::/32)
+    if (g0 === 0x2001 && (g1 === 0x0000 || g1 === 0x0db8)) return true;
+    // 6to4 (2002::/16)
+    if (g0 === 0x2002) return true;
+    // Unique local (fc00::/7)
+    if ((g0 & 0xfe00) === 0xfc00) return true;
+    // Link-local (fe80::/10)
+    if ((g0 & 0xffc0) === 0xfe80) return true;
+    // Multicast (ff00::/8)
+    if ((g0 & 0xff00) === 0xff00) return true;
     return false;
   }
   return true;
 }
 
-export async function validateWebhookUrl(rawUrl: string): Promise<URL> {
+interface ValidatedWebhookTarget {
+  url: URL;
+  pinnedAddress?: { address: string; family: 4 | 6 };
+}
+
+async function resolveValidatedWebhookTarget(rawUrl: string): Promise<ValidatedWebhookTarget> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl.trim());
@@ -340,7 +383,7 @@ export async function validateWebhookUrl(rawUrl: string): Promise<URL> {
   }
 
   const allowPrivate = process.env.SMDR_ALLOW_PRIVATE_WEBHOOKS === 'true';
-  if (allowPrivate) return parsed;
+  if (allowPrivate) return { url: parsed };
 
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (
@@ -353,14 +396,18 @@ export async function validateWebhookUrl(rawUrl: string): Promise<URL> {
     throw new Error('Webhook URL cannot target loopback or internal hostnames.');
   }
 
-  if (net.isIP(host)) {
+  const literalVersion = net.isIP(host);
+  if (literalVersion) {
     if (isPrivateOrBlockedIp(host)) {
       throw new Error('Webhook URL cannot target private, loopback, or link-local IP addresses.');
     }
-    return parsed;
+    return {
+      url: parsed,
+      pinnedAddress: { address: host, family: literalVersion === 6 ? 6 : 4 },
+    };
   }
 
-  let resolved: Array<{ address: string }>;
+  let resolved: Array<{ address: string; family: number }>;
   try {
     resolved = await dns.lookup(host, { all: true });
   } catch {
@@ -369,7 +416,17 @@ export async function validateWebhookUrl(rawUrl: string): Promise<URL> {
   if (resolved.length === 0 || resolved.some((entry) => isPrivateOrBlockedIp(entry.address))) {
     throw new Error('Webhook URL resolves to a blocked private, loopback, or link-local address.');
   }
-  return parsed;
+  const primary = resolved[0];
+  const family: 4 | 6 = primary.family === 6 || net.isIP(primary.address) === 6 ? 6 : 4;
+  return {
+    url: parsed,
+    pinnedAddress: { address: primary.address, family },
+  };
+}
+
+export async function validateWebhookUrl(rawUrl: string): Promise<URL> {
+  const target = await resolveValidatedWebhookTarget(rawUrl);
+  return target.url;
 }
 
 export function buildWebhookBody(format: WebhookFormat, payload: NotificationPayload): Record<string, unknown> {
@@ -585,11 +642,16 @@ async function sendViaSendmail(opts: {
   if (!command || !from || parseEmailList(from)?.[0] !== from.toLowerCase().trim()) {
     return false;
   }
+  const safeFrom = from.trim();
+  const safeTo = opts.to.trim();
+  if (/[\r\n]/.test(safeFrom) || /[\r\n]/.test(safeTo)) {
+    throw new Error('Invalid email header characters.');
+  }
   const boundary = crypto.randomUUID();
   const encodedSubject = Buffer.from(opts.subject).toString('base64');
   const lines = [
-    `From: ${from.trim()}`,
-    `To: ${opts.to}`,
+    `From: ${safeFrom}`,
+    `To: ${safeTo}`,
     `Subject: =?UTF-8?B?${encodedSubject}?=`,
     'MIME-Version: 1.0',
     `Content-Type: multipart/mixed; boundary="${boundary}"`,
@@ -623,10 +685,67 @@ async function sendViaSendmail(opts: {
   return true;
 }
 
+function postPinnedWebhook(
+  target: ValidatedWebhookTarget,
+  headers: Record<string, string>,
+  bodyText: string
+): Promise<number> {
+  const { url, pinnedAddress } = target;
+  const isHttps = url.protocol === 'https:';
+  const transport = isHttps ? https : http;
+  const hostname = url.hostname.replace(/^\[|\]$/g, '');
+  const bodyBuf = Buffer.from(bodyText, 'utf8');
+
+  return new Promise<number>((resolve, reject) => {
+    const reqOpts: https.RequestOptions = {
+      protocol: url.protocol,
+      hostname,
+      port: url.port ? Number(url.port) : isHttps ? 443 : 80,
+      path: `${url.pathname}${url.search}`,
+      method: 'POST',
+      headers: {
+        ...headers,
+        Host: url.host,
+        'Content-Length': String(bodyBuf.byteLength),
+      },
+      timeout: 10_000,
+    };
+    if (isHttps && !net.isIP(hostname)) {
+      reqOpts.servername = hostname;
+    }
+    if (pinnedAddress) {
+      reqOpts.lookup = (_host, opts, cb) => {
+        if (opts && opts.all) {
+          cb(null, [{ address: pinnedAddress.address, family: pinnedAddress.family }]);
+          return;
+        }
+        cb(null, pinnedAddress.address, pinnedAddress.family);
+      };
+    }
+
+    const req = transport.request(reqOpts, (res) => {
+      res.resume();
+      const status = res.statusCode ?? 0;
+      if (status >= 300 && status < 400) {
+        reject(Object.assign(new Error(`Webhook redirect blocked (HTTP ${status}).`), { statusCode: status }));
+        return;
+      }
+      if (status < 200 || status >= 300) {
+        reject(Object.assign(new Error(`Webhook returned HTTP ${status}.`), { statusCode: status }));
+        return;
+      }
+      resolve(status);
+    });
+    req.on('timeout', () => {
+      req.destroy(new Error('Webhook request timed out after 10 seconds.'));
+    });
+    req.on('error', reject);
+    req.end(bodyBuf);
+  });
+}
+
 async function sendViaWebhook(row: WebhookRow, deliveryId: number, payload: NotificationPayload): Promise<number> {
-  if (!webhookTransportOverride) {
-    await validateWebhookUrl(row.url);
-  }
+  const target = webhookTransportOverride ? null : await resolveValidatedWebhookTarget(row.url);
   const bodyObj = buildWebhookBody(row.format, payload);
   const bodyText = JSON.stringify(bodyObj);
   const headers: Record<string, string> = {
@@ -648,26 +767,7 @@ async function sendViaWebhook(row: WebhookRow, deliveryId: number, payload: Noti
     return res.status;
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10_000);
-  try {
-    const res = await fetch(row.url, {
-      method: 'POST',
-      headers,
-      body: bodyText,
-      redirect: 'manual',
-      signal: controller.signal,
-    });
-    if (res.status >= 300 && res.status < 400) {
-      throw Object.assign(new Error(`Webhook redirect blocked (HTTP ${res.status}).`), { statusCode: res.status });
-    }
-    if (!res.ok) {
-      throw Object.assign(new Error(`Webhook returned HTTP ${res.status}.`), { statusCode: res.status });
-    }
-    return res.status;
-  } finally {
-    clearTimeout(timeout);
-  }
+  return postPinnedWebhook(target!, headers, bodyText);
 }
 
 export function enqueueDelivery(opts: {

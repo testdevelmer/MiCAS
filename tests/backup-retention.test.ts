@@ -10,7 +10,7 @@ const dir = vi.hoisted(() => {
 });
 
 import { ARCHIVES_DIR, BACKUPS_DIR, createDatabaseBackup, db, initSchema, restoreDatabaseFromBackupFile, spoolScope } from '../src/server/db.ts';
-import { previewDataRetention, runDataRetention } from '../src/server/retention.ts';
+import { listArchiveFiles, previewDataRetention, runDataRetention } from '../src/server/retention.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 
 beforeAll(() => {
@@ -65,6 +65,17 @@ it('excludes empty files and directories from backup rotation', () => {
   fs.writeFileSync(path.join(BACKUPS_DIR, 'empty.db'), '');
   fs.mkdirSync(path.join(BACKUPS_DIR, 'folder.db'));
   expect(previewDataRetention({ backupRetentionCount: 3 }).counts.backupsToPrune).toBe(0);
+});
+
+it('ignores directories and broken symlinks when listing archive files', () => {
+  fs.mkdirSync(ARCHIVES_DIR, { recursive: true });
+  const dirEntry = path.join(ARCHIVES_DIR, 'folder.json');
+  const brokenLink = path.join(ARCHIVES_DIR, 'dangling.json.gz');
+  fs.mkdirSync(dirEntry, { recursive: true });
+  fs.symlinkSync(path.join(ARCHIVES_DIR, 'nonexistent.json.gz'), brokenLink);
+  const names = listArchiveFiles().map((entry) => entry.fileName);
+  expect(names).not.toContain('folder.json');
+  expect(names).not.toContain('dangling.json.gz');
 });
 
 it('leaves the live database open when a backup cannot be migrated', async () => {

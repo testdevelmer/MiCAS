@@ -61,7 +61,7 @@ export async function apiDownload(url: string, fallbackName: string): Promise<vo
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(objUrl);
+  window.setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
 }
 
 export function formatPhp(centavos: number): string {

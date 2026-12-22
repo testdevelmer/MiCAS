@@ -202,16 +202,96 @@ function countOpenAlerts(siteId: number | null, departmentScope: ReturnType<type
   return row.count;
 }
 
+function isRegularFileInside(baseDir: string, filePath: string): boolean {
+  if (!filePath.startsWith(baseDir + path.sep)) return false;
+  const st = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  return Boolean(st?.isFile());
+}
+
+function readQuantifierAfter(pattern: string, start: number): number | null {
+  let i = start;
+  while (i < pattern.length && /\s/.test(pattern[i])) i++;
+  const ch = pattern[i];
+  if (ch === '+' || ch === '*' || ch === '?') return i + 1;
+  if (ch === '{') {
+    const m = pattern.slice(i).match(/^\{\d+(?:,\d*)?\}/);
+    if (m) return i + m[0].length;
+  }
+  return null;
+}
+
 export function isSafeRegexPattern(pattern: string): { ok: boolean; error?: string } {
   const trimmed = pattern.trim();
   if (!trimmed || trimmed.length > 60) {
     return { ok: false, error: 'Digit pattern must be 1 to 60 characters.' };
   }
   if (trimmed === '*') return { ok: true };
-  // Reject nested quantifiers / catastrophic backtracking constructs like (a+)+ or ([0-9]*)*
-  if (/(\+|\*|\{\d+,?\d*\})\s*\)*\s*(\+|\*|\?|\{\d+,?\d*\})/.test(trimmed) || /\([^)]*(\+|\*)[^)]*\)\s*(\+|\*|\{)/.test(trimmed)) {
-    return { ok: false, error: 'Digit pattern contains unsafe nested quantifiers.' };
+
+  // Reject backreferences and lookarounds, which can trigger exponential backtracking
+  if (/\\[1-9]/.test(trimmed) || /\(\?(?:=|!|<=|<!)/.test(trimmed)) {
+    return { ok: false, error: 'Digit pattern contains unsupported regex constructs.' };
   }
+
+  // Scan balanced groups and reject adjacent quantifiers or quantified groups with inner quantifiers/alternations
+  const stack: Array<{ hasQuantifier: boolean; hasAlternation: boolean }> = [];
+  let inCharClass = false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === ']') inCharClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === '(') {
+      stack.push({ hasQuantifier: false, hasAlternation: false });
+      if (trimmed[i + 1] === '?' && trimmed[i + 2] === ':') {
+        i += 2;
+      }
+      continue;
+    }
+    if (ch === '|') {
+      if (stack.length > 0) stack[stack.length - 1].hasAlternation = true;
+      continue;
+    }
+    if (ch === ')') {
+      const group = stack.pop();
+      if (!group) {
+        return { ok: false, error: 'Invalid digit pattern syntax. Use "*" or a valid regular expression (e.g. ^09).' };
+      }
+      const quantEnd = readQuantifierAfter(trimmed, i + 1);
+      if (quantEnd !== null) {
+        if (group.hasQuantifier || group.hasAlternation) {
+          return { ok: false, error: 'Digit pattern contains unsafe nested quantifiers.' };
+        }
+        if (readQuantifierAfter(trimmed, quantEnd) !== null) {
+          return { ok: false, error: 'Digit pattern contains unsafe nested quantifiers.' };
+        }
+        if (stack.length > 0) stack[stack.length - 1].hasQuantifier = true;
+        i = quantEnd - 1;
+      } else if (group.hasQuantifier && stack.length > 0) {
+        stack[stack.length - 1].hasQuantifier = true;
+      }
+      continue;
+    }
+    if (ch === '+' || ch === '*' || ch === '?' || ch === '{') {
+      const quantEnd = readQuantifierAfter(trimmed, i);
+      if (quantEnd !== null) {
+        if (readQuantifierAfter(trimmed, quantEnd) !== null) {
+          return { ok: false, error: 'Digit pattern contains unsafe nested quantifiers.' };
+        }
+        if (stack.length > 0) stack[stack.length - 1].hasQuantifier = true;
+        i = quantEnd - 1;
+      }
+    }
+  }
+
   try {
     new RegExp(trimmed);
     return { ok: true };
@@ -255,7 +335,13 @@ apiRouter.get('/health', (_req, res) => {
 });
 
 apiRouter.get('/docs/smdr-options', requireAuth, (_req, res) => {
-  res.download(path.resolve('docs/reference/SMDR_Options_MIVB.pdf'));
+  const docsDir = path.resolve('docs/reference');
+  const filePath = path.resolve(docsDir, 'SMDR_Options_MIVB.pdf');
+  if (!isRegularFileInside(docsDir, filePath)) {
+    res.status(404).json({ error: 'SMDR reference document not found.' });
+    return;
+  }
+  res.download(filePath);
 });
 
 // Auth & First-Run Admin Claim
@@ -8448,7 +8534,7 @@ apiRouter.get('/reports/:id/download', requireAuth, (req, res) => {
     return;
   }
   const safePath = path.resolve(REPORTS_DIR, path.basename(job.file_name));
-  if (!safePath.startsWith(REPORTS_DIR + path.sep) || !fs.existsSync(safePath)) {
+  if (!isRegularFileInside(REPORTS_DIR, safePath)) {
     res.status(404).json({ error: 'Report file missing' });
     return;
   }
@@ -9052,7 +9138,7 @@ apiRouter.get('/admin/backup/download', requireAuth, requireRole('System Adminis
 apiRouter.get('/admin/backups/:fileName', requireAuth, requireRole('System Administrator'), (req, res) => {
   const cleanName = path.basename(String(req.params.fileName));
   const target = path.resolve(BACKUPS_DIR, cleanName);
-  if (!target.startsWith(BACKUPS_DIR + path.sep) || !fs.existsSync(target)) {
+  if (!isRegularFileInside(BACKUPS_DIR, target)) {
     res.status(404).json({ error: 'Backup not found' });
     return;
   }
@@ -9287,7 +9373,7 @@ apiRouter.put('/admin/commissioning', requireAuth, requireRole('System Administr
     acceptance: parsed.data.acceptance ?? current.acceptance,
     updatedAt: new Date().toISOString(),
   };
-  db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('commissioning_state', ?)").run(JSON.stringify(next));
+  db.prepare("INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES ('commissioning_state', ?, datetime('now'))").run(JSON.stringify(next));
   logAudit(req.user!.username, 'UPDATE_COMMISSIONING', 'system_settings', 'commissioning_state', 'Updated commissioning and acceptance checklist');
   res.json(next);
 });
@@ -9372,7 +9458,7 @@ apiRouter.get('/admin/archives/:fileName', requireAuth, requireRole('System Admi
     return;
   }
   const target = path.resolve(ARCHIVES_DIR, cleanName);
-  if (!target.startsWith(ARCHIVES_DIR + path.sep) || !fs.existsSync(target)) {
+  if (!isRegularFileInside(ARCHIVES_DIR, target)) {
     res.status(404).json({ error: 'Archive file not found' });
     return;
   }

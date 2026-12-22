@@ -146,7 +146,8 @@ export function listArchiveFiles(): Array<{ fileName: string; sizeBytes: number;
     .map((fileName) => {
       const fullPath = path.resolve(ARCHIVES_DIR, fileName);
       if (!fullPath.startsWith(ARCHIVES_DIR + path.sep)) return null;
-      const st = fs.statSync(fullPath);
+      const st = fs.lstatSync(fullPath, { throwIfNoEntry: false });
+      if (!st?.isFile()) return null;
       return {
         fileName,
         sizeBytes: st.size,
