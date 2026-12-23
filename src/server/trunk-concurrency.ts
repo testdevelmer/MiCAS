@@ -153,7 +153,7 @@ export function getTrunkConcurrency(filters: ReportFilterInput, where: { whereSq
     }
     const trunk = `${row.pbxId}:${row.trunk}`;
     const previous = previousByTrunk.get(trunk);
-    const tolerance = /T\d{2}:\d{2}:00/.test(row.startedAt) ? 60_000 : 0;
+    const tolerance = /[T ]\d{2}:\d{2}:00/.test(row.startedAt) ? 60_000 : 0;
     const targetMatches = previous?.target && [row.callingParty, row.calledParty].includes(previous.target);
     const callId = !row.callIdentifier && previous?.transfer && targetMatches && starting <= previous.end + tolerance
       ? previous.estimatedCallId : row.callId;

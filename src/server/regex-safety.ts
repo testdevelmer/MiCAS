@@ -67,8 +67,9 @@ export function isSafeRegexPattern(pattern: string): { ok: boolean; error?: stri
         }
         if (stack.length > 0) stack[stack.length - 1].hasQuantifier = true;
         i = quantEnd - 1;
-      } else if (group.hasQuantifier && stack.length > 0) {
-        stack[stack.length - 1].hasQuantifier = true;
+      } else if (stack.length > 0) {
+        if (group.hasQuantifier) stack[stack.length - 1].hasQuantifier = true;
+        if (group.hasAlternation) stack[stack.length - 1].hasAlternation = true;
       }
       continue;
     }

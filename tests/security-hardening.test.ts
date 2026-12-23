@@ -93,6 +93,8 @@ describe('Input & Regex Safety Helpers', () => {
     expect(isSafeRegexPattern('^0[2-8]').ok).toBe(true);
     expect(isSafeRegexPattern('^(?:02|03)').ok).toBe(true);
     expect(isSafeRegexPattern('^0(?:63)?').ok).toBe(true);
+    expect(isSafeRegexPattern('^0(2|32)').ok).toBe(true);
+    expect(isSafeRegexPattern('^(0(?:2|3))').ok).toBe(true);
 
     expect(isSafeRegexPattern('').ok).toBe(false);
     expect(isSafeRegexPattern('^' + '9'.repeat(65)).ok).toBe(false);
@@ -102,6 +104,9 @@ describe('Input & Regex Safety Helpers', () => {
     expect(isSafeRegexPattern('((0)+)+').ok).toBe(false);
     expect(isSafeRegexPattern('(0{1,5})+').ok).toBe(false);
     expect(isSafeRegexPattern('(0|00)+').ok).toBe(false);
+    expect(isSafeRegexPattern('((0|00))+').ok).toBe(false);
+    expect(isSafeRegexPattern('(?:(?:a|b))+').ok).toBe(false);
+    expect(isSafeRegexPattern('(((0|00)))+').ok).toBe(false);
     expect(isSafeRegexPattern('(a|a?)+').ok).toBe(false);
     expect(isSafeRegexPattern('(0)\\1+').ok).toBe(false);
     expect(isSafeRegexPattern('(?=09)09').ok).toBe(false);

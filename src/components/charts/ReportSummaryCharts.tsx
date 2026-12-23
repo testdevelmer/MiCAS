@@ -149,8 +149,9 @@ export function ReportSummaryCharts({ report, filter, financial, dark, accentHue
   if (!points.length && !reconciliation.totals.calls) return null;
   const bars = trend ? [] : points.slice(0, 5);
   // Margins can be negative. Put losses to the left of a shared zero baseline.
-  const minimum = Math.min(0, ...bars.map(p => p.value));
-  const span = Math.max(0, ...bars.map(p => p.value)) - minimum || 1;
+  const finiteValues = bars.map(p => (Number.isFinite(p.value) ? p.value : 0));
+  const minimum = Math.min(0, ...finiteValues);
+  const span = Math.max(0, ...finiteValues) - minimum || 1;
   const bySite = !!summaryGroups && groupBy === 'dest';
   const slices = bySite ? reconciliation.bySite : reconciliation.byDestination;
   const split = points.length > 0 && slices.length > 0;
@@ -183,7 +184,9 @@ export function ReportSummaryCharts({ report, filter, financial, dark, accentHue
                 ) : undefined} />
             ) : (
               <div className="grid grow content-stretch gap-1" role="group" aria-label={metricName + ' by ' + dimension.toLowerCase()}>
-                {bars.map((point, i) => (
+                {bars.map((point, i) => {
+                  const safeValue = Number.isFinite(point.value) ? point.value : 0;
+                  return (
                   <button key={`${point.label}-${i}`} type="button" className="min-w-0 w-full text-left px-1 py-1.5 rounded-lg hover:bg-[var(--glass-hover)]"
                     aria-expanded={point.drillFilter ? undefined : expanded === i}
                     onClick={() => point.drillFilter
@@ -197,9 +200,9 @@ export function ReportSummaryCharts({ report, filter, financial, dark, accentHue
                     <span className="relative block mt-1 h-1.5 rounded-full bg-[var(--glass-line)]">
                       {minimum < 0 && <span className="absolute -inset-y-0.5 border-l border-current" style={{ left: (-100 * minimum / span) + '%' }} />}
                       <span className="absolute rounded-full h-full" style={{
-                        left: (100 * (Math.min(0, point.value) - minimum) / span) + '%',
-                        width: (100 * Math.abs(point.value) / span) + '%',
-                        backgroundColor: point.value < 0 ? theme.danger : theme.accent,
+                        left: (100 * (Math.min(0, safeValue) - minimum) / span) + '%',
+                        width: (100 * Math.abs(safeValue) / span) + '%',
+                        backgroundColor: safeValue < 0 ? theme.danger : theme.accent,
                       }} />
                     </span>
                     {expanded === i && <span className="block mt-2 text-[11px] break-words app-muted">
@@ -209,7 +212,8 @@ export function ReportSummaryCharts({ report, filter, financial, dark, accentHue
                         : point.detail}
                     </span>}
                   </button>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -229,6 +233,7 @@ export function ReportSummaryCharts({ report, filter, financial, dark, accentHue
               }))}
               onSelect={({ id }) => {
                 const row = slices[Number(id)];
+                if (!row) return;
                 onDrill(row.drillFilter, (bySite ? 'Site' : 'Destination') + ' · ' + row.label);
               }} />
           </div>
