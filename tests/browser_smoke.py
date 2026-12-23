@@ -124,7 +124,7 @@ def check_ui(page, url, password):
     expect(dialog).to_be_hidden()
     expect(expand).to_be_focused()
 
-    button("Alerts").click()
+    page.get_by_role("button", name=re.compile(r"^Alerts(?:, \d+ open)?$")).click()
     expect(page.get_by_text("105 open alerts").first).to_be_visible()
     events = page.get_by_text("Alert Events", exact=True)
     smtp = page.get_by_text("Direct SMTP Delivery", exact=True)
@@ -308,7 +308,7 @@ def check_ui(page, url, password):
     expect(appearance).to_be_hidden()
 
     # The toolbar shortcut updates just the account's mode.
-    toggle = button("Toggle color theme")
+    toggle = page.get_by_role("button", name=re.compile(r"^Switch to (dark|light) mode$"))
     expect(toggle).to_have_attribute("title", "Switch to dark mode")
     with page.expect_response(lambda r: r.url.endswith("/me/appearance")) as quick:
         toggle.click()
