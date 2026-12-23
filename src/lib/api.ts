@@ -67,7 +67,8 @@ export async function apiDownload(url: string, fallbackName: string): Promise<vo
 }
 
 export function formatPhp(centavos: number): string {
-  return `₱${(centavos / 100).toLocaleString('en-PH', {
+  const safeCentavos = Number.isFinite(centavos) && centavos !== 0 ? centavos : 0;
+  return `₱${(safeCentavos / 100).toLocaleString('en-PH', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;

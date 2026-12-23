@@ -440,7 +440,7 @@ export function parseCarrierInvoiceLines(
       continue;
     }
 
-    const rawRow: Record<string, string> = {};
+    const rawRow: Record<string, string> = Object.create(null);
     parsed.headers.forEach((h, colIdx) => {
       rawRow[h] = r[colIdx] ?? '';
     });
@@ -654,9 +654,13 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
   const calls: CandidateSmdrCall[] = rawCalls
     .map((c) => {
       const parsedTs = parseInvoiceTimestamp(c.started_at, 'mdy');
+      const fallbackRaw = c.started_at.trim();
+      const naiveIso = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(fallbackRaw)
+        ? `${fallbackRaw.replace(' ', 'T')}Z`
+        : fallbackRaw;
       return {
         ...c,
-        started_at_ms: parsedTs?.ms ?? Date.parse(c.started_at),
+        started_at_ms: parsedTs?.ms ?? Date.parse(naiveIso),
         called_norm_set: buildNumberNormSet(c),
       };
     })

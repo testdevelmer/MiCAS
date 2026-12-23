@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
-import { readFile } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -97,7 +97,7 @@ const DEFAULT_MAX_ATTEMPTS = 3;
 const RETRY_BACKOFF_SECONDS = [30, 120, 600];
 
 const hasConfiguredSecretsKey = Boolean(
-  process.env.SMDR_SECRETS_KEY && process.env.SMDR_SECRETS_KEY.length >= 16
+  process.env.SMDR_SECRETS_KEY && process.env.SMDR_SECRETS_KEY.trim().length >= 16
 );
 const ENCRYPTION_KEY = hasConfiguredSecretsKey
   ? crypto.createHash('sha256').update(process.env.SMDR_SECRETS_KEY as string, 'utf8').digest()
@@ -967,6 +967,10 @@ async function deliver(deliveryId: number): Promise<NotificationDeliveryRow | nu
       const reportsRoot = path.resolve(REPORTS_DIR);
       const safePath = path.resolve(reportsRoot, path.basename(row.attachment_filename));
       if (!safePath.startsWith(reportsRoot + path.sep)) {
+        throw new Error('Invalid report attachment path.');
+      }
+      const stat = await lstat(safePath);
+      if (!stat.isFile()) {
         throw new Error('Invalid report attachment path.');
       }
       attachment = { filename: path.basename(safePath), content: await readFile(safePath) };

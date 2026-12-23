@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { formatPhp } from '../src/lib/api.ts';
 import { formatMarkup, phpToCentavos } from '../src/lib/money.ts';
 
 it('converts peso values to centavos symmetrically at half-centavo ties', () => {
@@ -15,4 +16,10 @@ it('calculates markup against carrier cost and handles zero cost', () => {
   expect(formatMarkup(10000, 12500)).toBe('25% markup');
   expect(formatMarkup(10000, 9000)).toBe('-10% markup');
   expect(formatMarkup(0, 100)).toBe('Markup unavailable');
+});
+
+it('formats negative zero and non-finite peso amounts cleanly', () => {
+  expect(formatPhp(-0)).toBe('₱0.00');
+  expect(formatPhp(Number.NaN)).toBe('₱0.00');
+  expect(formatPhp(Number.POSITIVE_INFINITY)).toBe('₱0.00');
 });

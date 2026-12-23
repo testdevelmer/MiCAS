@@ -417,6 +417,19 @@ describe('carrier invoice input integrity', () => {
     const { headers } = parseCsvRecords('Amt,Amt,Amt (2)\n5,6,7');
     expect(new Set(headers).size).toBe(3);
   });
+
+  it('stores __proto__ CSV headers as plain JSON keys without mutating prototypes', () => {
+    const parsed = parseCsvRecords('Date,Called,Duration,Amount,__proto__\n2026-11-01,09175550199,60,6.50,polluted');
+    const { lines } = parseCarrierInvoiceLines(parsed, {
+      dateColumn: 'Date',
+      calledNumberColumn: 'Called',
+      durationColumn: 'Duration',
+      chargeColumn: 'Amount',
+    });
+    expect(lines).toHaveLength(1);
+    expect(lines[0].rawRowJson).toContain('"__proto__":"polluted"');
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
 });
 
 it('rolls back the upload if matching fails and lets the same invoice be retried', async () => {
