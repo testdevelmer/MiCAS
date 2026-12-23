@@ -38,22 +38,26 @@ export function usePhoneKeys({
     return () => window.clearTimeout(e);
   }, [message]);
   React.useEffect(() => () => void audioContext.current?.close().catch(() => void 0), []);
-  function play(tones: number[], level = volume) {
-    if (!muted && level !== 0 && window.AudioContext)
-      try {
-        const n = (audioContext.current ??= new AudioContext());
-        n.resume();
-        for (const r of tones) {
-          const e = n.createOscillator();
-          const i = n.createGain();
-          e.frequency.value = r;
-          i.gain.setValueAtTime(level * 0.012, n.currentTime);
-          i.gain.exponentialRampToValueAtTime(1e-4, n.currentTime + 0.16);
-          e.connect(i).connect(n.destination);
-          e.start();
-          e.stop(n.currentTime + 0.17);
-        }
-      } catch {}
+  function play(tones: number[] | undefined, level = volume) {
+    if (!tones?.length || muted || level === 0 || typeof window === 'undefined') return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    try {
+      const n = (audioContext.current ??= new AudioCtx());
+      if (n.state === 'suspended') void n.resume().catch(() => undefined);
+      for (const r of tones) {
+        const e = n.createOscillator();
+        const i = n.createGain();
+        e.frequency.value = r;
+        i.gain.setValueAtTime(level * 0.012, n.currentTime);
+        i.gain.exponentialRampToValueAtTime(1e-4, n.currentTime + 0.16);
+        e.connect(i).connect(n.destination);
+        e.start();
+        e.stop(n.currentTime + 0.17);
+      }
+    } catch {}
   }
   function pressDigit(digit: string) {
     play(frequencies[digit]);

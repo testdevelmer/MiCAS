@@ -35,8 +35,9 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
   const res = await fetch(url, { credentials: 'same-origin', ...options, headers });
   if (!res.ok) {
     handleUnauthorizedIfNeeded(res.status, url);
-    const errBody = await res.json().catch(() => ({}));
-    throw new Error(errBody.error || `Request failed (${res.status})`);
+    const errBody = (await res.json().catch(() => ({}))) as { error?: unknown };
+    const message = typeof errBody?.error === 'string' && errBody.error.trim() ? errBody.error : `Request failed (${res.status})`;
+    throw new Error(message);
   }
   return res.json() as Promise<T>;
 }
@@ -50,8 +51,9 @@ export async function apiDownload(url: string, fallbackName: string): Promise<vo
   const res = await fetch(url, { credentials: 'same-origin', headers });
   if (!res.ok) {
     handleUnauthorizedIfNeeded(res.status, url);
-    const errBody = await res.json().catch(() => ({}));
-    throw new Error(errBody.error || `Download failed (${res.status})`);
+    const errBody = (await res.json().catch(() => ({}))) as { error?: unknown };
+    const message = typeof errBody?.error === 'string' && errBody.error.trim() ? errBody.error : `Download failed (${res.status})`;
+    throw new Error(message);
   }
   const blob = await res.blob();
   const objUrl = URL.createObjectURL(blob);
@@ -72,9 +74,10 @@ export function formatPhp(centavos: number): string {
 }
 
 export function formatDuration(sec: number): string {
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
+  const safeSec = Number.isFinite(sec) ? Math.max(0, Math.round(sec)) : 0;
+  const h = Math.floor(safeSec / 3600);
+  const m = Math.floor((safeSec % 3600) / 60);
+  const s = safeSec % 60;
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 

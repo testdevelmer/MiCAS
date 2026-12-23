@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { destinationColor, getChartTheme } from '../src/lib/chart-theme.ts';
+import { destinationColor, getChartTheme, hexToRgbTuple } from '../src/lib/chart-theme.ts';
 import { UI_ACCENT_HUES } from '../src/types/smdr.ts';
 
 // Compare perceived color differences in OKLab. Comparing hex strings alone misses near-duplicates.
@@ -38,3 +38,10 @@ for (const dark of [false, true]) {
     }
   });
 }
+
+it('expands 3-digit hex values in hexToRgbTuple and falls back cleanly on invalid input', () => {
+  expect(hexToRgbTuple('#fff')).toBe('255, 255, 255');
+  expect(hexToRgbTuple('#0af')).toBe('0, 170, 255');
+  expect(hexToRgbTuple('#7e22ce')).toBe('126, 34, 206');
+  expect(hexToRgbTuple('invalid')).toBe('136, 19, 55');
+});

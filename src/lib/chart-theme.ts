@@ -35,7 +35,8 @@ export interface ChartThemeTokens {
 }
 
 export function hexToRgbTuple(hex: string): string {
-  const clean = hex.replace('#', '');
+  const raw = hex.replace('#', '');
+  const clean = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw;
   if (clean.length !== 6) return '136, 19, 55';
   const r = Number.parseInt(clean.slice(0, 2), 16);
   const g = Number.parseInt(clean.slice(2, 4), 16);
@@ -84,7 +85,8 @@ export function getChartTheme(
 
   const emerald = dark ? '#34d399' : '#059669';
   const amber = dark ? '#fbbf24' : '#d97706';
-  const series = [accent, ...seriesOrder[accentHue].map(name => seriesColors[name][dark ? 1 : 0])];
+  const order = seriesOrder[accentHue] ?? seriesOrder.burgundy;
+  const series = [accent, ...order.map(name => seriesColors[name][dark ? 1 : 0])];
 
   return {
     dark,
