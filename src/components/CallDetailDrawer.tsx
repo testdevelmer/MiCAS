@@ -383,7 +383,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                   </div>
                   {data.timeline.gaps.length > 0 && (
                     <ul aria-label="Route gaps" className="glass-notice space-y-1 rounded-xl p-3 text-xs">
-                      {data.timeline.gaps.map((gap) => <li key={gap}>{gap}</li>)}
+                      {data.timeline.gaps.map((gap, idx) => <li key={`${gap}-${idx}`}>{gap}</li>)}
                     </ul>
                   )}
                   <ol className="space-y-3">

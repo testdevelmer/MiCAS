@@ -214,6 +214,9 @@ export function AdminLinuxView({
   const [selectedBackupFile, setSelectedBackupFile] = useState<File | null>(null);
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [restoring, setRestoring] = useState(false);
+  const [creatingBackup, setCreatingBackup] = useState(false);
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [togglingUserId, setTogglingUserId] = useState<number | null>(null);
   const [downloadingFreshBackup, setDownloadingFreshBackup] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -329,6 +332,8 @@ export function AdminLinuxView({
   }
 
   async function handleBackup() {
+    if (creatingBackup) return;
+    setCreatingBackup(true);
     setNotice('');
     setErrorMsg('');
     try {
@@ -337,6 +342,8 @@ export function AdminLinuxView({
       loadOverview();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create database snapshot');
+    } finally {
+      setCreatingBackup(false);
     }
   }
 
@@ -392,6 +399,8 @@ export function AdminLinuxView({
 
   async function handleCreateUser(e: FormEvent) {
     e.preventDefault();
+    if (creatingUser) return;
+    setCreatingUser(true);
     setNotice('');
     setErrorMsg('');
     const requiresDepartment = isDepartmentScopedRole(role);
@@ -416,6 +425,8 @@ export function AdminLinuxView({
       loadOverview();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create operator account');
+    } finally {
+      setCreatingUser(false);
     }
   }
 
@@ -436,6 +447,8 @@ export function AdminLinuxView({
   }
 
   async function handleToggleUser(id: number, targetUsername: string) {
+    if (togglingUserId !== null) return;
+    setTogglingUserId(id);
     setNotice('');
     setErrorMsg('');
     try {
@@ -444,6 +457,8 @@ export function AdminLinuxView({
       loadOverview();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to update operator status');
+    } finally {
+      setTogglingUserId(null);
     }
   }
 
@@ -658,11 +673,13 @@ export function AdminLinuxView({
 
           {!isAuditor && (
             <button
+              type="button"
+              disabled={creatingBackup}
               onClick={handleBackup}
-              className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap"
+              className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
             >
               <Database className="w-3.5 h-3.5" />
-              <span>Snapshot DB</span>
+              <span>{creatingBackup ? 'Snapshotting...' : 'Snapshot DB'}</span>
             </button>
           )}
         </div>
@@ -732,12 +749,13 @@ export function AdminLinuxView({
                         {isSuperAdmin ? (
                           <button
                             type="button"
+                            disabled={togglingUserId === u.id}
                             onClick={() => handleToggleUser(u.id, u.username)}
-                            className={`text-xs font-medium hover:underline ${
+                            className={`text-xs font-medium hover:underline disabled:opacity-50 ${
                               u.active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
                             }`}
                           >
-                            {u.active ? 'Active' : 'Inactive'}
+                            {togglingUserId === u.id ? 'Updating...' : u.active ? 'Active' : 'Inactive'}
                           </button>
                         ) : (
                           <span
@@ -923,10 +941,11 @@ export function AdminLinuxView({
                 />
                 <button
                   type="submit"
-                  className="glass-btn-primary inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold"
+                  disabled={creatingUser}
+                  className="glass-btn-primary inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                 >
                   <UserPlus className="w-3.5 h-3.5" />
-                  <span>Create User</span>
+                  <span>{creatingUser ? 'Creating...' : 'Create User'}</span>
                 </button>
               </form>
             )}
@@ -1188,11 +1207,12 @@ export function AdminLinuxView({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      disabled={creatingBackup}
                       onClick={handleBackup}
-                      className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
+                      className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap disabled:opacity-60"
                     >
                       <Database className="w-3.5 h-3.5" />
-                      <span>Create Snapshot</span>
+                      <span>{creatingBackup ? 'Snapshotting...' : 'Create Snapshot'}</span>
                     </button>
                     <button
                       type="button"

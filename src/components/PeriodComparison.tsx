@@ -57,7 +57,11 @@ export function PeriodComparison({
     if (validRange) {
       apiFetch<Comparison>('/api/v1/reports/compare', { method: 'POST', body: request, signal: controller.signal })
         .then((result) => { if (!controller.signal.aborted) setComparison(result); })
-        .catch((err) => { if (!controller.signal.aborted) setError(err.message); });
+        .catch((err) => {
+          if (!controller.signal.aborted) {
+            setError(err instanceof Error ? err.message : 'Unable to load period comparison.');
+          }
+        });
     }
     return () => controller.abort();
   }, [request, validRange, refreshKey]);
@@ -70,7 +74,11 @@ export function PeriodComparison({
     const body = JSON.stringify({ ...JSON.parse(request), metric, period, page });
     apiFetch<Drilldown>('/api/v1/reports/compare', { method: 'POST', body, signal: controller.signal })
       .then((result) => { if (!controller.signal.aborted) setDrilldown(result); })
-      .catch((err) => { if (!controller.signal.aborted) setDrillError(err.message); });
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setDrillError(err instanceof Error ? err.message : 'Unable to load contributing calls.');
+        }
+      });
     return () => controller.abort();
   }, [request, metric, period, page, comparison]);
 

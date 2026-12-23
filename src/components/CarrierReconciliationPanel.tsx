@@ -240,6 +240,7 @@ export function CarrierReconciliationPanel({
 
   // Delete confirm
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [deletingInvoiceId, setDeletingInvoiceId] = useState<number | null>(null);
 
   // Inline item review editor
   const [editingItemId, setEditingItemId] = useState<number | null>(null);
@@ -520,8 +521,10 @@ export function CarrierReconciliationPanel({
   }
 
   async function handleDeleteInvoice(invoiceId: number) {
+    if (deletingInvoiceId !== null) return;
     setErrorMsg('');
     setNotice('');
+    setDeletingInvoiceId(invoiceId);
     try {
       const res = await apiFetch<{ deleted: boolean; summary: CarrierInvoiceSummary }>(
         `/api/v1/accounting/reconciliation/invoices/${invoiceId}`,
@@ -533,6 +536,8 @@ export function CarrierReconciliationPanel({
       await loadSummary();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to delete carrier invoice.');
+    } finally {
+      setDeletingInvoiceId(null);
     }
   }
 
@@ -744,10 +749,10 @@ export function CarrierReconciliationPanel({
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[11px] text-slate-600 dark:text-slate-400">Timestamp format:</span>
-                  <div className="glass-seg">
+                  <div className="glass-seg" role="group" aria-label="Timestamp format">
                     <button
                       type="button"
-                      aria-selected={timestampMode === 'combined'}
+                      aria-pressed={timestampMode === 'combined'}
                       onClick={() => setTimestampMode('combined')}
                       className="glass-seg-btn"
                     >
@@ -755,7 +760,7 @@ export function CarrierReconciliationPanel({
                     </button>
                     <button
                       type="button"
-                      aria-selected={timestampMode === 'split'}
+                      aria-pressed={timestampMode === 'split'}
                       onClick={() => setTimestampMode('split')}
                       className="glass-seg-btn"
                     >
@@ -1104,15 +1109,17 @@ export function CarrierReconciliationPanel({
                     <span className="text-red-700 dark:text-red-300 font-medium">Delete batch?</span>
                     <button
                       type="button"
+                      disabled={deletingInvoiceId !== null}
                       onClick={() => handleDeleteInvoice(selectedInvoice.id)}
-                      className="px-2.5 py-1 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700"
+                      className="px-2.5 py-1 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-60"
                     >
-                      Confirm
+                      {deletingInvoiceId === selectedInvoice.id ? 'Deleting…' : 'Confirm'}
                     </button>
                     <button
                       type="button"
+                      disabled={deletingInvoiceId !== null}
                       onClick={() => setConfirmDeleteId(null)}
-                      className="glass-btn-secondary px-2.5 py-1 rounded-[9px]"
+                      className="glass-btn-secondary px-2.5 py-1 rounded-[9px] disabled:opacity-60"
                     >
                       Cancel
                     </button>
@@ -1533,8 +1540,9 @@ export function CarrierReconciliationPanel({
                                     </button>
                                     <button
                                       type="button"
+                                      disabled={savingItem}
                                       onClick={() => setEditingItemId(null)}
-                                      className="glass-btn-secondary px-2.5 py-1 rounded-[8px] text-[11px]"
+                                      className="glass-btn-secondary px-2.5 py-1 rounded-[8px] text-[11px] disabled:opacity-60"
                                     >
                                       Cancel
                                     </button>

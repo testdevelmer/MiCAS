@@ -246,6 +246,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
     checkedAt: string;
   } | null>(null);
   const [copiedProbe, setCopiedProbe] = useState(false);
+  const copiedProbeTimerRef = useRef<number | null>(null);
+  const orgDataRef = useRef<OrgData | null>(null);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const [savingEnterprise, setSavingEnterprise] = useState(false);
+  const [savingDept, setSavingDept] = useState(false);
+  const [savingAreaCode, setSavingAreaCode] = useState(false);
 
   // Organization sub-tab
   const [orgTab, setOrgTab] = useState<'structure' | 'employees' | 'extensions' | 'numbering' | 'trunks'>('structure');
@@ -465,6 +471,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         apiFetch<{ plans: TariffPlanOption[] }>('/api/v1/tariffs'),
       ]);
       if (sequence !== loadSequence.current) return;
+      const previousOrgData = orgDataRef.current;
+      orgDataRef.current = o;
       setPbxData(p);
       setOrgData(o);
       setTariffPlans(t.plans);
@@ -488,13 +496,13 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         }));
       }
       if (o.enterprise) {
-        setEntName(prev => !orgData || prev === orgData.enterprise.name ? o.enterprise.name : prev);
-        setEntCurrency(prev => !orgData || prev === orgData.enterprise.currency ? o.enterprise.currency : prev);
-        setEntTimezone(prev => !orgData || prev === orgData.enterprise.timezone ? o.enterprise.timezone : prev);
+        setEntName(prev => !previousOrgData || prev === previousOrgData.enterprise.name ? o.enterprise.name : prev);
+        setEntCurrency(prev => !previousOrgData || prev === previousOrgData.enterprise.currency ? o.enterprise.currency : prev);
+        setEntTimezone(prev => !previousOrgData || prev === previousOrgData.enterprise.timezone ? o.enterprise.timezone : prev);
       }
       if (!empSiteId && o.sites.length > 0) setEmpSiteId(String(o.sites[0].id));
       if (!deptSiteId && o.sites.length > 0) setDeptSiteId(String(o.sites[0].id));
-      if (!orgData && o.departments.length > 0) setEmpDeptId(String(o.departments[0].id));
+      if (!previousOrgData && o.departments.length > 0) setEmpDeptId(String(o.departments[0].id));
       if (!empPbxId && p.controllers.length > 0) setEmpPbxId(String(p.controllers[0].id));
       if (!newExtPbxId && p.controllers.length > 0) setNewExtPbxId(String(p.controllers[0].id));
       if (!tgForm.pbxId && p.controllers.length > 0) {
@@ -514,7 +522,11 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }
 
   useEffect(() => {
-    loadAll();
+    void loadAll();
+    return () => {
+      loadSequence.current++;
+      if (copiedProbeTimerRef.current !== null) window.clearTimeout(copiedProbeTimerRef.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -713,7 +725,9 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }
 
   async function handleDeleteSite(id: number, name: string) {
+    if (deletingKey !== null) return;
     setErrorMsg('');
+    setDeletingKey(`site:${id}`);
     try {
       await apiFetch(`/api/v1/organization/sites/${id}`, { method: 'DELETE' });
       setNotice(`Removed site ${name}.`);
@@ -721,13 +735,17 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete site.');
+    } finally {
+      setDeletingKey(null);
     }
   }
 
   async function handleSaveEnterprise(e: FormEvent) {
     e.preventDefault();
+    if (savingEnterprise) return;
     setErrorMsg('');
     setNotice('');
+    setSavingEnterprise(true);
     try {
       const res = await apiFetch<{ enterprise: { name: string; currency: string; timezone: string } }>(
         '/api/v1/organization/enterprise',
@@ -745,6 +763,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update enterprise profile.');
+    } finally {
+      setSavingEnterprise(false);
     }
   }
 
@@ -769,8 +789,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
 
   async function handleSaveDepartment(e: FormEvent) {
     e.preventDefault();
+    if (savingDept) return;
     setErrorMsg('');
     setNotice('');
+    setSavingDept(true);
     try {
       const payload = {
         siteId: Number(deptSiteId),
@@ -796,12 +818,16 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save department.');
+    } finally {
+      setSavingDept(false);
     }
   }
 
   async function handleDeleteDepartment(id: number, name: string) {
+    if (deletingKey !== null) return;
     setErrorMsg('');
     setNotice('');
+    setDeletingKey(`dept:${id}`);
     try {
       await apiFetch(`/api/v1/organization/departments/${id}`, { method: 'DELETE' });
       setConfirmDeleteDeptId(null);
@@ -810,6 +836,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete department.');
+    } finally {
+      setDeletingKey(null);
     }
   }
 
@@ -862,8 +890,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }
 
   async function handleDeleteCostCenter(id: number, code: string) {
+    if (deletingKey !== null) return;
     setErrorMsg('');
     setNotice('');
+    setDeletingKey(`cc:${id}`);
     try {
       await apiFetch(`/api/v1/organization/cost-centers/${id}`, { method: 'DELETE' });
       setConfirmDeleteCcId(null);
@@ -872,6 +902,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete cost center.');
+    } finally {
+      setDeletingKey(null);
     }
   }
 
@@ -949,8 +981,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }
 
   async function handleDeleteEmployee(id: number, fullName: string) {
+    if (deletingKey !== null) return;
     setErrorMsg('');
     setNotice('');
+    setDeletingKey(`emp:${id}`);
     try {
       await apiFetch(`/api/v1/organization/employees/${id}`, { method: 'DELETE' });
       setConfirmDeleteEmployeeId(null);
@@ -959,6 +993,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete employee.');
+    } finally {
+      setDeletingKey(null);
     }
   }
 
@@ -1062,8 +1098,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }
 
   async function handleDeleteExtension(id: number, extNumber: string) {
+    if (deletingKey !== null) return;
     setErrorMsg('');
     setNotice('');
+    setDeletingKey(`ext:${id}`);
     try {
       await apiFetch(`/api/v1/organization/extensions/${id}`, { method: 'DELETE' });
       setConfirmDeleteExtId(null);
@@ -1072,6 +1110,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete extension.');
+    } finally {
+      setDeletingKey(null);
     }
   }
 
@@ -1214,8 +1254,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }
 
   async function handleDeleteTrunkGroup(id: number, label: string) {
+    if (deletingKey !== null) return;
     setErrorMsg('');
     setNotice('');
+    setDeletingKey(`tg:${id}`);
     try {
       await apiFetch(`/api/v1/organization/trunk-groups/${id}`, { method: 'DELETE' });
       setConfirmDeleteTgId(null);
@@ -1224,6 +1266,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete trunk group');
+    } finally {
+      setDeletingKey(null);
     }
   }
 
@@ -1300,8 +1344,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }
 
   async function handleDeleteTrunk(id: number, identifier: string) {
+    if (deletingKey !== null) return;
     setErrorMsg('');
     setNotice('');
+    setDeletingKey(`trunk:${id}`);
     try {
       await apiFetch(`/api/v1/organization/trunks/${id}`, { method: 'DELETE' });
       setConfirmDeleteTrunkId(null);
@@ -1310,6 +1356,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete trunk mapping');
+    } finally {
+      setDeletingKey(null);
     }
   }
 
@@ -1459,8 +1507,10 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   }
 
   async function handleDeleteAccountCode(id: number, code: string) {
+    if (deletingKey !== null) return;
     setErrorMsg('');
     setNotice('');
+    setDeletingKey(`ac:${id}`);
     try {
       const { syncedCalls } = await apiFetch<{ syncedCalls: number }>(`/api/v1/organization/account-codes/${id}`, { method: 'DELETE' });
       setConfirmDeleteAcId(null);
@@ -1469,12 +1519,16 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete account code');
+    } finally {
+      setDeletingKey(null);
     }
   }
 
   async function handleAddAreaCode(e: FormEvent) {
     e.preventDefault();
+    if (savingAreaCode) return;
     setErrorMsg('');
+    setSavingAreaCode(true);
     try {
       await apiFetch('/api/v1/organization/area-codes', {
         method: 'POST',
@@ -1491,6 +1545,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       await loadAll();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to add area code');
+    } finally {
+      setSavingAreaCode(false);
     }
   }
 
@@ -2363,7 +2419,11 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                               try {
                                 await navigator.clipboard.writeText(`nc -vz ${selectedPbx.ip_address} ${selectedPbx.smdr_port}`);
                                 setCopiedProbe(true);
-                                setTimeout(() => setCopiedProbe(false), 1500);
+                                if (copiedProbeTimerRef.current !== null) window.clearTimeout(copiedProbeTimerRef.current);
+                                copiedProbeTimerRef.current = window.setTimeout(() => {
+                                  copiedProbeTimerRef.current = null;
+                                  setCopiedProbe(false);
+                                }, 1500);
                               } catch {
                                 setErrorMsg('Clipboard unavailable. Select and copy the command manually.');
                               }
@@ -2582,8 +2642,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                     </p>
                   </div>
                   {canManageInfra && (
-                    <button type="submit" className="glass-btn-primary px-3.5 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap">
-                      Save Company Profile
+                    <button type="submit" disabled={savingEnterprise} className="glass-btn-primary px-3.5 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-50">
+                      {savingEnterprise ? 'Saving…' : 'Save Company Profile'}
                     </button>
                   )}
                 </div>
@@ -2672,10 +2732,11 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                 {orgData.sites.length > 1 && (
                                   <button
                                     type="button"
+                                    disabled={deletingKey !== null}
                                     onClick={() => handleDeleteSite(site.id, site.name)}
-                                    className="text-red-600 dark:text-red-400 hover:underline"
+                                    className="text-red-600 dark:text-red-400 hover:underline disabled:opacity-50"
                                   >
-                                    Remove
+                                    {deletingKey === `site:${site.id}` ? 'Removing…' : 'Remove'}
                                   </button>
                                 )}
                               </td>
@@ -2723,10 +2784,11 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                     <span className="inline-flex items-center gap-1.5">
                                       <button
                                         type="button"
+                                        disabled={deletingKey !== null}
                                         onClick={() => handleDeleteDepartment(d.id, d.name)}
-                                        className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700"
+                                        className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
                                       >
-                                        Confirm
+                                        {deletingKey === `dept:${d.id}` ? 'Removing…' : 'Confirm'}
                                       </button>
                                       <button
                                         type="button"
@@ -2819,8 +2881,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                           onChange={(e) => setDeptCostCenter(e.target.value.toUpperCase())}
                           className="glass-input px-2 py-1.5 rounded-[11px] font-mono uppercase"
                         />
-                        <button type="submit" className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold">
-                          {editingDeptId ? 'Save Dept' : 'Add Dept'}
+                        <button type="submit" disabled={savingDept} className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-50">
+                          {savingDept ? 'Saving…' : editingDeptId ? 'Save Dept' : 'Add Dept'}
                         </button>
                       </div>
                     </form>
@@ -2870,10 +2932,11 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                   <span className="inline-flex items-center gap-1.5">
                                     <button
                                       type="button"
+                                      disabled={deletingKey !== null}
                                       onClick={() => handleDeleteCostCenter(cc.id, cc.code)}
-                                      className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700"
+                                      className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
                                     >
-                                      Confirm
+                                      {deletingKey === `cc:${cc.id}` ? 'Removing…' : 'Confirm'}
                                     </button>
                                     <button
                                       type="button"
@@ -3111,10 +3174,11 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                 <span className="inline-flex items-center gap-1.5">
                                   <button
                                     type="button"
+                                    disabled={deletingKey !== null}
                                     onClick={() => handleDeleteEmployee(e.id, e.full_name)}
-                                    className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700"
+                                    className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
                                   >
-                                    Confirm
+                                    {deletingKey === `emp:${e.id}` ? 'Removing…' : 'Confirm'}
                                   </button>
                                   <button
                                     type="button"
@@ -3332,8 +3396,8 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                               {confirmDeleteExtId === ext.id ? (
                                 <>
                                   <span>Delete {ext.extension_number} and its history?</span>
-                                  <button type="button" disabled={savingExt} onClick={() => handleDeleteExtension(ext.id, ext.extension_number)}
-                                    className="px-3 py-2 rounded-[9px] bg-red-700 text-white font-semibold">Confirm</button>
+                                  <button type="button" disabled={savingExt || deletingKey !== null} onClick={() => handleDeleteExtension(ext.id, ext.extension_number)}
+                                    className="px-3 py-2 rounded-[9px] bg-red-700 text-white font-semibold disabled:opacity-50">{deletingKey === `ext:${ext.id}` ? 'Removing…' : 'Confirm'}</button>
                                   <button type="button" onClick={() => setConfirmDeleteExtId(null)} className="glass-btn-secondary px-3 py-2">Cancel</button>
                                 </>
                               ) : (
@@ -3675,16 +3739,18 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       type="number"
                       min={5}
                       max={9}
+                      aria-label="Local subscriber number length"
                       value={newAreaLen}
                       onChange={(e) => setNewAreaLen(e.target.value)}
                       className="glass-input w-16 px-2.5 py-1.5 rounded-[11px] font-mono"
                     />
                     <button
                       type="submit"
-                      className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold"
+                      disabled={savingAreaCode}
+                      className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-50"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Add Area Code</span>
+                      <span>{savingAreaCode ? 'Adding…' : 'Add Area Code'}</span>
                     </button>
                   </form>
                 )}
@@ -4016,10 +4082,11 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                   <span className="inline-flex items-center gap-1.5">
                                     <button
                                       type="button"
+                                      disabled={deletingKey !== null}
                                       onClick={() => handleDeleteTrunkGroup(tg.id, tg.group_code)}
-                                      className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700"
+                                      className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
                                     >
-                                      Confirm
+                                      {deletingKey === `tg:${tg.id}` ? 'Removing…' : 'Confirm'}
                                     </button>
                                     <button
                                       type="button"
@@ -4164,10 +4231,11 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                     <span className="inline-flex items-center gap-1.5">
                                       <button
                                         type="button"
+                                        disabled={deletingKey !== null}
                                         onClick={() => handleDeleteTrunk(t.id, t.trunk_identifier)}
-                                        className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700"
+                                        className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
                                       >
-                                        Confirm
+                                        {deletingKey === `trunk:${t.id}` ? 'Removing…' : 'Confirm'}
                                       </button>
                                       <button
                                         type="button"
@@ -4395,10 +4463,11 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                                     <span className="inline-flex items-center gap-1.5">
                                       <button
                                         type="button"
+                                        disabled={deletingKey !== null}
                                         onClick={() => handleDeleteAccountCode(ac.id, ac.code)}
-                                        className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700"
+                                        className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
                                       >
-                                        Confirm
+                                        {deletingKey === `ac:${ac.id}` ? 'Removing…' : 'Confirm'}
                                       </button>
                                       <button
                                         type="button"

@@ -264,7 +264,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
           >
             <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
               <span className="font-medium">Total events</span>
-              <ScrollText className="w-4 h-4 text-indigo-700 dark:text-indigo-300 shrink-0" />
+              <ScrollText className="w-4 h-4 text-purple-700 dark:text-purple-300 shrink-0" />
             </div>
             <div className="mt-2 text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
               {summary.totalEvents.toLocaleString()}

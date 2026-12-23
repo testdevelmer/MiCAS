@@ -804,7 +804,7 @@ function migrateRawImportFields(db: Database.Database): void {
 
   const grouped = new Map<
     string,
-    { pbxId: number; sourceChecksum: string; lines: string[]; ids: number[]; needsUpdate: boolean }
+    { pbxId: number; sourceChecksum: string; lines: string[]; ids: number[]; fingerprints: Set<string | null>; needsUpdate: boolean }
   >();
   for (const row of legacyRows) {
     const key = `${row.pbx_id}:${row.source_checksum}:${row.received_at}:${row.iy}:${row.isd}:${row.ied}`;
@@ -815,12 +815,14 @@ function migrateRawImportFields(db: Database.Database): void {
         sourceChecksum: row.source_checksum,
         lines: [],
         ids: [],
+        fingerprints: new Set(),
         needsUpdate: false,
       };
       grouped.set(key, entry);
     }
     entry.lines.push(row.raw_text);
     entry.ids.push(row.id);
+    entry.fingerprints.add(row.content_fingerprint);
     if (!row.content_fingerprint) {
       entry.needsUpdate = true;
     }
@@ -832,7 +834,7 @@ function migrateRawImportFields(db: Database.Database): void {
       const nonEmpty = group.lines.filter((l) => l.length > 0);
       if (nonEmpty.length === 0) continue;
       const fingerprint = crypto.createHash('sha256').update(nonEmpty.join('\n'), 'utf8').digest('hex');
-      if (group.needsUpdate || legacyRows.some((r) => group.ids.includes(r.id) && r.content_fingerprint !== fingerprint)) {
+      if (group.needsUpdate || group.fingerprints.size > 1 || !group.fingerprints.has(fingerprint)) {
         for (const id of group.ids) {
           updateStmt.run(fingerprint, id);
         }

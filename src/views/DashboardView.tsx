@@ -193,6 +193,11 @@ export function DashboardView({
   const [error, setError] = useState('');
   const [activeCallId, setActiveCallId] = useState<number | null>(null);
   const lastRequest = useRef('');
+  const simRefreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => () => {
+    clearTimeout(simRefreshTimer.current);
+  }, []);
 
   const scope = `${siteFilter}:${dateWindow}`;
   const data = snapshot?.scope === scope ? snapshot.data : null;
@@ -255,7 +260,8 @@ export function DashboardView({
       setNotice(result.activeSockets
         ? `Sent ${result.sentCount} sample records to ${result.activeSockets} collector connection(s).`
         : 'The simulator has no connected collectors.');
-      setTimeout(() => { refresh(); void onAlertsChanged?.(); }, 400);
+      clearTimeout(simRefreshTimer.current);
+      simRefreshTimer.current = setTimeout(() => { refresh(); void onAlertsChanged?.(); }, 400);
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'The sample burst failed.');
     } finally {

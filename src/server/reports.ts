@@ -743,7 +743,8 @@ export function queryReportDrilldownCalls(params: {
   limit: number;
   totals: ReconciliationTotals;
 } {
-  const limit = Math.min(200, Math.max(10, params.limit ?? 50));
+  const rawLimit = typeof params.limit === 'number' && Number.isFinite(params.limit) ? params.limit : 50;
+  const limit = Math.min(200, Math.max(10, Math.trunc(rawLimit)));
 
   const { whereSql, params: sqlParams } = buildReportWhereClause(params.reportType, params.filters);
 
@@ -770,7 +771,8 @@ export function queryReportDrilldownCalls(params: {
   };
 
   const total = Number(summary?.calls ?? 0);
-  const page = Math.min(Math.max(1, params.page ?? 1), Math.max(1, Math.ceil(total / limit)));
+  const rawPage = typeof params.page === 'number' && Number.isFinite(params.page) ? params.page : 1;
+  const page = Math.min(Math.max(1, Math.trunc(rawPage)), Math.max(1, Math.ceil(total / limit)));
   const offset = (page - 1) * limit;
   const items = db
     .prepare(
@@ -1160,26 +1162,28 @@ async function createReportExport(params: {
   const grouping = fixedReportGrouping(dataset.reportType, dataset.viewMode) ?? dataset.groupBy;
   const allExportRows = dataset.footer ? [...dataset.rows, dataset.footer] : dataset.rows;
 
-  if (params.format === 'csv') {
-    const lines = [
-      dataset.columns.map(escapeCsvCell).join(','),
-      ...allExportRows.map((r) => r.map(escapeCsvCell).join(',')),
-    ];
-    fs.writeFileSync(fullPath, lines.join('\n'), 'utf8');
-  } else if (params.format === 'xlsx') {
-    const data: SheetData = [
-      [{ value: `${companyName} — ${dataset.title}` }],
-      [{ value: `Generated: ${new Date().toISOString()} by ${params.generatedBy} (Grouped by: ${grouping})` }],
-      [],
-      dataset.columns.map((value) => ({ value, fontWeight: 'bold' })),
-      ...dataset.rows.map((row) => row.map((value) => ({ value }))),
-    ];
-    if (dataset.footer) data.push(dataset.footer.map((value) => ({ value, fontWeight: 'bold' })));
-    await writeXlsxFile(data, {
-      sheet: dataset.title.slice(0, 31),
-      columns: dataset.columns.map(() => ({ width: 20 })),
-    }).toFile(fullPath);
-  } else {
+  try {
+    if (params.format === 'csv') {
+      const lines = [
+        dataset.columns.map(escapeCsvCell).join(','),
+        ...allExportRows.map((r) => r.map(escapeCsvCell).join(',')),
+      ];
+      fs.writeFileSync(fullPath, lines.join('\n'), 'utf8');
+    } else if (params.format === 'xlsx') {
+      const sheetName = dataset.title.replace(/[\\/?*[\]:]/g, ' ').trim().slice(0, 31) || 'Report';
+      const data: SheetData = [
+        [{ value: `${companyName} — ${dataset.title}` }],
+        [{ value: `Generated: ${new Date().toISOString()} by ${params.generatedBy} (Grouped by: ${grouping})` }],
+        [],
+        dataset.columns.map((value) => ({ value, fontWeight: 'bold' })),
+        ...dataset.rows.map((row) => row.map((value) => ({ value }))),
+      ];
+      if (dataset.footer) data.push(dataset.footer.map((value) => ({ value, fontWeight: 'bold' })));
+      await writeXlsxFile(data, {
+        sheet: sheetName,
+        columns: dataset.columns.map(() => ({ width: 20 })),
+      }).toFile(fullPath);
+    } else {
     await new Promise<void>((resolve, reject) => {
       const doc = new PDFDocument({ margins: { top: 32, left: 32, right: 32, bottom: 12 }, size: 'A4', layout: 'landscape', bufferPages: true });
       const stream = fs.createWriteStream(fullPath);
@@ -1282,26 +1286,34 @@ async function createReportExport(params: {
       }
 
       doc.end();
-    });
-  }
+      });
+    }
 
-  const jobRes = db
-    .prepare(
-      `INSERT INTO report_jobs (report_type, format, filters_json, status, file_name, row_count, generated_by)
-       VALUES (?, ?, ?, 'completed', ?, ?, ?)`
-    )
-    .run(
-      params.reportType,
-      params.format,
-      JSON.stringify(params.filters),
+    const jobRes = db
+      .prepare(
+        `INSERT INTO report_jobs (report_type, format, filters_json, status, file_name, row_count, generated_by)
+         VALUES (?, ?, ?, 'completed', ?, ?, ?)`
+      )
+      .run(
+        params.reportType,
+        params.format,
+        JSON.stringify(params.filters),
+        fileName,
+        dataset.rows.length,
+        params.generatedBy
+      );
+
+    return {
+      jobId: Number(jobRes.lastInsertRowid),
       fileName,
-      dataset.rows.length,
-      params.generatedBy
-    );
-
-  return {
-    jobId: Number(jobRes.lastInsertRowid),
-    fileName,
-    rowCount: dataset.rows.length,
-  };
+      rowCount: dataset.rows.length,
+    };
+  } catch (err) {
+    try {
+      if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+    } catch {
+      // Best-effort cleanup of partial export artifacts.
+    }
+    throw err;
+  }
 }

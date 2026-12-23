@@ -222,6 +222,7 @@ export function processAndCorrelateParsedLeg(params: {
           billing_period_id: number | null;
           billing_status: string;
           department_id: number | null;
+          classification_reason: string | null;
         }
       | undefined;
 
@@ -239,7 +240,8 @@ export function processAndCorrelateParsedLeg(params: {
          SELECT lc.id, lc.total_duration_sec, lc.billable_duration_sec, lc.leg_count, lc.has_transfer,
                 lc.has_conference, lc.started_at, lc.ended_at, lc.direction, lc.destination_type,
                 lc.outcome, lc.normalized_number, lc.trunk_identifier, lc.trunk_group_id,
-                lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.billing_period_id, lc.billing_status, lc.department_id
+                lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.billing_period_id, lc.billing_status, lc.department_id,
+                lc.classification_reason
          FROM matching_calls m JOIN logical_calls lc ON lc.id = m.id
          WHERE julianday(lc.started_at) <= julianday(@latestStart)
            AND julianday(lc.ended_at) >= julianday(@earliestEnd)
@@ -479,6 +481,15 @@ export function processAndCorrelateParsedLeg(params: {
               saveRepricedCharge(logicalCallId, ctx, trace);
               subscriberCharge = trace.subscriberChargeCentavos;
               becameUnrated = trace.status === 'UNRATED' && logicalCall.billing_status !== 'UNRATED';
+              if (becameUnrated && ctx.noEffectiveTariffReason) {
+                const existingReason = logicalCall.classification_reason ?? '';
+                if (!existingReason.includes(ctx.noEffectiveTariffReason)) {
+                  const nextReason = existingReason
+                    ? `${existingReason} ${ctx.noEffectiveTariffReason}`
+                    : ctx.noEffectiveTariffReason;
+                  db.prepare('UPDATE logical_calls SET classification_reason = ? WHERE id = ?').run(nextReason, logicalCallId);
+                }
+              }
             }
           }
         }
@@ -629,7 +640,7 @@ export function processAndCorrelateParsedLeg(params: {
 }
 
 function isAfterHoursIso(startedAtIso: string): boolean {
-  const m = startedAtIso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  const m = startedAtIso.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
   if (!m) return false;
   const year = Number(m[1]);
   const month = Number(m[2]) - 1;

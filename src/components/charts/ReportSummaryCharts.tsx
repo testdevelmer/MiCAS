@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ExternalLink } from 'lucide-react';
 import { formatDuration, formatPhp } from '../../lib/api.ts';
 import { destinationColor, getChartTheme } from '../../lib/chart-theme.ts';
@@ -53,7 +53,12 @@ function Trend({ points, title, dark, accentHue, format, onInspectDay }: Pick<Pr
     while (last > 0 && !points[last].totals) last--;
     return last;
   });
-  const activeIndex = Math.min(index, points.length - 1);
+  useEffect(() => {
+    let last = points.length - 1;
+    while (last > 0 && !points[last].totals) last--;
+    setIndex(Math.max(0, last));
+  }, [points.length, points[0]?.label, points[points.length - 1]?.label]);
+  const activeIndex = Math.max(0, Math.min(index, points.length - 1));
   const point = points[activeIndex];
   const option = useMemo(() => {
     const theme = getChartTheme(dark, accentHue);
@@ -116,6 +121,9 @@ export function ReportSummaryCharts({ report, filter, financial, dark, accentHue
   const [channels, setChannels] = useState(false);
   const [expanded, setExpanded] = useState<number | null>(null);
   const trend = !!summaryGroups && (groupBy === 'day' || groupBy === 'hour');
+  useEffect(() => {
+    setExpanded(null);
+  }, [report.reportType, groupBy, filter.startDate, filter.endDate]);
   const dimension = summaryPeaks ? 'Controller / trunk' : summaryGroups ? report.columns[0] : 'Trunk / route';
   const [metricName, format] = summaryPeaks
     ? [channels ? 'Peak channels' : 'Peak calls', count] as const
@@ -176,7 +184,7 @@ export function ReportSummaryCharts({ report, filter, financial, dark, accentHue
             ) : (
               <div className="grid grow content-stretch gap-1" role="group" aria-label={metricName + ' by ' + dimension.toLowerCase()}>
                 {bars.map((point, i) => (
-                  <button key={i} type="button" className="min-w-0 w-full text-left px-1 py-1.5 rounded-lg hover:bg-[var(--glass-hover)]"
+                  <button key={`${point.label}-${i}`} type="button" className="min-w-0 w-full text-left px-1 py-1.5 rounded-lg hover:bg-[var(--glass-hover)]"
                     aria-expanded={point.drillFilter ? undefined : expanded === i}
                     onClick={() => point.drillFilter
                       ? onDrill(point.drillFilter, 'Trunk / route · ' + point.label, point.label)

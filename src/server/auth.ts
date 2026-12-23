@@ -48,6 +48,7 @@ const LOGIN_MAX_FAILURES = 10;
 const LOGIN_MAX_IP_FAILURES = 50;
 const loginFailures = new Map<string, number[]>();
 const ipLoginFailures = new Map<string, number[]>();
+let lastLoginMapPruneAt = 0;
 
 function pruneLoginWindow(timestamps: number[], now: number): number[] {
   return timestamps.filter((ts) => now - ts < LOGIN_WINDOW_MS);
@@ -103,21 +104,30 @@ export function recordLoginFailure(clientIp: string, username: string, now = Dat
   recentIp.push(now);
   ipLoginFailures.set(ipKey, recentIp);
 
-  // Prevent unbounded growth on distributed probes
-  if (loginFailures.size > 2000) {
-    for (const [k, tsList] of loginFailures.entries()) {
-      if (pruneLoginWindow(tsList, now).length === 0) {
-        loginFailures.delete(k);
+  // Prevent unbounded growth on distributed probes or high-cardinality username floods
+  const maxEntries = 5000;
+  const pruneMap = (map: Map<string, number[]>, allowSweep: boolean) => {
+    if (allowSweep && map.size > 2000) {
+      for (const [k, tsList] of map.entries()) {
+        if (pruneLoginWindow(tsList, now).length === 0) {
+          map.delete(k);
+        }
       }
     }
-  }
-  if (ipLoginFailures.size > 2000) {
-    for (const [k, tsList] of ipLoginFailures.entries()) {
-      if (pruneLoginWindow(tsList, now).length === 0) {
-        ipLoginFailures.delete(k);
+    if (map.size > maxEntries) {
+      const overflow = map.size - maxEntries;
+      let removed = 0;
+      for (const k of map.keys()) {
+        map.delete(k);
+        removed += 1;
+        if (removed >= overflow) break;
       }
     }
-  }
+  };
+  const shouldSweep = now - lastLoginMapPruneAt >= 10_000 || now < lastLoginMapPruneAt;
+  if (shouldSweep) lastLoginMapPruneAt = now;
+  pruneMap(loginFailures, shouldSweep);
+  pruneMap(ipLoginFailures, shouldSweep);
 }
 
 export function clearLoginFailures(clientIp: string, username: string): void {
@@ -291,12 +301,20 @@ export function extractCookieToken(req: Request, cookieName = SESSION_COOKIE_NAM
   return null;
 }
 
+function isLoopbackRemoteAddress(addr: string | undefined): boolean {
+  if (!addr) return false;
+  const normalized = addr.trim().toLowerCase();
+  return normalized === '127.0.0.1' || normalized === '::1' || normalized === '::ffff:127.0.0.1';
+}
+
 export function verifyCookieCsrf(req: Request): boolean {
   const allowedHosts = new Set<string>();
-  const fwdHost = req.get('x-forwarded-host');
-  if (fwdHost) {
-    const first = fwdHost.split(',')[0].trim().toLowerCase();
-    if (first) allowedHosts.add(first);
+  if (isLoopbackRemoteAddress(req.socket?.remoteAddress)) {
+    const fwdHost = req.get('x-forwarded-host');
+    if (fwdHost) {
+      const first = fwdHost.split(',')[0].trim().toLowerCase();
+      if (first) allowedHosts.add(first);
+    }
   }
   const host = req.get('host');
   if (host) {

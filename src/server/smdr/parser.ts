@@ -49,16 +49,49 @@ export interface ParsedSmdrResult {
   errorMessage?: string;
 }
 
-export function cleanTelnetAndLineEndings(rawChunk: string): string {
-  // Remove Telnet IAC sequences (\xff + command + option), NUL bytes, and CR/LF without trimming fixed-width spaces!
+export function cleanTelnetAndLineEndings(rawChunk: string, preserveNewlines = false): string {
+  // Strip RFC 854 Telnet IAC sequences, NUL bytes, and CR (plus LF unless preserving line boundaries)
+  // without trimming fixed-width SMDR spaces.
   let cleaned = '';
   for (let i = 0; i < rawChunk.length; i++) {
     const code = rawChunk.charCodeAt(i);
     if (code === 0xff) {
-      i += 2; // skip IAC + cmd + opt
+      if (i + 1 >= rawChunk.length) break; // drop trailing lone IAC
+      const cmd = rawChunk.charCodeAt(i + 1);
+      if (cmd === 0xff) {
+        // Escaped literal 0xFF byte (2 bytes total)
+        cleaned += '\xff';
+        i += 1;
+        continue;
+      }
+      if (cmd === 0xfa) {
+        // Subnegotiation: IAC SB ... IAC SE (0xFF 0xF0), bounded to end of chunk
+        i += 2;
+        while (i < rawChunk.length) {
+          if (rawChunk.charCodeAt(i) === 0xff && i + 1 < rawChunk.length) {
+            const subNext = rawChunk.charCodeAt(i + 1);
+            if (subNext === 0xf0) {
+              i += 1;
+              break;
+            }
+            if (subNext === 0xff) {
+              i += 1;
+            }
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (cmd >= 0xfb && cmd <= 0xfe) {
+        // 3-byte option negotiation: WILL / WONT / DO / DONT + option byte
+        i += 2;
+        continue;
+      }
+      // All other 2-byte Telnet commands (NOP, DM, BRK, GA, etc.)
+      i += 1;
       continue;
     }
-    if (code === 0x00 || code === 0x0d || code === 0x0a) continue;
+    if (code === 0x00 || code === 0x0d || (!preserveNewlines && code === 0x0a)) continue;
     cleaned += rawChunk[i];
   }
   return cleaned;

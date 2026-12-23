@@ -233,9 +233,8 @@ export function rotateSpoolSegment(pbxId: number, now: Date = new Date()): {
 } | null {
   const activeName = activeSpoolFileName(pbxId);
   const activePath = resolveSpoolFile(activeName);
-  if (!fs.existsSync(activePath)) return null;
-  const st = fs.statSync(activePath);
-  if (!st.isFile() || st.size === 0) return null;
+  const st = fs.lstatSync(activePath, { throwIfNoEntry: false });
+  if (!st || !st.isFile() || st.size === 0) return null;
 
   const rotatedName = nextRotatedSegmentFileName(pbxId, now);
   const rotatedPath = resolveSpoolFile(rotatedName);
@@ -270,8 +269,11 @@ export function appendToDiskSpool(
   const maxBytes = resolveMaxSegmentBytes(options?.maxSegmentBytes);
 
   const activePath = resolveSpoolFile(activeSpoolFileName(pbxId));
-  if (fs.existsSync(activePath)) {
-    const st = fs.statSync(activePath);
+  const st = fs.lstatSync(activePath, { throwIfNoEntry: false });
+  if (st) {
+    if (!st.isFile()) {
+      throw new Error('Refusing to append to non-regular spool file.');
+    }
     if (st.size > 0 && st.size + entryBytes > maxBytes) {
       rotateSpoolSegment(pbxId, new Date(Date.parse(ts) || Date.now()));
     }
@@ -305,7 +307,7 @@ export function listSpoolSegments(filterPbxId?: number): SpoolSegmentInfo[] {
     if (filterPbxId !== undefined && pbxId !== filterPbxId) continue;
 
     const fullPath = resolveSpoolFile(fileName);
-    const st = fs.statSync(fullPath, { throwIfNoEntry: false });
+    const st = fs.lstatSync(fullPath, { throwIfNoEntry: false });
     if (!st || !st.isFile()) continue;
 
     items.push({
@@ -334,7 +336,7 @@ export function getSpoolStorageStats(): { spoolFiles: number; spoolSizeBytes: nu
   for (const fileName of fs.readdirSync(SPOOL_DIR)) {
     const fullPath = path.resolve(SPOOL_DIR, fileName);
     if (!fullPath.startsWith(SPOOL_DIR + path.sep)) continue;
-    const st = fs.statSync(fullPath, { throwIfNoEntry: false });
+    const st = fs.lstatSync(fullPath, { throwIfNoEntry: false });
     if (!st || !st.isFile()) continue;
     if (fileName.endsWith('.spool')) {
       spoolFiles += 1;
@@ -492,9 +494,14 @@ function compactSpoolAckFile(pbxId: number): void {
     return;
   }
 
-  const tmpPath = `${ackPath}.tmp`;
-  fs.writeFileSync(tmpPath, Array.from(liveCommitted).join('\n') + '\n', 'utf8');
-  fs.renameSync(tmpPath, ackPath);
+  const tmpPath = `${ackPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, Array.from(liveCommitted).join('\n') + '\n', 'utf8');
+    fs.renameSync(tmpPath, ackPath);
+  } catch (err) {
+    fs.rmSync(tmpPath, { force: true });
+    throw err;
+  }
 }
 
 export function pruneExpiredCommittedSpoolSegments(

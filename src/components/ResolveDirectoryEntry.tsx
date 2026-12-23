@@ -34,7 +34,15 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
   const parent = isTrunk ? 'trunk group' : 'cost center';
   const creatingParent = !isExt && selection === 'new';
   useEffect(() => {
-    apiFetch<OrgData>('/api/v1/organization').then(setDirectory).catch((err) => setError(err.message));
+    const controller = new AbortController();
+    apiFetch<OrgData>('/api/v1/organization', { signal: controller.signal })
+      .then(setDirectory)
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : 'Unable to load directory.');
+        }
+      });
+    return () => controller.abort();
   }, []);
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -105,7 +113,9 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
                 )) : isTrunk ? directory.trunkGroups.filter((g) => g.pbx_id === target.pbxId).map((g) => (
                   <option key={g.id} value={g.id}>{g.group_code} · {g.name} ({g.trunk_type})</option>
                 )) : directory.costCenters?.map((c) => (
-                  <option key={c.id} value={c.id}>{c.code} · {c.name} {c.department_name}</option>
+                  <option key={c.id} value={c.id}>
+                    {c.code} · {c.name}{c.department_name ? ` · ${c.department_name}` : ''}
+                  </option>
                 ))}
               </select>
             </label>

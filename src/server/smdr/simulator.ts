@@ -202,13 +202,14 @@ export function startSmdrSimulator(): Promise<number> {
   return new Promise((resolve) => {
     const srv = net.createServer((socket) => {
       clients.add(socket);
-      socket.on('close', () => {
+      const cleanupSocket = () => {
         clients.delete(socket);
         const pending = pendingFragments.get(socket);
         if (pending) clearTimeout(pending.timer);
         pendingFragments.delete(socket);
-      });
-      socket.on('error', () => clients.delete(socket));
+      };
+      socket.on('close', cleanupSocket);
+      socket.on('error', cleanupSocket);
     });
     const onStartupError = (err: Error) => {
       console.warn(`[SMDR Simulator] Unable to bind 127.0.0.1:${SIMULATOR_PORT}: ${err.message}`);

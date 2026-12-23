@@ -201,6 +201,7 @@ export function ReportsAlertsView({
   const [savedReports, setSavedReports] = useState<SavedReport[]>([]);
   const availableReports = savedReports.filter(report => !report.unavailable);
   const [savedName, setSavedName] = useState('');
+  const [savingReport, setSavingReport] = useState(false);
   const [activeSavedReport, setActiveSavedReport] = useState<number | null>(null);
   const [savedSite, setSavedSite] = useState<{ id?: number; global: string } | null>(null);
   const [chosenColumns, setChosenColumns] = useState<string[] | null>(null);
@@ -513,7 +514,8 @@ export function ReportsAlertsView({
 
   async function saveCurrentReport(event: FormEvent) {
     event.preventDefault();
-    if (!preview) return;
+    if (!preview || savingReport) return;
+    setSavingReport(true);
     setErrorMsg('');
     try {
       const saved = await apiFetch<{ id: number }>('/api/v1/reports/saved', {
@@ -527,6 +529,8 @@ export function ReportsAlertsView({
       await loadReports();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save report.');
+    } finally {
+      setSavingReport(false);
     }
   }
 
@@ -1348,7 +1352,9 @@ export function ReportsAlertsView({
                 </div>
                 <input aria-label="Saved report name" placeholder="Report name" required maxLength={100}
                   className="glass-input min-w-0 p-2 h-9" value={savedName} onChange={(event) => setSavedName(event.target.value)} />
-                <button className="glass-btn-secondary px-3 h-9 font-medium disabled:opacity-50" type="submit" disabled={!preview}>Save current report</button>
+                <button className="glass-btn-secondary px-3 h-9 font-medium disabled:opacity-50" type="submit" disabled={!preview || savingReport}>
+                  {savingReport ? 'Saving…' : 'Save current report'}
+                </button>
               </form>
               <div className="flex flex-wrap items-center gap-2 @min-[1050px]:border-l @min-[1050px]:border-[var(--glass-line)] @min-[1050px]:pl-3">
                 {hasColumns && (

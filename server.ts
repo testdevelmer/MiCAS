@@ -43,6 +43,7 @@ async function bootstrapServer() {
   }
 
   const walCheckpointTimer = setInterval(() => {
+    if (isDatabaseRestoreInProgress()) return;
     try {
       db.pragma('wal_checkpoint(PASSIVE)');
     } catch {

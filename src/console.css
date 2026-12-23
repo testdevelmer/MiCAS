@@ -1574,15 +1574,16 @@
 }
 
 @layer components {
-  dialog.ui-dialog-modal:has(> .appearance-panel) {
+  dialog.ui-dialog-modal[open]:has(> .appearance-panel) {
     --ui-modal-max-w: 26rem;
-    margin: min(5.5rem, 12dvh) 1rem auto auto;
-    background: var(--workspace);
-    border-radius: 20px;
-    max-height: 84dvh;
+    place-items: start end;
+    padding: min(5.5rem, 12dvh) 1rem 1rem;
+    background: transparent;
+    border-radius: 0;
   }
 
   dialog.ui-dialog-modal[open] > .appearance-panel {
+    width: min(100%, 26rem);
     max-height: 84dvh;
     background-color: var(--workspace-panel);
   }
@@ -1632,9 +1633,9 @@
   }
 
   @media (max-width: 460px), (max-height: 660px) {
-    dialog.ui-dialog-modal:has(> .appearance-panel) {
-      margin: auto;
-      max-height: calc(100dvh - 16px);
+    dialog.ui-dialog-modal[open]:has(> .appearance-panel) {
+      place-items: center;
+      padding: 0.5rem;
     }
     dialog.ui-dialog-modal[open] > .appearance-panel { max-height: calc(100dvh - 16px); }
   }

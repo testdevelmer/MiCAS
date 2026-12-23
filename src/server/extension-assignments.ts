@@ -45,14 +45,16 @@ export function directoryHolders(day: string, scope: { scoped: boolean; departme
     LEFT JOIN employees upcoming ON upcoming.id = future.employee_id`}
     ORDER BY p.id, ext.extension_number
   `).all({ day, departmentId: scope.departmentId }) as Array<{
-    id: number; extension_number: string; pbx_id: number; assignment_id: number;
-    assigned_employee_id: number | null; effective_from: string;
+    id: number; extension_number: string; pbx_id: number; assignment_id: number | null;
+    assigned_employee_id: number | null; effective_from: string | null;
   }>;
 
   const primary = new Map<number, typeof extensions[number]>();
   for (const ext of extensions) {
     const employee = ext.assigned_employee_id;
-    if (employee && (primary.get(employee)?.assignment_id ?? 0) < ext.assignment_id) primary.set(employee, ext);
+    if (employee && ext.assignment_id !== null && (primary.get(employee)?.assignment_id ?? 0) < ext.assignment_id) {
+      primary.set(employee, ext);
+    }
   }
   const employees = db.prepare(`
     SELECT e.*, d.name AS department_name, cc.code AS cost_center_code, s.name AS site_name

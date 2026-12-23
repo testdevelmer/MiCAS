@@ -17,6 +17,7 @@ import {
   hashPassword,
   recordLoginFailure,
   signToken,
+  verifyCookieCsrf,
   verifyPassword,
 } from '../src/server/auth.ts';
 import { ARCHIVES_DIR, BACKUPS_DIR, db, initSchema, openVerifiedDatabase, REPORTS_DIR } from '../src/server/db.ts';
@@ -145,6 +146,63 @@ describe('Password Hashing & Login Rate Limiting', () => {
     expect(checkLoginRateLimit(ip, 'operator', baseTime + 2000).allowed).toBe(false);
     clearLoginFailures(ip, 'operator');
     expect(checkLoginRateLimit(ip, 'operator', baseTime + 2000).allowed).toBe(true);
+  });
+
+  it('trusts X-Forwarded-Host in verifyCookieCsrf only from loopback peers', () => {
+    const makeReq = (remoteAddress: string, headers: Record<string, string>) => {
+      const normalized = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+      return {
+        socket: { remoteAddress },
+        get: (name: string) => normalized[name.toLowerCase()],
+      } as unknown as express.Request;
+    };
+
+    // Loopback reverse proxy forwarding matching origin is allowed
+    expect(
+      verifyCookieCsrf(
+        makeReq('127.0.0.1', {
+          host: '127.0.0.1:3000',
+          'x-forwarded-host': 'micas.example.com',
+          origin: 'https://micas.example.com',
+        })
+      )
+    ).toBe(true);
+
+    // Non-loopback peer spoofing X-Forwarded-Host is rejected
+    expect(
+      verifyCookieCsrf(
+        makeReq('203.0.113.9', {
+          host: 'micas.internal:3000',
+          'x-forwarded-host': 'attacker.example.com',
+          origin: 'https://attacker.example.com',
+        })
+      )
+    ).toBe(false);
+
+    // Direct Host match from non-loopback peer still succeeds
+    expect(
+      verifyCookieCsrf(
+        makeReq('203.0.113.9', {
+          host: 'micas.internal:3000',
+          origin: 'https://micas.internal:3000',
+        })
+      )
+    ).toBe(true);
+  });
+
+  it('caps login failure tracking even when >5000 distinct usernames and IPs fail within the active window', () => {
+    const now = Date.now();
+    for (let i = 0; i < 5100; i++) {
+      const ip = `10.99.${Math.floor(i / 250)}.${i % 250}`;
+      recordLoginFailure(ip, `flood_${i}`, now);
+    }
+    // Latest entry remains under threshold; unrelated user still blocks after 10 failures
+    expect(checkLoginRateLimit('10.99.20.99', 'flood_5099', now + 100).allowed).toBe(true);
+    for (let j = 0; j < 10; j++) {
+      recordLoginFailure('198.51.100.201', 'cap_user', now + j);
+    }
+    expect(checkLoginRateLimit('198.51.100.201', 'cap_user', now + 100).allowed).toBe(false);
+    clearLoginFailures('198.51.100.201', 'cap_user');
   });
 });
 

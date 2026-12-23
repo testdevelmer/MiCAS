@@ -52,6 +52,7 @@ export function ReportCallsTable({ calls, onInspect }: { calls: ReportCall[]; on
                 <span aria-hidden="true" className="hidden @max-[1040px]:block app-muted font-sans font-normal text-[11px]">{col.label}</span>
                 {index === 0 ? (
                   <button type="button" aria-label={`Inspect call #${call.id}`} title="Inspect call and charge details"
+                    onClick={(e) => { e.stopPropagation(); onInspect(call.id); }}
                     className="text-[var(--dashboard-accent)] font-semibold underline underline-offset-2">
                     {col.value(call)}
                   </button>

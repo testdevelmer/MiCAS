@@ -370,7 +370,7 @@ export function classifyCallLeg(params: {
   } else if (callingIsTrunk && !calledIsTrunk) {
     direction = params.isPrivateTieTrunk ? 'INTERNAL' : 'INBOUND';
   } else if (
-    (/^\d{3,7}$/.test(params.callingParty) && /^\d{3,7}$/.test(params.calledParty)) ||
+    (isInternalExtensionToken(params.callingParty) && isInternalExtensionToken(params.calledParty)) ||
     params.completionStatus?.toUpperCase() === 'I'
   ) {
     direction = 'INTERNAL';

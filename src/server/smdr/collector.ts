@@ -102,18 +102,8 @@ export interface ReprocessOptions {
 }
 
 function sanitizePreservingNewlines(rawInput: string): string {
-  // Keep '\n' boundaries for multi-line quarantined groups while stripping Telnet IAC, NUL, and CR
-  let cleaned = '';
-  for (let i = 0; i < rawInput.length; i++) {
-    const code = rawInput.charCodeAt(i);
-    if (code === 0xff) {
-      i += 2;
-      continue;
-    }
-    if (code === 0x00 || code === 0x0d) continue;
-    cleaned += rawInput[i];
-  }
-  return cleaned;
+  // Keep '\n' boundaries for multi-line quarantined groups while stripping RFC 854 Telnet IAC, NUL, and CR
+  return cleanTelnetAndLineEndings(rawInput, true);
 }
 
 function isCommittedStatus(status: string) {
@@ -918,7 +908,7 @@ export function importHistoricalSmdrContent(
 ): { imported: number; quarantined: number; skippedDuplicateFile: boolean } {
   const checksum = crypto.createHash('sha256').update(content).digest('hex');
   const rawSplit = content.replace(/^\uFEFF/, '').split(/\r\n|[\r\n]/);
-  const cleanedLines = rawSplit.map(cleanTelnetAndLineEndings);
+  const cleanedLines = rawSplit.map((line) => cleanTelnetAndLineEndings(line));
 
   const importYear =
     typeof options?.importYear === 'number' && Number.isInteger(options.importYear) ? options.importYear : null;

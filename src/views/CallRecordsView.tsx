@@ -1200,7 +1200,7 @@ export function CallRecordsView({
                     key: 'INTERNAL',
                     label: 'Internal Calls',
                     icon: ArrowLeftRight,
-                    iconColor: 'text-indigo-700 dark:text-indigo-300',
+                    iconColor: 'text-purple-700 dark:text-purple-300',
                   },
                 ] as const
               ).map(({ key, label, icon: Icon, iconColor }) => {

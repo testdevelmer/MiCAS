@@ -356,25 +356,27 @@ export function rateStoredCall(c: {
 export function saveRepricedCharge(
   callId: number, ctx: Pick<EffectiveTariffResolution, 'tariffPlanId' | 'rateVersionId'>, trace: RatingTrace
 ) {
-  const sourceRawRecordId = db.prepare(`
-    SELECT leg.raw_record_id
-    FROM call_charges cc
-    JOIN call_legs leg ON leg.logical_call_id = cc.logical_call_id
-      AND leg.raw_record_id = CASE WHEN json_valid(cc.trace_json) THEN json_extract(cc.trace_json, '$.sourceRawRecordId') END
-    WHERE cc.logical_call_id = ?
-    ORDER BY cc.id DESC LIMIT 1
-  `).pluck().get(callId);
-  db.prepare(
-    'UPDATE logical_calls SET billing_status = ?, base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ? WHERE id = ?'
-  ).run(trace.status, trace.baseSubtotalCentavos, trace.subscriberChargeCentavos, trace.taxCentavos, callId);
-  db.prepare(
-    `INSERT INTO call_charges (logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id,
-       base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    callId, ctx.tariffPlanId, ctx.rateVersionId, trace.matchedPatternId, trace.baseSubtotalCentavos,
-    trace.subscriberChargeCentavos, trace.taxCentavos, JSON.stringify({ ...trace, sourceRawRecordId })
-  );
+  db.transaction(() => {
+    const sourceRawRecordId = db.prepare(`
+      SELECT leg.raw_record_id
+      FROM call_charges cc
+      JOIN call_legs leg ON leg.logical_call_id = cc.logical_call_id
+        AND leg.raw_record_id = CASE WHEN json_valid(cc.trace_json) THEN json_extract(cc.trace_json, '$.sourceRawRecordId') END
+      WHERE cc.logical_call_id = ?
+      ORDER BY cc.id DESC LIMIT 1
+    `).pluck().get(callId);
+    db.prepare(
+      'UPDATE logical_calls SET billing_status = ?, base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ? WHERE id = ?'
+    ).run(trace.status, trace.baseSubtotalCentavos, trace.subscriberChargeCentavos, trace.taxCentavos, callId);
+    db.prepare(
+      `INSERT INTO call_charges (logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id,
+         base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      callId, ctx.tariffPlanId, ctx.rateVersionId, trace.matchedPatternId, trace.baseSubtotalCentavos,
+      trace.subscriberChargeCentavos, trace.taxCentavos, JSON.stringify({ ...trace, sourceRawRecordId })
+    );
+  })();
 }
 
 export function refreshActiveRateVersionForPlan(

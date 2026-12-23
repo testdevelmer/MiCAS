@@ -93,6 +93,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
   }, [loadDeliveries, refreshKey, refresh]);
 
   async function handleRetry(id: number) {
+    if (retryingId !== null) return;
     setErrorMsg('');
     setNotice('');
     setRetryingId(id);

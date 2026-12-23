@@ -353,7 +353,7 @@ export function parseMoneyToCentavos(raw: string): number | null {
   const amount = parseUnsignedDecimal(text.trim());
   if (amount === null || amount > 100_000_000) return null;
   const centavos = phpToCentavos(amount);
-  return negative ? -centavos : centavos;
+  return centavos === 0 ? 0 : negative ? -centavos : centavos;
 }
 
 export function computeCsvChecksum(csvText: string): string {

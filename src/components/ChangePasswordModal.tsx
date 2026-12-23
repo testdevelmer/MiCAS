@@ -49,6 +49,7 @@ export function ChangePasswordModal({
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (saving) return;
     setErrorMsg('');
     setSuccessMsg('');
     setEnvNotice('');
@@ -98,10 +99,14 @@ export function ChangePasswordModal({
     }
   }
 
+  const handleClose = () => {
+    if (!saving) onClose();
+  };
+
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={handleClose}
       ariaLabelledBy="change-password-title"
       size="md"
       panelClassName="p-5 space-y-4"
@@ -122,16 +127,20 @@ export function ChangePasswordModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
+            disabled={saving}
             aria-label="Close change password dialog"
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-white/50 dark:hover:bg-white/10 transition-colors"
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-white/50 dark:hover:bg-white/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {errorMsg && (
-          <div className="px-3.5 py-2.5 text-xs rounded-[12px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200">
+          <div
+            role="alert"
+            className="px-3.5 py-2.5 text-xs rounded-[12px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200"
+          >
             {errorMsg}
           </div>
         )}

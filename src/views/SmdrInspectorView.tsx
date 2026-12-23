@@ -1,6 +1,7 @@
 import { Check, Copy, RefreshCw, Upload } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { SmdrLiveVerification } from '../components/SmdrLiveVerification.tsx';
+import { getTabId, getTabPanelId, Tabs } from '../components/ui/Tabs.tsx';
 import { apiFetch, formatTimestamp } from '../lib/api.ts';
 import type { UserRole } from '../types/smdr.ts';
 
@@ -182,6 +183,9 @@ export function SmdrInspectorView({
 
   const loadSequence = useRef(0);
   const rawGridRef = useRef<HTMLDivElement | null>(null);
+  const burstTimerRef = useRef<number | null>(null);
+  const copiedRawTimerRef = useRef<number | null>(null);
+  const auditAbortRef = useRef<AbortController | null>(null);
 
   async function loadData(page = pagination.page) {
     const sequence = ++loadSequence.current;
@@ -227,12 +231,23 @@ export function SmdrInspectorView({
   useEffect(() => {
     setFailedPage(null);
     setErrorMsg('');
+    auditAbortRef.current?.abort();
+    auditAbortRef.current = null;
+    setDiscrepancyLoading(false);
     setDiscrepancyReport(null);
     setRawInspectProfile('');
     setHoverField(null);
     if (subTab !== 'stream') void loadData(1);
     return () => { loadSequence.current++; };
   }, [subTab, siteFilter]);
+
+  useEffect(() => {
+    return () => {
+      if (burstTimerRef.current !== null) window.clearTimeout(burstTimerRef.current);
+      if (copiedRawTimerRef.current !== null) window.clearTimeout(copiedRawTimerRef.current);
+      auditAbortRef.current?.abort();
+    };
+  }, []);
 
   // Refresh the current selection after writes, even if the operator navigated
   // to a different site or page while the request was in flight.
@@ -267,8 +282,9 @@ export function SmdrInspectorView({
 
     syncHeight();
     const observer = new ResizeObserver(syncHeight);
-    if (el.parentElement) observer.observe(el.parentElement);
-    const header = el.parentElement?.firstElementChild;
+    const root = el.closest<HTMLElement>('[data-inspector-root]') ?? el.parentElement;
+    if (root) observer.observe(root);
+    const header = root?.firstElementChild;
     if (header) observer.observe(header);
     window.addEventListener('resize', syncHeight);
     return () => {
@@ -291,7 +307,9 @@ export function SmdrInspectorView({
           ? `Sent ${res.sentCount} sample SMDR records over live TCP stream.`
           : `No active TCP collector sockets connected to simulator port.`
       );
-      setTimeout(() => {
+      if (burstTimerRef.current !== null) window.clearTimeout(burstTimerRef.current);
+      burstTimerRef.current = window.setTimeout(() => {
+        burstTimerRef.current = null;
         setStreamRefreshKey((key) => key + 1);
         onAlertsChanged?.();
       }, 250);
@@ -429,16 +447,26 @@ export function SmdrInspectorView({
   }
 
   async function handleRunDiscrepancyAudit() {
+    auditAbortRef.current?.abort();
+    const controller = new AbortController();
+    auditAbortRef.current = controller;
     setDiscrepancyReport(null);
     setDiscrepancyLoading(true);
     setErrorMsg('');
     try {
-      const report = await apiFetch<NonNullable<typeof discrepancyReport>>('/api/v1/smdr/discrepancies');
-      setDiscrepancyReport(report);
+      const report = await apiFetch<NonNullable<typeof discrepancyReport>>('/api/v1/smdr/discrepancies', {
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted) setDiscrepancyReport(report);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to run read-only discrepancy audit');
+      if (!controller.signal.aborted) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to run read-only discrepancy audit');
+      }
     } finally {
-      setDiscrepancyLoading(false);
+      if (auditAbortRef.current === controller) {
+        auditAbortRef.current = null;
+        setDiscrepancyLoading(false);
+      }
     }
   }
 
@@ -453,7 +481,11 @@ export function SmdrInspectorView({
     try {
       await navigator.clipboard.writeText(text);
       setCopiedRaw(true);
-      setTimeout(() => setCopiedRaw(false), 1800);
+      if (copiedRawTimerRef.current !== null) window.clearTimeout(copiedRawTimerRef.current);
+      copiedRawTimerRef.current = window.setTimeout(() => {
+        copiedRawTimerRef.current = null;
+        setCopiedRaw(false);
+      }, 1800);
     } catch {
       setNotice('Copy to clipboard unavailable.');
     }
@@ -473,7 +505,7 @@ export function SmdrInspectorView({
   const unresolvedCount = loadedSite === siteFilter ? pagination.unresolved : 0;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5" data-inspector-root>
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
@@ -485,55 +517,19 @@ export function SmdrInspectorView({
         </div>
 
         <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
-          <div className="glass-seg" role="tablist" aria-label="SMDR Inspector sections">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subTab === 'stream'}
-              onClick={() => setSubTab('stream')}
-              className="glass-seg-btn text-slate-700 dark:text-slate-300"
-            >
-              Live Verification
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subTab === 'raw'}
-              onClick={() => setSubTab('raw')}
-              className="glass-seg-btn text-slate-700 dark:text-slate-300"
-            >
-              Raw vs Parsed
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subTab === 'quarantine'}
-              onClick={() => setSubTab('quarantine')}
-              className="glass-seg-btn text-slate-700 dark:text-slate-300"
-            >
-              Quarantine{unresolvedCount > 0 ? ` (${unresolvedCount})` : ''}
-            </button>
-            {canManageSmdr && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={subTab === 'import'}
-                onClick={() => setSubTab('import')}
-                className="glass-seg-btn text-slate-700 dark:text-slate-300"
-              >
-                Import Capture
-              </button>
-            )}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subTab === 'map'}
-              onClick={() => setSubTab('map')}
-              className="glass-seg-btn text-slate-700 dark:text-slate-300"
-            >
-              Field Offset Map
-            </button>
-          </div>
+          <Tabs
+            idPrefix="smdr-inspector"
+            ariaLabel="SMDR Inspector sections"
+            value={subTab}
+            onChange={setSubTab}
+            items={[
+              { id: 'stream', label: 'Live Verification' },
+              { id: 'raw', label: 'Raw vs Parsed' },
+              { id: 'quarantine', label: `Quarantine${unresolvedCount > 0 ? ` (${unresolvedCount})` : ''}` },
+              ...(canManageSmdr ? [{ id: 'import' as const, label: 'Import Capture' }] : []),
+              { id: 'map', label: 'Field Offset Map' },
+            ]}
+          />
 
           <button
             type="button"
@@ -565,6 +561,12 @@ export function SmdrInspectorView({
           )}
         </div>
       )}
+      <div
+        id={getTabPanelId('smdr-inspector', subTab)}
+        role="tabpanel"
+        aria-labelledby={getTabId('smdr-inspector', subTab)}
+        className="space-y-5"
+      >
       {subTab !== 'stream' && !dataReady && (loading || failedPage === null) && (
         <p role="status" className="glass-panel rounded-[18px] p-5 text-xs">Loading inspector data…</p>
       )}
@@ -946,7 +948,12 @@ export function SmdrInspectorView({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setDiscrepancyReport(null)}
+                  onClick={() => {
+                    auditAbortRef.current?.abort();
+                    auditAbortRef.current = null;
+                    setDiscrepancyLoading(false);
+                    setDiscrepancyReport(null);
+                  }}
                   className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
                 >
                   Close
@@ -1208,6 +1215,7 @@ export function SmdrInspectorView({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }
