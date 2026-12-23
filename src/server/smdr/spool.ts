@@ -182,7 +182,8 @@ function parseSpoolLine(rawLine: string, fallbackFileName: string, lineIndex: nu
 export function readCommittedSpoolIds(pbxId: number): Set<string> {
   const ackPath = resolveSpoolFile(ackFileName(pbxId));
   const ids = new Set<string>();
-  if (!fs.existsSync(ackPath)) return ids;
+  const st = fs.lstatSync(ackPath, { throwIfNoEntry: false });
+  if (!st?.isFile()) return ids;
   const raw = fs.readFileSync(ackPath, 'utf8');
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();

@@ -146,21 +146,21 @@ export function PhoneChassis({
   keys,
   children,
 }: PhoneChassisProps) {
-  const [glare, setGlare] = React.useState({
-    x: 50,
-    y: 20,
-  });
+  const glareRef = React.useRef<HTMLDivElement>(null);
   const chassisRef = React.useRef<HTMLDivElement>(null);
   const [scale, setScale] = React.useState(1);
   React.useLayoutEffect(() => {
-    function e() {
-      const e = chassisRef.current;
-      if (!e || mode !== 'login' || window.innerWidth < 768) return setScale(1);
-      setScale(Math.max(0.72, Math.min(1, (window.innerHeight - 100) / (e.offsetHeight + 40))));
+    function updateScale() {
+      const el = chassisRef.current;
+      if (!el || mode !== 'login' || window.innerWidth < 768 || el.offsetHeight <= 0) {
+        setScale(1);
+        return;
+      }
+      setScale(Math.max(0.72, Math.min(1, (window.innerHeight - 100) / (el.offsetHeight + 40))));
     }
-    e();
-    window.addEventListener('resize', e);
-    return () => window.removeEventListener('resize', e);
+    updateScale();
+    window.addEventListener('resize', updateScale);
+    return () => window.removeEventListener('resize', updateScale);
   }, [mode]);
   const isEntering = transitionMode === 'entering';
   const enteringReduced = transitionMode === 'entering-reduced';
@@ -189,14 +189,12 @@ export function PhoneChassis({
             ease: 'easeOut',
           };
   function handlePointerMove(event: React.MouseEvent<HTMLDivElement>) {
-    if (reducedMotion || transitionMode !== 'none') return;
+    if (reducedMotion || transitionMode !== 'none' || !glareRef.current) return;
     const bounds = event.currentTarget.getBoundingClientRect();
     const xPercent = Math.round(((event.clientX - bounds.left) / Math.max(bounds.width, 1)) * 100);
     const yPercent = Math.round(((event.clientY - bounds.top) / Math.max(bounds.height, 1)) * 100);
-    setGlare({
-      x: xPercent,
-      y: yPercent,
-    });
+    glareRef.current.style.setProperty('--glare-x', `${xPercent}%`);
+    glareRef.current.style.setProperty('--glare-y', `${yPercent}%`);
   }
   return (
     <motion.div
@@ -247,9 +245,11 @@ export function PhoneChassis({
           }}
         >
           <div
+            ref={glareRef}
             className="pointer-events-none absolute inset-0 transition-opacity duration-300"
             style={{
-              background: `radial-gradient(520px circle at ${glare.x}% ${glare.y}%, rgba(255,255,255,0.06), transparent 60%)`,
+              background:
+                'radial-gradient(520px circle at var(--glare-x, 50%) var(--glare-y, 20%), rgba(255,255,255,0.06), transparent 60%)',
             }}
           />
           <div className="pointer-events-none absolute inset-[2px] rounded-[20px] border border-white/[0.06]" />

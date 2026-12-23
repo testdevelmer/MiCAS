@@ -2,7 +2,11 @@ import net from 'net';
 import { randomInt } from 'node:crypto';
 import { encodeFixedWidthRecord } from './profiles.ts';
 
-export const SIMULATOR_PORT = Number(process.env.SMDR_SIMULATOR_PORT || 11752);
+const parsedSimulatorPort = Number(process.env.SMDR_SIMULATOR_PORT || 11752);
+export const SIMULATOR_PORT =
+  Number.isInteger(parsedSimulatorPort) && parsedSimulatorPort >= 0 && parsedSimulatorPort <= 65535
+    ? parsedSimulatorPort
+    : 11752;
 
 const clients = new Set<net.Socket>();
 const pendingFragments = new Map<net.Socket, { tail: string; timer: ReturnType<typeof setTimeout> }>();
