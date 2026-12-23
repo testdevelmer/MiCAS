@@ -210,6 +210,22 @@ function isRegularFileInside(baseDir: string, filePath: string): boolean {
   return Boolean(st?.isFile());
 }
 
+function isAllowedBackupFileName(fileName: string): boolean {
+  if (!fileName || fileName.startsWith('.')) return false;
+  const lower = fileName.toLowerCase();
+  return (
+    lower.endsWith('.db') ||
+    lower.endsWith('.sqlite') ||
+    lower.endsWith('.sqlite3') ||
+    lower.endsWith('.tar.gz')
+  );
+}
+
+function sanitizeUploadFilename(raw: string | undefined, fallback: string): string {
+  const base = path.basename(String(raw ?? '').replace(/[\u0000-\u001f\u007f]+/g, '')).trim();
+  return (base || fallback).slice(0, 200);
+}
+
 class BootstrapAlreadyConfiguredError extends Error {}
 
 export const apiRouter = express.Router();
@@ -3173,7 +3189,14 @@ apiRouter.get('/smdr/stream', requireAuth, requireSmdrDiagnostics, (req, res) =>
       time_to_answer_sec, trunk_number, ani, dnis, call_identifier, account_code, diagnostics_json,
       error_code, error_message, ...capture
     } = row;
-    const diagnostics: unknown = diagnostics_json ? JSON.parse(diagnostics_json) : [];
+    let diagnostics: unknown = [];
+    if (diagnostics_json) {
+      try {
+        diagnostics = JSON.parse(diagnostics_json);
+      } catch {
+        diagnostics = [];
+      }
+    }
     return {
       ...capture,
       parsed: record_type ? {
@@ -3290,11 +3313,11 @@ apiRouter.post('/smdr/import', requireAuth, requireRole('System Administrator'),
   try {
     if (req.file) {
       resolvedUpload = path.resolve(req.file.path);
-      if (!resolvedUpload.startsWith(IMPORTS_DIR + path.sep)) {
+      if (!isRegularFileInside(IMPORTS_DIR, resolvedUpload)) {
         res.status(400).json({ error: 'Invalid upload path' });
         return;
       }
-      fileName = req.file.originalname;
+      fileName = sanitizeUploadFilename(req.file.originalname, 'imported_smdr.log');
       content = fs.readFileSync(resolvedUpload, 'utf8');
     }
 
@@ -4476,9 +4499,8 @@ function readUploadedImportFile(file: Express.Multer.File | undefined): string {
   if (!file) {
     throw Object.assign(new Error('No CSV file was uploaded.'), { status: 400 });
   }
-  const baseDir = path.resolve(IMPORTS_DIR);
   const resolved = path.resolve(file.path);
-  if (!resolved.startsWith(baseDir + path.sep)) {
+  if (!isRegularFileInside(IMPORTS_DIR, resolved)) {
     throw Object.assign(new Error('Invalid upload path.'), { status: 400 });
   }
   return fs.readFileSync(resolved, 'utf8');
@@ -4513,7 +4535,9 @@ const carrierMappingSchema = z.object({
 });
 
 function formatCsvFilename(value: string): string {
-  return value.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'carrier-reconciliation';
+  const withoutExt = value.replace(/\.csv$/i, '');
+  const stem = withoutExt.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 76);
+  return `${stem || 'carrier-reconciliation'}.csv`;
 }
 
 apiRouter.get(
@@ -4550,7 +4574,7 @@ apiRouter.post(
       const parsed = parseCsvRecords(csvText);
       const suggestedMapping = suggestColumnMapping(parsed.headers);
       res.json({
-        filename: req.file?.originalname || 'carrier-invoice.csv',
+        filename: sanitizeUploadFilename(req.file?.originalname, 'carrier-invoice.csv'),
         headers: parsed.headers,
         sampleRows: parsed.rows.slice(0, 5),
         totalRows: parsed.totalRows,
@@ -4657,7 +4681,7 @@ apiRouter.post(
             metaParsed.data.providerName,
             metaParsed.data.invoiceNumber,
             metaParsed.data.invoiceDate || null,
-            (req.file?.originalname || 'carrier-invoice.csv').slice(0, 200),
+            sanitizeUploadFilename(req.file?.originalname, 'carrier-invoice.csv'),
             checksum,
             JSON.stringify(mapping),
             tolerances.timeToleranceSec,
@@ -8748,9 +8772,9 @@ apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator'
   const backups = fs.existsSync(BACKUPS_DIR)
     ? fs
         .readdirSync(BACKUPS_DIR)
-        .filter((f) => f.endsWith('.db') || f.endsWith('.sqlite') || f.endsWith('.sqlite3') || f.endsWith('.tar.gz'))
+        .filter((f) => isAllowedBackupFileName(f))
         .map((f) => {
-          const st = fs.statSync(path.join(BACKUPS_DIR, f), { throwIfNoEntry: false });
+          const st = fs.lstatSync(path.join(BACKUPS_DIR, f), { throwIfNoEntry: false });
           return st && st.isFile()
             ? {
                 fileName: f,
@@ -9047,6 +9071,10 @@ apiRouter.get('/admin/backup/download', requireAuth, requireRole('System Adminis
 
 apiRouter.get('/admin/backups/:fileName', requireAuth, requireRole('System Administrator'), (req, res) => {
   const cleanName = path.basename(String(req.params.fileName));
+  if (!isAllowedBackupFileName(cleanName)) {
+    res.status(400).json({ error: 'Invalid backup filename' });
+    return;
+  }
   const target = path.resolve(BACKUPS_DIR, cleanName);
   if (!isRegularFileInside(BACKUPS_DIR, target)) {
     res.status(404).json({ error: 'Backup not found' });
@@ -9073,7 +9101,7 @@ apiRouter.post(
     const originalName = path.basename(req.file.originalname || 'uploaded-backup.db');
     const ext = path.extname(originalName).toLowerCase();
 
-    if (!resolvedUpload.startsWith(IMPORTS_DIR + path.sep)) {
+    if (!isRegularFileInside(IMPORTS_DIR, resolvedUpload)) {
       res.status(400).json({ error: 'Invalid upload path' });
       return;
     }
@@ -9243,12 +9271,15 @@ apiRouter.get('/admin/commissioning', requireAuth, requireRole('System Administr
   };
   if (row?.value) {
     try {
-      const parsed = JSON.parse(row.value) as typeof state;
-      state = {
-        wizard: parsed.wizard ?? {},
-        acceptance: parsed.acceptance ?? {},
-        updatedAt: parsed.updatedAt,
-      };
+      const parsed: unknown = JSON.parse(row.value);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const obj = parsed as Partial<typeof state>;
+        state = {
+          wizard: obj.wizard && typeof obj.wizard === 'object' && !Array.isArray(obj.wizard) ? obj.wizard : {},
+          acceptance: obj.acceptance && typeof obj.acceptance === 'object' && !Array.isArray(obj.acceptance) ? obj.acceptance : {},
+          updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : undefined,
+        };
+      }
     } catch {
       // ignore malformed JSON
     }
@@ -9272,8 +9303,14 @@ apiRouter.put('/admin/commissioning', requireAuth, requireRole('System Administr
   let current = { wizard: {} as Record<string, boolean>, acceptance: {} as Record<string, boolean> };
   if (existingRow?.value) {
     try {
-      const p = JSON.parse(existingRow.value) as typeof current;
-      current = { wizard: p.wizard ?? {}, acceptance: p.acceptance ?? {} };
+      const parsed: unknown = JSON.parse(existingRow.value);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const obj = parsed as Partial<typeof current>;
+        current = {
+          wizard: obj.wizard && typeof obj.wizard === 'object' && !Array.isArray(obj.wizard) ? obj.wizard : {},
+          acceptance: obj.acceptance && typeof obj.acceptance === 'object' && !Array.isArray(obj.acceptance) ? obj.acceptance : {},
+        };
+      }
     } catch {
       // ignore
     }

@@ -250,7 +250,16 @@ export function ReportsAlertsView({
   const catalogSectionRef = useRef<HTMLElement | null>(null);
   const catalogRequest = useRef(0);
   const drillRequestRef = useRef(0);
+  const copiedCsvTimerRef = useRef<number | null>(null);
   const [catalogHeight, setCatalogHeight] = useState<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedCsvTimerRef.current !== null) {
+        window.clearTimeout(copiedCsvTimerRef.current);
+      }
+    };
+  }, []);
 
   const numericSiteId = siteFilter !== 'all' ? Number(siteFilter) : undefined;
   const siteOverride = savedSite?.global === siteFilter ? savedSite : null;
@@ -506,7 +515,13 @@ export function ReportsAlertsView({
       const text = rows.map(row => row.map(escapeCsvCell).join(',')).join('\n');
       await navigator.clipboard.writeText(text);
       setCopiedCsv(true);
-      setTimeout(() => setCopiedCsv(false), 1800);
+      if (copiedCsvTimerRef.current !== null) {
+        window.clearTimeout(copiedCsvTimerRef.current);
+      }
+      copiedCsvTimerRef.current = window.setTimeout(() => {
+        copiedCsvTimerRef.current = null;
+        setCopiedCsv(false);
+      }, 1800);
     } catch {
       setErrorMsg('Clipboard access is unavailable. Use CSV download instead.');
     }

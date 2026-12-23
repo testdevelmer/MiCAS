@@ -54,13 +54,18 @@ function RunHistory({ id, refreshKey }: { id: number; refreshKey: number }) {
   const [error, setError] = useState('');
   const [version, setVersion] = useState(0);
   const [downloadError, setDownloadError] = useState('');
+  const [downloadingRunId, setDownloadingRunId] = useState<number | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     setError('');
     setRuns(undefined);
     apiFetch<{ runs: ReportScheduleRun[] }>(`/api/v1/reports/schedules/${id}/runs`, { signal: controller.signal })
       .then(data => { if (!controller.signal.aborted) setRuns(data.runs); })
-      .catch(err => { if (!controller.signal.aborted) setError(err.message || 'Unable to load run history.'); });
+      .catch(err => {
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : 'Unable to load run history.');
+        }
+      });
     return () => controller.abort();
   }, [id, refreshKey, version]);
 
@@ -84,11 +89,23 @@ function RunHistory({ id, refreshKey }: { id: number; refreshKey: number }) {
                   <p>{run.start_date} to {run.end_date}</p>
                   <p className="app-muted">Started {formatTimestamp(run.started_at)} UTC</p>
                 </div>
-                {run.job_id && <button type="button" className={button} onClick={() => {
-                  setDownloadError('');
-                  apiDownload(`/api/v1/reports/${run.job_id}/download`, run.file_name || 'scheduled-report')
-                    .catch(err => setDownloadError(err.message));
-                }}>Download export</button>}
+                {run.job_id && (
+                  <button
+                    type="button"
+                    className={button}
+                    disabled={downloadingRunId === run.id}
+                    onClick={() => {
+                      if (downloadingRunId === run.id) return;
+                      setDownloadError('');
+                      setDownloadingRunId(run.id);
+                      apiDownload(`/api/v1/reports/${run.job_id}/download`, run.file_name || 'scheduled-report')
+                        .catch(err => setDownloadError(err instanceof Error ? err.message : 'Unable to download export.'))
+                        .finally(() => setDownloadingRunId(current => (current === run.id ? null : current)));
+                    }}
+                  >
+                    {downloadingRunId === run.id ? 'Downloading…' : 'Download export'}
+                  </button>
+                )}
               </div>
               {run.error && <p className={errorStyle}>{run.error}</p>}
               {run.deliveries.map(delivery => (
