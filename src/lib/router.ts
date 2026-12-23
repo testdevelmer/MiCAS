@@ -294,8 +294,11 @@ export function formatRouteHash(state: RouteState): string {
     if (c.sortBy && c.sortDir && !(c.sortBy === 'started_at' && c.sortDir === 'desc')) {
       params.set('sort', `${c.sortBy}:${c.sortDir}`);
     }
-    for (const key of [...ID_KEYS, ...MONEY_KEYS, 'extensionNumber', 'trunkKey', 'primaryTrunkKey', 'reportType'] as const) {
+    for (const key of [...ID_KEYS, ...MONEY_KEYS, 'extensionNumber', 'trunkKey', 'reportType'] as const) {
       if (c[key] !== undefined) params.set(key, String(c[key]));
+    }
+    if (c.reportType === 'trunk_concurrency' && c.primaryTrunkKey !== undefined) {
+      params.set('primaryTrunkKey', c.primaryTrunkKey);
     }
     if (c.extensionNumber !== undefined && c.extensionSource) params.set('extensionSource', c.extensionSource);
     if (c.defaultDrawerTab) params.set('tab', c.defaultDrawerTab);
@@ -304,8 +307,8 @@ export function formatRouteHash(state: RouteState): string {
     if (c.limit && VALID_LIMITS.has(c.limit) && (c.limit !== 25 || (c.page ?? 1) > 1)) {
       params.set('limit', String(c.limit));
     }
-    if (c.page && c.page > 1) params.set('page', String(c.page));
-    if (c.callId && c.callId > 0) params.set('call', String(c.callId));
+    if (c.page && Number.isSafeInteger(c.page) && c.page > 1) params.set('page', String(c.page));
+    if (c.callId && Number.isSafeInteger(c.callId) && c.callId > 0) params.set('call', String(c.callId));
   }
 
   const qs = params.toString();

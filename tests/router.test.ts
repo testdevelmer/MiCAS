@@ -151,4 +151,11 @@ it('preserves the repeated destination threshold across reloads', () => {
 it('preserves the occupied channel and primary route of a transfer on reload', () => {
   const calls = { reportType: 'trunk_concurrency', trunkKey: 'ID:T081', primaryTrunkKey: 'TG:5' };
   expect(parseRouteHash(formatRouteHash({ module: 'calls', siteFilter: 'all', calls }))?.calls).toEqual(calls);
+  expect(
+    formatRouteHash({
+      module: 'calls',
+      siteFilter: 'all',
+      calls: { reportType: 'summary', primaryTrunkKey: 'TG:5', page: 1.5, callId: Number.NaN },
+    })
+  ).toBe('#/calls?reportType=summary');
 });

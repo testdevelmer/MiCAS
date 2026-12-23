@@ -224,6 +224,7 @@ export default function App() {
   const [sites, setSites] = useState<Array<{ id: number; name: string }>>([]);
   const [alertBadge, setAlertBadge] = useState<{ user: SessionUser; site: string; count: number } | null>(null);
   const alertsRequest = useRef<AbortController | null>(null);
+  const sitesRequest = useRef<AbortController | null>(null);
   const openAlertsCount = alertBadge?.user === user && alertBadge.site === siteFilter ? alertBadge.count : 0;
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => readStoredSidebarCollapsed());
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -272,6 +273,7 @@ export default function App() {
     setTransitionMode('none');
     setAuthToken(null);
     alertsRequest.current?.abort();
+    sitesRequest.current?.abort();
     setSessionNotice(notice);
     setActiveTab('dashboard');
     setSiteFilter('all');
@@ -425,8 +427,14 @@ export default function App() {
 
   const loadSites = useCallback(() => {
     if (!user) return Promise.resolve();
-    return apiFetch<{ sites: Array<{ id: number; name: string }> }>('/api/v1/organization')
+    sitesRequest.current?.abort();
+    const request = new AbortController();
+    sitesRequest.current = request;
+    return apiFetch<{ sites: Array<{ id: number; name: string }> }>('/api/v1/organization', {
+      signal: request.signal,
+    })
       .then((res) => {
+        if (request.signal.aborted) return;
         setSites(res.sites);
         setSiteFilter((prev) =>
           prev === 'all' || res.sites.some((s) => String(s.id) === prev) ? prev : 'all'
@@ -459,7 +467,8 @@ export default function App() {
   }, [clearWorkspace, refreshAuthStatus]);
 
   useEffect(() => {
-    loadSites();
+    void loadSites();
+    return () => sitesRequest.current?.abort();
   }, [loadSites]);
 
   useEffect(() => {
