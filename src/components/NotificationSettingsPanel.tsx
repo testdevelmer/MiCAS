@@ -111,6 +111,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
 
   async function handleSaveSmtp(e: FormEvent) {
     e.preventDefault();
+    if (savingSmtp) return;
     setNotice('');
     setErrorMsg('');
     setSavingSmtp(true);
@@ -191,6 +192,8 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
     setWhEnabled(wh.enabled);
     setWhSecret('');
     setWhClearSecret(false);
+    setNotice('');
+    setErrorMsg('');
     setShowWebhookForm(true);
   }
 
@@ -202,6 +205,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
 
   async function handleSaveWebhook(e: FormEvent) {
     e.preventDefault();
+    if (savingWh) return;
     if (whEvents.length === 0) {
       setErrorMsg('Select at least one event type for the webhook.');
       return;

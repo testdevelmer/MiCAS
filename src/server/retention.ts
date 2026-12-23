@@ -472,6 +472,9 @@ export function runDataRetention(options?: {
   policyOverride?: Partial<DataRetentionPolicy>;
   now?: number;
 }): DataRetentionRunResult {
+  if (isDatabaseRestoreInProgress()) {
+    throw new Error('Cannot run data retention while a database restore is in progress.');
+  }
   if (retentionRunInProgress) {
     throw new Error('A data retention and archival job is already running.');
   }

@@ -106,10 +106,17 @@ export function PeriodComparison({
           const prev = comparison.previous.totals[id];
           const diff = cur - prev;
           const pct = prev > 0 ? `${diff > 0 ? '+' : ''}${Math.round(((cur - prev) * 1000) / prev) / 10}%` : '—';
+          const positiveGood = id !== 'unanswered';
+          const varianceColor =
+            diff === 0
+              ? chartTheme.muted
+              : (positiveGood ? diff > 0 : diff < 0)
+                ? chartTheme.good
+                : chartTheme.warn;
           return formatChartTooltipHtml(chartTheme, labels[idx], [
             { name: 'Current', value: fmt(cur), color: chartTheme.accent },
             { name: 'Previous', value: fmt(prev), color: chartTheme.muted },
-            { name: 'Variance', value: `${diff > 0 ? '+' : ''}${fmt(diff)} (${pct})`, color: diff >= 0 ? chartTheme.good : chartTheme.warn },
+            { name: 'Variance', value: `${diff > 0 ? '+' : ''}${fmt(diff)} (${pct})`, color: varianceColor },
           ]);
         },
       },

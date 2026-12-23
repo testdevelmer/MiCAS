@@ -49,6 +49,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     const trimmed = message.trim();
     if (!trimmed) return;
     const id = nextIdRef.current++;
+    while (timersRef.current.size >= 5) {
+      const oldestId = timersRef.current.keys().next().value;
+      if (oldestId === undefined) break;
+      const oldestTimer = timersRef.current.get(oldestId);
+      if (oldestTimer !== undefined) window.clearTimeout(oldestTimer);
+      timersRef.current.delete(oldestId);
+    }
     setToasts((prev) => [...prev.slice(-4), { id, tone, message: trimmed }]);
     const duration = tone === 'error' ? 7000 : 4000;
     const timer = window.setTimeout(() => {
