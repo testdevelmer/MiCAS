@@ -220,6 +220,10 @@ export function markSpoolEntriesCommitted(pbxId: number, entryIds: string[]): vo
   );
   if (cleanIds.length === 0) return;
   const ackPath = resolveSpoolFile(ackFileName(pbxId));
+  const st = fs.lstatSync(ackPath, { throwIfNoEntry: false });
+  if (st && !st.isFile()) {
+    throw new Error('Refusing to append to non-regular spool acknowledgement file.');
+  }
   appendLines(ackPath, cleanIds.join('\n') + '\n');
 }
 
@@ -464,7 +468,11 @@ export function listExpiredCommittedSpoolSegments(
 
 function compactSpoolAckFile(pbxId: number): void {
   const ackPath = resolveSpoolFile(ackFileName(pbxId));
-  if (!fs.existsSync(ackPath)) return;
+  const st = fs.lstatSync(ackPath, { throwIfNoEntry: false });
+  if (!st) return;
+  if (!st.isFile()) {
+    throw new Error('Refusing to compact non-regular spool acknowledgement file.');
+  }
 
   const committed = readCommittedSpoolIds(pbxId);
   if (committed.size === 0) {

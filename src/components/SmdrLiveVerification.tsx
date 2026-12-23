@@ -102,6 +102,11 @@ export function SmdrLiveVerification({
   const filterKey = `${siteFilter}:${pbxId}:${source}`;
 
   useEffect(() => {
+    setPbxId('all');
+    setSelectedCapture(null);
+  }, [siteFilter]);
+
+  useEffect(() => {
     const query = new URLSearchParams({ limit: '35', pbxId, source });
     if (siteFilter !== 'all') query.set('siteId', siteFilter);
     const requestKey = `${query}:${refreshKey}`;

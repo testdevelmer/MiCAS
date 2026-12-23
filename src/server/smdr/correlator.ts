@@ -714,11 +714,11 @@ function evaluateAlertsForCall(
         SELECT d.name, (SELECT SUM(subscriber_charge_centavos) FROM logical_calls WHERE department_id=d.id) AS total
         FROM logical_calls current_call JOIN departments d ON d.id=current_call.department_id
         WHERE current_call.id=? AND
-          (SELECT SUM(subscriber_charge_centavos) FROM (
+          COALESCE((SELECT SUM(subscriber_charge_centavos) FROM (
             SELECT subscriber_charge_centavos FROM logical_calls
             WHERE department_id=d.id AND subscriber_charge_centavos>0
             ORDER BY subscriber_charge_centavos DESC LIMIT 128
-          )) + COALESCE((SELECT SUM(subscriber_charge_centavos) FROM logical_calls
+          )), 0) + COALESCE((SELECT SUM(subscriber_charge_centavos) FROM logical_calls
                          WHERE department_id=d.id AND subscriber_charge_centavos<0), 0) < ?
       `).get(logicalCallId, r.threshold_value + increase) as { name: string; total: number } | undefined;
       if (spend && spend.total >= r.threshold_value && spend.total - increase < r.threshold_value) {

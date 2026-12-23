@@ -354,3 +354,28 @@ it('keeps the original quarantine after an interrupted mixed file was already re
   expect(recoverStartupCaptures()).toMatchObject({ recovered: 0, acknowledged: 2 });
   expect(db.prepare('SELECT id FROM smdr_parse_errors').all()).toHaveLength(1);
 });
+
+it('refuses to append spool acknowledgements through a symlink', () => {
+  const outside = path.join(dir, 'outside.txt');
+  fs.writeFileSync(outside, 'keep', 'utf8');
+  fs.mkdirSync(SPOOL_DIR, { recursive: true });
+  const ackLink = path.join(SPOOL_DIR, 'pbx_1.acks');
+  fs.symlinkSync(outside, ackLink);
+  expect(() => markSpoolEntryCommitted(1, 'entry-1')).toThrow(/non-regular/i);
+  expect(fs.readFileSync(outside, 'utf8')).toBe('keep');
+});
+
+it('handles malformed received_at timestamps when inspecting overlap review records', () => {
+  const rawId = Number(
+    db.prepare(
+      `INSERT INTO raw_smdr_records (pbx_id, received_at, source_type, import_year, raw_text, record_length, parse_status)
+       VALUES (1, 'not-a-date', 'import', 2026, ?, ?, 'quarantined')`
+    ).run(a, a.length).lastInsertRowid
+  );
+  db.prepare(
+    `INSERT INTO smdr_parse_errors (raw_record_id, pbx_id, error_code, error_message, raw_text, record_length)
+     VALUES (?, 1, 'OVERLAP_DUPLICATE_REVIEW', 'Overlap review', ?, ?)`
+  ).run(rawId, a, a.length);
+  const report = inspectBillingAndRecoveryDiscrepancies();
+  expect(report.possibleCrossFileDuplicates).toHaveLength(1);
+});

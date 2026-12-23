@@ -31,7 +31,7 @@ declare global {
 }
 
 const hasConfiguredSecret =
-  Boolean(process.env.SMDR_SESSION_SECRET && process.env.SMDR_SESSION_SECRET.length >= 16);
+  Boolean(process.env.SMDR_SESSION_SECRET && process.env.SMDR_SESSION_SECRET.trim().length >= 16);
 
 if (process.env.NODE_ENV === 'production' && !hasConfiguredSecret) {
   console.warn(
@@ -200,7 +200,15 @@ export function verifyToken(token: string): SessionUser | null {
 
   try {
     const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-    if (!parsed || !databaseScope || parsed.scope !== databaseScope || typeof parsed.sub !== 'number' || parsed.exp < Date.now()) {
+    if (
+      !parsed ||
+      !databaseScope ||
+      parsed.scope !== databaseScope ||
+      typeof parsed.sub !== 'number' ||
+      typeof parsed.exp !== 'number' ||
+      !Number.isFinite(parsed.exp) ||
+      parsed.exp < Date.now()
+    ) {
       return null;
     }
     const row = db

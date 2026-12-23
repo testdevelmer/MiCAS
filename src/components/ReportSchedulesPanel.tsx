@@ -1,5 +1,5 @@
 import { Plus, RefreshCw } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiDownload, apiFetch, formatTimestamp } from '../lib/api.ts';
 import type { ReportScheduleRun, ReportSettings, SavedReport } from '../types/smdr.ts';
 
@@ -55,9 +55,14 @@ function RunHistory({ id, refreshKey }: { id: number; refreshKey: number }) {
   const [version, setVersion] = useState(0);
   const [downloadError, setDownloadError] = useState('');
   const [downloadingRunId, setDownloadingRunId] = useState<number | null>(null);
+  const activeKeyRef = useRef('');
   useEffect(() => {
+    const key = `${id}:${refreshKey}:${version}`;
+    activeKeyRef.current = key;
     const controller = new AbortController();
     setError('');
+    setDownloadError('');
+    setDownloadingRunId(null);
     setRuns(undefined);
     apiFetch<{ runs: ReportScheduleRun[] }>(`/api/v1/reports/schedules/${id}/runs`, { signal: controller.signal })
       .then(data => { if (!controller.signal.aborted) setRuns(data.runs); })
@@ -66,7 +71,10 @@ function RunHistory({ id, refreshKey }: { id: number; refreshKey: number }) {
           setError(err instanceof Error ? err.message : 'Unable to load run history.');
         }
       });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      activeKeyRef.current = '';
+    };
   }, [id, refreshKey, version]);
 
   return (
@@ -96,11 +104,20 @@ function RunHistory({ id, refreshKey }: { id: number; refreshKey: number }) {
                     disabled={downloadingRunId === run.id}
                     onClick={() => {
                       if (downloadingRunId === run.id) return;
+                      const reqKey = activeKeyRef.current;
                       setDownloadError('');
                       setDownloadingRunId(run.id);
                       apiDownload(`/api/v1/reports/${run.job_id}/download`, run.file_name || 'scheduled-report')
-                        .catch(err => setDownloadError(err instanceof Error ? err.message : 'Unable to download export.'))
-                        .finally(() => setDownloadingRunId(current => (current === run.id ? null : current)));
+                        .catch(err => {
+                          if (activeKeyRef.current === reqKey) {
+                            setDownloadError(err instanceof Error ? err.message : 'Unable to download export.');
+                          }
+                        })
+                        .finally(() => {
+                          if (activeKeyRef.current === reqKey) {
+                            setDownloadingRunId(current => (current === run.id ? null : current));
+                          }
+                        });
                     }}
                   >
                     {downloadingRunId === run.id ? 'Downloading…' : 'Download export'}

@@ -2751,13 +2751,15 @@ export function inspectBillingAndRecoveryDiscrepancies(): BillingAndRecoveryDisc
   );
 
   for (const ov of overlapReviewRows) {
-    const parsedOv = parseSmdrRecord(ov.rawText, ov.parserProfile, new Date(ov.receivedAt), {
+    const refMs = Date.parse(ov.receivedAt);
+    const refDate = Number.isFinite(refMs) ? new Date(refMs) : new Date();
+    const parsedOv = parseSmdrRecord(ov.rawText, ov.parserProfile, refDate, {
       mode: 'historical',
       importYear: ov.importYear,
       startDate: ov.importStartDate,
       endDate: ov.importEndDate,
     });
-    const occKey = buildOccurrenceKeyFromParsed(ov.pbxId, parsedOv, new Date(ov.receivedAt));
+    const occKey = buildOccurrenceKeyFromParsed(ov.pbxId, parsedOv, refDate);
     if (!occKey || !parsedOv.ok) continue;
 
     const day = (parsedOv.startedAtIso ?? ov.receivedAt).slice(0, 10);
