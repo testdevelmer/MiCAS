@@ -532,3 +532,17 @@ it('counts each SMDR cost once across invoice batches while keeping each review 
     varianceTotalCentavos: 0, openDiscrepancyCount: 1 });
   expect(invoices.map((i: { smdr_total_centavos: number }) => i.smdr_total_centavos)).toEqual([600, 300]);
 });
+
+it('clamps out-of-range page requests on reconciliation invoice items to the last valid page', async () => {
+  const url = await reconcileLines([
+    '2026-11-01 10:00,09175550111,20,3.00,ClampA,,',
+    '2026-11-01 10:05,09175550222,20,3.00,ClampB,,',
+  ], 'ClampCheck');
+  const res = await fetch(url + '/items?page=99&pageSize=25', { headers: reviewHeaders() });
+  expect(res.status).toBe(200);
+  const body = await res.json();
+  expect(body.page).toBe(1);
+  expect(body.total).toBe(2);
+  expect(body.items).toHaveLength(2);
+});
+

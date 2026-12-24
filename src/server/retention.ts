@@ -584,7 +584,7 @@ export function runDataRetention(options?: {
     for (const backupPath of eligible.backupsToPrune) {
       const resolved = path.resolve(backupPath);
       if (!resolved.startsWith(BACKUPS_DIR + path.sep)) continue;
-      if (fs.existsSync(resolved)) {
+      if (fs.lstatSync(resolved, { throwIfNoEntry: false })?.isFile()) {
         fs.rmSync(resolved, { force: true });
         backupsPruned++;
       }

@@ -317,6 +317,7 @@ export function CarrierReconciliationPanel({
     setNotice('');
     setErrorMsg('');
     setShowUpload(false);
+    resetUploadForm();
     setShowRerun(false);
     setConfirmDeleteId(null);
     setEditingItemId(null);

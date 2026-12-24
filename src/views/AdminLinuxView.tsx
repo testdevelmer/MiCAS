@@ -1522,10 +1522,11 @@ export function AdminLinuxView({
 
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                  <label htmlFor="retention-raw-days" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                     Raw SMDR (Days)
                   </label>
                   <input
+                    id="retention-raw-days"
                     type="number"
                     min={0}
                     max={3650}
@@ -1541,10 +1542,11 @@ export function AdminLinuxView({
                 </div>
 
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                  <label htmlFor="retention-call-days" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                     Call Records (Days)
                   </label>
                   <input
+                    id="retention-call-days"
                     type="number"
                     min={0}
                     max={3650}
@@ -1560,10 +1562,11 @@ export function AdminLinuxView({
                 </div>
 
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                  <label htmlFor="retention-events-days" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                     Alerts &amp; Events (Days)
                   </label>
                   <input
+                    id="retention-events-days"
                     type="number"
                     min={0}
                     max={3650}
@@ -1579,10 +1582,11 @@ export function AdminLinuxView({
                 </div>
 
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                  <label htmlFor="retention-audit-days" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                     Audit Logs (Days)
                   </label>
                   <input
+                    id="retention-audit-days"
                     type="number"
                     min={0}
                     max={3650}
@@ -1598,10 +1602,11 @@ export function AdminLinuxView({
                 </div>
 
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                  <label htmlFor="retention-spool-days" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                     Disk Spool (Days)
                   </label>
                   <input
+                    id="retention-spool-days"
                     type="number"
                     min={0}
                     max={3650}
@@ -1617,10 +1622,11 @@ export function AdminLinuxView({
                 </div>
 
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                  <label htmlFor="retention-backup-count" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                     Keep DB Backups
                   </label>
                   <input
+                    id="retention-backup-count"
                     type="number"
                     min={0}
                     max={365}

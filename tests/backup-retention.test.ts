@@ -163,3 +163,26 @@ it('requires a new confirmation if an equally sized set of captures replaces the
     db.exec('ROLLBACK TO changedPreview; RELEASE changedPreview');
   }
 });
+
+it('ignores symlinked .db files during backup pruning and leaves their targets intact', () => {
+  const target = path.join(dir, 'external-snapshot.db');
+  const link = path.join(BACKUPS_DIR, 'smdr-insight-backup-2000-01-01.db');
+  fs.writeFileSync(target, 'external snapshot data');
+  fs.symlinkSync(target, link);
+  try {
+    const beforePreview = previewDataRetention({ backupRetentionCount: 3, archiveBeforePurge: false });
+    const regularCount = fs.readdirSync(BACKUPS_DIR).filter((name) => {
+      if (!name.endsWith('.db')) return false;
+      const stat = fs.lstatSync(path.join(BACKUPS_DIR, name), { throwIfNoEntry: false });
+      return Boolean(stat?.isFile() && stat.size > 0);
+    }).length;
+    expect(beforePreview.counts.backupsToPrune).toBe(Math.max(0, regularCount - 3));
+    runDataRetention({ policyOverride: { backupRetentionCount: 3, archiveBeforePurge: false } });
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(target)).toBe(true);
+  } finally {
+    fs.rmSync(link, { force: true });
+    fs.rmSync(target, { force: true });
+  }
+});
+

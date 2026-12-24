@@ -138,10 +138,11 @@ export function getTrunkConcurrency(filters: ReportFilterInput, where: { whereSq
   }>();
   for (const row of rows) {
     const route = row.groupId ? `TG:${row.groupId}` : `ID:${row.trunk}`;
-    const normalizedStart = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(row.startedAt)
+    const normalizedStart = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(row.startedAt)
       ? `${row.startedAt.replace(' ', 'T')}Z`
       : row.startedAt;
     const starting = Date.parse(normalizedStart);
+    if (!Number.isFinite(starting)) continue;
     const start = Math.max(from, starting);
     const end = Math.min(until, starting + row.durationSec * 1000);
     if (!(start < end)) continue;

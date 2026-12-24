@@ -2157,11 +2157,21 @@ apiRouter.get('/calls/:id', requireAuth, (req, res) => {
       roundingMode: parsedTrace.roundingMode ?? (hasRule ? ch.rule_rounding_mode : undefined),
       subscriberMarkupPct: parsedTrace.subscriberMarkupPct ?? (hasRule ? Number(ch.rule_subscriber_markup_pct) : undefined),
       minimumChargeCentavos: parsedTrace.minimumChargeCentavos ?? (hasRule ? Number(ch.rule_minimum_charge_centavos ?? 0) : 0),
-      fixedFeeCentavos: parsedTrace.fixedFeeCentavos ?? recomputed?.fixedFeeCentavos ?? 0,
+      fixedFeeCentavos:
+        typeof parsedTrace.fixedFeeCentavos === 'number' && Number.isFinite(parsedTrace.fixedFeeCentavos)
+          ? parsedTrace.fixedFeeCentavos
+          : recomputed?.fixedFeeCentavos ?? 0,
       markupAmountCentavos:
         parsedTrace.markupAmountCentavos ??
         recomputed?.markupAmountCentavos ??
-        Math.max(0, Number(ch.subscriber_charge_centavos ?? 0) - Number(ch.base_cost_centavos ?? 0) - Number(parsedTrace.fixedFeeCentavos ?? 0)),
+        Math.max(
+          0,
+          Number(ch.subscriber_charge_centavos ?? 0) -
+            Number(ch.base_cost_centavos ?? 0) -
+            (typeof parsedTrace.fixedFeeCentavos === 'number' && Number.isFinite(parsedTrace.fixedFeeCentavos)
+              ? parsedTrace.fixedFeeCentavos
+              : recomputed?.fixedFeeCentavos ?? 0)
+        ),
       traceSteps:
         savedSteps ? parsedTrace.traceSteps
           : recomputed?.traceSteps ?? savedAmounts,
@@ -4809,12 +4819,13 @@ apiRouter.get(
       return;
     }
 
-    const page = Math.max(1, parsePositiveInt(req.query.page) ?? 1);
+    const requestedPage = Math.max(1, parsePositiveInt(req.query.page) ?? 1);
     const pageSize = Math.min(200, Math.max(1, parsePositiveInt(req.query.pageSize) ?? 50));
-    const offset = (page - 1) * pageSize;
 
     const { whereSql, params } = buildReconciliationItemsQuery(invoiceId, req.query);
-    const total = db.prepare(`SELECT COUNT(*) ${reconciliationTables} WHERE ${whereSql}`).pluck().get(...params);
+    const total = Number(db.prepare(`SELECT COUNT(*) ${reconciliationTables} WHERE ${whereSql}`).pluck().get(...params) ?? 0);
+    const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / pageSize)));
+    const offset = (page - 1) * pageSize;
 
     const items = db
       .prepare(

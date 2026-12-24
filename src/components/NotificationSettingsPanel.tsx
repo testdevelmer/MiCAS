@@ -590,7 +590,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                 </label>
               </div>
 
-              {editingWebhookId && (
+              {editingWebhookId && webhooks.find((w) => w.id === editingWebhookId)?.secretSource === 'stored' && (
                 <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
                   <input
                     type="checkbox"
