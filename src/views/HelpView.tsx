@@ -65,32 +65,32 @@ const HELP_SECTIONS: HelpSectionMeta[] = [
     id: 'overview',
     title: '01. Getting Started & Architecture',
     summary: 'End-to-end call flow, first-time installation checklist, and workspace navigation.',
-    keywords: 'setup install bootstrap pipeline architecture tcp flow onboarding',
+    keywords: 'setup install bootstrap pipeline architecture tcp flow onboarding timezone unsaved changes',
   },
   {
     id: 'modules',
     title: '02. Modules & Workspace Guide',
     summary: 'Detailed walkthrough of every screen, tab, filter, and interactive drawer.',
-    keywords: 'dashboard call records accounting volume trends hourly extension recharts tariffs pbx organization reports alerts inspector audit admin',
+    keywords: 'dashboard call records accounting volume trends hourly extension recharts tariffs pbx organization reports alerts inspector audit admin unsaved changes discard',
   },
   {
     id: 'smdr',
     title: '03. MiVB SMDR Profiles & Parsing',
-    summary: 'All 8 SMDR formats (90–207 chars), Auto-Detect, and 36-field MiVB SMDR Options Guidelines.',
+    summary: 'All 10 SMDR profiles (90–207 chars), Auto-Detect, and 36-field MiVB SMDR Options Guidelines.',
     keywords:
-      'mitel mivb smdr 90 101 112 120 131 139 169 207 auto detect level1 level2 tcp 1752 quarantine transfer correlation options configuration guidelines golden rules meter pulses standardized call id network oli ani dnis mcd report transfers hot desk attendant',
+      'mitel mivb smdr 90 101 112 120 131 139 169 207 auto detect level1 level2 native standard tcp 1752 quarantine transfer correlation options configuration guidelines golden rules meter pulses standardized call id network oli ani dnis mcd report transfers hot desk attendant',
   },
   {
     id: 'rating',
     title: '04. PH Numbering & Tariff Rating',
-    summary: 'Philippine NTC area codes, User vs SMDR digit modes, rating precedence, and VAT formulas.',
-    keywords: 'philippines ntc area code 02 032 082 ndd mobile idd toll free private tie trunk markup vat formula rounding',
+    summary: 'Philippine NTC area codes, User vs SMDR digit modes, business timezone rating, and VAT formulas.',
+    keywords: 'philippines ntc area code 02 032 082 ndd mobile idd toll free private tie trunk markup vat formula rounding timezone enterprise site effective date override',
   },
   {
     id: 'billing',
     title: '05. Billing Periods, Chargebacks & Alerts',
     summary: 'Open vs locked accounting periods, adjustments, cost centers, and fraud monitoring rules.',
-    keywords: 'billing period lock adjustment chargeback cost center account code carrier invoice reconciliation csv variance smtp webhook slack teams delivery retry alert high cost after hours repeated destination spend limit',
+    keywords: 'billing period lock adjustment chargeback cost center account code carrier invoice reconciliation csv variance smtp webhook slack teams delivery retry alert acknowledge all high cost after hours repeated destination spend limit',
   },
   {
     id: 'rbac',
@@ -101,14 +101,14 @@ const HELP_SECTIONS: HelpSectionMeta[] = [
   {
     id: 'ops',
     title: '07. Audit Logs, Backups & Retention',
-    summary: 'Peer change tracking, database snapshots, verified restores, and automated .json.gz archival.',
-    keywords: 'audit logs security configuration other users export csv backup restore checkpoint sqlite quick_check diagnostics appearance theme dark mode light mode sound mute login phone node 26 secrets key retention archival purge json gz',
+    summary: 'Peer change tracking, time zone conventions, database snapshots, verified restores, and .json.gz archival.',
+    keywords: 'audit logs security configuration other users export csv backup restore checkpoint sqlite quick_check diagnostics appearance theme dark mode light mode sound mute login phone node 26 secrets key retention archival purge json gz timezone utc local',
   },
   {
     id: 'faq',
     title: '08. Troubleshooting & FAQ',
-    summary: 'Common diagnostic checks for UNRATED calls, INVALID digits, disconnected PBX, and locked periods.',
-    keywords: 'troubleshoot faq unrated invalid disconnected zero records employee attribution locked period',
+    summary: 'Common diagnostic checks for UNRATED calls, INVALID digits, timezones, unsaved edits, and locked periods.',
+    keywords: 'troubleshoot faq unrated invalid disconnected zero records employee attribution locked period timezone midnight unsaved discard',
   },
 ];
 
@@ -132,6 +132,16 @@ const SMDR_PROFILE_ROWS = [
     aniDnis: 'No',
     callIds: 'No',
     bestFor: 'Legacy MiVB setups with Extended Digit Length and ANI/DNIS disabled.',
+  },
+  {
+    code: 'mivb_standard_90',
+    name: 'MiVB Native Standard',
+    length: '90 chars',
+    timeRes: 'HH:MM (optional P)',
+    extensions: '4 chars',
+    aniDnis: 'No',
+    callIds: 'No',
+    bestFor: 'Native MiVoice Business DIS 90-char layout (HH:MM:SS duration, Digits Dialed before Called Party).',
   },
   {
     code: 'extended_101',
@@ -250,7 +260,7 @@ const MODULE_GUIDE: Array<{
       'In Unknown Extensions, choose Assign to select an employee or create one with a department. Review the start date. The assignment ends before any later assignment.',
       'Use Add to Organization in Unknown Trunks to map a channel on its PBX, or in Unknown Account Codes to link a code across all sites to a cost center. These changes apply to open calls.',
       'Filter independently by Carrier Cost, Subscriber Subtotal, and Total incl. Tax ranges alongside direction, destination, outcome, and text search. Percent signs and underscores match those characters literally.',
-      'Open a call and select Inspect leg on the Timeline to review its fields. Choose a field to highlight it in the raw record, if retained. Accounting shows the saved totals and labels any reconstructed calculation.',
+      'Open a call and select Inspect leg on the Timeline to review its fields. Choose a field to highlight and auto-center it in the raw record, if retained (re-centers automatically on resize). Accounting shows the saved totals and labels any reconstructed calculation.',
     ],
   },
   {
@@ -280,8 +290,8 @@ const MODULE_GUIDE: Array<{
     keyActions: [
       'Create multiple Tariff Plans with custom VAT % and effective-dated Rate Versions. Local landline calls are free by default; switch between Local: Free in Plan and Local: Bill by Rules (or use the toggle inside Edit Local tariff) to charge local calls per client requirements, then save your Local rates and re-rate open billing periods if needed.',
       'Choose Add country / IDD profile in the Tariff by call classification header, pick a country template (or custom prefix/regex), set the profile name, cost per minute, and markup %, then click Add. Select any IDD row to fine-tune its rules or click Save tariff changes to save a version.',
-      'Preview how draft rate edits impact historical open-period calls before publishing a new version.',
-      'Test Philippine number classification (16-case verification suite) and simulate exact centavo charges in Costing Simulator.',
+      'Preview how draft rate edits impact historical open-period calls before publishing a new version. Which published version counts as “today” follows the controller’s site timezone, then enterprise timezone (fallback Asia/Manila).',
+      'Test Philippine number classification (16-case verification suite) and click Try in simulator to jump to Costing Simulator without discarding unsaved rate edits. Scrollable classification, preview, and area code tables can be focused with Tab and scrolled via keyboard.',
     ],
   },
   {
@@ -294,7 +304,8 @@ const MODULE_GUIDE: Array<{
     keyActions: [
       'Run Test TCP to verify network and firewall reachability to each MiVB controller on port 1752.',
       'Inspect the 7-day × 24-hour Hourly Collection Coverage Heatmap to spot ingestion gaps or controller disconnects.',
-      'Set Parser Profile to Auto-Detect (90–207 chars) or pin a specific format, and link each controller to its NTC Home Area Code.',
+      'Set Parser Profile to Auto-Detect (90–207 chars) or pin a specific format, and link each controller to its NTC Home Area Code and Site Timezone. Connection timestamps (“since …”) display in your browser’s local time zone.',
+      'Unsaved controller edits prompt “Discard unsaved changes?” before leaving for another module or closing the tab.',
     ],
   },
   {
@@ -307,6 +318,7 @@ const MODULE_GUIDE: Array<{
       'Enterprise profile, multi-site hierarchy, departments, cost centers, employees, effective-dated extension assignments, Philippine NTC area codes, SIP trunk groups, and account codes.',
     keyActions: [
       'Map detected SMDR Trunk IDs (such as T001) to Public SIP/PRI Trunk Groups (with optional tariff overrides) or Private Tie-Trunks (always FREE).',
+      'Configure Enterprise and Site timezones in Structure & Sites (defaults to Asia/Manila). Site timezones override the enterprise timezone when resolving “today” for server tariff rating and current-active rate version overrides.',
       'In Extensions & History, select an extension, choose an employee and an effective date, then save. Select Unassigned and save to end the current assignment today. View history lists past and scheduled holders. Assignment dates use UTC and include the end date.',
       'Bulk import employees via CSV and configure billable vs non-billable Account Codes for client/project billing.',
     ],
@@ -342,7 +354,8 @@ const MODULE_GUIDE: Array<{
       'Tune thresholds (in PHP, Minutes, or Call Count) and enable/disable rules for High-Cost, Long Duration, IDD, After-Hours, Repeated Destination, and Department Spend Limit.',
       'Configure Direct SMTP Delivery and HMAC-signed JSON, Slack, or Microsoft Teams webhook endpoints (with encrypted secret storage or server env variables) for alert events, PBX collector alerts, and scheduled reports.',
       'Monitor the Delivery Log & Retries tab (up to 3 automatic exponential-backoff retries plus manual Retry), and jump directly from any alert to matching Call Records.',
-      'Acknowledge individual events or clear all open alerts for a site.',
+      'Acknowledge individual events or use Acknowledge all open (scoped to the selected site when a site filter is active). Confirmation dialogs close immediately on error so any error banner is visible right away.',
+      'Unsaved SMTP and Webhook configuration changes prompt “Discard unsaved changes?” before navigating to another module.',
     ],
   },
   {
@@ -500,6 +513,16 @@ const FAQ_ITEMS: Array<{ q: string; symptom: string; fix: string }> = [
     q: 'How do I check only configuration or billing changes made by other administrators?',
     symptom: 'Audit logs contain many routine sign-in events from your own session.',
     fix: 'Open Audit Logs, select Other Users Only in the scope switcher, and toggle Changes Only (Hide Logins). You can further filter by Operator, Module (Tariffs, Users, PBX, Accounting, etc.), date range, or export the filtered trail to CSV.',
+  },
+  {
+    q: 'Why does a scheduled tariff version become active on a different date than UTC?',
+    symptom: 'Around midnight UTC, a newly effective rate version activates earlier or later than expected for a branch controller.',
+    fix: 'Server tariff rating evaluates “today” in the business timezone rather than UTC: first the PBX controller’s site timezone, then the requested site timezone, then the enterprise timezone, falling back to Asia/Manila. Update the site or enterprise timezone under Organization → Structure & Sites (or the controller’s site in PBX Systems) if a branch operates in another zone.',
+  },
+  {
+    q: 'When does “Discard unsaved changes?” appear?',
+    symptom: 'A confirmation modal asks whether to stay on the page or discard edits when switching screens.',
+    fix: 'Edits in PBX Systems, Organization, Tariff Plans, and Alerts (SMTP/Webhook settings) are guarded against accidental navigation away to another module or browser refresh/close. Switching sub-tabs inside the same module—for example, clicking Try in simulator in Tariff Plans—keeps your in-progress edits without prompting.',
   },
 ];
 
@@ -737,7 +760,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                 </h3>
                 <ol className="space-y-2 text-xs text-slate-700 dark:text-slate-300 list-decimal list-inside">
                   <li>
-                    <span className="font-semibold text-slate-900 dark:text-slate-100">First-Run Setup:</span> Claim the initial Super Administrator account, set Company Name, MiVB Site Location, NTC Home Area Code (e.g., <span className="font-mono">02</span> NCR or <span className="font-mono">032</span> Cebu), and controller IP/port. New databases start with an empty directory, no calls and no scheduled report recipients.
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">First-Run Setup:</span> Claim the initial Super Administrator account, set Company Name, MiVB Site Location, Enterprise / Site Timezone (governs tariff effective-date activation; default <span className="font-mono">Asia/Manila</span>), NTC Home Area Code (e.g., <span className="font-mono">02</span> NCR or <span className="font-mono">032</span> Cebu), and controller IP/port. New databases start with an empty directory, no calls and no scheduled report recipients.
                   </li>
                   <li>
                     <span className="font-semibold text-slate-900 dark:text-slate-100">MiVB Options &amp; TCP Probe:</span> Enable MiVB SMDR Port, Real Time Reporting, Extended Level 1 &amp; 2, 24-Hr Time, and Standardized Call IDs. Verify reachability with <span className="font-medium">Test TCP</span> in PBX Systems.
@@ -871,7 +894,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                       03. Mitel MiVB SMDR Format Profiles (90–207 Chars)
                     </h2>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                      Supports Auto-Detect across eight fixed-width record lengths and the MiVB Native Standard layout, including records trimmed of trailing spaces during TCP transmission or text file export.
+                      Supports Auto-Detect across ten fixed-width profiles (eight standard/extended/level layouts plus both MiVB Native DIS layouts: Standard 90 and Extended Level 2 207), including records trimmed of trailing spaces during TCP transmission or text file export.
                     </p>
                   </div>
                   {!isDepartmentScopedRole(userRole) && <button
@@ -1140,6 +1163,10 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                   <div>
                     <span className="font-semibold text-slate-900 dark:text-slate-100">3. Subscriber Charge &amp; VAT: </span>
                     <span className="font-mono">subscriberCharge = round(baseCost &times; (100 + markupPct) / 100) + fixedFee</span>, followed by <span className="font-mono">tax = round(subscriberCharge &times; taxPct / 100)</span>.
+                  </div>
+                  <div>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">4. Business Timezone for Active Rate Versions: </span>
+                    When saving or publishing a rate version, refreshing the active published version, or running a re-rate with a current-active tariff override, MiCAS resolves &ldquo;today&rdquo; in <span className="font-medium">PBX Site Timezone</span> &rarr; <span className="font-medium">Site Timezone</span> &rarr; <span className="font-medium">Enterprise Timezone</span> (fallback <span className="font-mono">Asia/Manila</span>) instead of UTC.
                   </div>
                 </div>
 
@@ -1422,6 +1449,15 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                   </div>
                   <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
                     Run <span className="font-medium text-slate-800 dark:text-slate-200">Run System Check</span> inside Administration &rarr; System &amp; Appearance to verify SQLite integrity (<span className="font-mono">quick_check=ok</span>, WAL journal mode), writable spool/backup/archive/export directories, active TCP collectors, unresolved SMDR quarantine count, open billing periods, the <span className="font-medium text-slate-800 dark:text-slate-200">Node.js Runtime</span> (targeting Node.js 26 LTS; 22.12+ supported), and whether <span className="font-mono">SMDR_SESSION_SECRET</span> and <span className="font-mono">SMDR_SECRETS_KEY</span> are configured (pass/warn status only — secret values are never displayed). The <span className="font-medium text-slate-800 dark:text-slate-200">Commissioning</span> tab tracks your 5-step go-live wizard, acceptance sign-offs, and searchable Mitel MiVB SMDR Golden Rules.
+                  </p>
+                </div>
+
+                <div className="glass-subsurface rounded-[14px] p-3.5 text-xs space-y-1.5">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    Timestamps &amp; Time Zone Conventions
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                    Server event timestamps in <span className="font-medium text-slate-800 dark:text-slate-200">Alerts</span>, <span className="font-medium text-slate-800 dark:text-slate-200">Reports History</span>, <span className="font-medium text-slate-800 dark:text-slate-200">Administration</span>, <span className="font-medium text-slate-800 dark:text-slate-200">SMDR Inspector</span>, <span className="font-medium text-slate-800 dark:text-slate-200">Call Detail Drawer</span>, <span className="font-medium text-slate-800 dark:text-slate-200">Call Accounting</span> short dates, and <span className="font-medium text-slate-800 dark:text-slate-200">PBX Systems</span> (&ldquo;since &hellip;&rdquo;) display in your browser&rsquo;s local time zone with a short zone label where applicable. <span className="font-medium text-slate-800 dark:text-slate-200">Audit Logs</span> and <span className="font-medium text-slate-800 dark:text-slate-200">Extensions &amp; History</span> effective dates use <span className="font-mono">UTC</span>, while stored call start times reflect the controller&rsquo;s wall-clock timestamp. Server tariff rating (&ldquo;today&rdquo; for active rate versions) uses <span className="font-medium text-slate-800 dark:text-slate-200">Site Timezone</span> &rarr; <span className="font-medium text-slate-800 dark:text-slate-200">Enterprise Timezone</span> (fallback <span className="font-mono">Asia/Manila</span>).
                   </p>
                 </div>
               </section>
