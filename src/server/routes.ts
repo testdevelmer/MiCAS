@@ -9418,8 +9418,15 @@ apiRouter.post('/admin/retention/run', requireAuth, requireRole('System Administ
 });
 
 apiRouter.get('/admin/archives/:fileName', requireAuth, requireRole('System Administrator'), (req, res) => {
-  const cleanName = path.basename(String(req.params.fileName));
-  if (!cleanName || (!cleanName.endsWith('.json.gz') && !cleanName.endsWith('.json'))) {
+  const rawName = String(req.params.fileName);
+  const cleanName = path.basename(rawName);
+  if (
+    !cleanName ||
+    rawName !== cleanName ||
+    rawName.includes('\\') ||
+    rawName.includes('..') ||
+    (!cleanName.endsWith('.json.gz') && !cleanName.endsWith('.json'))
+  ) {
     res.status(400).json({ error: 'Invalid archive filename' });
     return;
   }
@@ -9725,10 +9732,10 @@ apiRouter.get('/audit-logs/export', requireAuth, requireRole('System Administrat
     `Exported ${rows.length} audit event(s) (scope=${filters.scope}, category=${filters.category}, excludeLogins=${filters.excludeLogins})`
   );
 
-  const stamp = new Date().toISOString().slice(0, 10);
+  const stamp = getBusinessTodayIso();
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="smdr-audit-logs-${stamp}.csv"`);
-  res.send(csvLines.join('\n'));
+  res.send(`\uFEFF${csvLines.join('\r\n')}`);
 });
 
 // Notification Settings, Webhooks, Test Sends, and Delivery Outbox / Retry Logs

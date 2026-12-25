@@ -24,6 +24,7 @@ import { formatChartTooltipHtml } from '../components/charts/TelemetryCharts.tsx
 import { Modal } from '../components/ui/Modal.tsx';
 import { getChartTheme, rgbaFromHex, useDocumentTheme } from '../lib/chart-theme.ts';
 import { IDD_COUNTRIES } from '../lib/idd-countries.ts';
+import { isSafeRegexPattern } from '../lib/regex-safety.ts';
 import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 
 interface TariffPlan {
@@ -1397,31 +1398,16 @@ export function AccountingTariffsView({
       setIddDraftError('Enter a profile name.');
       return;
     }
-    if (!pattern || pattern.length > 60) {
-      setIddDraftError('Prefix / Regex must be 1 to 60 characters.');
+    const regexCheck = isSafeRegexPattern(pattern);
+    if (!regexCheck.ok) {
+      setIddDraftError(regexCheck.error || 'Enter a valid prefix or regular expression (e.g. ^0081).');
       return;
-    }
-    if (
-      pattern !== '*' &&
-      (/(\+|\*|\{\d+,?\d*\})\s*\)*\s*(\+|\*|\?|\{\d+,?\d*\})/.test(pattern) ||
-        /\([^)]*(\+|\*)[^)]*\)\s*(\+|\*|\{)/.test(pattern))
-    ) {
-      setIddDraftError('Prefix / Regex contains unsafe nested quantifiers.');
-      return;
-    }
-    if (pattern !== '*') {
-      try {
-        new RegExp(pattern);
-      } catch {
-        setIddDraftError('Enter a valid prefix or regular expression (e.g. ^0081).');
-        return;
-      }
     }
     if (/^\^?0063(?:$|\D)/.test(pattern) || pattern === '^0063') {
       setIddDraftError('Philippine calls use domestic rates.');
       return;
     }
-    if (iddProfiles.some((r) => r.pattern === pattern)) {
+    if (iddProfiles.some((r) => r.pattern.trim() === pattern)) {
       setIddDraftError('This prefix / regex already has a profile.');
       return;
     }

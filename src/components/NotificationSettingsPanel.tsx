@@ -75,6 +75,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
   const [testingWhId, setTestingWhId] = useState<number | null>(null);
   const [confirmDeleteWhId, setConfirmDeleteWhId] = useState<number | null>(null);
   const [deletingWhId, setDeletingWhId] = useState<number | null>(null);
+  const [pendingWebhookSwitch, setPendingWebhookSwitch] = useState<{ kind: 'new' } | { kind: 'edit'; webhook: WebhookItem } | null>(null);
 
   const smtpDirty = !!smtp && (smtp.enabled !== smtpEnabled || smtp.host !== smtpHost.trim() ||
     smtp.port !== Number(smtpPort) || smtp.security !== smtpSecurity || smtp.username !== smtpUsername.trim() ||
@@ -149,7 +150,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
           port: Number(smtpPort),
           security: smtpSecurity,
           username: smtpUsername.trim(),
-          ...(smtpPassword ? { password: smtpPassword } : {}),
+          ...(smtpPassword && !smtpClearPassword ? { password: smtpPassword } : {}),
           clearPassword: smtpClearPassword,
           fromAddress: smtpFrom.trim(),
           alertRecipients: alertRecipients.trim(),
@@ -174,6 +175,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
   }
 
   async function handleTestSmtp() {
+    if (testingSmtp) return;
     if (!testEmail.trim()) {
       setErrorMsg('Enter a test recipient email address.');
       return;
@@ -205,10 +207,11 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
     setWhSecret('');
     setWhClearSecret(false);
     setErrorMsg('');
+    setPendingWebhookSwitch(null);
     setShowWebhookForm(false);
   }
 
-  function startEditWebhook(wh: WebhookItem) {
+  function applyEditWebhook(wh: WebhookItem) {
     setEditingWebhookId(wh.id);
     setWhName(wh.name);
     setWhUrl(wh.url);
@@ -219,7 +222,17 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
     setWhClearSecret(false);
     setNotice('');
     setErrorMsg('');
+    setPendingWebhookSwitch(null);
     setShowWebhookForm(true);
+  }
+
+  function startEditWebhook(wh: WebhookItem) {
+    if (editingWebhookId === wh.id && showWebhookForm) return;
+    if (webhookDirty) {
+      setPendingWebhookSwitch({ kind: 'edit', webhook: wh });
+      return;
+    }
+    applyEditWebhook(wh);
   }
 
   function toggleEvent(key: 'report' | 'alert' | 'collector') {
@@ -245,7 +258,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
         format: whFormat,
         events: whEvents,
         enabled: whEnabled,
-        ...(whSecret ? { signingSecret: whSecret } : {}),
+        ...(whSecret && !whClearSecret ? { signingSecret: whSecret } : {}),
         clearSecret: whClearSecret,
       };
       const url = '/api/v1/notifications/webhooks' + (editingWebhookId ? '/' + editingWebhookId : '');
@@ -265,6 +278,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
   }
 
   async function handleTestWebhook(id: number, name: string) {
+    if (testingWhId !== null) return;
     setNotice('');
     setErrorMsg('');
     setTestingWhId(id);
@@ -426,11 +440,21 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                 <input
                   type="password"
                   autoComplete="new-password"
-                  disabled={!canEdit || savingSmtp || smtp?.passwordSource === 'env'}
-                  placeholder={smtp?.passwordSource === 'stored' ? 'Leave blank to keep current password' : 'Enter SMTP password'}
+                  disabled={!canEdit || savingSmtp || smtp?.passwordSource === 'env' || smtpClearPassword}
+                  placeholder={
+                    smtpClearPassword
+                      ? 'Stored password will be cleared on save'
+                      : smtp?.passwordSource === 'stored'
+                        ? 'Leave blank to keep current password'
+                        : 'Enter SMTP password'
+                  }
                   value={smtpPassword}
-                  onChange={(e) => setSmtpPassword(e.target.value)}
-                  className="glass-input px-2.5 py-1.5 rounded-[10px]"
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setSmtpPassword(next);
+                    if (next) setSmtpClearPassword(false);
+                  }}
+                  className="glass-input px-2.5 py-1.5 rounded-[10px] disabled:opacity-60"
                 />
               </label>
               <label className="flex flex-col gap-1 @min-[350px]:col-span-3">
@@ -454,7 +478,11 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                   type="checkbox"
                   checked={smtpClearPassword}
                   disabled={savingSmtp}
-                  onChange={(e) => setSmtpClearPassword(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setSmtpClearPassword(checked);
+                    if (checked) setSmtpPassword('');
+                  }}
                 />
                 <span>Clear stored SMTP password on save</span>
               </label>
@@ -528,7 +556,13 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                 type="button"
                 onClick={() => {
                   if (showWebhookForm && !editingWebhookId) {
-                    resetWebhookForm();
+                    if (webhookDirty) {
+                      setPendingWebhookSwitch({ kind: 'new' });
+                    } else {
+                      resetWebhookForm();
+                    }
+                  } else if (webhookDirty) {
+                    setPendingWebhookSwitch({ kind: 'new' });
                   } else {
                     resetWebhookForm();
                     setShowWebhookForm(true);
@@ -541,6 +575,38 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
               </button>
             )}
           </div>
+
+          {pendingWebhookSwitch && (
+            <div role="alert" className="px-3.5 py-2.5 rounded-[12px] border border-amber-400/50 bg-amber-500/10 text-amber-950 dark:text-amber-100 flex flex-wrap items-center justify-between gap-2">
+              <span>You have unsaved webhook changes. Discard them?</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingWebhookSwitch(null)}
+                  className="glass-btn-secondary px-2.5 py-1 rounded-[8px] text-[11px] font-medium"
+                >
+                  Keep editing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = pendingWebhookSwitch;
+                    if (next.kind === 'edit') {
+                      applyEditWebhook(next.webhook);
+                    } else if (showWebhookForm && !editingWebhookId) {
+                      resetWebhookForm();
+                    } else {
+                      resetWebhookForm();
+                      setShowWebhookForm(true);
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded-[8px] bg-red-600 text-white text-[11px] font-semibold"
+                >
+                  Discard &amp; switch
+                </button>
+              </div>
+            </div>
+          )}
 
           {showWebhookForm && canEdit && (
             <form aria-label="Webhook settings" onSubmit={handleSaveWebhook} className="glass-subsurface border border-[var(--glass-line)] rounded-[12px] p-3.5 space-y-3">
@@ -586,10 +652,21 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                   <input
                     type="password"
                     autoComplete="new-password"
-                    placeholder={editingWebhookId ? 'Leave blank to keep existing secret' : 'Optional HMAC signing secret'}
+                    disabled={savingWh || whClearSecret}
+                    placeholder={
+                      whClearSecret
+                        ? 'Stored signing secret will be cleared on save'
+                        : editingWebhookId
+                          ? 'Leave blank to keep existing secret'
+                          : 'Optional HMAC signing secret'
+                    }
                     value={whSecret}
-                    onChange={(e) => setWhSecret(e.target.value)}
-                    className="glass-input px-2.5 py-1.5 rounded-[9px]"
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setWhSecret(next);
+                      if (next) setWhClearSecret(false);
+                    }}
+                    className="glass-input px-2.5 py-1.5 rounded-[9px] disabled:opacity-60"
                   />
                 </label>
               </div>
@@ -620,7 +697,12 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                   <input
                     type="checkbox"
                     checked={whClearSecret}
-                    onChange={(e) => setWhClearSecret(e.target.checked)}
+                    disabled={savingWh}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setWhClearSecret(checked);
+                      if (checked) setWhSecret('');
+                    }}
                   />
                   <span>Clear stored signing secret</span>
                 </label>
@@ -668,9 +750,9 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        disabled={testingWhId === wh.id}
+                        disabled={testingWhId !== null}
                         onClick={() => handleTestWebhook(wh.id, wh.name)}
-                        className="glass-btn-secondary px-2 py-1 rounded-[8px] text-[11px]"
+                        className="glass-btn-secondary px-2 py-1 rounded-[8px] text-[11px] disabled:opacity-50"
                       >
                         {testingWhId === wh.id ? 'Testing…' : 'Test'}
                       </button>

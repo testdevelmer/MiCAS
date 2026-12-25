@@ -28,6 +28,7 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
   const [busy, setBusy] = useState(false);
   const [selection, setSelection] = useState('');
   const [department, setDepartment] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const { kind, identifier } = target;
   const isTrunk = kind === 'trunk';
   const isExt = kind === 'extension';
@@ -35,6 +36,8 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
   const creatingParent = !isExt && selection === 'new';
   useEffect(() => {
     const controller = new AbortController();
+    setError('');
+    setDirectory(undefined);
     apiFetch<OrgData>('/api/v1/organization', { signal: controller.signal })
       .then(setDirectory)
       .catch((err) => {
@@ -43,7 +46,7 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
         }
       });
     return () => controller.abort();
-  }, []);
+  }, [loadAttempt]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -66,8 +69,15 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
           }] });
           setSelection(String(id));
         } else {
-          const { id } = await create('cost-centers', { code, name, departmentId: Number(value('departmentId')) || null });
-          setDirectory({ ...directory, costCenters: [...(directory.costCenters ?? []), { id, code, name }] });
+          const departmentId = Number(value('departmentId')) || null;
+          const { id } = await create('cost-centers', { code, name, departmentId });
+          const departmentName = departmentId
+            ? directory.departments.find((d) => d.id === departmentId)?.name ?? null
+            : null;
+          setDirectory({
+            ...directory,
+            costCenters: [...(directory.costCenters ?? []), { id, code, name, department_name: departmentName }],
+          });
           setSelection(String(id));
         }
         return;
@@ -153,7 +163,20 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
             </>}
           </fieldset>
         )}
-        {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
+        {error && (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-red-700 dark:text-red-300">
+            <span>{error}</span>
+            {!directory && (
+              <button
+                type="button"
+                className="glass-btn-secondary px-2.5 py-1 rounded-[9px] text-xs font-medium"
+                onClick={() => setLoadAttempt((n) => n + 1)}
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        )}
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" className="glass-btn-secondary px-3 py-2 rounded-[11px]" disabled={busy} onClick={onClose}>Cancel</button>
           <button type="submit" className={submit} disabled={!directory || busy}>

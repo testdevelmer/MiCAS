@@ -548,6 +548,9 @@ export async function updateWebhook(
     if (!existing) return null;
     const nextSecretEnc = input.clearSecret ? null : input.signingSecret
       ? encryptSecret(input.signingSecret) : existing.signing_secret_enc;
+    if (!input.clearSecret && input.signingSecret && process.env.NODE_ENV === 'production' && !hasConfiguredSecretsKey) {
+      console.warn('[MiCAS] Storing webhook secret without SMDR_SECRETS_KEY; set SMDR_SECRETS_KEY or SMDR_WEBHOOK_SECRET for persistence across restarts.');
+    }
     if (existing.url !== input.url) {
       retireWebhookDeliveries(id, 'Delivery stopped because the webhook URL changed.');
     } else {

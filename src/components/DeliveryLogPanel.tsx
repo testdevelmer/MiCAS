@@ -138,10 +138,11 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
           </span>}
           <button
             type="button"
+            disabled={loading}
             onClick={() => { setNotice(''); setErrorMsg(''); void loadDeliveries(); }}
-            className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] font-medium"
+            className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] font-medium disabled:opacity-50"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
         </div>
@@ -163,6 +164,8 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
           aria-label="Filter delivery status"
           value={statusFilter}
           onChange={(e) => {
+            setNotice('');
+            setErrorMsg('');
             setStatusFilter(e.target.value);
             setPage(1);
           }}
@@ -178,6 +181,8 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
           aria-label="Filter delivery channel"
           value={channelFilter}
           onChange={(e) => {
+            setNotice('');
+            setErrorMsg('');
             setChannelFilter(e.target.value);
             setPage(1);
           }}
@@ -192,6 +197,8 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
           aria-label="Filter event type"
           value={eventFilter}
           onChange={(e) => {
+            setNotice('');
+            setErrorMsg('');
             setEventFilter(e.target.value);
             setPage(1);
           }}
@@ -205,6 +212,8 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
         </select>
         {(statusFilter !== 'all' || channelFilter !== 'all' || eventFilter !== 'all') && (
           <button type="button" className="underline underline-offset-2" onClick={() => {
+            setNotice('');
+            setErrorMsg('');
             setPage(1);
             setStatusFilter('all');
             setChannelFilter('all');
@@ -213,7 +222,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
         )}
       </div>
 
-      <div className="overflow-x-auto">
+      <div tabIndex={0} role="region" aria-label="Delivery attempts table" className="overflow-x-auto">
         <table className="w-full text-xs @max-[760px]:block" aria-label="Delivery attempts">
           <thead className="@max-[760px]:sr-only glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)]">
             <tr>

@@ -438,7 +438,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
 
       {/* Audit Event Table */}
       <div className="glass-panel overflow-hidden @container">
-        <div className="overflow-x-auto">
+        <div tabIndex={0} role="region" aria-label="Audit events table" className="overflow-x-auto">
           <table aria-label="Audit events" className="w-full text-xs @max-[850px]:block">
             <thead className="@max-[850px]:sr-only glass-subsurface border-b text-slate-600 dark:text-slate-400">
               <tr>

@@ -195,10 +195,11 @@ export function rateClassifiedCall(params: {
 
   const matched = enabledPatterns.find((p) => {
     if (p.callType !== params.destinationType) return false;
-    if (p.pattern === '*') return true;
-    const re = getCompiledSafeRegex(p.pattern);
+    const pattern = p.pattern.trim();
+    if (pattern === '*') return true;
+    const re = getCompiledSafeRegex(pattern);
     if (re) return re.test(params.normalizedDigits);
-    return params.normalizedDigits.startsWith(p.pattern);
+    return params.normalizedDigits.startsWith(pattern);
   });
 
   if (!matched) {
