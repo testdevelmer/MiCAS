@@ -100,13 +100,14 @@ const compiledPatternCache = new Map<string, RegExp | null>();
  * Returns null for unsafe or invalid patterns so callers can fall back to literal matching.
  */
 export function getCompiledSafeRegex(pattern: string): RegExp | null {
-  const cached = compiledPatternCache.get(pattern);
+  const trimmed = pattern.trim();
+  const cached = compiledPatternCache.get(trimmed);
   if (cached !== undefined) return cached;
 
   let compiled: RegExp | null = null;
-  if (isSafeRegexPattern(pattern).ok) {
+  if (isSafeRegexPattern(trimmed).ok) {
     try {
-      compiled = new RegExp(pattern.trim());
+      compiled = new RegExp(trimmed);
     } catch {
       compiled = null;
     }
@@ -116,6 +117,6 @@ export function getCompiledSafeRegex(pattern: string): RegExp | null {
     const oldestKey = compiledPatternCache.keys().next().value;
     if (oldestKey !== undefined) compiledPatternCache.delete(oldestKey);
   }
-  compiledPatternCache.set(pattern, compiled);
+  compiledPatternCache.set(trimmed, compiled);
   return compiled;
 }

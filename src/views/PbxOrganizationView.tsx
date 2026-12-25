@@ -14,8 +14,10 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Modal } from '../components/ui/Modal.tsx';
-import { apiFetch, formatTimestamp } from '../lib/api.ts';
+import { apiFetch } from '../lib/api.ts';
+import { formatServerTime, parseServerUtcDate } from '../lib/date.ts';
 import { formatEmployeeExtension } from '../lib/formatEmployeeExtension.ts';
+import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 import type { UserRole } from '../types/smdr.ts';
 
 interface PbxController {
@@ -64,13 +66,19 @@ function formatCoverageDayLabel(isoDate: string): string {
 }
 
 function formatSinceShort(iso?: string | null): string {
-  if (!iso) return '';
-  const normalized = iso.includes('T') ? iso : iso.replace(' ', 'T') + 'Z';
-  const dt = new Date(normalized);
-  if (Number.isNaN(dt.getTime())) return '';
+  const dt = parseServerUtcDate(iso);
+  if (!dt) return '';
   const hh = String(dt.getHours()).padStart(2, '0');
   const mm = String(dt.getMinutes()).padStart(2, '0');
-  return `${dt.getDate()} ${SHORT_MONTHS[dt.getMonth()]} ${hh}:${mm}`;
+  let tz = '';
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' }).formatToParts(dt);
+    tz = parts.find((p) => p.type === 'timeZoneName')?.value ?? '';
+  } catch {
+    tz = '';
+  }
+  const base = `${dt.getDate()} ${SHORT_MONTHS[dt.getMonth()]} ${hh}:${mm}`;
+  return tz ? `${base} ${tz}` : base;
 }
 
 interface ProfileOption {
@@ -200,6 +208,8 @@ export interface OrgData {
 interface PbxOrganizationViewProps {
   mode: 'pbx' | 'organization';
   userRole?: UserRole;
+  routeTab?: string;
+  onRouteTabChange?: (tab: string) => void;
   onSitesChanged?: () => void;
   onEnterpriseUpdated?: (name: string) => void;
 }
@@ -217,7 +227,7 @@ function DirectorySearch({ label, placeholder, value, onChange, count, total }: 
   );
 }
 
-export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpriseUpdated }: PbxOrganizationViewProps) {
+export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange, onSitesChanged, onEnterpriseUpdated }: PbxOrganizationViewProps) {
   const canManageInfra = !userRole || userRole === 'Super Administrator' || userRole === 'System Administrator';
   const canAssignTariffs = canManageInfra || userRole === 'Billing Administrator';
   const canManageAccountCodes = canManageInfra || userRole === 'Billing Administrator';
@@ -254,7 +264,23 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
   const [savingAreaCode, setSavingAreaCode] = useState(false);
 
   // Organization sub-tab
-  const [orgTab, setOrgTab] = useState<'structure' | 'employees' | 'extensions' | 'numbering' | 'trunks'>('structure');
+  type OrgTabId = 'structure' | 'employees' | 'extensions' | 'numbering' | 'trunks';
+  const resolveOrgTab = (raw?: string): OrgTabId =>
+    raw === 'employees' || raw === 'extensions' || raw === 'numbering' || raw === 'trunks'
+      ? raw
+      : 'structure';
+  const [orgTab, setOrgTabState] = useState<OrgTabId>(() => resolveOrgTab(routeTab));
+  useEffect(() => {
+    if (mode !== 'organization') return;
+    setOrgTabState(resolveOrgTab(routeTab));
+  }, [mode, routeTab]);
+  const setOrgTab = (next: OrgTabId) => {
+    if (mode === 'organization' && onRouteTabChange) {
+      onRouteTabChange(next);
+    } else {
+      setOrgTabState(next);
+    }
+  };
 
   // Enterprise profile editor
   const [entName, setEntName] = useState('');
@@ -459,6 +485,88 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
       collectionEnabled: Boolean(pbx.collection_enabled),
     });
   }
+
+  const selectedSavedPbx =
+    mode === 'pbx' && selectedPbxId !== null
+      ? pbxData?.controllers.find((c) => c.id === selectedPbxId) ?? null
+      : null;
+
+  const pbxFormDirty = Boolean(
+    canManageInfra &&
+    selectedSavedPbx &&
+    (
+      pbxForm.name !== selectedSavedPbx.name ||
+      pbxForm.siteName !== selectedSavedPbx.site_name ||
+      pbxForm.ipAddress !== selectedSavedPbx.ip_address ||
+      pbxForm.smdrPort !== String(selectedSavedPbx.smdr_port) ||
+      pbxForm.systemId !== selectedSavedPbx.system_id ||
+      pbxForm.softwareVersion !== selectedSavedPbx.software_version ||
+      pbxForm.parserProfile !== selectedSavedPbx.parser_profile ||
+      pbxForm.timezone !== (selectedSavedPbx.site_timezone || 'Asia/Manila') ||
+      pbxForm.homeAreaCode !== selectedSavedPbx.home_area_code ||
+      pbxForm.trunkAccessCode !== selectedSavedPbx.trunk_access_code ||
+      pbxForm.digitInputMode !== selectedSavedPbx.digit_input_mode ||
+      pbxForm.initialReconnectSec !== String(selectedSavedPbx.initial_reconnect_sec ?? 5) ||
+      pbxForm.maxReconnectSec !== String(selectedSavedPbx.max_reconnect_sec ?? 60) ||
+      pbxForm.defaultTariffPlanId !== (selectedSavedPbx.default_tariff_plan_id ? String(selectedSavedPbx.default_tariff_plan_id) : '') ||
+      pbxForm.collectionEnabled !== Boolean(selectedSavedPbx.collection_enabled)
+    )
+  );
+
+  const enterpriseDirty = Boolean(
+    canManageInfra &&
+    mode === 'organization' &&
+    orgData?.enterprise &&
+    (
+      entName !== orgData.enterprise.name ||
+      entCurrency !== orgData.enterprise.currency ||
+      entTimezone !== orgData.enterprise.timezone
+    )
+  );
+
+  const savedEditSite = editingSiteId !== null ? orgData?.sites.find((s) => s.id === editingSiteId) ?? null : null;
+  const siteEditDirty = Boolean(
+    canManageInfra &&
+    mode === 'organization' &&
+    savedEditSite &&
+    (
+      editSiteForm.name !== savedEditSite.name ||
+      editSiteForm.siteCode !== savedEditSite.site_code ||
+      editSiteForm.homeAreaCode !== savedEditSite.home_area_code ||
+      editSiteForm.timezone !== savedEditSite.timezone
+    )
+  );
+
+  const savedEditDept = editingDeptId !== null ? orgData?.departments.find((d) => d.id === editingDeptId) ?? null : null;
+  const deptEditDirty = Boolean(
+    canManageInfra &&
+    mode === 'organization' &&
+    savedEditDept &&
+    (
+      deptName !== savedEditDept.name ||
+      deptDivision !== savedEditDept.division ||
+      deptManager !== (savedEditDept.manager_name ?? '') ||
+      deptCostCenter !== (savedEditDept.cost_center_code ?? '') ||
+      deptSiteId !== String(savedEditDept.site_id)
+    )
+  );
+
+  const savedEditCc = editingCostCenterId !== null ? orgData?.costCenters?.find((c) => c.id === editingCostCenterId) ?? null : null;
+  const ccEditDirty = Boolean(
+    canManageInfra &&
+    mode === 'organization' &&
+    savedEditCc &&
+    (
+      ccForm.code !== savedEditCc.code ||
+      ccForm.name !== savedEditCc.name ||
+      ccForm.departmentId !== (savedEditCc.department_id != null ? String(savedEditCc.department_id) : '')
+    )
+  );
+
+  useUnsavedChanges(
+    pbxFormDirty || enterpriseDirty || siteEditDirty || deptEditDirty || ccEditDirty,
+    `pbx-org-${mode}`,
+  );
 
   const loadSequence = useRef(0);
 
@@ -2554,7 +2662,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   {pbxData.recommendedOptions.length} settings
                 </span>
               </div>
-              <div className="max-h-80 overflow-y-auto divide-y divide-[var(--glass-line)] text-xs flex-1">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="Recommended MiVoice Business SMDR options"
+                className="max-h-80 overflow-y-auto divide-y divide-[var(--glass-line)] text-xs flex-1"
+              >
                 {pbxData.recommendedOptions.map((o) => (
                   <div key={o.option} className="px-4 py-2.5 flex items-start justify-between gap-4">
                     <div>
@@ -2578,7 +2691,12 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                   {pbxData.events.length} events
                 </span>
               </div>
-              <div className="max-h-80 overflow-y-auto divide-y divide-[var(--glass-line)] text-xs flex-1">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="Collector connection history"
+                className="max-h-80 overflow-y-auto divide-y divide-[var(--glass-line)] text-xs flex-1"
+              >
                 {pbxData.events.length === 0 ? (
                   <div className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
                     No collector connection events recorded yet.
@@ -2593,7 +2711,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
                       )}
                       <div className="min-w-0">
                         <div className="font-medium tabular-nums">
-                          {ev.pbx_name} · {formatTimestamp(ev.occurred_at)}
+                          {ev.pbx_name} · {formatServerTime(ev.occurred_at)}
                         </div>
                         <div className="text-slate-600 dark:text-slate-400 break-words">{ev.message}</div>
                       </div>
@@ -2610,7 +2728,7 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
             {(
               [
                 ['structure', 'Structure & Sites'],
-                ['employees', 'Employees & Import'],
+                ['employees', canManageInfra ? 'Employees & Import' : 'Employees'],
                 ['extensions', 'Extensions & History'],
                 ['numbering', 'PH Numbering & Classifier'],
                 ['trunks', 'Trunks & Account Codes'],

@@ -139,15 +139,64 @@ export function resolvePublishedRateVersionForDate(
   return row ?? null;
 }
 
+const DEFAULT_BUSINESS_TIMEZONE = 'Asia/Manila';
+
+export function isoDateInTimeZone(date: Date, timeZone?: string | null): string {
+  const candidates = [timeZone?.trim(), DEFAULT_BUSINESS_TIMEZONE].filter(Boolean) as string[];
+  for (const tz of candidates) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: tz,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(date);
+      const y = parts.find((p) => p.type === 'year')?.value;
+      const m = parts.find((p) => p.type === 'month')?.value;
+      const d = parts.find((p) => p.type === 'day')?.value;
+      if (y && m && d) return `${y}-${m}-${d}`;
+    } catch {
+      // Try next fallback timezone
+    }
+  }
+  return date.toISOString().slice(0, 10);
+}
+
+export function getBusinessTimezone(scope?: { pbxId?: number | null; siteId?: number | null }): string {
+  if (scope?.pbxId) {
+    const row = db
+      .prepare('SELECT s.timezone FROM pbx_systems p JOIN sites s ON s.id = p.site_id WHERE p.id = ?')
+      .get(scope.pbxId) as { timezone: string | null } | undefined;
+    if (row?.timezone?.trim()) return row.timezone.trim();
+  }
+  if (scope?.siteId) {
+    const row = db
+      .prepare('SELECT timezone FROM sites WHERE id = ?')
+      .get(scope.siteId) as { timezone: string | null } | undefined;
+    if (row?.timezone?.trim()) return row.timezone.trim();
+  }
+  const ent = db
+    .prepare('SELECT timezone FROM enterprises ORDER BY id LIMIT 1')
+    .get() as { timezone: string | null } | undefined;
+  return ent?.timezone?.trim() || DEFAULT_BUSINESS_TIMEZONE;
+}
+
+export function getBusinessTodayIso(
+  scope?: { pbxId?: number | null; siteId?: number | null },
+  now: Date = new Date()
+): string {
+  return isoDateInTimeZone(now, getBusinessTimezone(scope));
+}
+
 export function resolveCurrentActivePublishedRateVersion(
   tariffPlanId: number,
-  todayIso: string = new Date().toISOString().slice(0, 10)
+  todayIso: string = getBusinessTodayIso()
 ): PublishedRateVersionSummary | null {
   // The cached flag can outlive a version's end date or lag a scheduled start.
   return resolvePublishedRateVersionForDate(tariffPlanId, todayIso);
 }
 
-export function currentPublishedVersionIds(todayIso = new Date().toISOString().slice(0, 10)): number[] {
+export function currentPublishedVersionIds(todayIso: string = getBusinessTodayIso()): number[] {
   const plans = db.prepare('SELECT id FROM tariff_plans').all() as Array<{ id: number }>;
   const ids: number[] = [];
   for (const plan of plans) {
@@ -289,7 +338,7 @@ export function resolveEffectiveTariffForCall(
   }
 
   const usedOverride = Boolean(options?.useCurrentActiveTariff);
-  const todayIso = options?.todayIso ?? new Date().toISOString().slice(0, 10);
+  const todayIso = options?.todayIso ?? getBusinessTodayIso({ pbxId: params.pbxId });
   const rv = usedOverride
     ? resolveCurrentActivePublishedRateVersion(ctx.tariffPlanId, todayIso)
     : resolvePublishedRateVersionForDate(ctx.tariffPlanId, params.callStartedAt);
@@ -381,7 +430,7 @@ export function saveRepricedCharge(
 
 export function refreshActiveRateVersionForPlan(
   tariffPlanId: number,
-  todayIso: string = new Date().toISOString().slice(0, 10)
+  todayIso: string = getBusinessTodayIso()
 ): number | null {
   db.prepare('UPDATE rate_versions SET is_active = 0 WHERE tariff_plan_id = ?').run(tariffPlanId);
   const inForce = resolvePublishedRateVersionForDate(tariffPlanId, todayIso);

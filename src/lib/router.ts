@@ -50,7 +50,57 @@ export interface CallRouteQuery extends Omit<CallFilterPreset,
 export interface RouteState {
   module: NavModuleId;
   siteFilter: string;
+  tab?: string;
   calls?: CallRouteQuery;
+}
+
+export const MODULE_SUB_TABS: Partial<Record<NavModuleId, ReadonlyArray<string>>> = {
+  organization: ['structure', 'employees', 'extensions', 'numbering', 'trunks'],
+  admin: ['users', 'system', 'backups', 'commissioning'],
+  inspector: ['stream', 'raw', 'quarantine', 'import', 'map'],
+  tariffs: ['rates', 'cls', 'sim'],
+  alerts: ['feed', 'rules', 'delivery'],
+};
+
+export function normalizeModuleTab(
+  module: NavModuleId,
+  rawTab: string | null | undefined,
+  role?: UserRole | null,
+): string | undefined {
+  const allowed = MODULE_SUB_TABS[module];
+  if (!allowed || !rawTab) return undefined;
+  const candidate = rawTab.trim().toLowerCase();
+  if (!allowed.includes(candidate)) return undefined;
+  // Apply role checks to role-restricted tabs.
+  if (role) {
+    if (module === 'inspector' && candidate === 'import') {
+      if (role !== 'Super Administrator' && role !== 'System Administrator') return undefined;
+    }
+    if (module === 'alerts' && candidate === 'delivery') {
+      if (
+        role !== 'Super Administrator' &&
+        role !== 'System Administrator' &&
+        role !== 'Billing Administrator' &&
+        role !== 'Auditor'
+      ) {
+        return undefined;
+      }
+    }
+  }
+  return candidate === allowed[0] ? undefined : candidate;
+}
+
+export function areCallQueriesEqualExceptCall(
+  a: CallRouteQuery | null | undefined,
+  b: CallRouteQuery | null | undefined,
+): boolean {
+  const strip = (q: CallRouteQuery | null | undefined) => {
+    if (!q) return '';
+    const params = new URLSearchParams(formatRouteHash({ module: 'calls', siteFilter: 'all', calls: { ...q, callId: undefined } }).split('?')[1] ?? '');
+    params.sort();
+    return params.toString();
+  };
+  return strip(a) === strip(b);
 }
 
 const VALID_SORT_KEYS: ReadonlySet<string> = new Set<CallsSortKey>([
@@ -153,7 +203,8 @@ export function parseRouteHash(rawHash: string): RouteState | null {
   const siteFilter = String(integer(rawSite) ?? 'all');
 
   if (pathPart !== 'calls') {
-    return { module: pathPart, siteFilter };
+    const tab = normalizeModuleTab(pathPart, params.get('tab'));
+    return tab ? { module: pathPart, siteFilter, tab } : { module: pathPart, siteFilter };
   }
 
   const calls: CallRouteQuery = {};
@@ -309,6 +360,9 @@ export function formatRouteHash(state: RouteState): string {
     }
     if (c.page && Number.isSafeInteger(c.page) && c.page > 1) params.set('page', String(c.page));
     if (c.callId && Number.isSafeInteger(c.callId) && c.callId > 0) params.set('call', String(c.callId));
+  } else if (state.module !== 'calls') {
+    const normalizedTab = normalizeModuleTab(state.module, state.tab);
+    if (normalizedTab) params.set('tab', normalizedTab);
   }
 
   const qs = params.toString();

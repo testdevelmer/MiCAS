@@ -104,7 +104,7 @@ function PhoneKeypad({
           <button
             key={e}
             type="button"
-            aria-label={`Dial ${e}`}
+            aria-label={`${e}${t ? ` ${t}` : ''}`}
             onClick={() => onDigit(e)}
             className={`${keyStyle} h-10`}
           >

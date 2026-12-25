@@ -17,10 +17,12 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { apiDownload, apiFetch, formatTimestamp, setAuthToken } from '../lib/api.ts';
+import { apiDownload, apiFetch, setAuthToken } from '../lib/api.ts';
+import { formatServerTime } from '../lib/date.ts';
 import { MIVB_SMDR_GOLDEN_RULES } from '../lib/mivbGuidelines.ts';
 import { isDepartmentScopedRole } from '../lib/permissions.ts';
 import { AccentPicker, GlassControls } from '../components/WorkspaceAppearance.tsx';
+import { Modal } from '../components/ui/Modal.tsx';
 import { normalizeUiTheme } from '../lib/theme.ts';
 import type { UiThemeSettings, UserAppearance, UserRole } from '../types/smdr.ts';
 
@@ -165,6 +167,8 @@ interface AdminLinuxViewProps {
   onPreviewDefaults: () => void;
   uiTheme: UiThemeSettings;
   userRole?: UserRole;
+  routeTab?: string;
+  onRouteTabChange?: (tab: string) => void;
   onThemeChange: (next: UiThemeSettings) => void;
   onDatabaseRestored?: () => void | Promise<void>;
   onOpenAuditLogs?: () => void;
@@ -174,12 +178,27 @@ export function AdminLinuxView({
   preferences, onPreviewDefaults,
   uiTheme,
   userRole,
+  routeTab,
+  onRouteTabChange,
   onThemeChange,
   onDatabaseRestored,
 }: AdminLinuxViewProps) {
   const isAuditor = userRole === 'Auditor';
   const isSuperAdmin = !userRole || userRole === 'Super Administrator';
-  const [subTab, setSubTab] = useState<'users' | 'system' | 'backups' | 'commissioning'>('users');
+  type AdminTabId = 'users' | 'system' | 'backups' | 'commissioning';
+  const resolveAdminTab = (raw?: string): AdminTabId =>
+    raw === 'system' || raw === 'backups' || raw === 'commissioning' ? raw : 'users';
+  const [subTab, setSubTabState] = useState<AdminTabId>(() => resolveAdminTab(routeTab));
+  useEffect(() => {
+    setSubTabState(resolveAdminTab(routeTab));
+  }, [routeTab]);
+  const setSubTab = (next: AdminTabId) => {
+    if (onRouteTabChange) {
+      onRouteTabChange(next);
+    } else {
+      setSubTabState(next);
+    }
+  };
   const [data, setData] = useState<AdminOverview | null>(null);
   const [doctor, setDoctor] = useState<{ checkedAt: string; checks: DoctorCheck[] } | null>(null);
   const [doctorLoading, setDoctorLoading] = useState(false);
@@ -217,6 +236,7 @@ export function AdminLinuxView({
   const [creatingBackup, setCreatingBackup] = useState(false);
   const [creatingUser, setCreatingUser] = useState(false);
   const [togglingUserId, setTogglingUserId] = useState<number | null>(null);
+  const [confirmDeactivateUser, setConfirmDeactivateUser] = useState<{ id: number; username: string; fullName: string } | null>(null);
   const [downloadingFreshBackup, setDownloadingFreshBackup] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -454,8 +474,10 @@ export function AdminLinuxView({
     try {
       const res = await apiFetch<{ active: boolean }>(`/api/v1/admin/users/${id}/toggle`, { method: 'PATCH' });
       setNotice(`Operator "${targetUsername}" is now ${res.active ? 'active' : 'inactive'}.`);
+      setConfirmDeactivateUser(null);
       loadOverview();
     } catch (err) {
+      setConfirmDeactivateUser(null);
       setErrorMsg(err instanceof Error ? err.message : 'Failed to update operator status');
     } finally {
       setTogglingUserId(null);
@@ -703,7 +725,96 @@ export function AdminLinuxView({
             <div className="px-4 py-3 border-b border-[var(--glass-line)] text-sm font-semibold">
               Operator Accounts &amp; Roles
             </div>
-            <div className="overflow-x-auto">
+            <div className="md:hidden divide-y divide-[var(--glass-line)] text-xs">
+              {data.users.map((u) => (
+                <div key={u.id} className="px-4 py-3 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-mono font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {u.username}
+                      </div>
+                      <div className="text-slate-700 dark:text-slate-300 truncate">{u.full_name}</div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{u.role}</div>
+                    </div>
+                    <span
+                      className={`text-xs font-medium shrink-0 ${
+                        u.active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {u.active ? 'Active' : 'Inactive'}
+                    </span>
+                  </div>
+                  {isDepartmentScopedRole(u.role) && (isSuperAdmin ? (
+                    <form
+                      key={u.department_id ?? 'unassigned'}
+                      onSubmit={(e) => assignDepartment(e, u.id)}
+                      className="flex items-center gap-2"
+                    >
+                      <select
+                        required
+                        name="department"
+                        defaultValue={u.department_id ?? ''}
+                        aria-label={`Department for ${u.username}`}
+                        className="glass-input rounded-lg px-2 py-1 flex-1 min-w-0"
+                      >
+                        <option value="">Assign department</option>
+                        {data.departments?.map((dept) => (
+                          <option key={dept.id} value={dept.id}>{dept.name}</option>
+                        ))}
+                      </select>
+                      <button type="submit" className="text-[var(--dashboard-accent)] hover:underline shrink-0">
+                        Save
+                      </button>
+                    </form>
+                  ) : (
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                      Department: {data.departments?.find((d) => d.id === u.department_id)?.name ?? 'Unassigned'}
+                    </div>
+                  ))}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                    <span className="font-mono tabular-nums">Last login: {formatServerTime(u.last_login_at)}</span>
+                    {isSuperAdmin && (
+                      <div className="inline-flex items-center gap-3">
+                        <button
+                          type="button"
+                          disabled={togglingUserId === u.id}
+                          onClick={() => {
+                            if (u.active) {
+                              setConfirmDeactivateUser({ id: u.id, username: u.username, fullName: u.full_name });
+                            } else {
+                              void handleToggleUser(u.id, u.username);
+                            }
+                          }}
+                          className={`text-xs font-medium hover:underline disabled:opacity-50 ${
+                            u.active
+                              ? 'text-red-700 dark:text-red-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
+                          }`}
+                        >
+                          {togglingUserId === u.id ? 'Updating...' : u.active ? 'Deactivate' : 'Activate'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetTarget({ id: u.id, username: u.username });
+                            setResetNewPassword('');
+                            setResetConfirmPassword('');
+                            setShowResetPassword(false);
+                            setErrorMsg('');
+                            setNotice('');
+                          }}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
+                        >
+                          <KeyRound className="w-3 h-3" />
+                          <span>Reset Password</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div tabIndex={0} role="region" aria-label="Operator accounts table" className="hidden md:block overflow-x-auto">
               <table className="w-full text-xs">
                 <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                   <tr>
@@ -739,51 +850,58 @@ export function AdminLinuxView({
                           <div>{data.departments?.find((d) => d.id === u.department_id)?.name ?? 'Unassigned'}</div>
                         ))}
                       </td>
-                      <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400 tabular-nums">
-                        {formatTimestamp(u.last_login_at)}
+                      <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                        {formatServerTime(u.last_login_at)}
                       </td>
-                      <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400 tabular-nums">
-                        {formatTimestamp(u.password_changed_at)}
+                      <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                        {formatServerTime(u.password_changed_at)}
                       </td>
-                      <td className="px-4 py-2 text-right">
-                        {isSuperAdmin ? (
-                          <button
-                            type="button"
-                            disabled={togglingUserId === u.id}
-                            onClick={() => handleToggleUser(u.id, u.username)}
-                            className={`text-xs font-medium hover:underline disabled:opacity-50 ${
-                              u.active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
-                            }`}
-                          >
-                            {togglingUserId === u.id ? 'Updating...' : u.active ? 'Active' : 'Inactive'}
-                          </button>
-                        ) : (
-                          <span
-                            className={`text-xs font-medium ${
-                              u.active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
-                            }`}
-                          >
-                            {u.active ? 'Active' : 'Inactive'}
-                          </span>
-                        )}
+                      <td className="px-4 py-2 text-right whitespace-nowrap">
+                        <span
+                          className={`text-xs font-medium ${
+                            u.active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {u.active ? 'Active' : 'Inactive'}
+                        </span>
                       </td>
                       {isSuperAdmin && (
-                        <td className="px-4 py-2 text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setResetTarget({ id: u.id, username: u.username });
-                              setResetNewPassword('');
-                              setResetConfirmPassword('');
-                              setShowResetPassword(false);
-                              setErrorMsg('');
-                              setNotice('');
-                            }}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
-                          >
-                            <KeyRound className="w-3 h-3" />
-                            <span>Reset Password</span>
-                          </button>
+                        <td className="px-4 py-2 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-3">
+                            <button
+                              type="button"
+                              disabled={togglingUserId === u.id}
+                              onClick={() => {
+                                if (u.active) {
+                                  setConfirmDeactivateUser({ id: u.id, username: u.username, fullName: u.full_name });
+                                } else {
+                                  void handleToggleUser(u.id, u.username);
+                                }
+                              }}
+                              className={`text-xs font-medium hover:underline disabled:opacity-50 ${
+                                u.active
+                                  ? 'text-red-700 dark:text-red-400'
+                                  : 'text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            >
+                              {togglingUserId === u.id ? 'Updating...' : u.active ? 'Deactivate' : 'Activate'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetTarget({ id: u.id, username: u.username });
+                                setResetNewPassword('');
+                                setResetConfirmPassword('');
+                                setShowResetPassword(false);
+                                setErrorMsg('');
+                                setNotice('');
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
+                            >
+                              <KeyRound className="w-3 h-3" />
+                              <span>Reset Password</span>
+                            </button>
+                          </div>
                         </td>
                       )}
                     </tr>
@@ -955,7 +1073,7 @@ export function AdminLinuxView({
             <div className="px-4 py-3 border-b border-[var(--glass-line)] text-sm font-semibold">
               Role Permissions Reference
             </div>
-            <div className="overflow-x-auto">
+            <div tabIndex={0} role="region" aria-label="Role permissions reference table" className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                   <tr>
@@ -999,7 +1117,7 @@ export function AdminLinuxView({
                 Disk Spool {(data.spoolSizeBytes / 1024).toFixed(1)} KiB
               </span>
             </div>
-            <div className="overflow-x-auto">
+            <div tabIndex={0} role="region" aria-label="System services table" className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                   <tr>
@@ -1045,7 +1163,7 @@ export function AdminLinuxView({
                 <div>
                   <h2 className="text-sm font-semibold">Live System Doctor &amp; Runtime Health</h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
-                    {doctor ? `Last verified ${formatTimestamp(doctor.checkedAt)}` : 'Real-time checks across SQLite WAL, directories, collectors, and billing'}
+                    {doctor ? `Last verified ${formatServerTime(doctor.checkedAt)}` : 'Real-time checks across SQLite WAL, directories, collectors, and billing'}
                   </p>
                 </div>
               </div>
@@ -1227,7 +1345,7 @@ export function AdminLinuxView({
                 )}
               </div>
 
-              <div className="overflow-x-auto max-h-96">
+              <div tabIndex={0} role="region" aria-label="Backup snapshots table" className="overflow-x-auto max-h-96">
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                     <tr>
@@ -1249,7 +1367,7 @@ export function AdminLinuxView({
                       data.backups.map((b) => (
                         <tr key={b.fileName} className="hover:bg-[var(--glass-hover)]">
                           <td className="px-4 py-2.5 font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300">
-                            {formatTimestamp(b.createdAt)}
+                            {formatServerTime(b.createdAt)}
                           </td>
                           <td className="px-4 py-2.5">
                             <div className="font-medium text-slate-900 dark:text-slate-100">
@@ -1473,7 +1591,7 @@ export function AdminLinuxView({
                 </div>
                 {retentionPolicy.lastRunAt && (
                   <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-                    Last Run: {formatTimestamp(retentionPolicy.lastRunAt)}
+                    Last Run: {formatServerTime(retentionPolicy.lastRunAt)}
                   </span>
                 )}
               </div>
@@ -1767,7 +1885,7 @@ export function AdminLinuxView({
                   Compressed historical records written before purge
                 </p>
               </div>
-              <div className="overflow-x-auto max-h-96 flex-1">
+              <div tabIndex={0} role="region" aria-label="Data archives table" className="overflow-x-auto max-h-96 flex-1">
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                     <tr>
@@ -1791,7 +1909,7 @@ export function AdminLinuxView({
                               {a.fileName}
                             </div>
                             <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                              {formatTimestamp(a.createdAt)}
+                              {formatServerTime(a.createdAt)}
                             </div>
                           </td>
                           <td className="px-4 py-2.5 text-right font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300">
@@ -1920,7 +2038,7 @@ export function AdminLinuxView({
                 </div>
                 {commissioning.updatedAt && (
                   <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 pt-1">
-                    Saved to SQLite system_settings at {formatTimestamp(commissioning.updatedAt)}
+                    Saved to SQLite system_settings at {formatServerTime(commissioning.updatedAt)}
                   </div>
                 )}
               </div>
@@ -2000,7 +2118,7 @@ export function AdminLinuxView({
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
+              <div tabIndex={0} role="region" aria-label="MiVoice Business SMDR options table" className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                     <tr>
@@ -2057,6 +2175,46 @@ export function AdminLinuxView({
           </div>
         );
       })()}
+
+      <Modal
+        open={confirmDeactivateUser !== null}
+        onClose={() => { if (togglingUserId === null) setConfirmDeactivateUser(null); }}
+        ariaLabelledBy="confirm-deactivate-user-title"
+        size="sm"
+        panelClassName="p-5 space-y-4"
+      >
+        <div>
+          <h2 id="confirm-deactivate-user-title" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Deactivate operator account?
+          </h2>
+          <p className="text-xs text-slate-600 dark:text-slate-300 mt-1.5 leading-relaxed">
+            Deactivate <strong>{confirmDeactivateUser?.fullName || confirmDeactivateUser?.username}</strong>{' '}
+            (<span className="font-mono">{confirmDeactivateUser?.username}</span>)? They will lose access immediately
+            until reactivated.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            autoFocus
+            disabled={togglingUserId !== null}
+            onClick={() => setConfirmDeactivateUser(null)}
+            className="glass-btn-secondary px-3 py-1.5 rounded-[10px] text-xs font-medium"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={togglingUserId !== null}
+            onClick={() => {
+              if (confirmDeactivateUser) void handleToggleUser(confirmDeactivateUser.id, confirmDeactivateUser.username);
+            }}
+            className="px-3 py-1.5 rounded-[10px] text-xs font-medium bg-red-600 text-white hover:bg-red-700 disabled:opacity-60"
+          >
+            {togglingUserId !== null ? 'Deactivating...' : 'Deactivate user'}
+          </button>
+        </div>
+      </Modal>
     </div>
   );
 }

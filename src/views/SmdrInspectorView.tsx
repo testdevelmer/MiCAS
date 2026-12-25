@@ -2,7 +2,8 @@ import { Check, Copy, RefreshCw, Upload } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { SmdrLiveVerification } from '../components/SmdrLiveVerification.tsx';
 import { getTabId, getTabPanelId, Tabs } from '../components/ui/Tabs.tsx';
-import { apiFetch, formatTimestamp } from '../lib/api.ts';
+import { apiFetch } from '../lib/api.ts';
+import { formatServerTime, localYear } from '../lib/date.ts';
 import type { UserRole } from '../types/smdr.ts';
 
 const recoveryIssues = {
@@ -86,16 +87,34 @@ function buildByteRuler(length: number) {
 export function SmdrInspectorView({
   userRole,
   onAlertsChanged,
-  initialQuarantine, siteFilter, onShowAllSites,
+  initialQuarantine, routeTab, onRouteTabChange, siteFilter, onShowAllSites,
 }: {
   userRole?: UserRole;
   onAlertsChanged?: () => void;
   initialQuarantine: boolean;
+  routeTab?: string;
+  onRouteTabChange?: (tab: string) => void;
   siteFilter: string;
   onShowAllSites: () => void;
 }) {
   const canManageSmdr = !userRole || userRole === 'Super Administrator' || userRole === 'System Administrator';
-  const [subTab, setSubTab] = useState<'raw' | 'quarantine' | 'stream' | 'import' | 'map'>(initialQuarantine ? 'quarantine' : 'stream');
+  type InspectorTabId = 'raw' | 'quarantine' | 'stream' | 'import' | 'map';
+  const resolveInspectorTab = (raw?: string): InspectorTabId => {
+    if (raw === 'raw' || raw === 'quarantine' || raw === 'map') return raw;
+    if (raw === 'import' && canManageSmdr) return raw;
+    return initialQuarantine ? 'quarantine' : 'stream';
+  };
+  const [subTab, setSubTabState] = useState<InspectorTabId>(() => resolveInspectorTab(routeTab));
+  useEffect(() => {
+    setSubTabState(resolveInspectorTab(routeTab));
+  }, [routeTab, initialQuarantine, canManageSmdr]);
+  const setSubTab = (next: InspectorTabId) => {
+    if (onRouteTabChange) {
+      onRouteTabChange(next);
+    } else {
+      setSubTabState(next);
+    }
+  };
   const siteId = siteFilter === 'all' ? undefined : Number(siteFilter);
   const [loadedSite, setLoadedSite] = useState<string | null>(null);
   const [failedPage, setFailedPage] = useState<number | null>(null);
@@ -115,11 +134,11 @@ export function SmdrInspectorView({
   const [pasteContent, setPasteContent] = useState('');
   const [importPbxId, setImportPbxId] = useState('');
   const [importScopeMode, setImportScopeMode] = useState<'auto' | 'year' | 'range'>('auto');
-  const [importYear, setImportYear] = useState(String(new Date().getUTCFullYear()));
+  const [importYear, setImportYear] = useState(() => String(localYear()));
   const [importStartDate, setImportStartDate] = useState('');
   const [importEndDate, setImportEndDate] = useState('');
   const [reprocessScopeMode, setReprocessScopeMode] = useState<'persisted' | 'year' | 'range'>('persisted');
-  const [reprocessYear, setReprocessYear] = useState(String(new Date().getUTCFullYear()));
+  const [reprocessYear, setReprocessYear] = useState(() => String(localYear()));
   const [reprocessStartDate, setReprocessStartDate] = useState('');
   const [reprocessEndDate, setReprocessEndDate] = useState('');
   const [loading, setLoading] = useState(true);
@@ -633,7 +652,7 @@ export function SmdrInspectorView({
                     </h2>
                     <div className="text-xs text-slate-600 dark:text-slate-400 font-mono mt-0.5">
                       Profile: {selectedRaw.detected_profile || 'unmatched'} · Status: {selectedRaw.parse_status} ·{' '}
-                      {formatTimestamp(selectedRaw.received_at)}
+                      {formatServerTime(selectedRaw.received_at)}
                     </div>
                   </div>
                   <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">

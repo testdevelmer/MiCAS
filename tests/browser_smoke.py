@@ -713,6 +713,9 @@ def check_ui(page, url, password):
     resize(1440)
 
     button("SMDR Inspector").click()
+    discard_dialog = page.get_by_role("dialog", name="Discard unsaved changes?")
+    expect(discard_dialog).to_be_visible()
+    discard_dialog.get_by_role("button", name="Discard changes").click()
     sites = page.get_by_label("Global site filter")
     sites.select_option(label="Branch")
     live_pbx = page.get_by_label("PBX controller", exact=True)

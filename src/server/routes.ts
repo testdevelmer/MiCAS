@@ -72,7 +72,7 @@ import {
   SMDR_PROFILES,
 } from './smdr/profiles.ts';
 import { calculateChargeFromRule, rateClassifiedCall, type RatingPatternRule } from './smdr/rating.ts';
-import { currentPublishedVersionIds, rateStoredCall, refreshActiveRateVersionForPlan, resolveEffectiveTariffForCall, saveRepricedCharge } from './smdr/tariffs.ts';
+import { currentPublishedVersionIds, getBusinessTodayIso, rateStoredCall, refreshActiveRateVersionForPlan, resolveEffectiveTariffForCall, saveRepricedCharge } from './smdr/tariffs.ts';
 import { emitSimulatedBurst, getSimulatorStatus } from './smdr/simulator.ts';
 import type { SmdrLiveCapture, SmdrLiveController } from '../types/smdr.ts';
 import { appearanceSchema, getUiThemeSettings, getUserAppearance, saveUiThemeSettings, saveUserAppearance } from './theme.ts';
@@ -2468,7 +2468,15 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
     trunk_group_id: number | null;
   }>;
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const todayByPbx = new Map<number, string>();
+  const getTodayForPbx = (pbxId: number): string => {
+    const cached = todayByPbx.get(pbxId);
+    if (cached) return cached;
+    const computed = getBusinessTodayIso({ pbxId }, now);
+    todayByPbx.set(pbxId, computed);
+    return computed;
+  };
   let rerated = 0;
   let overrideAppliedCount = 0;
   db.transaction(() => {
@@ -2484,7 +2492,7 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
         {
           syncTrunkGroup: true,
           useCurrentActiveTariff,
-          todayIso,
+          todayIso: getTodayForPbx(c.pbx_id),
         }
       );
 
@@ -4252,7 +4260,7 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
     }
   }
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getBusinessTodayIso();
   let versionId = 0;
   let versionName = '';
   let replaced = false;
@@ -4387,7 +4395,7 @@ apiRouter.post('/tariffs/versions/:id/publish', requireAuth, requireRole('Billin
     return;
   }
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getBusinessTodayIso();
   let rerated = 0;
   db.transaction(() => {
     db.prepare("UPDATE rate_versions SET status = 'published' WHERE id = ?").run(versionId);
@@ -8706,7 +8714,7 @@ apiRouter.post(
     }
 
     const throughId = parsePositiveInt(req.body?.throughId);
-    if (req.body?.throughId !== undefined && !throughId) {
+    if (req.body?.throughId !== undefined && req.body?.throughId !== null && !throughId) {
       res.status(400).json({ error: 'Invalid last alert ID.' });
       return;
     }

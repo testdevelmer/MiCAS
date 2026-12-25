@@ -25,6 +25,7 @@ import { SegmentedControl } from '../components/ui/SegmentedControl.tsx';
 import { Tabs, getTabId, getTabPanelId } from '../components/ui/Tabs.tsx';
 import { useToast } from '../components/ui/ToastRegion.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { formatServerTime } from '../lib/date.ts';
 import { formatEmployeeExtension, formatPartyWithEmployee } from '../lib/formatEmployeeExtension.ts';
 import { ResolveDirectoryEntry, type DirectoryTarget } from '../components/ResolveDirectoryEntry.tsx';
 import type { CallRouteQuery, CallsViewMode } from '../lib/router.ts';
@@ -277,6 +278,10 @@ export function CallRecordsView({
   const [selectedCallId, setSelectedCallId] = useState<number | null>(
     initialRouteQuery?.callId && initialRouteQuery.callId > 0 ? initialRouteQuery.callId : null,
   );
+  const routeCallId = initialRouteQuery?.callId && initialRouteQuery.callId > 0 ? initialRouteQuery.callId : null;
+  useEffect(() => {
+    setSelectedCallId(routeCallId);
+  }, [routeCallId]);
   const initialPagePendingRef = useRef(
     Boolean(initialRouteQuery?.page && initialRouteQuery.page > 1),
   );
@@ -481,6 +486,7 @@ export function CallRecordsView({
       if (seq !== loadSeqRef.current) return;
       setCalls([]);
       setTotal(0);
+      setSummaryLoaded(false);
       setDirectionSummary(EMPTY_DIRECTION_SUMMARY);
       setDirectionCounts({ ALL: 0, INBOUND: 0, OUTBOUND: 0, INTERNAL: 0 });
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load call records');
@@ -1161,8 +1167,15 @@ export function CallRecordsView({
       )}
 
       {errorMsg && (
-        <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
-          {errorMsg}
+        <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200 flex flex-wrap items-center justify-between gap-2">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => void (viewMode === 'calls' ? loadCalls(page, pageSize) : loadExceptions(unknownPage))}
+            className="glass-btn-secondary px-3 py-1 rounded-[9px] text-xs font-medium shrink-0"
+          >
+            Retry
+          </button>
         </div>
       )}
 
@@ -1204,6 +1217,7 @@ export function CallRecordsView({
                   },
                 ] as const
               ).map(({ key, label, icon: Icon, iconColor }) => {
+                const summaryUnavailable = Boolean(errorMsg) && !summaryLoaded;
                 const bucket = directionSummary[key];
                 const totalAll = directionSummary.ALL.count;
                 const sharePct = totalAll > 0 ? ((bucket.count / totalAll) * 100).toFixed(1) : '0.0';
@@ -1229,11 +1243,15 @@ export function CallRecordsView({
                         <Icon aria-hidden="true" className={`hidden min-[440px]:block w-4 h-4 ${iconColor}`} />
                         {label.replace(' Calls', '')}
                       </div>
-                      <div className="text-xl font-bold tabular-nums text-strong [overflow-wrap:anywhere]">{bucket.count.toLocaleString()}</div>
-                      <div className="glass-track h-1 overflow-hidden rounded-full">
-                        <div className="h-full bg-[var(--workspace-accent)]" style={{ width: `${answerRate}%` }} />
+                      <div className="text-xl font-bold tabular-nums text-strong [overflow-wrap:anywhere]">
+                        {summaryUnavailable ? '—' : bucket.count.toLocaleString()}
                       </div>
-                      <div className="text-muted tabular-nums">{bucket.answeredCount} answered</div>
+                      <div className="glass-track h-1 overflow-hidden rounded-full">
+                        <div className="h-full bg-[var(--workspace-accent)]" style={{ width: `${summaryUnavailable ? 0 : answerRate}%` }} />
+                      </div>
+                      <div className="text-muted tabular-nums">
+                        {summaryUnavailable ? 'Unavailable' : `${bucket.answeredCount} answered`}
+                      </div>
                     </div>
                     <div className="hidden xl:block">
                       <div className="flex items-center justify-between gap-2">
@@ -1244,19 +1262,23 @@ export function CallRecordsView({
                           <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">{label}</span>
                         </div>
                         <span className="text-[11px] font-medium tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                          {active ? `Filtered · ${sharePct}%` : `${sharePct}% of total`}
+                          {summaryUnavailable
+                            ? 'Unavailable'
+                            : active
+                              ? `Filtered · ${sharePct}%`
+                              : `${sharePct}% of total`}
                         </span>
                       </div>
 
                       <div className="mt-2.5 flex items-baseline justify-between gap-2">
                         <div className="flex items-baseline gap-1.5">
                           <span className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
-                            {bucket.count.toLocaleString()}
+                            {summaryUnavailable ? '—' : bucket.count.toLocaleString()}
                           </span>
-                          <span className="text-xs text-slate-500 dark:text-slate-400">calls</span>
+                          {!summaryUnavailable && <span className="text-xs text-slate-500 dark:text-slate-400">calls</span>}
                         </div>
                         <span className="text-xs font-medium tabular-nums text-slate-600 dark:text-slate-300">
-                          {bucket.answeredCount.toLocaleString()} answered ({answerRate}%)
+                          {summaryUnavailable ? '—' : `${bucket.answeredCount.toLocaleString()} answered (${answerRate}%)`}
                         </span>
                       </div>
 
@@ -1265,7 +1287,7 @@ export function CallRecordsView({
                           <div
                             className="h-full rounded-l-full"
                             style={{
-                              width: `${answerRate}%`,
+                              width: `${summaryUnavailable ? 0 : answerRate}%`,
                               background:
                                 key === 'OUTBOUND'
                                   ? 'var(--dashboard-accent)'
@@ -1274,7 +1296,7 @@ export function CallRecordsView({
                                     : '#4f46e5',
                             }}
                           />
-                          {missedCount > 0 && bucket.count > 0 && (
+                          {!summaryUnavailable && missedCount > 0 && bucket.count > 0 && (
                             <div
                               className="h-full bg-amber-500/75 rounded-r-full"
                               style={{ width: `${Math.max(0, 100 - answerRate)}%` }}
@@ -1287,10 +1309,10 @@ export function CallRecordsView({
                         <div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">Talk Time</div>
                           <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                            {formatDuration(bucket.durationSec)}
+                            {summaryUnavailable ? '—' : formatDuration(bucket.durationSec)}
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                            Avg {formatDuration(avgSec)}
+                            {summaryUnavailable ? 'Unavailable' : `Avg ${formatDuration(avgSec)}`}
                           </div>
                         </div>
                         <div className="text-right">
@@ -1298,19 +1320,21 @@ export function CallRecordsView({
                             <>
                               <div className="text-[11px] text-slate-500 dark:text-slate-400">Incl. VAT / Subtotal</div>
                               <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                                {formatPhp(bucket.subscriberChargeCentavos + bucket.taxCentavos)}
+                                {summaryUnavailable ? '—' : formatPhp(bucket.subscriberChargeCentavos + bucket.taxCentavos)}
                               </div>
                               <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                                Base {formatPhp(bucket.baseCostCentavos)} · Sub {formatPhp(bucket.subscriberChargeCentavos)}
+                                {summaryUnavailable ? 'Unavailable' : `Base ${formatPhp(bucket.baseCostCentavos)} · Sub ${formatPhp(bucket.subscriberChargeCentavos)}`}
                               </div>
                             </>
                           ) : (
                             <>
                               <div className="text-[11px] text-slate-500 dark:text-slate-400">Unanswered / Other</div>
                               <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                                {missedCount.toLocaleString()}
+                                {summaryUnavailable ? '—' : missedCount.toLocaleString()}
                               </div>
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400">No PSTN toll charge</div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {summaryUnavailable ? 'Unavailable' : 'No PSTN toll charge'}
+                              </div>
                             </>
                           )}
                         </div>
@@ -1398,7 +1422,10 @@ export function CallRecordsView({
                     onClick={() => setDirection(d)}
                     className="glass-seg-btn text-slate-700 dark:text-slate-300"
                   >
-                    {label} <span className="opacity-65 ml-1 tabular-nums">{count}</span>
+                    {label}{' '}
+                    <span className="opacity-65 ml-1 tabular-nums">
+                      {errorMsg && !summaryLoaded ? '—' : count}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -1630,7 +1657,9 @@ export function CallRecordsView({
           <div className="glass-panel overflow-hidden">
             <div className="px-4 py-2.5 border-b border-line flex flex-wrap items-center justify-between gap-2 text-xs">
               <span role="status" className="text-muted tabular-nums">
-                {total.toLocaleString()} logical call{total === 1 ? '' : 's'}
+                {errorMsg && !summaryLoaded
+                  ? 'Call count unavailable'
+                  : `${total.toLocaleString()} logical call${total === 1 ? '' : 's'}`}
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 <label className="inline-flex items-center gap-1.5 text-muted">
@@ -1851,7 +1880,9 @@ export function CallRecordsView({
 
             <div className="px-4 py-3 border-t border-line flex items-center justify-between text-xs text-muted">
               <span className="tabular-nums">
-                Showing {calls.length} of {total.toLocaleString()} logical calls · Page {page} of {totalPages}
+                {errorMsg && !summaryLoaded
+                  ? 'Call records unavailable'
+                  : `Showing ${calls.length} of ${total.toLocaleString()} logical calls · Page ${page} of ${totalPages}`}
               </span>
               <div className="flex items-center gap-1.5">
                 <button
@@ -2334,7 +2365,7 @@ export function CallRecordsView({
                       </div>
                       <div className="text-slate-600 dark:text-slate-400 tabular-nums mt-0.5">
                         {sg.callsInPeriod.toLocaleString()} calls captured in period · {sg.connectedPbxCount}/{sg.pbxCount} PBX connected
-                        {sg.lastRecordAt ? ` · Last record ${formatTimestamp(sg.lastRecordAt)}` : ' · No records received'}
+                        {sg.lastRecordAt ? ` · Last record ${formatServerTime(sg.lastRecordAt)}` : ' · No records received'}
                       </div>
                     </div>
                     <div className="text-right">

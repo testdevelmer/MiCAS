@@ -1,6 +1,7 @@
 import { Copy, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { formatServerTime } from '../lib/date.ts';
 import type { CallRecordRow } from '../types/smdr.ts';
 import { Drawer } from './ui/Drawer.tsx';
 import { getTabId, getTabPanelId, Tabs } from './ui/Tabs.tsx';
@@ -160,9 +161,32 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
   }, [callId, tab, legIndex]);
 
   useEffect(() => {
-    if (tab === 'raw' && highlightField) {
-      markRef.current?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    if (tab !== 'raw' || !highlightField) return;
+    const mark = markRef.current;
+    if (!mark) return;
+    const scrollToMark = () => {
+      mark.scrollIntoView({ block: 'nearest', inline: 'center' });
+    };
+    scrollToMark();
+    const rafId = window.requestAnimationFrame(scrollToMark);
+    const scroller = mark.closest('.raw-smdr-block');
+    let lastWidth = scroller?.clientWidth ?? 0;
+    const observer =
+      typeof ResizeObserver !== 'undefined' && scroller
+        ? new ResizeObserver(() => {
+            if (scroller.clientWidth !== lastWidth) {
+              lastWidth = scroller.clientWidth;
+              scrollToMark();
+            }
+          })
+        : null;
+    if (observer && scroller) {
+      observer.observe(scroller);
     }
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+    };
   }, [tab, legIndex, highlightField]);
 
   useEffect(() => {
@@ -518,7 +542,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
 
                       <div className="text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
                         <span>{trace?.reason}</span>
-                        <span className="font-mono tabular-nums">Rated {formatTimestamp(latestCharge.rated_at)}</span>
+                        <span className="font-mono tabular-nums">Rated {formatServerTime(latestCharge.rated_at)}</span>
                       </div>
                     </div>
                   ) : (
@@ -617,7 +641,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                     <li>
                       <div className="font-semibold text-slate-900 dark:text-slate-100">1. Record received</div>
                       <div className="text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums">
-                        Source: {selectedLeg.source_type || 'Unavailable'} · {selectedLeg.received_at ? formatTimestamp(selectedLeg.received_at) : 'Receipt time unavailable'} · Raw #{selectedLeg.raw_record_id ?? '—'}
+                        Source: {selectedLeg.source_type || 'Unavailable'} · {selectedLeg.received_at ? formatServerTime(selectedLeg.received_at) : 'Receipt time unavailable'} · Raw #{selectedLeg.raw_record_id ?? '—'}
                       </div>
                     </li>
                     <li>
@@ -635,7 +659,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                     <li>
                       <div className="font-semibold text-slate-900 dark:text-slate-100">4. Correlated call rating</div>
                       <div className="text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums">
-                        Status: {data.call.billing_status} · Base {formatPhp(data.call.base_cost_centavos)} · Charge {formatPhp(data.call.subscriber_charge_centavos)} · Rated {latestCharge ? formatTimestamp(latestCharge.rated_at) : '—'}
+                        Status: {data.call.billing_status} · Base {formatPhp(data.call.base_cost_centavos)} · Charge {formatPhp(data.call.subscriber_charge_centavos)} · Rated {latestCharge ? formatServerTime(latestCharge.rated_at) : '—'}
                       </div>
                     </li>
                   </ol>

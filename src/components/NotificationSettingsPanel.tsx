@@ -1,6 +1,7 @@
 import { Mail, Plus, Send, Trash2, Webhook, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
 import { apiFetch } from '../lib/api.ts';
+import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 
 interface SmtpConfig {
   enabled: boolean;
@@ -79,6 +80,30 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
     smtp.port !== Number(smtpPort) || smtp.security !== smtpSecurity || smtp.username !== smtpUsername.trim() ||
     smtp.fromAddress !== smtpFrom.trim() || smtp.alertRecipients !== alertRecipients.trim() ||
     !!smtpPassword || smtpClearPassword);
+
+  const editingWebhook = editingWebhookId !== null ? webhooks.find((w) => w.id === editingWebhookId) ?? null : null;
+  const webhookDirty = showWebhookForm && (
+    editingWebhook
+      ? (
+        editingWebhook.name !== whName.trim() ||
+        editingWebhook.url !== whUrl.trim() ||
+        editingWebhook.format !== whFormat ||
+        editingWebhook.enabled !== whEnabled ||
+        editingWebhook.events.slice().sort().join(',') !== whEvents.slice().sort().join(',') ||
+        !!whSecret ||
+        whClearSecret
+      )
+      : (
+        !!whName.trim() ||
+        !!whUrl.trim() ||
+        whFormat !== 'json' ||
+        !whEnabled ||
+        whEvents.slice().sort().join(',') !== 'alert,collector,report' ||
+        !!whSecret
+      )
+  );
+
+  useUnsavedChanges(canEdit && (smtpDirty || webhookDirty), 'notification-settings');
 
   const canTestSmtp = canEdit && !testingSmtp && !savingSmtp && smtp?.enabled && !smtpDirty && !!testEmail.trim();
 

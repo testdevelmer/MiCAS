@@ -85,3 +85,75 @@ export function getDashboardTrend(data: DashboardTrendData, granularity: 'hour' 
   }
   return { interval: 'month', points: [...months.values()].sort((a, b) => a.label.localeCompare(b.label)) };
 }
+
+export type DashboardDateWindow = 'today' | '7d' | '30d' | 'all';
+export type ComparisonMetricKey = 'calls' | 'carrierCost' | 'internalCharges' | 'unanswered';
+export type PeriodDeltaBadge = {
+  pct: number;
+  direction: 'up' | 'down' | 'flat';
+  label: string;
+};
+
+export interface PeriodComparisonTotals {
+  calls: number;
+  carrierCost: number;
+  internalCharges: number;
+  unanswered: number;
+}
+
+export interface PeriodComparisonPayload {
+  current: { startDate: string; endDate: string; totals: PeriodComparisonTotals };
+  previous: { startDate: string; endDate: string; totals: PeriodComparisonTotals };
+}
+
+export function windowComparisonLabel(dateWindow: DashboardDateWindow): string | null {
+  switch (dateWindow) {
+    case 'today':
+      return 'previous day';
+    case '7d':
+      return 'previous 7 days';
+    case '30d':
+      return 'previous 30 days';
+    case 'all':
+    default:
+      return null;
+  }
+}
+
+export function computePeriodDelta(
+  currentValue: number,
+  previousValue: number,
+  dateWindow: DashboardDateWindow,
+): PeriodDeltaBadge | null {
+  const periodLabel = windowComparisonLabel(dateWindow);
+  if (!periodLabel) return null;
+  if (!Number.isFinite(currentValue) || !Number.isFinite(previousValue) || previousValue <= 0) {
+    return null;
+  }
+  const pct = Math.round(((currentValue - previousValue) / previousValue) * 1000) / 10;
+  const normalizedPct = Object.is(pct, -0) ? 0 : pct;
+  const direction: 'up' | 'down' | 'flat' =
+    normalizedPct > 0.4 ? 'up' : normalizedPct < -0.4 ? 'down' : 'flat';
+  const sign = normalizedPct > 0 ? '+' : '';
+  return {
+    pct: normalizedPct,
+    direction,
+    label: `${sign}${normalizedPct}% vs ${periodLabel}`,
+  };
+}
+
+export function computeDashboardComparisonBadges(
+  comparison: PeriodComparisonPayload | null,
+  dateWindow: DashboardDateWindow,
+): Record<ComparisonMetricKey, PeriodDeltaBadge | null> {
+  if (!comparison || dateWindow === 'all') {
+    return { calls: null, carrierCost: null, internalCharges: null, unanswered: null };
+  }
+  return {
+    calls: computePeriodDelta(comparison.current.totals.calls, comparison.previous.totals.calls, dateWindow),
+    carrierCost: computePeriodDelta(comparison.current.totals.carrierCost, comparison.previous.totals.carrierCost, dateWindow),
+    internalCharges: computePeriodDelta(comparison.current.totals.internalCharges, comparison.previous.totals.internalCharges, dateWindow),
+    unanswered: computePeriodDelta(comparison.current.totals.unanswered, comparison.previous.totals.unanswered, dateWindow),
+  };
+}
+

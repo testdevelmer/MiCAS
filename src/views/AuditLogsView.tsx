@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { apiDownload, apiFetch, formatTimestamp } from '../lib/api.ts';
+import { localIsoDate } from '../lib/date.ts';
 import type { AuditLogActorOption, AuditLogEntry, AuditLogResponse } from '../types/smdr.ts';
 
 interface AuditLogsViewProps {
@@ -126,7 +127,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
     setErrorMsg('');
     try {
       const qs = buildFilterQuery();
-      const stamp = new Date().toISOString().slice(0, 10);
+      const stamp = localIsoDate();
       await apiDownload(`/api/v1/audit-logs/export?${qs}`, `smdr-audit-logs-${stamp}.csv`);
       // A download can finish after the operator changes filters or pages.
       if (exportSeq === loadSeqRef.current) await loadAuditLogs(page);

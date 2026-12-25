@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { formatRouteHash, guardRouteModule, parseRouteHash } from '../src/lib/router.ts';
+import {
+  areCallQueriesEqualExceptCall,
+  formatRouteHash,
+  guardRouteModule,
+  normalizeModuleTab,
+  parseRouteHash,
+} from '../src/lib/router.ts';
 
 describe('hash router', () => {
   it('returns null for empty or unknown routes', () => {
@@ -159,3 +165,52 @@ it('preserves the occupied channel and primary route of a transfer on reload', (
     })
   ).toBe('#/calls?reportType=summary');
 });
+
+describe('module sub-tabs and call drawer history helpers', () => {
+  it('round-trips allowed module sub-tabs and drops unknown tabs', () => {
+    const hash = formatRouteHash({ module: 'admin', siteFilter: 'all', tab: 'backups' });
+    expect(hash).toBe('#/admin?tab=backups');
+    expect(parseRouteHash(hash)).toEqual({ module: 'admin', siteFilter: 'all', tab: 'backups' });
+
+    expect(parseRouteHash('#/admin?tab=not-a-tab')).toEqual({ module: 'admin', siteFilter: 'all', tab: undefined });
+    expect(parseRouteHash('#/inspector?tab=quarantine')).toEqual({
+      module: 'inspector',
+      siteFilter: 'all',
+      tab: 'quarantine',
+    });
+  });
+
+  it('enforces role checks on restricted sub-tabs', () => {
+    expect(normalizeModuleTab('inspector', 'import', 'Super Administrator')).toBe('import');
+    expect(normalizeModuleTab('inspector', 'import', 'Auditor')).toBeUndefined();
+    expect(normalizeModuleTab('alerts', 'delivery', 'Billing Administrator')).toBe('delivery');
+    expect(normalizeModuleTab('alerts', 'delivery', 'Department Manager')).toBeUndefined();
+  });
+
+  it('keeps calls query tab reserved for defaultDrawerTab', () => {
+    expect(parseRouteHash('#/calls?tab=accounting')?.calls?.defaultDrawerTab).toBe('accounting');
+    expect(parseRouteHash('#/calls?tab=accounting')?.tab).toBeUndefined();
+  });
+
+  it('detects drawer-only query changes without treating filter changes as drawer-only', () => {
+    expect(
+      areCallQueriesEqualExceptCall(
+        { direction: 'OUTBOUND', page: 2 },
+        { direction: 'OUTBOUND', page: 2, callId: 42 },
+      ),
+    ).toBe(true);
+    expect(
+      areCallQueriesEqualExceptCall(
+        { direction: 'OUTBOUND', page: 2, callId: 42 },
+        { direction: 'OUTBOUND', page: 3, callId: 42 },
+      ),
+    ).toBe(false);
+    expect(
+      areCallQueriesEqualExceptCall(
+        { direction: 'OUTBOUND', callId: 10 },
+        { direction: 'INBOUND', callId: 10 },
+      ),
+    ).toBe(false);
+  });
+});
+

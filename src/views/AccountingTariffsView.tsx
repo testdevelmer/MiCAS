@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiFetch, formatPhp } from '../lib/api.ts';
+import { localIsoDate, localYearMonth, parseServerUtcDate } from '../lib/date.ts';
 import type { CallFilterPreset, UserRole } from '../types/smdr.ts';
 import {
   CarrierReconciliationPanel,
@@ -23,6 +24,7 @@ import { formatChartTooltipHtml } from '../components/charts/TelemetryCharts.tsx
 import { Modal } from '../components/ui/Modal.tsx';
 import { getChartTheme, rgbaFromHex, useDocumentTheme } from '../lib/chart-theme.ts';
 import { IDD_COUNTRIES } from '../lib/idd-countries.ts';
+import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 
 interface TariffPlan {
   id: number;
@@ -434,10 +436,9 @@ function formatPeriodLabel(periodCode: string): string {
 
 function formatShortDate(iso?: string | null): string {
   if (!iso) return '—';
-  const normalized = iso.includes('T') ? iso : iso.replace(' ', 'T') + 'Z';
-  const d = new Date(normalized);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
-  return `${d.getUTCDate()} ${SHORT_MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+  const d = parseServerUtcDate(iso);
+  if (!d) return iso.slice(0, 10);
+  return `${d.getDate()} ${SHORT_MONTHS[d.getMonth()]} ${d.getFullYear()}`;
 }
 
 function formatSignedPhp(centavos: number): string {
@@ -519,12 +520,16 @@ export interface AccountingTariffsViewProps {
     tariffPlanId?: number;
     direction?: string;
   }) => void;
+  routeTab?: string;
+  onRouteTabChange?: (tab: string) => void;
   onNavigateCalls?: (preset: CallFilterPreset) => void;
 }
 
 export function AccountingTariffsView({
   mode,
   userRole,
+  routeTab,
+  onRouteTabChange,
   simulatorPreset,
   onClearSimulatorPreset,
   onOpenSimulator: _onOpenSimulator,
@@ -548,11 +553,24 @@ export function AccountingTariffsView({
   const [errorMsg, setErrorMsg] = useState('');
 
   // Tariffs page sub-tabs ("Rates and markup" | "Dialing classifier" | "Costing simulator")
-  const [tariffTab, setTariffTab] = useState<TariffSubTab>('rates');
+  const resolveTariffTab = (raw?: string): TariffSubTab =>
+    raw === 'cls' || raw === 'sim' ? raw : 'rates';
+  const [tariffTab, setTariffTabState] = useState<TariffSubTab>(() => resolveTariffTab(routeTab));
+  useEffect(() => {
+    if (mode !== 'tariffs') return;
+    setTariffTabState(resolveTariffTab(routeTab));
+  }, [mode, routeTab]);
+  const setTariffTab = (next: TariffSubTab) => {
+    if (mode === 'tariffs' && onRouteTabChange) {
+      onRouteTabChange(next);
+    } else {
+      setTariffTabState(next);
+    }
+  };
   const [baseVersionId, setBaseVersionId] = useState<number | null>(null);
   const [draftPatterns, setDraftPatterns] = useState<DraftTariffRule[]>([]);
   const [selectedDraftKey, setSelectedDraftKey] = useState<string>('');
-  const [versionEffectiveFrom, setVersionEffectiveFrom] = useState(() => new Date().toISOString().slice(0, 10));
+  const [versionEffectiveFrom, setVersionEffectiveFrom] = useState(() => localIsoDate());
   const [versionEffectiveTo, setVersionEffectiveTo] = useState('');
   const [versionNote, setVersionNote] = useState('');
   const [savingVersion, setSavingVersion] = useState(false);
@@ -641,10 +659,7 @@ export function AccountingTariffsView({
   const [planDefault, setPlanDefault] = useState(false);
 
   // Billing adjustments & periods form state
-  const [newPeriodCode, setNewPeriodCode] = useState(() => {
-    const now = new Date();
-    return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
-  });
+  const [newPeriodCode, setNewPeriodCode] = useState(() => localYearMonth());
   const [adjustmentDrafts, setAdjustmentDrafts] = useState<Record<number, {
     departmentId: string; amount: string; reason: string;
   }>>({});
@@ -690,6 +705,27 @@ export function AccountingTariffsView({
     setSelectedDraftKey((prev) => (pats.some((p) => p.draftKey === prev) ? prev : first?.draftKey ?? ''));
   }
 
+  const serializeDraftPatterns = (patterns: DraftTariffRule[]) =>
+    JSON.stringify(
+      patterns.map(({ draftKey: _k, ...rest }) => rest),
+    );
+  const baseVersionPatterns =
+    mode === 'tariffs' && baseVersionId !== null && data
+      ? data.patterns.filter((p) => p.rate_version_id === baseVersionId).map(patternToDraft)
+      : null;
+  const tariffDraftDirty = Boolean(
+    mode === 'tariffs' &&
+    canManageTariffs &&
+    selectedPlanId !== null &&
+    baseVersionPatterns !== null &&
+    (
+      serializeDraftPatterns(draftPatterns) !== serializeDraftPatterns(baseVersionPatterns) ||
+      versionEffectiveTo !== '' ||
+      versionNote.trim() !== ''
+    )
+  );
+  useUnsavedChanges(tariffDraftDirty, 'tariff-draft-editor');
+
   function findActiveMarkupForCallType(res: TariffData, callType: 'LOCAL' | 'NDD' | 'MOBILE' | 'IDD'): number {
     const defaultPlan = res.plans.find((p) => p.is_default) ?? res.plans[0];
     const rv = defaultPlan
@@ -728,7 +764,7 @@ export function AccountingTariffsView({
     const draft = id ? planDrafts.current.get(id) : undefined;
     setConfirmDeletePlan(false);
     setSelectedPlanId(id);
-    setVersionEffectiveFrom(draft?.from ?? new Date().toISOString().slice(0, 10));
+    setVersionEffectiveFrom(draft?.from ?? localIsoDate());
     setVersionEffectiveTo(draft?.to ?? '');
     setVersionNote(draft?.note ?? '');
     if (draft && id) {
@@ -1431,7 +1467,7 @@ export function AccountingTariffsView({
 
   const currentPeriod = data.periods.find((p) => p.id === selectedPeriodId) ?? data.periods[0] ?? null;
   const openPeriod = data.periods.find((p) => p.status === 'open') ?? currentPeriod;
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = localIsoDate();
 
   const filteredAreas = (data.areaCodes ?? []).filter((a) => {
     const q = areaSearch.trim().toLowerCase();
@@ -1692,7 +1728,128 @@ export function AccountingTariffsView({
                   </div>
                 </div>
 
-                <div className="overflow-x-auto">
+                <div className="md:hidden divide-y divide-[var(--glass-line)] text-xs">
+                  {!chargeback || chargeback.rows.length === 0 ? (
+                    <div className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
+                      {chargeback ? 'No department chargeback activity recorded for this billing period.' : 'Chargeback data unavailable.'}
+                    </div>
+                  ) : (
+                    <>
+                      {chargeback.rows.map((row) => {
+                        const isStmtOpen = statementDeptId === row.departmentId;
+                        return (
+                          <div
+                            key={row.departmentId}
+                            className={`px-4 py-3 space-y-2 ${isStmtOpen ? 'bg-[var(--accent-soft)]' : ''}`}
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                  {row.departmentName}
+                                </div>
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  {row.division}
+                                  {row.costCenterCode ? ` · ${row.costCenterCode}` : ''}
+                                </div>
+                              </div>
+                              <div className="text-right shrink-0">
+                                <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                  Total due
+                                </div>
+                                {onNavigateCalls && row.totalCalls > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onNavigateCalls({
+                                        view: 'calls',
+                                        departmentId: row.departmentId,
+                                        departmentName: row.departmentName,
+                                        billingPeriodId: currentPeriod.id,
+                                        periodLabel: formatPeriodLabel(currentPeriod.period_code),
+                                        defaultDrawerTab: 'accounting',
+                                        scopeLabel: `${row.departmentName} · ${formatPeriodLabel(currentPeriod.period_code)}`,
+                                      })
+                                    }
+                                    className="font-mono tabular-nums text-sm font-semibold text-[var(--dashboard-accent)] hover:underline"
+                                  >
+                                    {formatPhp(row.totalDueCentavos)}
+                                  </button>
+                                ) : (
+                                  <div className="font-mono tabular-nums text-sm font-semibold text-slate-900 dark:text-slate-100">
+                                    {formatPhp(row.totalDueCentavos)}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                              <div className="flex items-center gap-3 font-mono tabular-nums">
+                                <span>
+                                  {row.billableCalls.toLocaleString()} billable
+                                </span>
+                                <span>{formatDurationCompact(row.durationSec)}</span>
+                                <span>VAT {formatPhp(row.taxCentavos)}</span>
+                              </div>
+                              <div className="inline-flex items-center gap-1.5">
+                                {onNavigateCalls && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onNavigateCalls({
+                                        view: 'calls',
+                                        departmentId: row.departmentId,
+                                        departmentName: row.departmentName,
+                                        billingPeriodId: currentPeriod.id,
+                                        periodLabel: formatPeriodLabel(currentPeriod.period_code),
+                                        defaultDrawerTab: 'accounting',
+                                        scopeLabel: `${row.departmentName} · ${formatPeriodLabel(currentPeriod.period_code)}`,
+                                      })
+                                    }
+                                    className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap"
+                                  >
+                                    <ExternalLink className="w-3 h-3" />
+                                    <span>Calls</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setStatementDeptId(isStmtOpen ? null : row.departmentId)}
+                                  className="glass-btn-secondary px-2.5 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap"
+                                >
+                                  {isStmtOpen ? 'Hide' : 'Statement'}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {chargeback.unallocatedAdjustmentCentavos !== 0 && (
+                        <div className="px-4 py-2.5 bg-[var(--glass-sunken)] flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-700 dark:text-slate-300">
+                            Unallocated Adjustments
+                          </span>
+                          <span className="font-mono tabular-nums font-semibold">
+                            {formatSignedPhp(chargeback.unallocatedAdjustmentCentavos)}
+                          </span>
+                        </div>
+                      )}
+                      {chargeback.totals && (
+                        <div className="px-4 py-3 glass-subsurface flex items-center justify-between gap-2 font-semibold text-slate-900 dark:text-slate-100">
+                          <span>Period Total ({chargeback.totals.billableCalls.toLocaleString()} billable)</span>
+                          <span className="font-mono tabular-nums">
+                            {formatPhp(chargeback.totals.totalDueCentavos)}
+                          </span>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                <div
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Department chargeback table"
+                  className="hidden md:block overflow-x-auto"
+                >
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                       <tr>
@@ -1705,7 +1862,7 @@ export function AccountingTariffsView({
                         <th className="text-right px-3 py-2.5 font-medium">VAT</th>
                         <th className="text-right px-3 py-2.5 font-medium">Adjustments</th>
                         <th className="text-right px-3 py-2.5 font-medium">Total due</th>
-                        <th className="text-right px-4 py-2.5 font-medium"></th>
+                        <th className="relative text-right px-4 py-2.5 font-medium"><span className="sr-only">Actions</span></th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--glass-line)]">
@@ -2639,7 +2796,7 @@ export function AccountingTariffsView({
                   </form>
                 )}
 
-                <div className="overflow-x-auto">
+                <div tabIndex={0} role="region" aria-label="Tariff by call classification table" className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                       <tr>
@@ -3049,7 +3206,7 @@ export function AccountingTariffsView({
                     </div>
 
                     <div className="flex min-w-0 flex-col justify-between gap-4 pb-4">
-                      <div className="overflow-x-auto">
+                      <div tabIndex={0} role="region" aria-label="Tariff price preview table" className="overflow-x-auto">
                         <table className="w-full text-xs">
                           <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                             <tr>
@@ -3416,7 +3573,7 @@ export function AccountingTariffsView({
                   </p>
                 </div>
 
-                <div className="overflow-x-auto">
+                <div tabIndex={0} role="region" aria-label="Rate versions table" className="relative overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                       <tr>
@@ -3426,7 +3583,7 @@ export function AccountingTariffsView({
                         <th className="text-left px-3 py-2.5 font-medium">Note</th>
                         <th className="text-left px-3 py-2.5 font-medium">Saved by</th>
                         <th className="text-left px-3 py-2.5 font-medium">Markups</th>
-                        <th className="text-right px-4 py-2.5 font-medium"></th>
+                        <th className="relative text-right px-4 py-2.5 font-medium"><span className="sr-only">Actions</span></th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--glass-line)]">
@@ -3500,11 +3657,15 @@ export function AccountingTariffsView({
                                   setSelectedDraftKey(loaded[0]?.draftKey ?? '');
                                   setVersionEffectiveFrom(v.effective_from);
                                   setVersionEffectiveTo(v.effective_to ?? '');
-                                  setNotice(`${v.version_name} loaded into the editor. Save as new version to make these prices current.`);
+                                  setNotice(
+                                    canManageTariffs
+                                      ? `${v.version_name} loaded into the editor. Save as new version to make these prices current.`
+                                      : `${v.version_name} rates loaded for viewing.`
+                                  );
                                 }}
                                 className="glass-btn-secondary px-2.5 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap"
                               >
-                                Load into editor
+                                {canManageTariffs ? 'Load into editor' : 'View rates'}
                               </button>
                             </td>
                           </tr>
@@ -3669,7 +3830,7 @@ export function AccountingTariffsView({
                     </label>
                   </div>
 
-                  <div className="overflow-auto max-h-[340px] flex-1">
+                  <div tabIndex={0} role="region" aria-label="Area codes table" className="overflow-auto max-h-[340px] flex-1">
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                         <tr>
