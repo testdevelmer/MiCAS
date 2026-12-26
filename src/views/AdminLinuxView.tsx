@@ -207,6 +207,9 @@ export function AdminLinuxView({
     acceptance: Record<string, boolean>;
     updatedAt?: string;
   }>({ wizard: {}, acceptance: {} });
+  const [commissioningLoaded, setCommissioningLoaded] = useState(false);
+  const [commissioningError, setCommissioningError] = useState('');
+  const [commissioningSaving, setCommissioningSaving] = useState(false);
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [themeSaving, setThemeSaving] = useState(false);
@@ -269,7 +272,7 @@ export function AdminLinuxView({
         apiFetch<AdminOverview>('/api/v1/admin/overview'),
         apiFetch<{ wizard: Record<string, boolean>; acceptance: Record<string, boolean>; updatedAt?: string }>(
           '/api/v1/admin/commissioning'
-        ).catch(() => ({ wizard: {}, acceptance: {} })),
+        ).catch(() => null),
         apiFetch<{
           policy: DataRetentionPolicy;
           archives: ArchiveFileItem[];
@@ -277,7 +280,13 @@ export function AdminLinuxView({
         }>('/api/v1/admin/retention').catch(() => null),
       ]);
       setData(res);
-      setCommissioning(comm);
+      if (comm) {
+        setCommissioning(comm);
+        setCommissioningLoaded(true);
+        setCommissioningError('');
+      } else {
+        setCommissioningError('Commissioning checklist unavailable. Retry before editing.');
+      }
       setConfirmRetentionRun(false);
       if (ret) {
         setRetentionError('');
@@ -617,8 +626,10 @@ export function AdminLinuxView({
   }
 
   async function toggleCommissioning(kind: 'wizard' | 'acceptance', key: string) {
-    if (isAuditor) return;
+    if (isAuditor || !commissioningLoaded || commissioningSaving) return;
     setErrorMsg('');
+    setCommissioningError('');
+    setCommissioningSaving(true);
     const previousCommissioning = commissioning;
     const nextState = {
       wizard: kind === 'wizard' ? { ...commissioning.wizard, [key]: !commissioning.wizard[key] } : commissioning.wizard,
@@ -636,7 +647,9 @@ export function AdminLinuxView({
       setCommissioning(saved);
     } catch (err) {
       setCommissioning(previousCommissioning);
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to save commissioning checklist');
+      setCommissioningError(err instanceof Error ? err.message : 'Unable to save commissioning checklist');
+    } finally {
+      setCommissioningSaving(false);
     }
   }
 
@@ -644,7 +657,7 @@ export function AdminLinuxView({
 
   if (!data && errorMsg) {
     return (
-      <div className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
+      <div role="alert" className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
         <span>{errorMsg}</span>
         <button
           type="button"
@@ -1968,11 +1981,23 @@ export function AdminLinuxView({
 
         return (
           <div className="space-y-5 ui-view-enter">
+            {commissioningError && (
+              <div role="alert" className="glass-panel rounded-[14px] px-4 py-3 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-3">
+                <span>{commissioningError}</span>
+                <button
+                  type="button"
+                  onClick={loadOverview}
+                  className="glass-btn-secondary px-3 py-1 rounded-[10px] font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
               <div className="lg:col-span-6 glass-panel rounded-[18px] p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <ClipboardCheck className="w-4 h-4 text-[var(--dashboard-accent)]" />
+                    <ClipboardCheck className="w-4 h-4 text-[var(--dashboard-accent)]" aria-hidden="true" />
                     <h2 className="text-sm font-semibold">First-Time Site Commissioning Wizard</h2>
                   </div>
                   <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
@@ -1989,7 +2014,7 @@ export function AdminLinuxView({
                       >
                         <input
                           type="checkbox"
-                          disabled={isAuditor}
+                          disabled={isAuditor || !commissioningLoaded || commissioningSaving}
                           checked={done}
                           onChange={() => toggleCommissioning('wizard', step.id)}
                           className="mt-0.5"
@@ -2009,7 +2034,7 @@ export function AdminLinuxView({
               <div className="lg:col-span-6 glass-panel rounded-[18px] p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                     <h2 className="text-sm font-semibold">Production Cutover Acceptance Checklist</h2>
                   </div>
                   <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
@@ -2026,7 +2051,7 @@ export function AdminLinuxView({
                       >
                         <input
                           type="checkbox"
-                          disabled={isAuditor}
+                          disabled={isAuditor || !commissioningLoaded || commissioningSaving}
                           checked={done}
                           onChange={() => toggleCommissioning('acceptance', item.id)}
                         />

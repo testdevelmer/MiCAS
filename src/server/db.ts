@@ -1176,7 +1176,7 @@ function migrateAlertRuleDefaults(db: Database.Database): void {
       1,
       'warning',
       1,
-      'Outbound calls before 07:00, after 20:00, or on weekends.',
+      'Outbound calls before 07:00, from 20:00 onward, or on weekends.',
     ],
     [
       'Repeated destination',

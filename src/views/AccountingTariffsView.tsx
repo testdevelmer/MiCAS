@@ -783,11 +783,13 @@ export function AccountingTariffsView({
     try {
       const [res, orgRes] = await Promise.all([
         apiFetch<TariffData>('/api/v1/tariffs'),
-        apiFetch<{ departments: DepartmentOption[] }>('/api/v1/organization').catch(() => ({ departments: [] })),
+        apiFetch<{ departments: DepartmentOption[] }>('/api/v1/organization').catch(() => null),
       ]);
       setData(res);
       setTrendsVersion(version => version + 1);
-      setDepartments(orgRes.departments ?? []);
+      if (orgRes) {
+        setDepartments(orgRes.departments ?? []);
+      }
       const resolvedPlanId =
         (preferredPlanId && res.plans.some((p) => p.id === preferredPlanId) ? preferredPlanId : null) ??
         (selectedPlanId && res.plans.some((p) => p.id === selectedPlanId) ? selectedPlanId : null) ??

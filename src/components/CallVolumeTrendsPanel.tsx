@@ -446,7 +446,7 @@ export function CallVolumeTrendsPanel({
               }}
               className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Reset</span>
             </button>
           )}
@@ -458,7 +458,7 @@ export function CallVolumeTrendsPanel({
               className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
             >
               <span>View calls</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
+              <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           )}
         </div>

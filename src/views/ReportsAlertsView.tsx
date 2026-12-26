@@ -748,7 +748,7 @@ export function ReportsAlertsView({
               title="Refresh alerts"
               aria-label="Refresh alerts"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
             {alertTab === 'feed' && openCount > 0 && canAckAlerts && (
               <button
@@ -764,7 +764,7 @@ export function ReportsAlertsView({
                 }}
                 className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-medium whitespace-nowrap"
               >
-                <Check className="w-3.5 h-3.5" />
+                <Check className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{ackingAll ? 'Acknowledging...' : `Acknowledge all open (${openCount})`}</span>
               </button>
             )}
@@ -1291,7 +1291,7 @@ export function ReportsAlertsView({
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
             title="Refresh reports catalog and preview"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Refresh</span>
           </button>
           <button
@@ -1300,7 +1300,7 @@ export function ReportsAlertsView({
             onClick={() => handleExport('csv')}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
             <span>CSV</span>
           </button>
           <button
@@ -1309,7 +1309,7 @@ export function ReportsAlertsView({
             onClick={() => handleExport('xlsx')}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Excel (.xlsx)</span>
           </button>
           <button
@@ -1318,7 +1318,7 @@ export function ReportsAlertsView({
             onClick={() => handleExport('pdf')}
             className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
-            <FileText className="w-3.5 h-3.5" />
+            <FileText className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{exporting ? 'Exporting...' : 'Download PDF'}</span>
           </button>
         </div>

@@ -1454,16 +1454,95 @@ export function reprocessQuarantinedRecords(
     const effectiveImportYear = overrideRange ? null : overrideYear ? options!.importYear! : errRow.import_year;
     const effectiveStartDate = overrideYear ? null : overrideRange ? options!.startDate! : errRow.import_start_date;
     const effectiveEndDate = overrideYear ? null : overrideRange ? options!.endDate! : errRow.import_end_date;
-
-    if (
+    const metadataChanged =
       effectiveImportYear !== errRow.import_year ||
       effectiveStartDate !== errRow.import_start_date ||
-      effectiveEndDate !== errRow.import_end_date
-    ) {
+      effectiveEndDate !== errRow.import_end_date;
+
+    const persistEffectiveImportMeta = () => {
+      if (!metadataChanged) return;
       db.prepare(
         'UPDATE raw_smdr_records SET import_year = ?, import_start_date = ?, import_end_date = ? WHERE id = ?'
       ).run(effectiveImportYear, effectiveStartDate, effectiveEndDate, errRow.raw_record_id);
-    }
+    };
+
+    const recomputeImportBatchDateSignature = (
+      contentFingerprint: string | null,
+      sourceChecksum: string | null,
+      currentResolvedToken: string
+    ) => {
+      if (errRow.source_type !== 'import') return;
+      if (contentFingerprint) {
+        const siblings = db
+          .prepare(
+            `SELECT r.id,
+                    r.parse_status,
+                    COALESCE(
+                      cl.started_at,
+                      (SELECT cl2.started_at
+                       FROM smdr_parse_errors e2
+                       JOIN call_legs cl2 ON cl2.raw_record_id = e2.superseded_by_raw_record_id
+                       WHERE e2.raw_record_id = r.id
+                         AND e2.superseded_by_raw_record_id IS NOT NULL
+                       ORDER BY e2.id DESC
+                       LIMIT 1)
+                    ) as leg_started_at,
+                    COALESCE(
+                      cl.record_type,
+                      (SELECT cl2.record_type
+                       FROM smdr_parse_errors e2
+                       JOIN call_legs cl2 ON cl2.raw_record_id = e2.superseded_by_raw_record_id
+                       WHERE e2.raw_record_id = r.id
+                         AND e2.superseded_by_raw_record_id IS NOT NULL
+                       ORDER BY e2.id DESC
+                       LIMIT 1)
+                    ) as leg_record_type
+             FROM raw_smdr_records r
+             LEFT JOIN call_legs cl ON cl.raw_record_id = r.id
+             WHERE r.pbx_id = ?
+               AND r.source_type = 'import'
+               AND r.content_fingerprint = ?
+               AND COALESCE(r.source_checksum, '') = COALESCE(?, '')
+               AND r.received_at = ?
+               AND r.import_batch_id IS ?
+             ORDER BY COALESCE(r.source_line, r.id) ASC, r.id ASC`
+          )
+          .all(errRow.pbx_id, contentFingerprint, sourceChecksum, errRow.received_at, errRow.import_batch_id) as Array<{
+          id: number;
+          parse_status: string;
+          leg_started_at: string | null;
+          leg_record_type: string | null;
+        }>;
+
+        if (siblings.length > 0 && siblings.every((s) => s.parse_status === 'parsed' || s.parse_status === 'superseded')) {
+          const tokens: string[] = [];
+          for (const s of siblings) {
+            if (s.id === errRow.raw_record_id) {
+              tokens.push(currentResolvedToken);
+            } else if (s.leg_started_at) {
+              tokens.push(
+                s.leg_record_type === 'time_change' || s.leg_record_type === 'clock_malfunction'
+                  ? `special:${s.leg_record_type}:${s.leg_started_at.slice(0, 10)}`
+                  : s.leg_started_at.slice(0, 10)
+              );
+            } else {
+              // Avoid stamping another sibling's date onto a row whose original leg is unavailable.
+              return;
+            }
+          }
+          const updatedSig = hashResolvedDateTokens(tokens);
+          const updateSigStmt = db.prepare('UPDATE raw_smdr_records SET resolved_dates_signature = ? WHERE id = ?');
+          for (const s of siblings) {
+            updateSigStmt.run(updatedSig, s.id);
+          }
+        }
+      } else {
+        db.prepare('UPDATE raw_smdr_records SET resolved_dates_signature = ? WHERE id = ?').run(
+          hashResolvedDateTokens([currentResolvedToken]),
+          errRow.raw_record_id
+        );
+      }
+    };
 
     const profileToUse = overrideProfileCode || errRow.parser_profile;
     const refMs = options?.referenceDate ? options.referenceDate.getTime() : Date.parse(errRow.received_at);
@@ -1690,6 +1769,7 @@ export function reprocessQuarantinedRecords(
             }
             if (supersededBy) {
               const note = `Superseded by already-posted record raw #${supersededBy.rawRecordId} (leg #${supersededBy.legId}${supersededBy.logicalCallId ? `, call #${supersededBy.logicalCallId}` : ''}${supersededBy.sourceFile ? ` from ${supersededBy.sourceFile}` : ''}); avoided duplicate posting on quarantine retry.`;
+              persistEffectiveImportMeta();
               db.prepare("UPDATE raw_smdr_records SET parse_status = 'superseded', detected_profile = ? WHERE id = ?").run(
                 parsed.profileCode,
                 errRow.raw_record_id
@@ -1706,6 +1786,11 @@ export function reprocessQuarantinedRecords(
               ).run(supersededBy.rawRecordId, supersededBy.logicalCallId, note, errRow.id);
               db.prepare('UPDATE pbx_systems SET error_count = MAX(0, error_count - 1) WHERE id = ?').run(
                 errRow.pbx_id
+              );
+              recomputeImportBatchDateSignature(
+                errRow.content_fingerprint,
+                errRow.source_checksum,
+                getDateTokenForParsed(parsed, referenceDate)
               );
               return true;
             }
@@ -1743,6 +1828,7 @@ export function reprocessQuarantinedRecords(
           | undefined;
 
         const isAcceptedRepeat = errRow.error_code === 'OVERLAP_DUPLICATE_REVIEW' && acceptOverlapDuplicate;
+        persistEffectiveImportMeta();
         db.prepare("UPDATE raw_smdr_records SET parse_status = 'parsed', detected_profile = ? WHERE id = ?").run(
           parsed.profileCode,
           errRow.raw_record_id
@@ -1765,51 +1851,11 @@ export function reprocessQuarantinedRecords(
           'UPDATE pbx_systems SET records_received = records_received + 1, error_count = MAX(0, error_count - 1) WHERE id = ?'
         ).run(errRow.pbx_id);
 
-        if (errRow.source_type === 'import') {
-          if (existingRawMeta?.content_fingerprint) {
-            const siblings = db
-              .prepare(
-                `SELECT r.id, r.parse_status, cl.started_at as leg_started_at, cl.record_type as leg_record_type
-                 FROM raw_smdr_records r
-                 LEFT JOIN call_legs cl ON cl.raw_record_id = r.id
-                 WHERE r.pbx_id = ?
-                   AND r.source_type = 'import'
-                   AND r.content_fingerprint = ?
-                   AND COALESCE(r.source_checksum, '') = COALESCE(?, '')
-                   AND r.received_at = ?
-                   AND r.import_batch_id IS ?
-                 ORDER BY COALESCE(r.source_line, r.id) ASC, r.id ASC`
-              )
-              .all(errRow.pbx_id, existingRawMeta.content_fingerprint, existingRawMeta.source_checksum, errRow.received_at, errRow.import_batch_id) as Array<{
-              id: number;
-              parse_status: string;
-              leg_started_at: string | null;
-              leg_record_type: string | null;
-            }>;
-
-            if (siblings.length > 0 && siblings.every((s) => s.parse_status === 'parsed' || s.parse_status === 'superseded')) {
-              const tokens = siblings.map((s) => {
-                if (s.id === errRow.raw_record_id) return resolvedToken;
-                if (s.leg_started_at) {
-                  return s.leg_record_type === 'time_change' || s.leg_record_type === 'clock_malfunction'
-                    ? `special:${s.leg_record_type}:${s.leg_started_at.slice(0, 10)}`
-                    : s.leg_started_at.slice(0, 10);
-                }
-                return resolvedToken;
-              });
-              const updatedSig = hashResolvedDateTokens(tokens);
-              const updateSigStmt = db.prepare('UPDATE raw_smdr_records SET resolved_dates_signature = ? WHERE id = ?');
-              for (const s of siblings) {
-                updateSigStmt.run(updatedSig, s.id);
-              }
-            }
-          } else {
-            db.prepare('UPDATE raw_smdr_records SET resolved_dates_signature = ? WHERE id = ?').run(
-              hashResolvedDateTokens([resolvedToken]),
-              errRow.raw_record_id
-            );
-          }
-        }
+        recomputeImportBatchDateSignature(
+          existingRawMeta?.content_fingerprint ?? null,
+          existingRawMeta?.source_checksum ?? null,
+          resolvedToken
+        );
         return true;
       }).immediate();
 
@@ -2753,12 +2799,21 @@ export function inspectBillingAndRecoveryDiscrepancies(): BillingAndRecoveryDisc
   for (const ov of overlapReviewRows) {
     const refMs = Date.parse(ov.receivedAt);
     const refDate = Number.isFinite(refMs) ? new Date(refMs) : new Date();
-    const parsedOv = parseSmdrRecord(ov.rawText, ov.parserProfile, refDate, {
+    const ovParseOptions: SmdrParseOptions = {
       mode: 'historical',
       importYear: ov.importYear,
       startDate: ov.importStartDate,
       endDate: ov.importEndDate,
-    });
+    };
+    let parsedOv: ParsedSmdrResult;
+    if (ov.rawText.includes('\n')) {
+      const splitLines = ov.rawText.split(/\r?\n/);
+      const groupCheck = validateWrappedSmdrGroup(splitLines, splitLines.includes(''), ov.parserProfile, refDate, ovParseOptions);
+      if (!groupCheck.ok) continue;
+      parsedOv = groupCheck.parsed;
+    } else {
+      parsedOv = parseSmdrRecord(ov.rawText, ov.parserProfile, refDate, ovParseOptions);
+    }
     const occKey = buildOccurrenceKeyFromParsed(ov.pbxId, parsedOv, refDate);
     if (!occKey || !parsedOv.ok) continue;
 

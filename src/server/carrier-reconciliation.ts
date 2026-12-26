@@ -339,15 +339,22 @@ export function parseMoneyToCentavos(raw: string): number | null {
   if (!text) return null;
 
   let negative = false;
+  let hasSign = false;
   if (/^\(.*\)$/.test(text)) {
     negative = true;
+    hasSign = true;
     text = text.slice(1, -1).trim();
   }
+  if (text.startsWith('-') || text.startsWith('+')) {
+    if (hasSign) return null;
+    negative = text.startsWith('-');
+    hasSign = true;
+    text = text.slice(1).trim();
+  }
   text = text.replace(/^(PHP|Php|php|₱|\$|USD)\s*/i, '').trim();
-  if (text.startsWith('-')) {
-    negative = true;
-    text = text.slice(1);
-  } else if (text.startsWith('+')) {
+  if (text.startsWith('-') || text.startsWith('+')) {
+    if (hasSign) return null;
+    negative = text.startsWith('-');
     text = text.slice(1);
   }
   const amount = parseUnsignedDecimal(text.trim());

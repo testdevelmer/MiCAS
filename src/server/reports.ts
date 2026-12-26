@@ -716,8 +716,14 @@ export function compareReportPeriods(reportType: string, filters: ReportFilterIn
   const dayMs = 86400000;
   const minMs = Date.parse('0001-01-01T00:00:00Z');
   const maxMs = Date.parse('9999-12-31T00:00:00Z');
-  const start = Date.parse(filters.startDate);
-  const end = Date.parse(filters.endDate);
+  const parseCalendarDay = (value: string): number => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
+    const ms = Date.parse(`${value}T00:00:00Z`);
+    if (!Number.isFinite(ms)) return NaN;
+    return new Date(ms).toISOString().slice(0, 10) === value ? ms : NaN;
+  };
+  const start = parseCalendarDay(filters.startDate);
+  const end = parseCalendarDay(filters.endDate);
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start || start < minMs || end > maxMs) {
     throw Object.assign(new Error('Invalid report comparison date range.'), { status: 400 });
   }

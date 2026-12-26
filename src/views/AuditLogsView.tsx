@@ -404,6 +404,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             <input
               type="date"
               value={startDate}
+              max={endDate || undefined}
               onChange={(e) => setStartDate(e.target.value)}
               aria-label="Audit log start date"
               className="glass-input min-w-0 w-full sm:w-auto px-2 py-1 text-xs font-mono"
@@ -412,6 +413,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             <input
               type="date"
               value={endDate}
+              min={startDate || undefined}
               onChange={(e) => setEndDate(e.target.value)}
               aria-label="Audit log end date"
               className="glass-input min-w-0 w-full sm:w-auto px-2 py-1 text-xs font-mono"

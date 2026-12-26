@@ -99,7 +99,7 @@ function Trend({ points, title, dark, accentHue, format, onInspectDay }: Pick<Pr
           <button type="button" aria-label={`Inspect calls on ${point.label}`} disabled={!point.totals?.calls}
             className="glass-btn-secondary inline-flex items-center gap-1 px-2 py-1 disabled:opacity-50"
             onClick={() => onInspectDay(point.label)}>
-            <ExternalLink className="w-3 h-3" /> View calls
+            <ExternalLink className="w-3 h-3" aria-hidden="true" /> View calls
           </button>
         )}
       </div>
@@ -195,7 +195,7 @@ export function ReportSummaryCharts({ report, filter, financial, dark, accentHue
                     <span className="flex items-center gap-2 text-[11px]">
                       <span className="truncate" title={point.label}>{point.label}</span>
                       <strong className="ml-auto tabular-nums">{format(point.value)}</strong>
-                      {point.drillFilter ? <ExternalLink size={12} /> : <ChevronDown size={13} className={expanded === i ? 'rotate-180' : ''} />}
+                      {point.drillFilter ? <ExternalLink size={12} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" className={expanded === i ? 'rotate-180' : ''} />}
                     </span>
                     <span className="relative block mt-1 h-1.5 rounded-full bg-[var(--glass-line)]">
                       {minimum < 0 && <span className="absolute -inset-y-0.5 border-l border-current" style={{ left: (-100 * minimum / span) + '%' }} />}

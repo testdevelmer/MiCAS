@@ -9797,8 +9797,9 @@ apiRouter.post(
         delivery.id,
         `Test email to ${parsed.data.recipient}: ${delivery.status}${delivery.last_error ? ` (${delivery.last_error})` : ''}`
       );
+      const { payload_json: _payload, ...summary } = delivery;
       res.status(delivery.status === 'sent' ? 200 : 502).json({
-        delivery,
+        delivery: summary,
         ...(delivery.status !== 'sent' ? { error: delivery.last_error || 'SMTP test delivery failed.' } : {}),
       });
     } catch (err) {
@@ -9907,8 +9908,9 @@ apiRouter.post(
         delivery.id,
         `Test webhook #${id}: ${delivery.status}${delivery.last_error ? ` (${delivery.last_error})` : ''}`
       );
+      const { payload_json: _payload, ...summary } = delivery;
       res.status(delivery.status === 'sent' ? 200 : 502).json({
-        delivery,
+        delivery: summary,
         ...(delivery.status !== 'sent' ? { error: delivery.last_error || 'Webhook test delivery failed.' } : {}),
       });
     } catch (err) {

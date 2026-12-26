@@ -489,6 +489,13 @@ export function processAndCorrelateParsedLeg(params: {
                     : ctx.noEffectiveTariffReason;
                   db.prepare('UPDATE logical_calls SET classification_reason = ? WHERE id = ?').run(nextReason, logicalCallId);
                 }
+              } else if (logicalCall.billing_status === 'UNRATED' && trace.status !== 'UNRATED' && logicalCall.classification_reason) {
+                const cleanedReason = logicalCall.classification_reason
+                  .replace(/\s*(?:No tariff plan is assigned to controller #\d+ for \d{4}-\d{2}-\d{2}|Call date \d{4}-\d{2}-\d{2} precedes the earliest published tariff effective date \([^)]+\) on .+|Call date \d{4}-\d{2}-\d{2} is after the latest published tariff expiry \([^)]+\) on .+|No published tariff version on .+ covers call date \d{4}-\d{2}-\d{2} \(validity gap\))\. Marked Unrated with ₱0\.00 charge\./g, '')
+                  .trim();
+                if (cleanedReason !== logicalCall.classification_reason) {
+                  db.prepare('UPDATE logical_calls SET classification_reason = ? WHERE id = ?').run(cleanedReason, logicalCallId);
+                }
               }
             }
           }
