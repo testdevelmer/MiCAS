@@ -714,10 +714,21 @@ export type ReportComparisonMetric = 'calls' | 'carrierCost' | 'internalCharges'
 
 export function compareReportPeriods(reportType: string, filters: ReportFilterInput & { startDate: string; endDate: string }) {
   const dayMs = 86400000;
+  const minMs = Date.parse('0001-01-01T00:00:00Z');
+  const maxMs = Date.parse('9999-12-31T00:00:00Z');
   const start = Date.parse(filters.startDate);
-  const span = Date.parse(filters.endDate) - start + dayMs;
+  const end = Date.parse(filters.endDate);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start || start < minMs || end > maxMs) {
+    throw Object.assign(new Error('Invalid report comparison date range.'), { status: 400 });
+  }
+  const span = end - start + dayMs;
+  const prevStart = start - span;
+  const prevEnd = start - dayMs;
+  if (prevStart < minMs || prevEnd > maxMs) {
+    throw Object.assign(new Error('Selected date range has no valid preceding comparison period.'), { status: 400 });
+  }
   const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-  const previous = { startDate: isoDay(start - span), endDate: isoDay(start - dayMs) };
+  const previous = { startDate: isoDay(prevStart), endDate: isoDay(prevEnd) };
   function totals(range: { startDate: string; endDate: string }) {
     const { whereSql, params } = buildReportWhereClause(reportType, { ...filters, ...range });
     return db.prepare(
@@ -1168,7 +1179,7 @@ async function createReportExport(params: {
         dataset.columns.map(escapeCsvCell).join(','),
         ...allExportRows.map((r) => r.map(escapeCsvCell).join(',')),
       ];
-      fs.writeFileSync(fullPath, lines.join('\n'), 'utf8');
+      fs.writeFileSync(fullPath, `\uFEFF${lines.join('\r\n')}`, 'utf8');
     } else if (params.format === 'xlsx') {
       const sheetName = dataset.title.replace(/[\\/?*[\]:]/g, ' ').trim().slice(0, 31) || 'Report';
       const data: SheetData = [

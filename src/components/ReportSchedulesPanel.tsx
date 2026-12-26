@@ -82,7 +82,7 @@ function RunHistory({ id, refreshKey }: { id: number; refreshKey: number }) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold">Run history</h3>
         <button type="button" className={button} disabled={!runs && !error} onClick={() => setVersion(v => v + 1)}>
-          <RefreshCw className="inline size-3 mr-1" />{error ? 'Retry history' : 'Refresh history'}
+          <RefreshCw aria-hidden="true" className={`inline size-3 mr-1 ${!runs && !error ? 'animate-spin' : ''}`} />{error ? 'Retry history' : 'Refresh history'}
         </button>
       </div>
       {error ? <p className={errorStyle} role="alert">{error}</p> :
@@ -168,11 +168,20 @@ export function ReportSchedulesPanel({
     setBusy(id);
     setError('');
     setMessage('');
+    let savedMessage = '';
     try {
-      setMessage(await task());
-      await reload();
+      savedMessage = await task();
+      setMessage(savedMessage);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update schedule.');
+      setBusy(undefined);
+      return;
+    }
+    try {
+      await reload();
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'Unable to refresh schedules.';
+      setError(`Saved, but failed to refresh the schedule list: ${reason}`);
     } finally {
       setBusy(undefined);
     }
@@ -225,7 +234,7 @@ export function ReportSchedulesPanel({
           <p className="app-muted">Runs at 06:00 in the enterprise time zone for the previous completed period.</p>
         </div>
         <button type="button" className={button} disabled={waiting} aria-expanded={adding} onClick={() => setAdding(!adding)}>
-          {!adding && <Plus className="inline size-3.5 mr-1" />}{adding ? 'Close' : 'Add schedule'}
+          {!adding && <Plus aria-hidden="true" className="inline size-3.5 mr-1" />}{adding ? 'Close' : 'Add schedule'}
         </button>
       </header>
       {message && <p className="px-4 pb-3" role="status">{message}</p>}
@@ -315,7 +324,7 @@ export function ReportSchedulesPanel({
             update(s, { recipients: String(new FormData(event.currentTarget).get('recipients')) });
           }}>
             <label className={label}>Recipients
-              <input className={input} name="recipients" defaultValue={s.recipients} required maxLength={1000} disabled={waiting} />
+              <input className={input} name="recipients" autoFocus defaultValue={s.recipients} required maxLength={1000} disabled={waiting} />
             </label>
             <p className="app-muted">Use commas to separate up to 20 addresses. Removing an address stops its queued reports.</p>
             <div className="flex gap-2 flex-wrap">

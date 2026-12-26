@@ -206,6 +206,7 @@ export function DashboardView({
     if (siteFilter !== 'all') params.set('siteId', siteFilter);
     if (dateWindow !== 'all') params.set('window', dateWindow);
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let consecutiveErrors = 0;
 
     async function fetchSnapshot(initial: boolean) {
       if (initial) {
@@ -216,6 +217,7 @@ export function DashboardView({
         if (initial || !document.hidden) {
           const result = await apiFetch<DashboardData>(`/api/v1/dashboard/summary?${params}`, { signal: request.signal });
           if (!request.signal.aborted) {
+            consecutiveErrors = 0;
             lastRequest.current = requestKey;
             setSnapshot({ scope, data: result });
             onAlertCount?.(result.openAlerts);
@@ -224,13 +226,19 @@ export function DashboardView({
         }
       } catch (err) {
         if (!request.signal.aborted) {
+          consecutiveErrors += 1;
           lastRequest.current = requestKey;
           setError(err instanceof Error ? err.message : 'Unable to load dashboard metrics.');
         }
       } finally {
         if (!request.signal.aborted) {
           if (initial) setLoading(false);
-          if (live) timer = setTimeout(() => void fetchSnapshot(false), 15000);
+          if (live) {
+            const delayMs = consecutiveErrors === 0
+              ? 15000
+              : Math.min(60000, 15000 * (2 ** Math.min(consecutiveErrors, 2)));
+            timer = setTimeout(() => void fetchSnapshot(false), delayMs);
+          }
         }
       }
     }
@@ -284,6 +292,7 @@ export function DashboardView({
   );
 
   async function simulate(fragmented: boolean) {
+    if (simRunning) return;
     setSimRunning(true);
     setNotice('');
     try {
@@ -964,6 +973,7 @@ export function DashboardView({
               sparkPoints={sparkWindow.map((row) => ({ label: formatBucketLabel(row.label), value: row.baseCostCentavos }))}
               sparkRangeLabel={sparkRangeLabel}
               delta={comparisonBadges.carrierCost}
+              invertDelta
               formatSpark={formatPhp}
             />
             <Metric

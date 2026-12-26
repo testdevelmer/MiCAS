@@ -359,7 +359,7 @@ export function AdminLinuxView({
     try {
       const res = await apiFetch<{ fileName: string }>('/api/v1/admin/backup', { method: 'POST' });
       setNotice(`Database backup snapshot created: ${res.fileName}`);
-      loadOverview();
+      void loadOverview();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create database snapshot');
     } finally {
@@ -368,6 +368,7 @@ export function AdminLinuxView({
   }
 
   async function handleDownloadCurrentBackup() {
+    if (downloadingFreshBackup) return;
     setDownloadingFreshBackup(true);
     setNotice('');
     setErrorMsg('');
@@ -376,7 +377,7 @@ export function AdminLinuxView({
       const suggestedName = `smdr-insight-backup-${stamp}.db`;
       await apiDownload('/api/v1/admin/backup/download', suggestedName);
       setNotice('Created and downloaded database backup snapshot.');
-      loadOverview();
+      void loadOverview();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to download database backup');
     } finally {
@@ -385,7 +386,7 @@ export function AdminLinuxView({
   }
 
   async function handleRestoreBackupUpload() {
-    if (!selectedBackupFile) return;
+    if (!selectedBackupFile || restoring) return;
     setRestoring(true);
     setNotice('');
     setErrorMsg('');
@@ -442,7 +443,7 @@ export function AdminLinuxView({
       setPassword('');
       setDepartmentId('');
       setNotice('Operator account created.');
-      loadOverview();
+      void loadOverview();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create operator account');
     } finally {

@@ -730,7 +730,7 @@ export function SmdrInspectorView({
                 })()}
 
                 {inspectSpec && (
-                  <div className="overflow-x-auto overflow-y-auto max-h-72 lg:max-h-none lg:flex-1 min-h-0">
+                  <div tabIndex={0} role="region" aria-label="SMDR extracted field slices table" className="overflow-x-auto overflow-y-auto max-h-72 lg:max-h-none lg:flex-1 min-h-0">
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                         <tr>
@@ -1208,7 +1208,7 @@ export function SmdrInspectorView({
               ))}
             </select>
           </div>
-          <div className="overflow-x-auto">
+          <div tabIndex={0} role="region" aria-label="Parser profile field map table" className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                 <tr>

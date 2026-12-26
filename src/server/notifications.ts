@@ -133,7 +133,13 @@ export function parseEmailList(value: string): string[] | null {
   const addresses = trimmed.split(/[;,]/).map((a) => a.trim()).filter(Boolean);
   if (addresses.length > 20) return null;
   const emailRegex = /^[a-z\d.!#$%&'*+/=?^_`{|}~-]+@[a-z\d-]+(?:\.[a-z\d-]+)+$/i;
-  if (addresses.some((a) => !emailRegex.test(a))) return null;
+  const valid = addresses.every((address) => {
+    if (address.length > 254 || !emailRegex.test(address)) return false;
+    const at = address.indexOf('@');
+    const local = address.slice(0, at);
+    return local.length >= 1 && local.length <= 64 && !local.startsWith('.') && !local.endsWith('.') && !local.includes('..');
+  });
+  if (!valid) return null;
   return [...new Set(addresses.map((a) => a.toLowerCase()))];
 }
 
@@ -1026,9 +1032,12 @@ async function deliver(deliveryId: number): Promise<NotificationDeliveryRow | nu
     const destination = db.prepare('SELECT webhook_id, retired_at FROM notification_deliveries WHERE id=?')
       .get(deliveryId) as Pick<NotificationDeliveryRow, 'webhook_id' | 'retired_at'>;
     if (destination.retired_at || (row.channel === 'webhook' && !destination.webhook_id)) {
+      const removedMessage = row.channel === 'webhook'
+        ? 'Webhook endpoint was removed.'
+        : 'Delivery recipient was removed.';
       db.prepare(`UPDATE notification_deliveries SET status='failed', attempts=?,
-        last_error=COALESCE(last_error, 'Webhook endpoint was removed.'), updated_at=datetime('now') WHERE id=?`)
-        .run(nextAttempts, deliveryId);
+        last_error=COALESCE(last_error, ?), updated_at=datetime('now') WHERE id=?`)
+        .run(nextAttempts, removedMessage, deliveryId);
     } else if (nextAttempts >= row.max_attempts) {
       db.prepare(
         `UPDATE notification_deliveries
@@ -1130,7 +1139,7 @@ export async function sendTestSmtp(recipient: string): Promise<NotificationDeliv
 
 export async function sendTestWebhook(webhookId: number): Promise<NotificationDeliveryRow> {
   const wh = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(webhookId) as WebhookRow | undefined;
-  if (!wh) throw new Error('Webhook endpoint not found.');
+  if (!wh) throw Object.assign(new Error('Webhook endpoint not found.'), { status: 404 });
   const id = enqueueDelivery({
     channel: 'webhook',
     webhookId: wh.id,

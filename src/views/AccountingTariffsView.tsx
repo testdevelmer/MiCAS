@@ -2109,7 +2109,7 @@ export function AccountingTariffsView({
                       </div>
                     </div>
 
-                    <div className="glass-subsurface border rounded-[12px] overflow-x-auto">
+                    <div tabIndex={0} role="region" aria-label="Department statement category breakdown table" className="glass-subsurface border rounded-[12px] overflow-x-auto">
                       <table className="w-full text-xs">
                         <thead className="border-b border-[var(--glass-line)] text-slate-600 dark:text-slate-400">
                           <tr>
@@ -2250,7 +2250,7 @@ export function AccountingTariffsView({
                     <p className="text-xs text-slate-600 dark:text-slate-400">Approved financial corrections</p>
                   </div>
 
-                  <div className="overflow-x-auto flex-1">
+                  <div tabIndex={0} role="region" aria-label="Billing adjustments table" className="overflow-x-auto flex-1">
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                         <tr>

@@ -207,7 +207,7 @@ describe('Report workflows', () => {
       ] });
       const job = db.prepare('SELECT file_name FROM report_jobs WHERE id = ?').get(history.runs[0].job_id) as { file_name: string };
       expect(history.runs[0].file_name).toBe(job.file_name);
-      expect(fs.readFileSync(path.join(REPORTS_DIR, job.file_name), 'utf8').split('\n')[0]).toBe('Calls');
+      expect(fs.readFileSync(path.join(REPORTS_DIR, job.file_name), 'utf8').split('\r\n')[0]).toBe('\uFEFFCalls');
       expect(fs.readFileSync(mail, 'utf8')).toContain('Content-Transfer-Encoding: base64');
     } finally {
       vi.unstubAllEnvs();

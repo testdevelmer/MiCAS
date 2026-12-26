@@ -1735,7 +1735,7 @@ export function CallRecordsView({
                 ))}
               </ul>
             )}
-            <div className={calls.length ? 'hidden lg:block overflow-x-auto' : 'overflow-x-auto'}>
+            <div tabIndex={0} role="region" aria-label="Call records table" className={calls.length ? 'hidden lg:block overflow-x-auto' : 'overflow-x-auto'}>
               <table className={`w-full text-xs ${density === 'compact' ? 'calls-table-compact' : ''}`}>
                 <caption className="sr-only">Call records</caption>
                 <thead className="hidden lg:table-header-group glass-subsurface border-b text-slate-600 dark:text-slate-400">
@@ -2042,7 +2042,7 @@ export function CallRecordsView({
                   {unknownByExtension.length} extension {unknownByExtension.length === 1 ? 'group' : 'groups'} · Click row to filter calls
                 </span>
               </div>
-              <div className="overflow-x-auto max-h-60">
+              <div tabIndex={0} role="region" aria-label="Unattributed extensions summary table" className="overflow-x-auto max-h-60">
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400 sticky top-0">
                     <tr>
@@ -2112,7 +2112,7 @@ export function CallRecordsView({
           {/* Matching Calls Table */}
           <div className="glass-panel overflow-hidden">
             {!isExtensionView ? (
-              <div className="overflow-x-auto">
+              <div tabIndex={0} role="region" aria-label={isTrunkView ? 'Unmapped trunks table' : 'Unmapped account codes table'} className="overflow-x-auto">
                 <h2 className="px-4 py-3 text-sm font-semibold">{isTrunkView ? 'Unmapped trunks by PBX' : 'Unmapped account codes'}</h2>
                 <table className="w-full text-xs whitespace-nowrap text-left">
                   <thead className="glass-subsurface text-muted"><tr>
@@ -2157,7 +2157,7 @@ export function CallRecordsView({
                 Click any call to inspect SMDR & rating trace
               </span>
             </div>
-            <div className="overflow-x-auto">
+            <div tabIndex={0} role="region" aria-label="Calls from unknown or unassigned extensions table" className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
                   <tr>
@@ -2469,7 +2469,7 @@ export function CallRecordsView({
 
           {/* Assigned Inventory Zero Usage Table */}
           <div className="@container glass-panel overflow-hidden [overflow-wrap:anywhere]">
-            <div className="overflow-x-auto">
+            <div tabIndex={0} role="region" aria-label="Zero usage inventory table" className="overflow-x-auto">
               <table aria-label="Zero usage inventory" className="w-full text-xs @max-[940px]:block">
                 <thead className="@max-[940px]:sr-only glass-subsurface border-b text-slate-600 dark:text-slate-400">
                   <tr>

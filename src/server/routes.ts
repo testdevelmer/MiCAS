@@ -9912,7 +9912,8 @@ apiRouter.post(
         ...(delivery.status !== 'sent' ? { error: delivery.last_error || 'Webhook test delivery failed.' } : {}),
       });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Webhook test failed.' });
+      const status = (err as { status?: number })?.status === 404 ? 404 : 400;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'Webhook test failed.' });
     }
   })
 );

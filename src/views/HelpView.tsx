@@ -907,7 +907,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                   </button>}
                 </div>
 
-                <div className="overflow-x-auto">
+                <div tabIndex={0} role="region" aria-label="SMDR parser profiles table" className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
                       <tr>
@@ -1046,7 +1046,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                   </div>
                 </div>
 
-                <div className="overflow-x-auto">
+                <div tabIndex={0} role="region" aria-label="MiVoice Business SMDR options table" className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                       <tr>
@@ -1254,7 +1254,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <div className="overflow-x-auto">
+                <div tabIndex={0} role="region" aria-label="Automated alert rules table" className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
                       <tr>
@@ -1319,7 +1319,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                 )}
               </div>
 
-              <div className="overflow-x-auto">
+              <div tabIndex={0} role="region" aria-label="Role-based access control matrix" className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
                     <tr>

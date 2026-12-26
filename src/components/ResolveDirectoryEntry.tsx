@@ -144,23 +144,27 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
               </>}
               <label className={field}>Effective from<input className={input} type="date" name="from" required defaultValue={target.firstSeenAt.slice(0, 10)}/></label>
               <p className="text-muted">The assignment stops when the next recorded assignment begins. Locked calls keep their existing tags.</p>
-            </> : creatingParent ? <>
-              <label className={field}>Code<input name="code" className={input} required minLength={isTrunk ? 1 : 2} maxLength={isTrunk ? 20 : 30}/></label>
-              <label className={field}>Name<input name="name" className={input} required minLength={2} maxLength={100}/></label>
-              {isTrunk ? <label className={field}>Trunk type
-                <select name="type" className={input}><option value="public">Public</option><option value="private">Private</option></select>
-              </label> : <label className={field}>Department
-                <select className={input} name="departmentId">
-                  <option value="">No department</option>
-                  {directory.departments.map((d) => <option key={d.id} value={d.id}>{d.name} · {d.site_name}</option>)}
-                </select>
-              </label>}
-              <p className="text-muted">This saves the {parent} in Organization. You can then confirm the mapping.</p>
-            </> : <>
-              <label className={field}>Description<input name="description" className={input} required={!isTrunk} minLength={isTrunk ? 0 : 2} maxLength={120}/></label>
-              {!isTrunk && <label className="flex items-center gap-2"><input type="checkbox" name="billable" defaultChecked/> Billable</label>}
-              <p className="text-muted">{isTrunk ? 'Maps open calls on this PBX. Re-rate separately if prices should change.' : 'Applies across all sites to open calls with a missing or employee-default cost center.'} Locked calls keep their existing tags.</p>
-            </>}
+            </> : creatingParent ? (
+              <div key="create-parent" className="space-y-3">
+                <label className={field}>Code<input key="code" name="code" className={input} required minLength={isTrunk ? 1 : 2} maxLength={isTrunk ? 20 : 30}/></label>
+                <label className={field}>Name<input key="name" name="name" className={input} required minLength={2} maxLength={100}/></label>
+                {isTrunk ? <label className={field}>Trunk type
+                  <select name="type" className={input}><option value="public">Public</option><option value="private">Private</option></select>
+                </label> : <label className={field}>Department
+                  <select className={input} name="departmentId">
+                    <option value="">No department</option>
+                    {directory.departments.map((d) => <option key={d.id} value={d.id}>{d.name} · {d.site_name}</option>)}
+                  </select>
+                </label>}
+                <p className="text-muted">This saves the {parent} in Organization. You can then confirm the mapping.</p>
+              </div>
+            ) : (
+              <div key="map-entry" className="space-y-3">
+                <label className={field}>Description<input key="description" name="description" className={input} required={!isTrunk} minLength={isTrunk ? 0 : 2} maxLength={120}/></label>
+                {!isTrunk && <label className="flex items-center gap-2"><input type="checkbox" name="billable" defaultChecked/> Billable</label>}
+                <p className="text-muted">{isTrunk ? 'Maps open calls on this PBX. Re-rate separately if prices should change.' : 'Applies across all sites to open calls with a missing or employee-default cost center.'} Locked calls keep their existing tags.</p>
+              </div>
+            )}
           </fieldset>
         )}
         {error && (

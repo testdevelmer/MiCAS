@@ -50,7 +50,8 @@ export function resolvePlanAndTrunkForControllerCall(
         `SELECT tg.id as trunk_group_id, tg.trunk_type, tg.tariff_plan_id
          FROM trunks t
          JOIN trunk_groups tg ON tg.id = t.trunk_group_id
-         WHERE t.pbx_id = ? AND UPPER(TRIM(t.trunk_identifier)) = UPPER(TRIM(?))`
+         WHERE t.pbx_id = ? AND UPPER(TRIM(t.trunk_identifier)) = UPPER(TRIM(?))
+         ORDER BY t.id LIMIT 1`
       )
       .get(params.pbxId, params.trunkIdentifier) as
       | { trunk_group_id: number; trunk_type: string; tariff_plan_id: number | null }
@@ -358,7 +359,7 @@ export function resolveEffectiveTariffForCall(
       noEffectiveTariffReason: buildNoEffectiveTariffReason(
         ctx.tariffPlanId,
         ctx.tariffPlanName,
-        params.callStartedAt.slice(0, 10),
+        usedOverride ? todayIso : params.callStartedAt.slice(0, 10),
         usedOverride
       ),
       usedOverride,

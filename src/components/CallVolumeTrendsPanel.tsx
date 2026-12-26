@@ -190,9 +190,12 @@ export function CallVolumeTrendsPanel({
   }, [periodId]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    // Series keys represent rank, so a different metric can put a new extension at the same key.
+    // Series keys represent rank, so scope/metric changes can map a new extension to the same key.
     setHiddenSeriesKeys({});
+  }, [periodId, metric, departmentFilter, selectedExtension]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     apiFetch<VolumeTrendsResponse>(request.url, { signal: controller.signal })
       .then(data => {
         if (!controller.signal.aborted) setResult({ request, data });
@@ -276,6 +279,11 @@ export function CallVolumeTrendsPanel({
   function handleDrillToCalls() {
     if (!onNavigateCalls || !hasCalls) return;
     const ext = selectedExtension;
+    const departmentLabel = departmentFilter === 'unassigned'
+      ? 'Unassigned dept'
+      : departmentFilter
+        ? departments.find((d) => String(d.id) === departmentFilter)?.name ?? `Dept #${departmentFilter}`
+        : null;
     onNavigateCalls({
       billingPeriodId: periodId,
       periodLabel,
@@ -287,6 +295,7 @@ export function CallVolumeTrendsPanel({
           : {}),
       scopeLabel: [
         periodLabel,
+        departmentLabel,
         ext ? (ext === 'Unassigned' ? 'Unassigned ext' : `Ext ${ext}`) : null,
       ]
         .filter(Boolean)

@@ -753,7 +753,7 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
     }
   }
 
-  candidates.sort((a, b) => a.score - b.score || b.tieBreak - a.tieBreak);
+  candidates.sort((a, b) => a.score - b.score || b.tieBreak - a.tieBreak || a.lineIdx - b.lineIdx || a.callIdx - b.callIdx);
 
   const matchedLines = new Set<number>();
   const matchedCalls = new Set<number>();

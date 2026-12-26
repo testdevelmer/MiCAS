@@ -494,7 +494,7 @@ export function CarrierReconciliationPanel({
 
   async function handleRerunMatching(e: FormEvent) {
     e.preventDefault();
-    if (!selectedInvoice) return;
+    if (!selectedInvoice || rerunning) return;
     setErrorMsg('');
     setNotice('');
     setRerunning(true);
@@ -549,6 +549,7 @@ export function CarrierReconciliationPanel({
   }
 
   async function handleSaveItemResolution(itemId: number) {
+    if (savingItem) return;
     setErrorMsg('');
     setSavingItem(true);
     try {
@@ -573,7 +574,7 @@ export function CarrierReconciliationPanel({
   }
 
   async function handleBulkResolve() {
-    if (!selectedInvoice || selectedIds.length === 0) return;
+    if (!selectedInvoice || selectedIds.length === 0 || bulkSaving) return;
     setErrorMsg('');
     setBulkSaving(true);
     try {
@@ -982,7 +983,7 @@ export function CarrierReconciliationPanel({
               </div>
 
               {/* Sample CSV preview table */}
-              <div className="border border-[var(--glass-line)] rounded-[10px] overflow-x-auto bg-white/40 dark:bg-slate-900/40">
+              <div tabIndex={0} role="region" aria-label="CSV sample preview table" className="border border-[var(--glass-line)] rounded-[10px] overflow-x-auto bg-white/40 dark:bg-slate-900/40">
                 <table className="w-full text-[11px]">
                   <thead className="border-b border-[var(--glass-line)] text-slate-600 dark:text-slate-400">
                     <tr>
@@ -1372,7 +1373,7 @@ export function CarrierReconciliationPanel({
               )}
 
               {/* Review Queue Table */}
-              <div className="border border-[var(--glass-line)] rounded-[14px] overflow-x-auto">
+              <div tabIndex={0} role="region" aria-label="Invoice review queue table" className="border border-[var(--glass-line)] rounded-[14px] overflow-x-auto">
                 <table aria-label="Invoice review queue" className="carrier-queue w-full text-xs">
                   <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)]">
                     <tr>
@@ -1565,8 +1566,9 @@ export function CarrierReconciliationPanel({
                                 {!isEditing && (
                                   <button
                                     type="button"
+                                    disabled={savingItem || bulkSaving || rerunning || deletingInvoiceId !== null}
                                     onClick={() => startEditItem(item)}
-                                    className="glass-btn-secondary px-2.5 py-1 rounded-[8px] text-[11px] font-medium"
+                                    className="glass-btn-secondary px-2.5 py-1 rounded-[8px] text-[11px] font-medium disabled:opacity-50"
                                   >
                                     Review
                                   </button>
@@ -1590,7 +1592,7 @@ export function CarrierReconciliationPanel({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      disabled={page <= 1}
+                      disabled={loadingItems || page <= 1}
                       onClick={() => setPage((p) => Math.max(1, p - 1))}
                       className="glass-btn-secondary px-2.5 py-1 rounded-[9px] disabled:opacity-50"
                     >
@@ -1601,7 +1603,7 @@ export function CarrierReconciliationPanel({
                     </span>
                     <button
                       type="button"
-                      disabled={page >= totalPages}
+                      disabled={loadingItems || page >= totalPages}
                       onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                       className="glass-btn-secondary px-2.5 py-1 rounded-[9px] disabled:opacity-50"
                     >

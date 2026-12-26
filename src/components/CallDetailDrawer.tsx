@@ -558,7 +558,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                     {selectedLeg.raw_text !== null && (
                       <button type="button" onClick={() => handleCopyRaw(selectedLeg)}
                         className="glass-btn-secondary inline-flex items-center gap-1 px-3 py-2">
-                        <Copy className="size-3" /> Copy record
+                        <Copy className="size-3" aria-hidden="true" /> Copy record
                       </button>
                     )}
                   </div>

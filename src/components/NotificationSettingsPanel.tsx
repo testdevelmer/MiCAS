@@ -278,7 +278,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
   }
 
   async function handleTestWebhook(id: number, name: string) {
-    if (testingWhId !== null) return;
+    if (testingWhId !== null || deletingWhId !== null || savingWh) return;
     setNotice('');
     setErrorMsg('');
     setTestingWhId(id);
@@ -294,7 +294,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
   }
 
   async function handleDeleteWebhook(id: number) {
-    if (deletingWhId === id) return;
+    if (deletingWhId !== null || savingWh || testingWhId !== null) return;
     setNotice('');
     setErrorMsg('');
     setDeletingWhId(id);
@@ -328,7 +328,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
             <div className="glass-notice px-4 py-2 text-xs rounded-[12px] text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2">
               <span role="status">{notice}</span>
               <button type="button" aria-label="Dismiss notice" onClick={() => setNotice('')} className="text-slate-500">
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
           )}
@@ -521,14 +521,14 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                   disabled={!canTestSmtp}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] font-medium"
                 >
-                  <Send className="w-3.5 h-3.5" />
+                  <Send className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>{testingSmtp ? 'Sending…' : 'Send Test'}</span>
                 </button>
               </form>
               <button
                 type="submit"
                 form={smtpFormId}
-                disabled={savingSmtp}
+                disabled={savingSmtp || testingSmtp}
                 className="glass-btn-primary px-3.5 py-1.5 rounded-[10px] font-semibold disabled:opacity-60"
               >
                 {savingSmtp ? 'Saving…' : 'Save SMTP'}
@@ -750,7 +750,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        disabled={testingWhId !== null}
+                        disabled={testingWhId !== null || deletingWhId !== null || savingWh}
                         onClick={() => handleTestWebhook(wh.id, wh.name)}
                         className="glass-btn-secondary px-2 py-1 rounded-[8px] text-[11px] disabled:opacity-50"
                       >
@@ -758,8 +758,9 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                       </button>
                       <button
                         type="button"
+                        disabled={savingWh || deletingWhId !== null || testingWhId !== null}
                         onClick={() => startEditWebhook(wh)}
-                        className="glass-btn-secondary px-2 py-1 rounded-[8px] text-[11px]"
+                        className="glass-btn-secondary px-2 py-1 rounded-[8px] text-[11px] disabled:opacity-50"
                       >
                         Edit
                       </button>
@@ -767,7 +768,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                         <>
                           <button
                             type="button"
-                            disabled={deletingWhId === wh.id}
+                            disabled={deletingWhId !== null || savingWh || testingWhId !== null}
                             onClick={() => handleDeleteWebhook(wh.id)}
                             className="px-2 py-1 rounded-[8px] bg-red-600 text-white text-[11px] font-semibold disabled:opacity-60"
                           >
@@ -775,7 +776,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                           </button>
                           <button
                             type="button"
-                            disabled={deletingWhId === wh.id}
+                            disabled={deletingWhId !== null}
                             onClick={() => setConfirmDeleteWhId(null)}
                             className="glass-btn-secondary px-2 py-1 rounded-[8px] text-[11px] disabled:opacity-60"
                           >
@@ -785,11 +786,12 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                       ) : (
                         <button
                           type="button"
+                          disabled={savingWh || deletingWhId !== null || testingWhId !== null}
                           onClick={() => setConfirmDeleteWhId(wh.id)}
-                          className="glass-btn-secondary p-1 rounded-[8px] text-red-700 dark:text-red-300"
+                          className="glass-btn-secondary p-1 rounded-[8px] text-red-700 dark:text-red-300 disabled:opacity-50"
                           aria-label={`Delete webhook ${wh.name}`}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
                       )}
                     </div>

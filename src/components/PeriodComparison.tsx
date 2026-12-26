@@ -106,7 +106,7 @@ export function PeriodComparison({
           const prev = comparison.previous.totals[id];
           const diff = cur - prev;
           const pct = prev > 0 ? `${diff > 0 ? '+' : ''}${Math.round(((cur - prev) * 1000) / prev) / 10}%` : '—';
-          const positiveGood = id !== 'unanswered';
+          const positiveGood = id !== 'unanswered' && id !== 'carrierCost';
           const varianceColor =
             diff === 0
               ? chartTheme.muted
@@ -211,7 +211,7 @@ export function PeriodComparison({
         </div>
 
         {!validRange && <p>Select both report dates to compare with the preceding period of equal length.</p>}
-        {error && <p role="alert">{error}</p>}
+        {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
         {validRange && !comparison && !error && <p>Loading comparison…</p>}
         {comparison && (
           <>
@@ -259,7 +259,7 @@ export function PeriodComparison({
                   const delta = current - previous;
                   const pct = previous > 0 ? Math.round(((current - previous) * 1000) / previous) / 10 : null;
                   const format = (n: number) => (currency ? formatPhp(n) : n.toLocaleString());
-                  const positiveGood = id !== 'unanswered';
+                  const positiveGood = id !== 'unanswered' && id !== 'carrierCost';
                   const deltaTone =
                     delta === 0
                       ? 'text-slate-500 dark:text-slate-400'
@@ -299,7 +299,7 @@ export function PeriodComparison({
               <div className="space-y-2 border-t border-[var(--glass-line)] pt-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-semibold">{metrics.find((item) => item.id === metric)?.label} · Contributing records</h3>
-                  <div className="glass-seg">
+                  <div className="glass-seg" role="group" aria-label="Comparison period">
                     {(['current', 'previous'] as const).map((item) => (
                       <button type="button" key={item} className="glass-seg-btn" aria-pressed={period === item}
                         onClick={() => { setPeriod(item); setPage(1); }}>
@@ -308,7 +308,7 @@ export function PeriodComparison({
                     ))}
                   </div>
                 </div>
-                {drillError && <p role="alert">{drillError}</p>}
+                {drillError && <p role="alert" className="text-red-700 dark:text-red-300">{drillError}</p>}
                 {!drilldown && !drillError && <p>Loading records…</p>}
                 {drilldown?.items.length === 0 && <p>No contributing calls in this period.</p>}
                 {!!drilldown?.items.length && (
@@ -318,7 +318,7 @@ export function PeriodComparison({
                         <button type="button" className="w-full px-2 py-2 text-left hover:bg-[var(--glass-hover)]"
                           onClick={() => setCallId(call.id)}>
                           <span className="font-semibold">#{call.id} · {call.calling_party} → {call.called_party}</span>
-                          <span className="mx-2">{formatTimestamp(call.started_at)} · {call.outcome}</span>
+                          <span className="mx-2">{formatTimestamp(call.started_at)} UTC · {call.outcome}</span>
                           {metric === 'carrierCost' && <span>{formatPhp(call.base_cost_centavos)}</span>}
                           {metric === 'internalCharges' && <span>{formatPhp(call.subscriber_charge_centavos)}</span>}
                         </button>

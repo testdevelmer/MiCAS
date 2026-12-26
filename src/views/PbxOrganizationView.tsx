@@ -2604,7 +2604,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       </div>
                     </div>
 
-                    <div className="p-5 overflow-x-auto">
+                    <div tabIndex={0} role="region" aria-label="Hourly SMDR coverage matrix" className="p-5 overflow-x-auto">
                       <div className="min-w-[540px] space-y-1.5">
                         {pbxData.coverage[selectedPbx.id]
                           .slice()
@@ -2822,7 +2822,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       </button>
                     )}
                   </div>
-                  <div className="overflow-x-auto">
+                  <div tabIndex={0} role="region" aria-label="Enterprise sites table" className="overflow-x-auto">
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                         <tr>
@@ -2871,7 +2871,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                   <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between">
                     <h2 className="text-sm font-semibold">Departments ({orgData.departments.length})</h2>
                   </div>
-                  <div className="overflow-x-auto flex-1 max-h-64">
+                  <div tabIndex={0} role="region" aria-label="Departments table" className="overflow-x-auto flex-1 max-h-64">
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                         <tr>
@@ -2921,18 +2921,20 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                       <button
                                         type="button"
                                         title="Edit Department"
+                                        aria-label={`Edit department ${d.name}`}
                                         onClick={() => startEditDepartment(d)}
                                         className="glass-btn-secondary p-1 rounded-[8px] text-slate-700 dark:text-slate-200"
                                       >
-                                        <Pencil className="w-3 h-3" />
+                                        <Pencil className="w-3 h-3" aria-hidden="true" />
                                       </button>
                                       <button
                                         type="button"
                                         title="Delete Department"
+                                        aria-label={`Delete department ${d.name}`}
                                         onClick={() => setConfirmDeleteDeptId(d.id)}
                                         className="glass-btn-secondary p-1 rounded-[8px] text-red-600 dark:text-red-400"
                                       >
-                                        <Trash2 className="w-3 h-3" />
+                                        <Trash2 className="w-3 h-3" aria-hidden="true" />
                                       </button>
                                     </span>
                                   )}
@@ -3018,7 +3020,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                     </p>
                   </div>
                 </div>
-                <div className="overflow-x-auto max-h-60">
+                <div tabIndex={0} role="region" aria-label="Cost centers table" className="overflow-x-auto max-h-60">
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                       <tr>
@@ -3069,18 +3071,20 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                     <button
                                       type="button"
                                       title="Edit Cost Center"
+                                      aria-label={`Edit cost center ${cc.code}`}
                                       onClick={() => startEditCostCenter(cc)}
                                       className="glass-btn-secondary p-1 rounded-[8px] text-slate-700 dark:text-slate-200"
                                     >
-                                      <Pencil className="w-3 h-3" />
+                                      <Pencil className="w-3 h-3" aria-hidden="true" />
                                     </button>
                                     <button
                                       type="button"
                                       title="Delete Cost Center"
+                                      aria-label={`Delete cost center ${cc.code}`}
                                       onClick={() => setConfirmDeleteCcId(cc.id)}
                                       className="glass-btn-secondary p-1 rounded-[8px] text-red-600 dark:text-red-400"
                                     >
-                                      <Trash2 className="w-3 h-3" />
+                                      <Trash2 className="w-3 h-3" aria-hidden="true" />
                                     </button>
                                   </span>
                                 )}
@@ -3241,7 +3245,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
 
               <DirectorySearch label="Search employees" placeholder="Find a name, code or extension"
                 value={employeeQuery} onChange={setEmployeeQuery} count={employees.length} total={orgData.employees.length} />
-              <div className="overflow-x-auto max-h-96">
+              <div tabIndex={0} role="region" aria-label="Employee directory table" className="overflow-x-auto max-h-96">
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                     <tr>
@@ -3311,18 +3315,20 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                   <button
                                     type="button"
                                     title="Edit Employee"
+                                    aria-label={`Edit employee ${e.full_name} (${e.employee_code})`}
                                     onClick={() => startEditEmployee(e)}
                                     className="hidden sm:inline-flex glass-btn-secondary p-1 rounded-[8px] text-slate-700 dark:text-slate-200"
                                   >
-                                    <Pencil className="w-3 h-3" />
+                                    <Pencil className="w-3 h-3" aria-hidden="true" />
                                   </button>
                                   <button
                                     type="button"
                                     title="Delete Employee"
+                                    aria-label={`Delete employee ${e.full_name} (${e.employee_code})`}
                                     onClick={() => setConfirmDeleteEmployeeId(e.id)}
                                     className="glass-btn-secondary p-1 rounded-[8px] text-red-600 dark:text-red-400"
                                   >
-                                    <Trash2 className="w-3 h-3" />
+                                    <Trash2 className="w-3 h-3" aria-hidden="true" />
                                   </button>
                                 </span>
                               )}
@@ -4114,7 +4120,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                   </form>
                 )}
 
-                <div className="overflow-x-auto">
+                <div tabIndex={0} role="region" aria-label="SIP trunk groups table" className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                       <tr>
@@ -4177,6 +4183,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                 <span className="text-slate-500 dark:text-slate-400">Zero-Rated Tie Trunk</span>
                               ) : canAssignTariffs ? (
                                 <select
+                                  aria-label={`Tariff plan for trunk group ${tg.group_code}`}
                                   value={tg.tariff_plan_id ?? ''}
                                   onChange={(e) =>
                                     handleAssignTrunkPlan(tg.id, e.target.value ? Number(e.target.value) : null)
@@ -4219,18 +4226,20 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                     <button
                                       type="button"
                                       title="Edit SIP Trunk Group"
+                                      aria-label={`Edit trunk group ${tg.group_code}`}
                                       onClick={() => startEditTrunkGroup(tg)}
                                       className="glass-btn-secondary p-1.5 rounded-[9px] text-slate-700 dark:text-slate-200"
                                     >
-                                      <Pencil className="w-3.5 h-3.5" />
+                                      <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                                     </button>
                                     <button
                                       type="button"
                                       title="Delete Trunk Group"
+                                      aria-label={`Delete trunk group ${tg.group_code}`}
                                       onClick={() => setConfirmDeleteTgId(tg.id)}
                                       className="glass-btn-secondary p-1.5 rounded-[9px] text-red-600 dark:text-red-400"
                                     >
-                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                                     </button>
                                   </span>
                                 )}
@@ -4285,7 +4294,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                     </div>
                   )}
 
-                  <div className="overflow-x-auto flex-1">
+                  <div tabIndex={0} role="region" aria-label="Configured trunks table" className="overflow-x-auto flex-1">
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                         <tr>
@@ -4368,18 +4377,20 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                       <button
                                         type="button"
                                         title="Edit Trunk Mapping"
+                                        aria-label={`Edit trunk mapping ${t.trunk_identifier}`}
                                         onClick={() => startEditTrunk(t)}
                                         className="glass-btn-secondary p-1.5 rounded-[9px] text-slate-700 dark:text-slate-200"
                                       >
-                                        <Pencil className="w-3.5 h-3.5" />
+                                        <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                                       </button>
                                       <button
                                         type="button"
                                         title="Delete Trunk Mapping"
+                                        aria-label={`Delete trunk mapping ${t.trunk_identifier}`}
                                         onClick={() => setConfirmDeleteTrunkId(t.id)}
                                         className="glass-btn-secondary p-1.5 rounded-[9px] text-red-600 dark:text-red-400"
                                       >
-                                        <Trash2 className="w-3.5 h-3.5" />
+                                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                                       </button>
                                     </span>
                                   )}
@@ -4517,7 +4528,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                     </div>
                   )}
 
-                  <div className="overflow-x-auto flex-1">
+                  <div tabIndex={0} role="region" aria-label="Project and account codes table" className="overflow-x-auto flex-1">
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                         <tr>
@@ -4600,18 +4611,20 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                       <button
                                         type="button"
                                         title="Edit Account Code"
+                                        aria-label={`Edit account code ${ac.code}`}
                                         onClick={() => startEditAccountCode(ac)}
                                         className="glass-btn-secondary p-1.5 rounded-[9px] text-slate-700 dark:text-slate-200"
                                       >
-                                        <Pencil className="w-3.5 h-3.5" />
+                                        <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                                       </button>
                                       <button
                                         type="button"
                                         title="Delete Account Code"
+                                        aria-label={`Delete account code ${ac.code}`}
                                         onClick={() => setConfirmDeleteAcId(ac.id)}
                                         className="glass-btn-secondary p-1.5 rounded-[9px] text-red-600 dark:text-red-400"
                                       >
-                                        <Trash2 className="w-3.5 h-3.5" />
+                                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                                       </button>
                                     </span>
                                   )}

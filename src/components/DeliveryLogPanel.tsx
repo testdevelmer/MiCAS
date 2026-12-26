@@ -142,7 +142,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
             onClick={() => { setNotice(''); setErrorMsg(''); void loadDeliveries(); }}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] font-medium disabled:opacity-50"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             <span>Refresh</span>
           </button>
         </div>
@@ -300,7 +300,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
                           onClick={() => void handleRetry(item.id)}
                           className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] text-[11px] font-medium"
                         >
-                          <RotateCcw className="w-3 h-3" />
+                          <RotateCcw className="w-3 h-3" aria-hidden="true" />
                           <span>{retryingId === item.id ? 'Retrying…' : 'Retry'}</span>
                         </button>
                       )}
@@ -321,7 +321,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={page <= 1}
+              disabled={loading || page <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
               className="glass-btn-secondary px-2.5 py-1 rounded-[8px] disabled:opacity-50"
             >
@@ -332,7 +332,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
             </span>
             <button
               type="button"
-              disabled={page >= totalPages}
+              disabled={loading || page >= totalPages}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
               className="glass-btn-secondary px-2.5 py-1 rounded-[8px] disabled:opacity-50"
             >

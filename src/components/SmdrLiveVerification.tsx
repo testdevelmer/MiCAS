@@ -92,7 +92,7 @@ export function SmdrLiveVerification({
   burstSending: boolean;
   onEmitBurst: () => void;
 }) {
-  const [snapshot, setSnapshot] = useState<{ filterKey: string; data: SmdrLiveSnapshot } | null>(null);
+  const [snapshot, setSnapshot] = useState<{ filterKey: string; siteFilter: string; data: SmdrLiveSnapshot } | null>(null);
   const [selectedCapture, setSelectedCapture] = useState<{ filterKey: string; line: SmdrLiveCapture } | null>(null);
   const [pbxId, setPbxId] = useState('all');
   const [source, setSource] = useState('tcp');
@@ -114,20 +114,30 @@ export function SmdrLiveVerification({
 
     const request = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let consecutiveErrors = 0;
     async function poll() {
       try {
         const next = await apiFetch<SmdrLiveSnapshot>(`/api/v1/smdr/stream?${query}`, { signal: request.signal });
         if (request.signal.aborted) return;
+        consecutiveErrors = 0;
         lastSnapshot.current = requestKey;
-        setSnapshot({ filterKey, data: next });
+        setSnapshot({ filterKey, siteFilter, data: next });
         setSelectedCapture((selected) => selected && selected.filterKey === filterKey
           ? { filterKey, line: next.lines.find((line) => line.id === selected.line.id) ?? selected.line }
           : null);
         setError('');
       } catch (err) {
-        if (!request.signal.aborted) setError(err instanceof Error ? err.message : 'Unable to load live captures.');
+        if (!request.signal.aborted) {
+          consecutiveErrors += 1;
+          setError(err instanceof Error ? err.message : 'Unable to load live captures.');
+        }
       } finally {
-        if (!request.signal.aborted && running) timer = setTimeout(poll, 2000);
+        if (!request.signal.aborted && running) {
+          const delayMs = consecutiveErrors === 0
+            ? 2000
+            : Math.min(15000, 2000 * (2 ** Math.min(consecutiveErrors, 3)));
+          timer = setTimeout(poll, delayMs);
+        }
       }
     }
 
@@ -138,7 +148,7 @@ export function SmdrLiveVerification({
     };
   }, [pbxId, source, running, refreshKey, filterKey, siteFilter]);
 
-  const controllers = snapshot?.data.controllers ?? [];
+  const controllers = snapshot?.siteFilter === siteFilter ? snapshot.data.controllers : [];
   const visibleControllers = pbxId === 'all' ? controllers : controllers.filter((c) => String(c.id) === pbxId);
   const lines = snapshot?.filterKey === filterKey ? snapshot.data.lines : null;
   const activeSelectedCapture = selectedCapture?.filterKey === filterKey ? selectedCapture.line : null;

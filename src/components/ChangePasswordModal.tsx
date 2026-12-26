@@ -114,7 +114,7 @@ export function ChangePasswordModal({
         <div className="flex items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-8 h-8 rounded-[10px] bg-[var(--accent-soft)] border border-[var(--accent-soft-border)] flex items-center justify-center shrink-0">
-              <KeyRound className="w-4 h-4 text-[var(--dashboard-accent)]" />
+              <KeyRound className="w-4 h-4 text-[var(--dashboard-accent)]" aria-hidden="true" />
             </span>
             <div className="min-w-0">
               <h2 id="change-password-title" className="text-sm font-bold text-slate-900 dark:text-slate-100">
@@ -132,7 +132,7 @@ export function ChangePasswordModal({
             aria-label="Close change password dialog"
             className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-white/50 dark:hover:bg-white/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
@@ -148,7 +148,7 @@ export function ChangePasswordModal({
         {successMsg ? (
           <div className="space-y-3 text-xs">
             <div className="glass-notice rounded-[12px] p-3.5 flex items-start gap-2.5 text-slate-900 dark:text-slate-100">
-              <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0 mt-0.5" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0 mt-0.5" aria-hidden="true" />
               <div className="space-y-1">
                 <div className="font-semibold">Password Updated</div>
                 <p className="text-slate-700 dark:text-slate-300 leading-relaxed">{successMsg}</p>
@@ -169,96 +169,98 @@ export function ChangePasswordModal({
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-3 text-xs">
-            <div>
-              <label
-                htmlFor="cp-current-password"
-                className="block text-slate-700 dark:text-slate-300 font-medium mb-1"
-              >
-                Current Password
-              </label>
-              <div className="relative">
-                <input
-                  id="cp-current-password"
-                  type={showCurrent ? 'text' : 'password'}
-                  required
-                  autoComplete="current-password"
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  className="glass-input w-full pl-3 pr-9 py-2 text-xs"
-                  placeholder="Enter current password"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowCurrent((v) => !v)}
-                  aria-label={showCurrent ? 'Hide current password' : 'Show current password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+            <fieldset disabled={saving} className="space-y-3 min-w-0">
+              <div>
+                <label
+                  htmlFor="cp-current-password"
+                  className="block text-slate-700 dark:text-slate-300 font-medium mb-1"
                 >
-                  {showCurrent ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
+                  Current Password
+                </label>
+                <div className="relative">
+                  <input
+                    id="cp-current-password"
+                    type={showCurrent ? 'text' : 'password'}
+                    required
+                    autoComplete="current-password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    className="glass-input w-full pl-3 pr-9 py-2 text-xs disabled:opacity-60"
+                    placeholder="Enter current password"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCurrent((v) => !v)}
+                    aria-label={showCurrent ? 'Hide current password' : 'Show current password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 disabled:opacity-50"
+                  >
+                    {showCurrent ? <EyeOff className="w-3.5 h-3.5" aria-hidden="true" /> : <Eye className="w-3.5 h-3.5" aria-hidden="true" />}
+                  </button>
+                </div>
               </div>
-            </div>
 
-            <div>
-              <label
-                htmlFor="cp-new-password"
-                className="block text-slate-700 dark:text-slate-300 font-medium mb-1"
-              >
-                New Password (minimum 8 characters)
-              </label>
-              <div className="relative">
-                <input
-                  id="cp-new-password"
-                  type={showNew ? 'text' : 'password'}
-                  required
-                  minLength={8}
-                  maxLength={128}
-                  autoComplete="new-password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  className="glass-input w-full pl-3 pr-9 py-2 text-xs"
-                  placeholder="Enter new password"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowNew((v) => !v)}
-                  aria-label={showNew ? 'Hide new password' : 'Show new password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+              <div>
+                <label
+                  htmlFor="cp-new-password"
+                  className="block text-slate-700 dark:text-slate-300 font-medium mb-1"
                 >
-                  {showNew ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
+                  New Password (minimum 8 characters)
+                </label>
+                <div className="relative">
+                  <input
+                    id="cp-new-password"
+                    type={showNew ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    maxLength={128}
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    className="glass-input w-full pl-3 pr-9 py-2 text-xs disabled:opacity-60"
+                    placeholder="Enter new password"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNew((v) => !v)}
+                    aria-label={showNew ? 'Hide new password' : 'Show new password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 disabled:opacity-50"
+                  >
+                    {showNew ? <EyeOff className="w-3.5 h-3.5" aria-hidden="true" /> : <Eye className="w-3.5 h-3.5" aria-hidden="true" />}
+                  </button>
+                </div>
               </div>
-            </div>
 
-            <div>
-              <label
-                htmlFor="cp-confirm-password"
-                className="block text-slate-700 dark:text-slate-300 font-medium mb-1"
-              >
-                Confirm New Password
-              </label>
-              <div className="relative">
-                <input
-                  id="cp-confirm-password"
-                  type={showConfirm ? 'text' : 'password'}
-                  required
-                  minLength={8}
-                  maxLength={128}
-                  autoComplete="new-password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="glass-input w-full pl-3 pr-9 py-2 text-xs"
-                  placeholder="Re-enter new password"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowConfirm((v) => !v)}
-                  aria-label={showConfirm ? 'Hide confirmation password' : 'Show confirmation password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+              <div>
+                <label
+                  htmlFor="cp-confirm-password"
+                  className="block text-slate-700 dark:text-slate-300 font-medium mb-1"
                 >
-                  {showConfirm ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
+                  Confirm New Password
+                </label>
+                <div className="relative">
+                  <input
+                    id="cp-confirm-password"
+                    type={showConfirm ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    maxLength={128}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    className="glass-input w-full pl-3 pr-9 py-2 text-xs disabled:opacity-60"
+                    placeholder="Re-enter new password"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirm((v) => !v)}
+                    aria-label={showConfirm ? 'Hide confirmation password' : 'Show confirmation password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 disabled:opacity-50"
+                  >
+                    {showConfirm ? <EyeOff className="w-3.5 h-3.5" aria-hidden="true" /> : <Eye className="w-3.5 h-3.5" aria-hidden="true" />}
+                  </button>
+                </div>
               </div>
-            </div>
+            </fieldset>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--glass-line)]">
               <button
