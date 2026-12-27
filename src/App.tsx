@@ -250,7 +250,6 @@ function AppShell() {
   callsRouteQueryRef.current = callsRouteQuery;
   activeTabRef.current = activeTab;
   activeSubTabRef.current = activeSubTab;
-  const [openQuarantine, setOpenQuarantine] = useState(false);
   const [simulatorPreset, setSimulatorPreset] = useState<{
     dialedNumber?: string;
     durationSec?: number;
@@ -320,7 +319,6 @@ function AppShell() {
     setCallsRouteQuery(null);
     setCallFilterPreset(null);
     pushedCallDrawerRef.current = false;
-    setOpenQuarantine(false);
     setSimulatorPreset(null);
     setAlertBadge(null);
     setChangePasswordOpen(false);
@@ -437,7 +435,6 @@ function AppShell() {
         setCallsRouteQuery(query);
         setCallFilterPreset(query);
         if (guarded === 'calls') setCallsEntry(entry => entry + 1);
-        setOpenQuarantine(guarded === 'inspector' && guardedSubTab === 'quarantine');
         setMobileNavOpen(false);
       };
 
@@ -611,7 +608,6 @@ function AppShell() {
         ? { ...preset, minSubtotal: preset.minSubtotal ?? preset.minCost }
         : null;
       pushedCallDrawerRef.current = false;
-      setOpenQuarantine(guarded === 'inspector' && normalizedTab === 'quarantine');
       setCallFilterPreset(query);
       setCallsRouteQuery(query);
       if (guarded === 'calls') setCallsEntry(entry => entry + 1);
@@ -1063,8 +1059,6 @@ function AppShell() {
               <SmdrInspectorView
                 userRole={user.role}
                 onAlertsChanged={refreshOpenAlerts}
-                key={openQuarantine ? 'quarantine' : 'live'}
-                initialQuarantine={openQuarantine}
                 routeTab={activeSubTab}
                 onRouteTabChange={handleModuleSubTabChange}
                 siteFilter={siteFilter}

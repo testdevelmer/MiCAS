@@ -1,6 +1,8 @@
 import { IMPORT_LIMIT, uploadLimitMessage } from '../lib/upload-limits.ts';
 import { Check, Copy, RefreshCw, Upload } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Modal } from '../components/ui/Modal.tsx';
+import { useConfirmUnsavedChanges, useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 import { SmdrLiveVerification } from '../components/SmdrLiveVerification.tsx';
 import { getTabId, getTabPanelId, Tabs } from '../components/ui/Tabs.tsx';
 import { apiFetch } from '../lib/api.ts';
@@ -29,6 +31,7 @@ interface QuarantineError {
   pbx_id: number;
   pbx_name: string;
   configured_profile: string;
+  detected_profile: string | null;
   error_code: string;
   error_message: string;
   raw_text: string;
@@ -72,12 +75,15 @@ interface ControllerOption {
   site_name: string;
 }
 
+// Bound rendering for malformed captures. Copy Raw Line still uses the original value.
+const RAW_PREVIEW_LIMIT = 512;
+
 function buildByteRuler(length: number) {
   let hundreds = '';
   let tens = '';
   let ones = '';
   const total = Math.max(length, 60);
-  for (let i = 0; i < total; i++) {
+  for (let i = 1; i <= total; i++) {
     hundreds += i >= 100 && i % 10 === 0 ? String(Math.floor(i / 100) % 10) : ' ';
     tens += i % 10 === 0 ? String(Math.floor(i / 10) % 10) : ' ';
     ones += String(i % 10);
@@ -88,13 +94,12 @@ function buildByteRuler(length: number) {
 export function SmdrInspectorView({
   userRole,
   onAlertsChanged,
-  initialQuarantine, routeTab, onRouteTabChange, siteFilter, onShowAllSites,
+  routeTab, onRouteTabChange, siteFilter, onShowAllSites,
 }: {
   userRole?: UserRole;
   onAlertsChanged?: () => void;
-  initialQuarantine: boolean;
   routeTab?: string;
-  onRouteTabChange?: (tab: string) => void;
+  onRouteTabChange: (tab: string) => void;
   siteFilter: string;
   onShowAllSites: () => void;
 }) {
@@ -103,19 +108,9 @@ export function SmdrInspectorView({
   const resolveInspectorTab = (raw?: string): InspectorTabId => {
     if (raw === 'raw' || raw === 'quarantine' || raw === 'map') return raw;
     if (raw === 'import' && canManageSmdr) return raw;
-    return initialQuarantine ? 'quarantine' : 'stream';
+    return 'stream';
   };
-  const [subTab, setSubTabState] = useState<InspectorTabId>(() => resolveInspectorTab(routeTab));
-  useEffect(() => {
-    setSubTabState(resolveInspectorTab(routeTab));
-  }, [routeTab, initialQuarantine, canManageSmdr]);
-  const setSubTab = (next: InspectorTabId) => {
-    if (onRouteTabChange) {
-      onRouteTabChange(next);
-    } else {
-      setSubTabState(next);
-    }
-  };
+  const subTab = resolveInspectorTab(routeTab);
   const siteId = siteFilter === 'all' ? undefined : Number(siteFilter);
   const [loadedSite, setLoadedSite] = useState<string | null>(null);
   const [failedPage, setFailedPage] = useState<number | null>(null);
@@ -133,6 +128,9 @@ export function SmdrInspectorView({
   const [hoverField, setHoverField] = useState<string | null>(null);
   const [copiedRaw, setCopiedRaw] = useState(false);
   const [pasteContent, setPasteContent] = useState('');
+  const [decision, setDecision] = useState<{ item: QuarantineError; post: boolean } | null>(null);
+  const { confirmLeave } = useConfirmUnsavedChanges();
+  useUnsavedChanges(Boolean(pasteContent), 'smdr-paste');
   const [importPbxId, setImportPbxId] = useState('');
   const [importScopeMode, setImportScopeMode] = useState<'auto' | 'year' | 'range'>('auto');
   const [importYear, setImportYear] = useState(() => String(localYear()));
@@ -208,7 +206,16 @@ export function SmdrInspectorView({
   const copiedRawTimerRef = useRef<number | null>(null);
   const auditAbortRef = useRef<AbortController | null>(null);
 
+  function clearAudit() {
+    auditAbortRef.current?.abort();
+    auditAbortRef.current = null;
+    setDiscrepancyLoading(false);
+    setDiscrepancyReport(null);
+  }
+
   async function loadData(page = pagination.page) {
+    clearAudit();
+    setDecision(null);
     loadAbortRef.current?.abort();
     const controller = new AbortController();
     loadAbortRef.current = controller;
@@ -256,10 +263,9 @@ export function SmdrInspectorView({
   useEffect(() => {
     setFailedPage(null);
     setErrorMsg('');
-    auditAbortRef.current?.abort();
-    auditAbortRef.current = null;
-    setDiscrepancyLoading(false);
-    setDiscrepancyReport(null);
+    clearAudit();
+    setDecision(null);
+    setNotice('');
     setRawInspectProfile('');
     setHoverField(null);
     if (subTab !== 'stream') void loadData(1);
@@ -413,6 +419,7 @@ export function SmdrInspectorView({
       }
       fields.append('file', file);
     }
+    clearAudit();
     setBusy(true);
     try {
       const res = await apiFetch<{ imported: number; quarantined: number; skippedDuplicateFile: boolean }>(
@@ -438,20 +445,25 @@ export function SmdrInspectorView({
     if (!dataReady || busy || !errorIds.length) return;
     setNotice('');
     setErrorMsg('');
-    const scope = buildReprocessScope();
+    const scope = acceptOverlapDuplicate ? { ok: true, payload: {} } as const : buildReprocessScope();
     if (!scope.ok) {
       setErrorMsg(scope.error);
       return;
     }
+    clearAudit();
     setBusy(true);
     try {
       const res = await apiFetch<{ resolved: number; stillFailing: number }>('/api/v1/smdr/reprocess', {
         method: 'POST',
         body: JSON.stringify({
-          errorIds, siteId, overrideProfileCode: reprocessProfile, acceptOverlapDuplicate, ...scope.payload,
+          errorIds, siteId, acceptOverlapDuplicate,
+          overrideProfileCode: acceptOverlapDuplicate ? undefined : reprocessProfile,
+          ...scope.payload,
         }),
       });
-      setNotice(`Reprocessed ${errorIds.length} · ${res.resolved} resolved, ${res.stillFailing} still failing.`);
+      setNotice(acceptOverlapDuplicate
+        ? res.resolved ? 'Repeat call posted.' : 'Repeat call still held. Review the reason in the queue.'
+        : `Reprocessed ${errorIds.length} · ${res.resolved} resolved, ${res.stillFailing} still failing.`);
       setRevision(n => n + 1);
       onAlertsChanged?.();
     } catch (err) {
@@ -465,6 +477,7 @@ export function SmdrInspectorView({
     if (!dataReady || busy) return;
     setNotice('');
     setErrorMsg('');
+    clearAudit();
     setBusy(true);
     try {
       const res = await apiFetch<{ dismissed: number; skipped: number }>('/api/v1/smdr/quarantine/dismiss', {
@@ -556,7 +569,7 @@ export function SmdrInspectorView({
             idPrefix="smdr-inspector"
             ariaLabel="SMDR Inspector sections"
             value={subTab}
-            onChange={setSubTab}
+            onChange={onRouteTabChange}
             items={[
               { id: 'stream', label: 'Live Verification' },
               { id: 'raw', label: 'Raw vs Parsed' },
@@ -568,6 +581,7 @@ export function SmdrInspectorView({
 
           <button
             type="button"
+            disabled={busy || (subTab !== 'stream' && loading)}
             onClick={() => {
               if (subTab === 'stream') setStreamRefreshKey((key) => key + 1);
               else void loadData(failedPage ?? pagination.page);
@@ -627,6 +641,7 @@ export function SmdrInspectorView({
                   return (
                     <button
                       key={r.id}
+                      aria-pressed={selected}
                       type="button"
                       onClick={() => {
                         setSelectedRawId(r.id);
@@ -718,12 +733,15 @@ export function SmdrInspectorView({
                   </div>
                 )}
 
+                {selectedRaw.raw_text.length > RAW_PREVIEW_LIMIT && (
+                  <p className="text-xs">Showing the first {RAW_PREVIEW_LIMIT} characters. Copy Raw Line copies the full capture.</p>
+                )}
                 {(() => {
-                  const raw = selectedRaw.raw_text;
+                  const raw = selectedRaw.raw_text.slice(0, RAW_PREVIEW_LIMIT);
                   const ruler = buildByteRuler(raw.length);
                   return (
-                    <div className="raw-smdr-block shrink-0">
-                      <div className="text-slate-400 dark:text-slate-500 select-none leading-tight">
+                    <div tabIndex={0} role="region" aria-label="Raw capture with one-based byte ruler" className="raw-smdr-block shrink-0">
+                      <div aria-hidden="true" className="text-slate-600 dark:text-slate-400 select-none leading-tight">
                         {ruler.hundreds && <div>{ruler.hundreds}</div>}
                         <div>{ruler.tens}</div>
                         <div>{ruler.ones}</div>
@@ -803,24 +821,22 @@ export function SmdrInspectorView({
               )}
             </div>
             <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2 text-xs">
-              <span className="text-slate-600 dark:text-slate-400">
-                {canManageSmdr ? 'Reprocess Profile:' : 'Profile Spec:'}
-              </span>
-              <select
-                aria-label="Reprocess profile"
-                value={reprocessProfile}
-                onChange={(e) => setReprocessProfile(e.target.value)}
-                className="glass-input max-w-full min-w-0 px-2.5 py-1 rounded-[11px]"
-              >
-                <option value="auto">Auto-Detect (90–207 chars)</option>
-                {profiles.map((p) => (
-                  <option key={p.code} value={p.code}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
               {canManageSmdr && (
-                <>
+                <fieldset disabled={busy} className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                  <span className="text-slate-600 dark:text-slate-400">Reprocess profile</span>
+                  <select
+                    aria-label="Reprocess profile"
+                    value={reprocessProfile}
+                    onChange={(e) => setReprocessProfile(e.target.value)}
+                    className="glass-input max-w-full min-w-0 px-2.5 py-1 rounded-[11px]"
+                  >
+                    <option value="auto">Auto-Detect (90–207 chars)</option>
+                    {profiles.map((p) => (
+                      <option key={p.code} value={p.code}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
                   <select
                     aria-label="Reprocess historical year scope"
                     value={reprocessScopeMode}
@@ -843,7 +859,7 @@ export function SmdrInspectorView({
                     />
                   )}
                   {reprocessScopeMode === 'range' && (
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                       <input
                         type="date"
                         aria-label="Reprocess start date"
@@ -861,13 +877,13 @@ export function SmdrInspectorView({
                       />
                     </div>
                   )}
-                </>
+                </fieldset>
               )}
               {canManageSmdr && (
                 <button
                   type="button"
                   onClick={handleRunDiscrepancyAudit}
-                  disabled={discrepancyLoading}
+                  disabled={busy || discrepancyLoading}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[11px] font-medium whitespace-nowrap"
                 >
                   <span>{discrepancyLoading ? 'Auditing…' : 'Discrepancy Audit · All sites'}</span>
@@ -890,11 +906,11 @@ export function SmdrInspectorView({
             <nav aria-label="Quarantine pages" className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--glass-line)] px-4 py-2 text-xs">
               <span>{pagination.unresolved.toLocaleString()} open · {pagination.total.toLocaleString()} total</span>
               <div className="flex items-center gap-3">
-                <button type="button" disabled={loading || pagination.page <= 1}
+                <button type="button" disabled={busy || loading || pagination.page <= 1}
                   onClick={() => void loadData(pagination.page - 1)}
                   className="glass-btn-secondary rounded-lg px-3 py-1 disabled:opacity-50">Previous</button>
                 <span aria-live="polite">Page {pagination.page} of {pagination.pages}</span>
-                <button type="button" disabled={loading || pagination.page >= pagination.pages}
+                <button type="button" disabled={busy || loading || pagination.page >= pagination.pages}
                   onClick={() => void loadData(pagination.page + 1)}
                   className="glass-btn-secondary rounded-lg px-3 py-1 disabled:opacity-50">Next</button>
               </div>
@@ -915,7 +931,7 @@ export function SmdrInspectorView({
                         ? 'Accepted Repeat'
                         : 'Resolved';
                 return (
-                  <div key={err.id} className="p-4 space-y-2">
+                  <div key={err.id} className="p-4 space-y-2 [overflow-wrap:anywhere]">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="font-semibold">
                         {err.pbx_name} · {err.error_code} · Length {err.record_length} chars
@@ -931,7 +947,7 @@ export function SmdrInspectorView({
                           <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
                             <button
                               type="button"
-                              disabled={busy} onClick={() => handleReprocess([err.id], true)}
+                              disabled={busy} onClick={() => setDecision({ item: err, post: true })}
                               className="glass-btn-primary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
                             >
                               <Check aria-hidden="true" className="w-3 h-3" />
@@ -939,7 +955,7 @@ export function SmdrInspectorView({
                             </button>
                             <button
                               type="button"
-                              disabled={busy} onClick={() => handleDismissOverlap(err.id)}
+                              disabled={busy} onClick={() => setDecision({ item: err, post: false })}
                               className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
                             >
                               <span>Dismiss Duplicate</span>
@@ -969,7 +985,7 @@ export function SmdrInspectorView({
                         {err.resolution_note}
                       </div>
                     )}
-                    <pre className="raw-smdr-block text-amber-700 dark:text-amber-300">{err.raw_text}</pre>
+                    <pre tabIndex={0} aria-label={`Quarantine capture ${err.id}`} className="raw-smdr-block text-amber-700 dark:text-amber-300">{err.raw_text}</pre>
                   </div>
                 );
               })
@@ -983,12 +999,7 @@ export function SmdrInspectorView({
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    auditAbortRef.current?.abort();
-                    auditAbortRef.current = null;
-                    setDiscrepancyLoading(false);
-                    setDiscrepancyReport(null);
-                  }}
+                  onClick={clearAudit}
                   className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
                 >
                   Close
@@ -1200,6 +1211,12 @@ export function SmdrInspectorView({
             >
               {busy ? 'Processing…' : 'Parse & Import Lines'}
             </button>
+            {pasteContent && (
+              <button type="button" onClick={() => confirmLeave(() => setPasteContent(''))}
+                className="glass-btn-secondary ml-2 px-3 py-2 text-xs rounded-[11px]">
+                Clear paste
+              </button>
+            )}
           </form>
         </fieldset>
       )}
@@ -1251,6 +1268,41 @@ export function SmdrInspectorView({
         </div>
       )}
       </div>
+      <Modal open={decision !== null} onClose={() => setDecision(null)}
+        ariaLabelledBy="overlap-decision-title" panelClassName="p-5 space-y-4 text-sm [overflow-wrap:anywhere]">
+        {decision && (
+          <>
+            <h2 id="overlap-decision-title" className="font-semibold">
+              {decision.post ? 'Post a repeat call?' : 'Dismiss this duplicate?'}
+            </h2>
+            <p>{decision.item.pbx_name} · Capture #{decision.item.raw_record_id}</p>
+            <p className="text-xs">{decision.item.error_message}</p>
+            {decision.post ? (
+              <p>This may add another charge. The saved date and parser profile apply, regardless of the retry controls.</p>
+            ) : (
+              <p>This closes the review without posting another call.</p>
+            )}
+            <p className="text-xs font-mono">
+              {decision.item.import_year ?? (decision.item.import_start_date
+                ? `${decision.item.import_start_date} – ${decision.item.import_end_date}` : 'Original receipt date')}
+              {' · '}{decision.item.detected_profile || 'Auto-detect'}
+            </p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" autoFocus className="glass-btn-secondary rounded-[11px] px-3 py-2"
+                onClick={() => setDecision(null)}>Cancel</button>
+              <button type="button" className="glass-btn-primary rounded-[11px] px-3 py-2"
+                disabled={busy || !dataReady}
+                onClick={() => {
+                  setDecision(null);
+                  if (decision.post) void handleReprocess([decision.item.id], true);
+                  else void handleDismissOverlap(decision.item.id);
+                }}>
+                {decision.post ? 'Post repeat call' : 'Confirm dismissal'}
+              </button>
+            </div>
+          </>
+        )}
+      </Modal>
     </div>
   );
 }
