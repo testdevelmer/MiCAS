@@ -4,6 +4,7 @@ import { apiFetch } from '../lib/api.ts';
 import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 
 interface SmtpConfig {
+  revision: string;
   enabled: boolean;
   host: string;
   port: number;
@@ -12,7 +13,7 @@ interface SmtpConfig {
   fromAddress: string;
   alertRecipients: string;
   hasPassword: boolean;
-  passwordSource: 'env' | 'stored' | 'none';
+  passwordSource: 'env' | 'stored' | 'none' | 'unavailable';
   sendmailFallbackConfigured: boolean;
   secretsKeyConfigured: boolean;
 }
@@ -25,7 +26,7 @@ interface WebhookItem {
   events: Array<'report' | 'alert' | 'collector'>;
   enabled: boolean;
   hasSecret: boolean;
-  secretSource: 'stored' | 'env' | 'none';
+  secretSource: 'stored' | 'env' | 'none' | 'unavailable';
 }
 
 interface NotificationSettingsPanelProps {
@@ -58,6 +59,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
   const [smtpFrom, setSmtpFrom] = useState('');
   const [alertRecipients, setAlertRecipients] = useState('');
   const [savingSmtp, setSavingSmtp] = useState(false);
+  const [reloadingSmtp, setReloadingSmtp] = useState(false);
   const [testEmail, setTestEmail] = useState('');
   const [testingSmtp, setTestingSmtp] = useState(false);
 
@@ -106,28 +108,50 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
 
   useUnsavedChanges(canEdit && (smtpDirty || webhookDirty), 'notification-settings');
 
-  const canTestSmtp = canEdit && !testingSmtp && !savingSmtp && smtp?.enabled && !smtpDirty && !!testEmail.trim();
+  const smtpBusy = savingSmtp || testingSmtp || reloadingSmtp;
+  const webhookBusy = savingWh || testingWhId !== null || deletingWhId !== null;
+  const canTestSmtp = canEdit && !smtpBusy && smtp?.enabled && !smtpDirty && !!testEmail.trim();
+
+  const applySmtp = useCallback((config: SmtpConfig) => {
+    setSmtp(config);
+    setSmtpEnabled(config.enabled);
+    setSmtpHost(config.host);
+    setSmtpPort(String(config.port));
+    setSmtpSecurity(config.security);
+    setSmtpUsername(config.username);
+    setSmtpFrom(config.fromAddress);
+    setAlertRecipients(config.alertRecipients);
+    setSmtpPassword('');
+    setSmtpClearPassword(false);
+  }, []);
+
+  async function reloadSmtp() {
+    if (smtpBusy) return;
+    setReloadingSmtp(true);
+    setNotice('');
+    setErrorMsg('');
+    try {
+      const { smtp } = await apiFetch<{ smtp: SmtpConfig }>('/api/v1/notifications/settings');
+      applySmtp(smtp);
+      setNotice('Latest SMTP settings loaded.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to reload SMTP settings.');
+    } finally {
+      setReloadingSmtp(false);
+    }
+  }
 
   const loadSettings = useCallback(async (signal?: AbortSignal) => {
     setSettingsError('');
     try {
       const res = await apiFetch<{ smtp: SmtpConfig; webhooks: WebhookItem[] }>('/api/v1/notifications/settings', { signal });
       if (signal?.aborted) return;
-      setSmtp(res.smtp);
       setWebhooks(res.webhooks);
-      setSmtpEnabled(res.smtp.enabled);
-      setSmtpHost(res.smtp.host);
-      setSmtpPort(String(res.smtp.port));
-      setSmtpSecurity(res.smtp.security);
-      setSmtpUsername(res.smtp.username);
-      setSmtpFrom(res.smtp.fromAddress);
-      setAlertRecipients(res.smtp.alertRecipients);
-      setSmtpPassword('');
-      setSmtpClearPassword(false);
+      applySmtp(res.smtp);
     } catch (err) {
       if (!signal?.aborted) setSettingsError(err instanceof Error ? err.message : 'Unable to load notification settings.');
     }
-  }, []);
+  }, [applySmtp]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -137,7 +161,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
 
   async function handleSaveSmtp(e: FormEvent) {
     e.preventDefault();
-    if (savingSmtp) return;
+    if (!smtp || smtpBusy) return;
     setNotice('');
     setErrorMsg('');
     const portNum = Number(smtpPort.trim());
@@ -150,6 +174,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
       const res = await apiFetch<{ smtp: SmtpConfig }>('/api/v1/notifications/smtp', {
         method: 'PUT',
         body: JSON.stringify({
+          expectedRevision: smtp.revision,
           enabled: smtpEnabled,
           host: smtpHost.trim(),
           port: portNum,
@@ -161,17 +186,9 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
           alertRecipients: alertRecipients.trim(),
         }),
       });
-      setSmtp(res.smtp);
-      setSmtpEnabled(res.smtp.enabled);
-      setSmtpHost(res.smtp.host);
-      setSmtpPort(String(res.smtp.port));
-      setSmtpSecurity(res.smtp.security);
-      setSmtpUsername(res.smtp.username);
-      setSmtpFrom(res.smtp.fromAddress);
-      setAlertRecipients(res.smtp.alertRecipients);
-      setSmtpPassword('');
-      setSmtpClearPassword(false);
+      applySmtp(res.smtp);
       setNotice('SMTP notification settings saved.');
+      onDeliveryActivity?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save SMTP settings.');
     } finally {
@@ -248,7 +265,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
 
   async function handleSaveWebhook(e: FormEvent) {
     e.preventDefault();
-    if (savingWh) return;
+    if (webhookBusy || pendingWebhookSwitch) return;
     if (whEvents.length === 0) {
       setErrorMsg('Select at least one event type for the webhook.');
       return;
@@ -327,7 +344,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
   );
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
       {(notice || errorMsg) && (
         <div className="space-y-2">
           {notice && (
@@ -353,7 +370,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
         {/* Direct SMTP Settings */}
         <div className="@container min-w-0 glass-panel rounded-[18px] p-5 space-y-4 text-xs">
           <form id={smtpFormId} aria-label="SMTP settings" onSubmit={handleSaveSmtp} className="space-y-4">
-            <fieldset disabled={!canEdit || savingSmtp || testingSmtp} className="space-y-4 min-w-0">
+            <fieldset disabled={!canEdit || smtpBusy} className="space-y-4 min-w-0">
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
               <div className="flex items-start gap-2">
                 <Mail className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" aria-hidden="true" />
@@ -444,7 +461,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                     ? '(overridden by SMDR_SMTP_PASSWORD env)'
                     : smtp?.passwordSource === 'stored'
                       ? '(saved encrypted)'
-                      : '(optional; prefer SMDR_SMTP_PASSWORD env)'}
+                      : smtp.passwordSource === 'unavailable' ? '(unavailable)' : '(optional)'}
                 </span>
                 <input
                   type="password"
@@ -478,10 +495,16 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                   onChange={(e) => setAlertRecipients(e.target.value)}
                   className="glass-input px-2.5 py-1.5 rounded-[10px]"
                 />
+                <span className="app-muted">Removing an address stops outstanding alert and collector emails to it.</span>
               </label>
             </div>
 
-            {canEdit && smtp?.passwordSource === 'stored' && (
+            {smtp.passwordSource === 'unavailable' && (
+              <p role="alert" className="text-red-700 dark:text-red-300">
+                The saved SMTP password cannot be read. Restore the server key or replace the password before sending authenticated mail.
+              </p>
+            )}
+            {canEdit && (smtp.passwordSource === 'stored' || smtp.passwordSource === 'unavailable') && (
               <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
                 <input
                   type="checkbox"
@@ -508,7 +531,14 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
 
           {canEdit && (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--glass-line)]">
-              {smtpDirty && <span role="status" className="w-full app-muted">Save SMTP changes before sending a test.</span>}
+              {smtpDirty && (
+                <div className="flex w-full flex-wrap items-center justify-between gap-2">
+                  <span role="status" className="app-muted">Save SMTP changes before sending a test.</span>
+                  <button type="button" disabled={smtpBusy} onClick={reloadSmtp} className="glass-btn-secondary px-3 py-2">
+                    {reloadingSmtp ? 'Reloading…' : 'Discard SMTP edits and reload'}
+                  </button>
+                </div>
+              )}
               <form
                 aria-label="Test SMTP delivery"
                 className="flex flex-wrap items-center gap-2"
@@ -538,7 +568,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
               <button
                 type="submit"
                 form={smtpFormId}
-                disabled={savingSmtp || testingSmtp}
+                disabled={smtpBusy || !smtpDirty}
                 className="glass-btn-primary px-3.5 py-1.5 rounded-[10px] font-semibold disabled:opacity-60"
               >
                 {savingSmtp ? 'Saving…' : 'Save SMTP'}
@@ -564,6 +594,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
             {canEdit && (
               <button
                 type="button"
+                disabled={webhookBusy}
                 onClick={() => {
                   if (showWebhookForm && !editingWebhookId) {
                     if (webhookDirty) {
@@ -589,7 +620,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
           {pendingWebhookSwitch && (
             <div role="alert" className="px-3.5 py-2.5 rounded-[12px] border border-amber-400/50 bg-amber-500/10 text-amber-950 dark:text-amber-100 flex flex-wrap items-center justify-between gap-2">
               <span>You have unsaved webhook changes. Discard them?</span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setPendingWebhookSwitch(null)}
@@ -620,13 +651,14 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
 
           {showWebhookForm && canEdit && (
             <form aria-label="Webhook settings" onSubmit={handleSaveWebhook} className="glass-subsurface border border-[var(--glass-line)] rounded-[12px] p-3.5 space-y-3">
-              <fieldset disabled={savingWh} className="space-y-3 min-w-0">
+              <fieldset disabled={webhookBusy || !!pendingWebhookSwitch} className="space-y-3 min-w-0">
               <div className="grid grid-cols-1 @min-[350px]:grid-cols-2 gap-2.5">
                 <label className="flex flex-col gap-1">
                   <span className="text-[11px] text-slate-600 dark:text-slate-400">Name</span>
                   <input
                     type="text"
                     required
+                    maxLength={100}
                     placeholder="NOC Teams Channel"
                     value={whName}
                     onChange={(e) => setWhName(e.target.value)}
@@ -650,6 +682,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                   <input
                     type="url"
                     required
+                    maxLength={1000}
                     placeholder="https://hooks.slack.com/services/…"
                     value={whUrl}
                     onChange={(e) => setWhUrl(e.target.value)}
@@ -703,7 +736,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                 </label>
               </div>
 
-              {editingWebhookId && webhooks.find((w) => w.id === editingWebhookId)?.secretSource === 'stored' && (
+              {(editingWebhook?.secretSource === 'stored' || editingWebhook?.secretSource === 'unavailable') && (
                 <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
                   <input
                     type="checkbox"
@@ -715,7 +748,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                       if (checked) setWhSecret('');
                     }}
                   />
-                  <span>Clear stored signing secret</span>
+                  <span>Clear stored signing secret and use the server default, if configured</span>
                 </label>
               )}
 
@@ -740,9 +773,9 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
             ) : (
               webhooks.map((wh) => (
                 <div key={wh.id} className="py-3 flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex items-center gap-2 font-medium text-slate-900 dark:text-slate-100">
-                      <span>{wh.name}</span>
+                  <div className="min-w-0 flex-1 basis-48 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2 font-medium text-slate-900 dark:text-slate-100">
+                      <span className="min-w-0">{wh.name}</span>
                       <span className="text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400">
                         {wh.format}
                       </span>
@@ -755,14 +788,19 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
                       Events: {wh.events.join(', ')} · Secret:{' '}
-                      {wh.secretSource === 'stored' ? 'Saved' : wh.secretSource === 'env' ? 'Env' : 'None'}
+                      {wh.secretSource === 'stored' ? 'Saved' : wh.secretSource === 'env' ? 'Env' : wh.secretSource === 'unavailable' ? 'Unavailable' : 'None'}
                     </div>
+                    {wh.secretSource === 'unavailable' && (
+                      <p role="alert" className="text-red-700 dark:text-red-300">
+                        Delivery blocked. Restore the server key or edit this webhook to replace the signing secret.
+                      </p>
+                    )}
                   </div>
                   {canEdit && (
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        disabled={testingWhId !== null || deletingWhId !== null || savingWh}
+                        disabled={webhookBusy || !!pendingWebhookSwitch || (editingWebhookId === wh.id && webhookDirty)}
                         onClick={() => handleTestWebhook(wh.id, wh.name)}
                         className="glass-btn-secondary px-2 py-1 rounded-[8px] text-[11px] disabled:opacity-50"
                       >
@@ -770,7 +808,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                       </button>
                       <button
                         type="button"
-                        disabled={savingWh || deletingWhId !== null || testingWhId !== null}
+                        disabled={webhookBusy || !!pendingWebhookSwitch}
                         onClick={() => startEditWebhook(wh)}
                         className="glass-btn-secondary px-2 py-1 rounded-[8px] text-[11px] disabled:opacity-50"
                       >
@@ -780,7 +818,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                         <>
                           <button
                             type="button"
-                            disabled={deletingWhId !== null || savingWh || testingWhId !== null}
+                            disabled={webhookBusy || !!pendingWebhookSwitch}
                             onClick={() => handleDeleteWebhook(wh.id)}
                             className="px-2 py-1 rounded-[8px] bg-red-600 text-white text-[11px] font-semibold disabled:opacity-60"
                           >
@@ -798,7 +836,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                       ) : (
                         <button
                           type="button"
-                          disabled={savingWh || deletingWhId !== null || testingWhId !== null}
+                          disabled={webhookBusy || !!pendingWebhookSwitch}
                           onClick={() => setConfirmDeleteWhId(wh.id)}
                           className="glass-btn-secondary p-1 rounded-[8px] text-red-700 dark:text-red-300 disabled:opacity-50"
                           aria-label={`Delete webhook ${wh.name}`}

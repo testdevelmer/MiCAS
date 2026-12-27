@@ -257,6 +257,7 @@ export function ReportsAlertsView({
   const [alertFilter, setAlertFilter] = useState<'all' | 'open' | 'ack'>('all');
   const [alertPage, setAlertPage] = useState(1);
   const [loadingAlerts, setLoadingAlerts] = useState(true);
+  const [alertLoadError, setAlertLoadError] = useState('');
   const alertRequest = useRef(0);
   const alertFeedRef = useRef<HTMLDivElement>(null);
   const [refreshAlerts, setRefreshAlerts] = useState(0);
@@ -538,6 +539,7 @@ export function ReportsAlertsView({
     const seq = ++alertRequest.current;
     const controller = new AbortController();
     setLoadingAlerts(true);
+    setAlertLoadError('');
     setErrorMsg('');
     const qs = new URLSearchParams({ status: alertFilter, page: String(alertPage) });
     if (numericSiteId) qs.set('siteId', String(numericSiteId));
@@ -548,7 +550,7 @@ export function ReportsAlertsView({
     }).catch(err => {
       if (controller.signal.aborted || seq !== alertRequest.current) return;
       setAlerts({ rules: [], events: [] });
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load alerts');
+      setAlertLoadError(err instanceof Error ? err.message : 'Unable to load alerts');
     }).finally(() => {
       if (!controller.signal.aborted && seq === alertRequest.current) setLoadingAlerts(false);
     });
@@ -857,6 +859,13 @@ export function ReportsAlertsView({
           </div>
         )}
 
+        {alertLoadError && (
+          <div role="alert" className="glass-notice flex flex-wrap items-center gap-2 px-4 py-2.5 text-xs rounded-[14px]">
+            <span>{alertLoadError}</span>
+            <button type="button" className="glass-btn-secondary px-3 py-2" onClick={loadAlerts}>Retry alerts</button>
+          </div>
+        )}
+
         {/* Keep unfinished SMTP and webhook edits when switching tabs. */}
         <div {...tabPanelProps('alerts', 'feed')} hidden={alertTab !== 'feed'} className="@container">
           <div className={canViewDeliveries ? 'grid items-start gap-5 @min-[900px]:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]' : ''}>
@@ -979,7 +988,12 @@ export function ReportsAlertsView({
             )}
           </div>
         </div>
-        {alertTab === 'rules' && (
+        {alertTab === 'rules' && !pagination && (
+          <div {...tabPanelProps('alerts', 'rules')} className="glass-panel p-5 text-sm" aria-busy={loadingAlerts}>
+            <span role="status">{loadingAlerts ? 'Loading alert rules…' : 'Rule counts and department spending are unavailable.'}</span>
+          </div>
+        )}
+        {alertTab === 'rules' && pagination && (
           <div {...tabPanelProps('alerts', 'rules')} key="rules" className="space-y-5 ui-view-enter">
             {/* Call Accounting Rules Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

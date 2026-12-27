@@ -176,15 +176,41 @@ def check_ui(page, url, password):
     button("Stay on page").click()
     expect(host).to_have_value("draft.example.invalid")
     assert "site" not in query()
-    page.route("**/notifications/webhooks", lambda route: route.fulfill(
-        status=201, json={"webhook": {**route.request.post_data_json, "id": 99, "secretSource": "none"}}), times=1)
+    pending_webhooks = []
+    page.route("**/notifications/webhooks", lambda route: pending_webhooks.append(route), times=1)
     button("Add Webhook").click()
     form = page.get_by_role("form", name="Webhook settings")
-    form.get_by_label("Name", exact=True).fill("Preview endpoint")
+    long_name = "W" * 100
+    form.get_by_label("Name", exact=True).fill(long_name)
     form.get_by_label("Endpoint URL", exact=False).fill("https://example.invalid/notify")
-    button("Create Webhook").click()
-    expect(page.get_by_text("Preview endpoint", exact=True)).to_be_visible()
+    with page.expect_request("**/notifications/webhooks"):
+        button("Create Webhook").click()
+    expect(button("Add Webhook")).to_be_disabled()
+    pending = pending_webhooks[0]
+    pending.fulfill(status=201, json={"webhook": {**pending.request.post_data_json, "id": 99, "secretSource": "none"}})
+    name = page.get_by_text(long_name, exact=True)
+    expect(name).to_be_visible()
+    for width in [320, 768, 1440]:
+        resize(width)
+        assert name.evaluate("el => el.getBoundingClientRect().right <= el.closest('.glass-panel').getBoundingClientRect().right")
     expect(host).to_have_value("draft.example.invalid")
+
+    # A different operator removes or replaces the recipient list while this form is open.
+    current = page.request.get(url + "/api/v1/notifications/settings").json()["smtp"]
+    changed = page.request.put(url + "/api/v1/notifications/smtp", headers=headers, data={
+        **current, "expectedRevision": current["revision"], "alertRecipients": "new@example.invalid",
+    })
+    assert changed.ok
+    button("Save SMTP").click()
+    expect(page.get_by_role("alert")).to_contain_text("SMTP settings changed")
+    expect(host).to_have_value("draft.example.invalid")
+    button("Add Webhook").click()
+    form.get_by_label("Name", exact=True).fill("Keep this draft")
+    button("Discard SMTP edits and reload").click()
+    expect(page.get_by_label("Alert & PBX collector email recipients")).to_have_value("new@example.invalid")
+    expect(form.get_by_label("Name", exact=True)).to_have_value("Keep this draft")
+    form.get_by_role("button", name="Cancel").click()
+    host.fill("draft.example.invalid")
     recipient = page.get_by_label("Test recipient email")
     recipient.fill("unfinished")
     expect(button("Send Test")).to_be_disabled()
@@ -229,6 +255,13 @@ def check_ui(page, url, password):
     page.get_by_role("tab", name="Call Accounting Rules").click()
     high = page.get_by_role("group", name="High-cost call", exact=True)
     high.get_by_role("spinbutton").fill("0.75")
+    page.route("**/alerts?*", lambda route: route.fulfill(
+        status=503, json={"error": "Rules offline"}), times=1)
+    button("Refresh alerts").click()
+    expect(page.get_by_role("alert")).to_contain_text("Rules offline")
+    expect(page.get_by_text("No departmental spend recorded yet.")).to_have_count(0)
+    button("Retry alerts").click()
+    expect(high.get_by_role("spinbutton")).to_have_value("0.75")
     with page.expect_response(lambda r: "/alerts/rules/" in r.url) as saved_threshold:
         high.get_by_role("button", name="Save", exact=True).click()
     assert saved_threshold.value.json()["thresholdValue"] == 75
