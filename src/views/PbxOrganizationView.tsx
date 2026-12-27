@@ -18,10 +18,27 @@ import { Modal } from '../components/ui/Modal.tsx';
 import { apiFetch } from '../lib/api.ts';
 import { formatServerTime, parseServerUtcDate } from '../lib/date.ts';
 import { formatEmployeeExtension } from '../lib/formatEmployeeExtension.ts';
-import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
+import { useConfirmUnsavedChanges, useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 import type { UserRole } from '../types/smdr.ts';
 
+const newControllerDefaults = {
+  siteName: '',
+  siteCode: '',
+  pbxName: '',
+  ipAddress: '192.168.20.10',
+  smdrPort: '1752',
+  systemId: '002',
+  softwareVersion: '10.6',
+  parserProfile: 'auto',
+  timezone: 'Asia/Manila',
+  homeAreaCode: '02',
+  trunkAccessCode: '9',
+  digitInputMode: 'smdr' as 'user' | 'smdr',
+};
+
 interface PbxController {
+  configRevision: string;
+  probeCommand: string | null;
   id: number;
   site_id: number;
   site_name: string;
@@ -369,20 +386,10 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
 
   // "Add a site" multi-site deployment form inside PBX view
   const [showAddPbxSite, setShowAddPbxSite] = useState(false);
-  const [newSitePbxForm, setNewSitePbxForm] = useState({
-    siteName: '',
-    siteCode: '',
-    pbxName: '',
-    ipAddress: '192.168.20.10',
-    smdrPort: '1752',
-    systemId: '002',
-    softwareVersion: '10.6',
-    parserProfile: 'auto',
-    timezone: 'Asia/Manila',
-    homeAreaCode: '02',
-    trunkAccessCode: '9',
-    digitInputMode: 'smdr' as 'user' | 'smdr',
-  });
+  const [newSitePbxForm, setNewSitePbxForm] = useState(newControllerDefaults);
+  const [newSiteEdited, setNewSiteEdited] = useState(false);
+  const [loadingTopology, setLoadingTopology] = useState(false);
+  const { confirmLeave } = useConfirmUnsavedChanges();
   const [creatingSitePbx, setCreatingSitePbx] = useState(false);
 
   // Add / Edit Site form state
@@ -487,6 +494,9 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     });
   }
 
+  const suggestedSystemId = String(1 + (pbxData?.controllers ?? []).reduce((max, c) =>
+    Math.max(max, Number.parseInt(c.system_id, 10) || 0), 0)).padStart(3, '0');
+
   const selectedSavedPbx =
     mode === 'pbx' && selectedPbxId !== null
       ? pbxData?.controllers.find((c) => c.id === selectedPbxId) ?? null
@@ -565,14 +575,32 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   );
 
   useUnsavedChanges(
-    pbxFormDirty || enterpriseDirty || siteEditDirty || deptEditDirty || ccEditDirty,
+    pbxFormDirty || newSiteEdited || enterpriseDirty || siteEditDirty || deptEditDirty || ccEditDirty,
     `pbx-org-${mode}`,
   );
+
+  const pbxBusy = loadingTopology || savingPbx || creatingSitePbx || deletingPbx;
+
+  function leavePbxEditor(action: () => void) {
+    if (pbxBusy) return;
+    confirmLeave(() => {
+      setErrorMsg('');
+      setNotice('');
+      setConfirmRemovePbxId(null);
+      if (selectedSavedPbx) syncPbxFormFromController(selectedSavedPbx);
+      if (newSiteEdited) {
+        setNewSitePbxForm({ ...newControllerDefaults, systemId: suggestedSystemId });
+        setNewSiteEdited(false);
+      }
+      action();
+    });
+  }
 
   const loadSequence = useRef(0);
 
   async function loadAll(preferredPbxId?: number | null) {
     const sequence = ++loadSequence.current;
+    setLoadingTopology(true);
     try {
       const [p, o, t] = await Promise.all([
         apiFetch<NonNullable<typeof pbxData>>('/api/v1/pbx'),
@@ -594,15 +622,6 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
         const chosen = p.controllers.find((c) => c.id === resolvedId) ?? p.controllers[0];
         syncPbxFormFromController(chosen);
         setTestHomeArea(prev => prev || chosen.home_area_code || '02');
-        const maxSysNum = p.controllers.reduce((max, c) => {
-          const n = Number.parseInt(c.system_id, 10);
-          return Number.isFinite(n) && n > max ? n : max;
-        }, 0);
-        setNewSitePbxForm((prev) => ({
-          ...prev,
-          systemId: String(maxSysNum + 1).padStart(3, '0'),
-          homeAreaCode: prev.homeAreaCode || o.sites[0]?.home_area_code || '02',
-        }));
       }
       if (o.enterprise) {
         setEntName(prev => !previousOrgData || prev === previousOrgData.enterprise.name ? o.enterprise.name : prev);
@@ -627,6 +646,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     } catch (err) {
       if (sequence !== loadSequence.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load topology and organization data');
+    } finally {
+      if (sequence === loadSequence.current) setLoadingTopology(false);
     }
   }
 
@@ -684,14 +705,15 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       await apiFetch(`/api/v1/pbx/${pbx.id}`, {
         method: 'PUT',
         body: JSON.stringify({
+          expectedRevision: pbx.configRevision,
           name: pbxForm.name.trim(),
-          siteName: pbxForm.siteName.trim(),
+          siteName: pbxForm.siteName === pbx.site_name ? undefined : pbxForm.siteName.trim(),
           ipAddress: pbxForm.ipAddress.trim(),
           smdrPort: port,
           systemId: pbxForm.systemId.trim(),
           softwareVersion: pbxForm.softwareVersion.trim(),
           parserProfile: pbxForm.parserProfile,
-          timezone: pbxForm.timezone.trim(),
+          timezone: pbxForm.timezone === pbx.site_timezone ? undefined : pbxForm.timezone.trim(),
           homeAreaCode: pbxForm.homeAreaCode,
           trunkAccessCode: pbxForm.trunkAccessCode.trim(),
           digitInputMode: pbxForm.digitInputMode,
@@ -735,20 +757,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
         }),
       });
       setShowAddPbxSite(false);
-      setNewSitePbxForm({
-        siteName: '',
-        siteCode: '',
-        pbxName: '',
-        ipAddress: '192.168.20.10',
-        smdrPort: '1752',
-        systemId: '002',
-        softwareVersion: '10.6',
-        parserProfile: 'auto',
-        timezone: 'Asia/Manila',
-        homeAreaCode: '02',
-        trunkAccessCode: '9',
-        digitInputMode: 'smdr',
-      });
+      setNewSiteEdited(false);
+      setNewSitePbxForm(newControllerDefaults);
       setNotice(`Added site ${newSitePbxForm.siteName.trim()} and controller ${newSitePbxForm.pbxName.trim()}.`);
       onSitesChanged?.();
       await loadAll(res.pbxId);
@@ -1250,15 +1260,15 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   }
 
   async function handleAssignControllerTariffPlan(pbxId: number, tariffPlanId: number | null) {
+    setSavingPbx(true);
     setErrorMsg('');
     setNotice('');
     try {
       await apiFetch(`/api/v1/pbx/${pbxId}/tariff-plan`, {
         method: 'PUT',
-        body: JSON.stringify({ tariffPlanId }),
+        body: JSON.stringify({ tariffPlanId, expectedPlanId: selectedSavedPbx?.default_tariff_plan_id ?? null }),
       });
       setNotice('Updated default tariff plan for PBX controller.');
-      await loadAll(pbxId);
     } catch (err) {
       const savedController = pbxData?.controllers.find((c) => c.id === pbxId);
       if (savedController) {
@@ -1270,6 +1280,9 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
         }));
       }
       setErrorMsg(err instanceof Error ? err.message : 'Unable to assign controller tariff plan');
+    } finally {
+      await loadAll(pbxId);
+      setSavingPbx(false);
     }
   }
 
@@ -1894,12 +1907,16 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => loadAll()}
+            disabled={loadingTopology || (mode === 'pbx' && pbxBusy)}
+            onClick={() => mode === 'pbx' ? leavePbxEditor(() => {
+              setShowAddPbxSite(false);
+              void loadAll();
+            }) : void loadAll()}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
             title="Reload topology and collector status"
           >
             <RefreshCw aria-hidden="true" className="w-3.5 h-3.5" />
-            <span>Refresh</span>
+            <span>{loadingTopology ? 'Refreshing…' : 'Refresh'}</span>
           </button>
 
           {mode === 'organization' && canManageInfra && (
@@ -1953,11 +1970,14 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                     key={pbx.id}
                     type="button"
                     aria-pressed={isSelected}
+                    disabled={pbxBusy}
                     onClick={() => {
-                      setShowAddPbxSite(false);
-                      setConfirmRemovePbxId(null);
-                      setSelectedPbxId(pbx.id);
-                      syncPbxFormFromController(pbx);
+                      if (isSelected) return;
+                      leavePbxEditor(() => {
+                        setShowAddPbxSite(false);
+                        setSelectedPbxId(pbx.id);
+                        syncPbxFormFromController(pbx);
+                      });
                     }}
                     style={
                       isSelected
@@ -1988,9 +2008,13 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                 <button
                   type="button"
                   aria-pressed={showAddPbxSite}
+                  disabled={pbxBusy}
                   onClick={() => {
-                    setShowAddPbxSite(true);
-                    setErrorMsg('');
+                    if (showAddPbxSite) return;
+                    leavePbxEditor(() => {
+                      setNewSitePbxForm({ ...newControllerDefaults, systemId: suggestedSystemId });
+                      setShowAddPbxSite(true);
+                    });
                   }}
                   style={
                     showAddPbxSite
@@ -2023,7 +2047,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
 
           {/* Main Workspace: either "Add a site" form or Selected Controller Configuration + Coverage */}
           {showAddPbxSite && canManageInfra ? (
-            <form onSubmit={handleCreateSiteWithPbx} className="glass-panel rounded-[18px] overflow-hidden ui-view-enter">
+            <form onSubmit={handleCreateSiteWithPbx} onChange={() => setNewSiteEdited(true)} inert={creatingSitePbx} className="glass-panel rounded-[18px] overflow-hidden ui-view-enter">
               <div className="px-5 py-4 border-b border-[var(--glass-line)]">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Add a site</h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
@@ -2184,7 +2208,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                   </button>
                   <button
                     type="button"
-                    onClick={() => setShowAddPbxSite(false)}
+                    onClick={() => leavePbxEditor(() => setShowAddPbxSite(false))}
                     className="glass-btn-secondary px-4 py-2 rounded-[11px] font-medium whitespace-nowrap"
                   >
                     Cancel
@@ -2251,7 +2275,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          disabled={endpointChanged || testingConnection || savingPbx}
+                          disabled={endpointChanged || testingConnection || pbxBusy || !selectedPbx.probeCommand}
                           onClick={() => handleTestConnectivity(selectedPbx.id, selectedPbx.name, endpoint)}
                           className="glass-btn-secondary px-3.5 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap"
                         >
@@ -2259,7 +2283,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                         </button>
                         <button
                           type="button"
-                          disabled={savingPbx || testingConnection}
+                          disabled={pbxBusy || testingConnection}
                           onClick={() => handleSavePbxInline(selectedPbx)}
                           className="glass-btn-primary px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-50"
                         >
@@ -2270,7 +2294,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                   </div>
 
                   <div className="p-5 space-y-4 text-xs">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-x-4 gap-y-4">
+                    <fieldset disabled={pbxBusy} className="min-w-0 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-x-4 gap-y-4">
                       <label className="flex flex-col gap-1">
                         <span className="text-[11px] text-slate-600 dark:text-slate-400">PBX name</span>
                         <input
@@ -2489,8 +2513,11 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                           ))}
                         </select>
                       </label>
-                    </div>
+                    </fieldset>
 
+                    {!selectedPbx.probeCommand && (
+                      <p role="alert">The saved endpoint is invalid. Save a valid IP address or hostname and port before testing.</p>
+                    )}
                     {/* Live TCP probe result */}
                     {endpointChanged && canManageInfra && (
                       <p role="status">Save the address and port before testing this connection.</p>
@@ -2518,37 +2545,40 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                     {/* Controller removal leaves the enterprise site in place. */}
                     {canManageInfra && pbxData.controllers.length > 1 && (
                       <div className="pt-2 border-t border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex flex-wrap items-center gap-2 text-slate-500 dark:text-slate-400">
-                          <code className="font-mono break-all">
-                            nc -vz {selectedPbx.ip_address} {selectedPbx.smdr_port}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                await navigator.clipboard.writeText(`nc -vz ${selectedPbx.ip_address} ${selectedPbx.smdr_port}`);
-                                setCopiedProbe(true);
-                                if (copiedProbeTimerRef.current !== null) window.clearTimeout(copiedProbeTimerRef.current);
-                                copiedProbeTimerRef.current = window.setTimeout(() => {
-                                  copiedProbeTimerRef.current = null;
-                                  setCopiedProbe(false);
-                                }, 1500);
-                              } catch {
-                                setErrorMsg('Clipboard unavailable. Select and copy the command manually.');
-                              }
-                            }}
-                            className="glass-btn-secondary px-2 py-1 rounded-[8px] inline-flex items-center gap-1"
-                          >
-                            {copiedProbe ? (
-                              <Check aria-hidden="true" className="w-3 h-3 text-emerald-600" />
-                            ) : (
-                              <Copy aria-hidden="true" className="w-3 h-3" />
-                            )}
-                            <span>{copiedProbe ? 'Copied' : 'Copy'}</span>
-                          </button>
-                        </div>
+                        {!endpointChanged && selectedPbx.probeCommand && (
+                          <div className="flex flex-wrap items-center gap-2 text-slate-500 dark:text-slate-400">
+                            <code className="font-mono break-all">
+                              {selectedPbx.probeCommand}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  if (!selectedPbx.probeCommand) return;
+                                  await navigator.clipboard.writeText(selectedPbx.probeCommand);
+                                  setCopiedProbe(true);
+                                  if (copiedProbeTimerRef.current !== null) window.clearTimeout(copiedProbeTimerRef.current);
+                                  copiedProbeTimerRef.current = window.setTimeout(() => {
+                                    copiedProbeTimerRef.current = null;
+                                    setCopiedProbe(false);
+                                  }, 1500);
+                                } catch {
+                                  setErrorMsg('Clipboard unavailable. Select and copy the command manually.');
+                                }
+                              }}
+                              className="glass-btn-secondary px-2 py-1 rounded-[8px] inline-flex items-center gap-1"
+                            >
+                              {copiedProbe ? (
+                                <Check aria-hidden="true" className="w-3 h-3 text-emerald-600" />
+                              ) : (
+                                <Copy aria-hidden="true" className="w-3 h-3" />
+                              )}
+                              <span>{copiedProbe ? 'Copied' : 'Copy'}</span>
+                            </button>
+                          </div>
+                        )}
 
-                        <button type="button" onClick={() => {
+                        <button type="button" disabled={pbxBusy} onClick={() => {
                           setErrorMsg('');
                           setConfirmRemovePbxId(selectedPbx.id);
                         }} className="glass-btn-secondary px-3 py-2 rounded-[9px] text-red-700 dark:text-red-300">

@@ -2658,7 +2658,10 @@ apiRouter.put('/pbx/:id/tariff-plan', requireAuth, requireRole('Billing Administ
     res.status(400).json({ error: 'Invalid PBX controller ID.' });
     return;
   }
-  const schema = z.object({ tariffPlanId: z.number().int().nullable() });
+  const schema = z.object({
+    tariffPlanId: z.number().int().positive().nullable(),
+    expectedPlanId: z.number().int().positive().nullable().optional(),
+  });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid tariff plan selection' });
@@ -2676,7 +2679,14 @@ apiRouter.put('/pbx/:id/tariff-plan', requireAuth, requireRole('Billing Administ
       return;
     }
   }
-  db.prepare('UPDATE pbx_systems SET default_tariff_plan_id = ? WHERE id = ?').run(parsed.data.tariffPlanId, id);
+  const { tariffPlanId, expectedPlanId } = parsed.data;
+  const updated = db.prepare(`UPDATE pbx_systems SET default_tariff_plan_id = ?
+    WHERE id = ? AND (? = 1 OR default_tariff_plan_id IS ?)`)
+    .run(tariffPlanId, id, Number(expectedPlanId === undefined), expectedPlanId ?? null);
+  if (!updated.changes) {
+    res.status(409).json({ error: 'The controller tariff changed. Review the latest plan before assigning another.' });
+    return;
+  }
   logAudit(req.user!.username, 'UPDATE_PBX_TARIFF_PLAN', 'pbx_system', id, `Assigned tariff plan #${parsed.data.tariffPlanId}`);
   res.json({ ok: true });
 });
@@ -3058,7 +3068,12 @@ apiRouter.post('/pbx/:id/test', requireAuth, requireRole('System Administrator')
     res.status(404).json({ error: 'Controller not found' });
     return;
   }
-  const result = await testTcpConnectivity(pbx.ip_address, pbx.smdr_port);
+  const host = pbxHost.safeParse(pbx.ip_address);
+  if (!host.success || !Number.isInteger(pbx.smdr_port) || pbx.smdr_port < 1 || pbx.smdr_port > 65535) {
+    res.status(400).json({ error: 'Save a valid controller address and port before testing.' });
+    return;
+  }
+  const result = await testTcpConnectivity(host.data, pbx.smdr_port);
   res.json(result);
 }));
 

@@ -409,6 +409,17 @@ it('guards PBX saves against new controller and site settings while ignoring liv
     expect((await change('Updated')).status).toBe(200);
     expect((await change('Stale')).status).toBe(409);
     expect((await controller()).name).toBe('Updated');
+    const path = '/pbx/' + before.id;
+    const changeArea = await admin.request(path, {
+      siteName: 'Updated location', homeAreaCode: before.site_home_area_code === '02' ? '032' : '02',
+    }, 'PUT');
+    expect(changeArea.status).toBe(200);
+    expect((await controller()).site_home_area_code).toBe(before.site_home_area_code);
+    const plan = db.prepare('SELECT id FROM tariff_plans LIMIT 1').pluck().get() as number;
+    db.prepare('UPDATE pbx_systems SET default_tariff_plan_id = NULL WHERE id = ?').run(before.id);
+    const setPlan = () => admin.request(path + '/tariff-plan', { tariffPlanId: plan, expectedPlanId: null }, 'PUT');
+    expect((await setPlan()).status).toBe(200);
+    expect((await setPlan()).status).toBe(409);
   } finally {
     db.exec('ROLLBACK TO settings; RELEASE settings');
   }
@@ -421,6 +432,7 @@ it('validates PBX hosts and withholds invalid legacy diagnostic commands', async
   try {
     db.prepare('UPDATE pbx_systems SET collection_enabled=0, ip_address=? WHERE id=?').run('host with spaces', controller.id);
     expect((await admin.json('/pbx')).controllers[0].probeCommand).toBeNull();
+    expect((await admin.request('/pbx/' + controller.id + '/test', {})).status).toBe(400);
     for (const host of ['host with spaces', 'https://example.test', '999.2.2.2', 'pbx:1752', '-invalid']) {
       expect((await change(host)).status, host).toBe(400);
     }
