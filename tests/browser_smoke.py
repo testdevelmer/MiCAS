@@ -21,6 +21,8 @@ seedTestData();
 db.prepare("INSERT INTO users(username,full_name,email,role,password_hash) VALUES ('demo','Demo','demo@example.invalid','Super Administrator',?)")
   .run(hashPassword(process.env.TEST_PASSWORD));
 db.exec(`
+  INSERT INTO users(username,full_name,email,role,password_hash,department_id)
+    SELECT 'scopecheck','Test Supervisor','scope@example.invalid','Supervisor','',id FROM departments ORDER BY name LIMIT 1;
   UPDATE pbx_systems SET collection_enabled = 0, trunk_access_code='81';
   INSERT INTO pbx_systems (name, site_id, ip_address, system_id, collection_enabled, trunk_access_code)
     VALUES ('Test controller', 1, '192.0.2.10', '099', 0, '81');
@@ -365,6 +367,46 @@ def check_ui(page, url, password):
     page.reload()
     expect(admin).to_be_visible()
     expect(toggle).to_have_attribute("title", "Switch to light mode")
+
+    # Responsive forms must share an explicit choice and never silently assign a department.
+    resize(1440)
+    expect(page.get_by_role("row").filter(has_text="demo").get_by_text("Your account")).to_be_visible()
+    role = page.get_by_label("New user role")
+    role.select_option("Supervisor")
+    assigned = page.get_by_label("Assigned Department")
+    expect(assigned).to_have_value("")
+    depts = assigned.locator("option").evaluate_all("options => options.map(o => o.value).filter(Boolean)")
+    assert len(depts) >= 2
+    department = page.get_by_role("combobox", name="Department for scopecheck")
+    department.select_option(depts[1])
+    resize(320)
+    expect(department).to_have_value(depts[1])
+    page.get_by_role("tab", name="Backups").click()
+    raw_days = page.get_by_label("Raw SMDR (Days)")
+    raw_days.fill("87")
+    page.get_by_role("tab", name="Users & Access").click()
+    with page.expect_response("**/admin/users/*/department") as changed:
+        department.locator("..").get_by_role("button", name="Save").click()
+    assert changed.value.ok and changed.value.request.post_data_json["expectedDepartmentId"] == int(depts[0])
+    expect(department).to_be_enabled()
+    expect(assigned).to_have_value("")
+    expect(department).to_have_value(depts[1])
+    resize(1440)
+    expect(department).to_have_value(depts[1])
+    user_row = page.get_by_role("row").filter(has_text="scopecheck")
+    user_row.get_by_role("button", name="Deactivate").click()
+    with page.expect_response("**/admin/users/*/toggle") as disabled:
+        button("Deactivate user").click()
+    assert disabled.value.ok and disabled.value.request.post_data_json == {"active": False}
+    user_row.get_by_role("button", name="Activate", exact=True).click()
+    expect(user_row.get_by_role("button", name="Deactivate")).to_be_enabled()
+    expect(assigned).to_have_value("")
+    page.get_by_role("tab", name="Backups").click()
+    expect(raw_days).to_have_value("87")
+    button("Dashboard").click()
+    button("Discard changes").click()
+    button("Administration").click()
+    expect(admin).to_be_visible()
 
     check_tabs("Administration sections")
     # Never present a failed read as an empty, editable checklist.
@@ -928,6 +970,35 @@ def check_ui(page, url, password):
     expect(page.get_by_text("LOGIN", exact=True).first).to_be_visible()
     button("PBX Systems").click()
     port = page.get_by_label("SMDR port", exact=True)
+    # Same-controller clicks, refresh and concurrent edits must protect local settings.
+    port.fill("4532")
+    page.locator("main button[aria-pressed=true]").first.click()
+    expect(port).to_have_value("4532")
+    button("Refresh").click()
+    button("Stay on page").click()
+    expect(port).to_have_value("4532")
+    page.get_by_role("button", name=re.compile("^Test controller")).click()
+    button("Stay on page").click()
+    expect(port).to_have_value("4532")
+    pbx_path = url + "/api/v1/pbx/1"
+    assert page.request.put(pbx_path, headers=headers, data={"smdrPort": 11753}).ok
+    with page.expect_response(pbx_path) as stale:
+        button("Save changes").click()
+    assert stale.value.status == 409
+    expect(page.get_by_role("alert")).to_contain_text("settings changed")
+    expect(port).to_have_value("4532")
+    button("Refresh").click()
+    button("Discard changes").click()
+    expect(port).to_have_value("11753")
+    expect(page.get_by_role("alert")).to_have_count(0)
+    page.get_by_role("button", name=re.compile("^Add a site")).click()
+    page.get_by_placeholder("Cebu Branch").fill("My draft")
+    button("Cancel").click()
+    button("Stay on page").click()
+    expect(page.get_by_placeholder("Cebu Branch")).to_have_value("My draft")
+    button("Cancel").click()
+    button("Discard changes").click()
+    expect(port).to_have_value("11753")
     port.fill("")
     expect(button("Test connection")).to_be_disabled()
     button("Save changes").click()
