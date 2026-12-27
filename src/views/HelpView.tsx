@@ -320,6 +320,7 @@ const MODULE_GUIDE: Array<{
     keyActions: [
       'Map detected SMDR Trunk IDs (such as T001) to Public SIP/PRI Trunk Groups (with optional tariff overrides) or Private Tie-Trunks (always FREE).',
       'Configure Enterprise and Site timezones in Structure & Sites (defaults to Asia/Manila). Site timezones override the enterprise timezone when resolving “today” for server tariff rating and current-active rate version overrides.',
+      'In Employees & Import, choose an available extension. To transfer an occupied number, use Extensions & History. After a partial CSV import, correct the remaining rows or choose Clear rows to discard them.',
       'In Extensions & History, select an extension, choose an employee and an effective date, then save. Select Unassigned and save to end the current assignment today. View history lists past and scheduled holders. Assignment dates use UTC and include the end date.',
       'Bulk import employees via CSV and configure billable vs non-billable Account Codes for client/project billing.',
     ],
