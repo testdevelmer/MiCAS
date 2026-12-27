@@ -546,3 +546,95 @@ it('clamps out-of-range page requests on reconciliation invoice items to the las
   expect(body.items).toHaveLength(2);
 });
 
+
+const billingHeaders = () => ({ ...reviewHeaders(), 'Content-Type': 'application/json' });
+const readQueue = async (url: string) =>
+  (await fetch(url + '/items', { headers: reviewHeaders() })).json() as Promise<{
+    items: Array<{ id: number; reviewRevision: string; resolution_status: string; resolution_note: string }>;
+  }>;
+
+it('requires another review when chargebacks or reconciliation warnings change before locking', async () => {
+  const api = base + '/accounting';
+  const review = async () => {
+    const bill = await (await fetch(api + '/chargeback?periodId=' + periodId, { headers: reviewHeaders() })).json();
+    const { summary } = await (await fetch(api + '/reconciliation/summary?periodId=' + periodId, { headers: reviewHeaders() })).json();
+    return { chargeback: bill.revision, reconciliation: summary.revision };
+  };
+  const lock = (expectedReview: object) => fetch(api + '/periods/' + periodId + '/lock', {
+    method: 'POST', headers: billingHeaders(), body: JSON.stringify({ expectedReview }),
+  });
+  const original = await review();
+  db.prepare("INSERT INTO billing_adjustments (billing_period_id, amount_centavos, reason, created_by) VALUES (?, -500, 'Credit', 'tester')")
+    .run(periodId);
+  expect((await lock(original)).status).toBe(409);
+  const adjusted = await review();
+  await reconcileLines(['2026-11-01 10:00,09175550111,20,3.00,INV1,,']);
+  expect((await lock(adjusted)).status).toBe(409);
+  expect(db.prepare('SELECT status FROM billing_periods WHERE id=?').pluck().get(periodId)).toBe('open');
+  expect((await lock(await review())).status).toBe(200);
+});
+
+it('keeps single and bulk review decisions atomic across concurrent reviewers and replaced rows', async () => {
+  const url = await reconcileLines([
+    '2026-11-01 10:00,09175550111,20,3.00,One,,',
+    '2026-11-01 11:00,09175550222,20,4.00,Two,,',
+  ]);
+  const { items } = await readQueue(url);
+  const patch = (note: string) => fetch(base + '/accounting/reconciliation/items/' + items[0].id, {
+    method: 'PATCH', headers: billingHeaders(),
+    body: JSON.stringify({ expectedRevision: items[0].reviewRevision, resolutionStatus: 'open', resolutionNote: note }),
+  });
+  expect((await patch('Review with finance')).status).toBe(200);
+  expect((await patch('Overwrite')).status).toBe(409);
+  const bulk = (itemIds: number[], expectedRevisions?: Record<number, string>) => fetch(url + '/bulk-resolve', {
+    method: 'POST', headers: billingHeaders(), body: JSON.stringify({ itemIds, expectedRevisions, resolutionStatus: 'accepted' }),
+  });
+  const revisions = (rows: typeof items) => Object.fromEntries(rows.map(row => [row.id, row.reviewRevision]));
+  const ids = items.map(item => item.id);
+  expect((await bulk(ids, revisions(items))).status).toBe(409);
+  expect((await bulk([ids[0], ids[0]])).status).toBe(400);
+  expect((await bulk([ids[1], 9999999])).status).toBe(409);
+  const current = (await readQueue(url)).items;
+  expect(current.map(row => row.resolution_status)).toEqual(['open', 'open']);
+  expect(current[0].resolution_note).toBe('Review with finance');
+  expect((await bulk(ids, revisions(current))).status).toBe(200);
+  expect((await readQueue(url)).items.map(row => row.resolution_status)).toEqual(['accepted', 'accepted']);
+});
+
+it('reopens changed approved variances while preserving notes and unchanged approvals', async () => {
+  const id = insertCall({ key: 'rerated', startedAt: '2026-11-01T10:00:00Z', calledParty: '09175550111',
+    durationSec: 20, baseCostCentavos: 100, subscriberChargeCentavos: 110 });
+  const url = await reconcileLines(['2026-11-01 10:00,09175550111,20,3.00,One,,']);
+  db.prepare("UPDATE carrier_reconciliation_items SET resolution_status='accepted', resolution_note='Small difference', resolved_by='admin' WHERE logical_call_id=?").run(id);
+  const rerun = async () => {
+    const res = await fetch(url + '/rerun', { method: 'POST', headers: billingHeaders(),
+      body: JSON.stringify({ timeToleranceSec: 120, durationToleranceSec: 10, amountTolerancePhp: 0.5 }) });
+    expect(res.status).toBe(200);
+    return (await readQueue(url)).items[0];
+  };
+  expect(await rerun()).toMatchObject({ resolution_status: 'accepted' });
+  db.prepare('UPDATE logical_calls SET base_cost_centavos=1500 WHERE id=?').run(id);
+  expect(await rerun()).toMatchObject({ resolution_status: 'open', resolution_note: 'Small difference', resolved_by: null });
+});
+
+it('rejects invalid queue filters instead of silently widening a CSV download', async () => {
+  const url = await reconcileLines(['2026-11-01 10:00,09175550111,20,3.00,One,,']);
+  for (const endpoint of ['/items', '/export.csv']) {
+    for (const query of ['?matchStatus=typo', '?resolutionStatus=done', '?search=A&search=B', '?search=' + 'a'.repeat(101)]) {
+      expect((await fetch(url + endpoint + query, { headers: reviewHeaders() })).status, query).toBe(400);
+    }
+  }
+});
+
+it('rejects dense matching before replacing the last complete reconciliation', async () => {
+  const url = await reconcileLines(Array(501).fill('2026-11-01 10:00,09175550111,20,3.00,Duplicate,,'));
+  const original = (await readQueue(url)).items;
+  for (let i = 0; i < 500; i++) {
+    insertCall({ key: 'dense-' + i, startedAt: '2026-11-01T10:00:00Z', calledParty: '09175550111',
+      durationSec: 20, baseCostCentavos: 100, subscriberChargeCentavos: 110 });
+  }
+  const res = await fetch(url + '/rerun', { method: 'POST', headers: billingHeaders(),
+    body: JSON.stringify({ timeToleranceSec: 120, durationToleranceSec: 10, amountTolerancePhp: 0.5 }) });
+  expect(res.status).toBe(422);
+  expect((await readQueue(url)).items).toEqual(original);
+});

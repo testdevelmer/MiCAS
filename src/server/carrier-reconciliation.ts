@@ -582,6 +582,10 @@ function buildVarianceReason(
   };
 }
 
+// The CSV size limit bounds input rows, but dense phone/time buckets can
+// produce a quadratic number of pairs to allocate and sort on the HTTP thread.
+const MAX_MATCH_CANDIDATES = 250_000;
+
 export function runReconciliationForInvoice(invoiceId: number, tolerances: ReconciliationTolerances): CarrierInvoiceRow {
   const invoice = db
     .prepare('SELECT * FROM carrier_invoices WHERE id = ?')
@@ -617,13 +621,19 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
   // Preserve prior admin resolution notes when re-running reconciliation on the same line+call pair.
   const existingResolutions = db
     .prepare(
-      `SELECT invoice_line_id, logical_call_id, resolution_status, resolution_note, resolved_by, resolved_at
+      `SELECT invoice_line_id, logical_call_id, resolution_status, resolution_note, resolved_by, resolved_at,
+              match_status, smdr_base_cost_centavos, time_delta_sec, duration_delta_sec, match_reason
        FROM carrier_reconciliation_items
        WHERE invoice_id = ? AND (resolution_status != 'open' OR resolution_note != '')`
     )
     .all(invoiceId) as Array<{
     invoice_line_id: number | null;
     logical_call_id: number | null;
+    match_status: MatchStatus;
+    smdr_base_cost_centavos: number;
+    time_delta_sec: number | null;
+    duration_delta_sec: number | null;
+    match_reason: string;
     resolution_status: ResolutionStatus;
     resolution_note: string;
     resolved_by: string | null;
@@ -633,6 +643,18 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
   const resolutionMap = new Map<string, (typeof existingResolutions)[number]>();
   for (const r of existingResolutions) {
     resolutionMap.set(`${r.invoice_line_id ?? 'null'}:${r.logical_call_id ?? 'null'}`, r);
+  }
+
+  // A prior acceptance is for the reviewed amounts and timing. Keep the
+  // reviewer’s note, and never silently close a dispute on a tolerance change.
+  function previousDecision(key: string, status: MatchStatus, cost: number, reason: string,
+    timeDelta: number | null = null, durationDelta: number | null = null) {
+    const previous = resolutionMap.get(key);
+    if (!previous || previous.resolution_status === 'disputed' || previous.resolution_status === 'open') return previous;
+    const changed = previous.match_status !== status || previous.smdr_base_cost_centavos !== cost ||
+      previous.time_delta_sec !== timeDelta || previous.duration_delta_sec !== durationDelta ||
+      (status !== 'carrier_only' && previous.match_reason !== reason);
+    return changed ? { ...previous, resolution_status: 'open' as const, resolved_by: null, resolved_at: null } : previous;
   }
 
   // Pull candidate SMDR calls in the billing period (include 1-day padding around boundary for clock skew matching).
@@ -744,6 +766,9 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
         Math.abs(durationDeltaSec) * 0.5 +
         Math.min(50, Math.abs(amountDeltaCentavos) / 100);
 
+      if (candidates.length >= MAX_MATCH_CANDIDATES) {
+        throw Object.assign(new Error('Too many possible matches. Narrow the time window or check the CSV for duplicate calls.'), { status: 422 });
+      }
       candidates.push({
         lineIdx,
         callIdx,
@@ -810,7 +835,8 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
       carrierTotalCentavos += line.charge_centavos;
       smdrTotalCentavos += call.base_cost_centavos;
 
-      const prev = resolutionMap.get(`${line.id}:${call.id}`);
+      const prev = previousDecision(`${line.id}:${call.id}`, status, call.base_cost_centavos, reason,
+        pair.timeDeltaSec, pair.durationDeltaSec);
       insertItem.run(
         invoiceId,
         line.id,
@@ -837,7 +863,7 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
       carrierOnlyCount++;
       carrierTotalCentavos += line.charge_centavos;
 
-      const prev = resolutionMap.get(`${line.id}:null`);
+      const prev = previousDecision(`${line.id}:null`, 'carrier_only', 0, '');
       insertItem.run(
         invoiceId,
         line.id,
@@ -874,11 +900,11 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
       smdrOnlyCount++;
       smdrTotalCentavos += call.base_cost_centavos;
 
-      const prev = resolutionMap.get(`null:${call.id}`);
       const reason =
         call.billing_status === 'UNRATED'
           ? 'Unrated outbound SMDR call missing from carrier invoice'
           : 'Rated SMDR call has no matching carrier invoice line';
+      const prev = previousDecision(`null:${call.id}`, 'smdr_only', call.base_cost_centavos, reason);
       insertItem.run(
         invoiceId,
         null,

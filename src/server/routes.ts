@@ -4480,6 +4480,15 @@ apiRouter.post('/accounting/periods', requireAuth, requireRole('Billing Administ
   res.status(201).json({ id, periodCode, startDate, endDate, status: 'open' });
 });
 
+// Use the same projections for display and optimistic checks at commit time.
+function billingRevision(value: unknown) {
+  return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+const expectedReviewSchema = z.object({
+  expectedReview: z.object({ chargeback: z.string().length(64), reconciliation: z.string().length(64) }).optional(),
+}).strict();
+
 apiRouter.post('/accounting/periods/:id/lock', requireAuth, requireRole('Billing Administrator'), (req, res) => {
   const id = parsePositiveInt(req.params.id);
   if (!id) {
@@ -4502,8 +4511,19 @@ apiRouter.post('/accounting/periods/:id/lock', requireAuth, requireRole('Billing
     res.status(409).json({ error: `Dates overlap billing period ${conflict}. Resolve the overlap before proceeding.` });
     return;
   }
-  const reconciliationSummary = getPeriodReconciliationSummary(id);
-  db.transaction(() => {
+  const parsed = expectedReviewSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid billing review. Refresh the period before locking.' });
+    return;
+  }
+  const { expectedReview } = parsed.data;
+  const reconciliationSummary = db.transaction(() => {
+    const summary = getPeriodReconciliationSummary(id);
+    if (expectedReview && (expectedReview.reconciliation !== billingRevision(summary) ||
+        expectedReview.chargeback !== readChargeback(period, getDepartmentScope(req.user)).revision)) return null;
+    const changed = db.prepare("UPDATE billing_periods SET status = 'locked', locked_at = datetime('now'), locked_by = ? WHERE id = ? AND status = 'open'")
+      .run(req.user!.username, id);
+    if (!changed.changes) return null;
     db.prepare(
       `UPDATE logical_calls
        SET billing_period_id = ?
@@ -4511,11 +4531,12 @@ apiRouter.post('/accounting/periods/:id/lock', requireAuth, requireRole('Billing
          AND substr(started_at, 1, 10) >= ?
          AND substr(started_at, 1, 10) <= ?`
     ).run(id, period.start_date, period.end_date);
-    db.prepare("UPDATE billing_periods SET status = 'locked', locked_at = datetime('now'), locked_by = ? WHERE id = ?").run(
-      req.user!.username,
-      id
-    );
-  })();
+    return summary;
+  }).immediate();
+  if (!reconciliationSummary) {
+    res.status(409).json({ error: 'Billing or reconciliation changed. Review the latest totals and warnings before locking.' });
+    return;
+  }
   const reconNote = reconciliationSummary.unreconciledPeriod
     ? ' (no carrier invoice reconciled)'
     : reconciliationSummary.openDiscrepancyCount > 0 || reconciliationSummary.disputedCount > 0
@@ -4595,7 +4616,7 @@ apiRouter.get(
     }
     const summary = getPeriodReconciliationSummary(periodId);
     const invoices = listPeriodCarrierInvoices(periodId);
-    res.json({ period, summary, invoices });
+    res.json({ period, summary: { ...summary, revision: billingRevision(summary) }, invoices });
   }
 );
 
@@ -4780,11 +4801,20 @@ apiRouter.post(
   }
 );
 
+const matchFilter = z.enum(['all', 'discrepancies', 'matched', 'variance', 'carrier_only', 'smdr_only']);
+const reviewFilters = z.object({
+  matchStatus: matchFilter.optional(),
+  filter: matchFilter.optional(), // Older CSV export links.
+  resolutionStatus: z.enum(['all', 'open', 'accepted', 'disputed', 'resolved']).default('all'),
+  search: z.string().trim().max(100).default(''),
+});
+
 function buildReconciliationItemsQuery(invoiceId: number, query: Request['query']) {
-  const rawMatch = query.matchStatus ?? query.filter;
-  const matchStatus = typeof rawMatch === 'string' ? rawMatch : 'all'; // Support older export links.
-  const resolutionStatus = typeof query.resolutionStatus === 'string' ? query.resolutionStatus : 'all';
-  const search = typeof query.search === 'string' ? query.search.trim().slice(0, 100) : '';
+  const parsed = reviewFilters.safeParse(query);
+  if (!parsed.success) return null;
+  const { filter, resolutionStatus, search } = parsed.data;
+  if (filter && parsed.data.matchStatus && filter !== parsed.data.matchStatus) return null;
+  const matchStatus = parsed.data.matchStatus ?? filter ?? 'all';
   const conditions = ['ri.invoice_id = ?'];
   const params: Array<string | number> = [invoiceId];
 
@@ -4810,6 +4840,40 @@ function buildReconciliationItemsQuery(invoiceId: number, query: Request['query'
   return { whereSql: conditions.join(' AND '), params, filter: matchStatus };
 }
 
+interface ReviewDecision {
+  id: number;
+  resolution_status: string;
+  resolution_note: string;
+  resolved_by: string | null;
+  resolved_at: string | null;
+}
+
+function reviewRevision(row: ReviewDecision) {
+  return billingRevision([row.id, row.resolution_status, row.resolution_note, row.resolved_by, row.resolved_at]);
+}
+
+// Re-running matching replaces row IDs. Check every selected row before any write,
+// including rows with open notes whose resolved_at is always null.
+function saveReview(invoiceId: number, ids: number[], status: string, note: string,
+  username: string, bulk: boolean, revisions?: Record<string, string>) {
+  return db.transaction(() => {
+    const placeholders = ids.map(() => '?').join(',');
+    const rows = db.prepare(`SELECT ri.id, ri.resolution_status, ri.resolution_note, ri.resolved_by, ri.resolved_at
+      FROM carrier_reconciliation_items ri JOIN carrier_invoices ci ON ci.id = ri.invoice_id
+      JOIN billing_periods bp ON bp.id = ci.billing_period_id
+      WHERE bp.status = 'open' AND ri.invoice_id = ? AND ri.id IN (${placeholders})`)
+      .all(invoiceId, ...ids) as ReviewDecision[];
+    if (rows.length !== ids.length || (revisions && rows.some(row => revisions[row.id] !== reviewRevision(row)))) return false;
+    db.prepare(`UPDATE carrier_reconciliation_items
+      SET resolution_status = ?, resolution_note = COALESCE(?, resolution_note), resolved_by = ?, resolved_at = ?
+      WHERE invoice_id = ? AND id IN (${placeholders})`)
+      .run(status, bulk && !note ? null : note, status === 'open' ? null : username,
+        status === 'open' ? null : new Date().toISOString(), invoiceId, ...ids);
+    return true;
+  }).immediate();
+}
+
+const reviewConflict = 'The review queue changed. Refresh the queue and check your selection before saving.';
 const reconciliationOrder = `ORDER BY
   CASE ri.resolution_status WHEN 'disputed' THEN 0 WHEN 'open' THEN 1 WHEN 'accepted' THEN 2 ELSE 3 END,
   CASE ri.match_status WHEN 'carrier_only' THEN 0 WHEN 'variance' THEN 1 WHEN 'smdr_only' THEN 2 ELSE 3 END,
@@ -4848,7 +4912,12 @@ apiRouter.get(
     const requestedPage = Math.max(1, parsePositiveInt(req.query.page) ?? 1);
     const pageSize = Math.min(200, Math.max(1, parsePositiveInt(req.query.pageSize) ?? 50));
 
-    const { whereSql, params } = buildReconciliationItemsQuery(invoiceId, req.query);
+    const query = buildReconciliationItemsQuery(invoiceId, req.query);
+    if (!query) {
+      res.status(400).json({ error: 'Invalid reconciliation filter or search term.' });
+      return;
+    }
+    const { whereSql, params } = query;
     const total = Number(db.prepare(`SELECT COUNT(*) ${reconciliationTables} WHERE ${whereSql}`).pluck().get(...params) ?? 0);
     const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / pageSize)));
     const offset = (page - 1) * pageSize;
@@ -4879,9 +4948,9 @@ apiRouter.get(
          ${reconciliationOrder}
          LIMIT ? OFFSET ?`
       )
-      .all(...params, pageSize, offset);
+      .all(...params, pageSize, offset) as ReviewDecision[];
 
-    res.json({ invoice, items, total, page, pageSize });
+    res.json({ invoice, items: items.map(row => ({ ...row, reviewRevision: reviewRevision(row) })), total, page, pageSize });
   }
 );
 
@@ -4973,6 +5042,7 @@ apiRouter.patch(
     }
 
     const schema = z.object({
+      expectedRevision: z.string().length(64).optional(),
       resolutionStatus: z.enum(['open', 'accepted', 'disputed', 'resolved']),
       resolutionNote: z.string().trim().max(500).default(''),
     });
@@ -4982,21 +5052,12 @@ apiRouter.patch(
       return;
     }
 
-    const isOpen = parsed.data.resolutionStatus === 'open';
-    db.prepare(
-      `UPDATE carrier_reconciliation_items
-       SET resolution_status = ?,
-           resolution_note = ?,
-           resolved_by = ?,
-           resolved_at = ?
-       WHERE id = ?`
-    ).run(
-      parsed.data.resolutionStatus,
-      parsed.data.resolutionNote,
-      isOpen ? null : req.user!.username,
-      isOpen ? null : new Date().toISOString(),
-      itemId
-    );
+    const { expectedRevision, resolutionStatus, resolutionNote } = parsed.data;
+    if (!saveReview(existing.invoice_id, [itemId], resolutionStatus, resolutionNote, req.user!.username,
+        false, expectedRevision ? { [itemId]: expectedRevision } : undefined)) {
+      res.status(409).json({ error: reviewConflict });
+      return;
+    }
 
     logAudit(
       req.user!.username,
@@ -5006,9 +5067,9 @@ apiRouter.patch(
       `Set reconciliation item #${itemId} to ${parsed.data.resolutionStatus}${parsed.data.resolutionNote ? `: ${parsed.data.resolutionNote}` : ''}`
     );
 
-    const updated = db.prepare('SELECT * FROM carrier_reconciliation_items WHERE id = ?').get(itemId);
+    const updated = db.prepare('SELECT * FROM carrier_reconciliation_items WHERE id = ?').get(itemId) as ReviewDecision;
     const summary = getPeriodReconciliationSummary(existing.billing_period_id);
-    res.json({ item: updated, summary });
+    res.json({ item: { ...updated, reviewRevision: reviewRevision(updated) }, summary });
   }
 );
 
@@ -5042,7 +5103,9 @@ apiRouter.post(
     }
 
     const schema = z.object({
-      itemIds: z.array(z.number().int().positive()).min(1).max(500),
+      itemIds: z.array(z.number().int().positive()).min(1).max(500)
+        .refine(ids => new Set(ids).size === ids.length, 'Select each row only once.'),
+      expectedRevisions: z.record(z.string(), z.string().length(64)).optional(),
       resolutionStatus: z.enum(['open', 'accepted', 'disputed', 'resolved']),
       resolutionNote: z.string().trim().max(500).default(''),
     });
@@ -5052,38 +5115,22 @@ apiRouter.post(
       return;
     }
 
-    const isOpen = parsed.data.resolutionStatus === 'open';
-    const nowIso = new Date().toISOString();
-    const placeholders = parsed.data.itemIds.map(() => '?').join(',');
-    const result = db
-      .prepare(
-        `UPDATE carrier_reconciliation_items
-         SET resolution_status = ?,
-             resolution_note = CASE WHEN ? != '' THEN ? ELSE resolution_note END,
-             resolved_by = ?,
-             resolved_at = ?
-         WHERE invoice_id = ? AND id IN (${placeholders})`
-      )
-      .run(
-        parsed.data.resolutionStatus,
-        parsed.data.resolutionNote,
-        parsed.data.resolutionNote,
-        isOpen ? null : req.user!.username,
-        isOpen ? null : nowIso,
-        invoiceId,
-        ...parsed.data.itemIds
-      );
+    const { itemIds, expectedRevisions, resolutionStatus, resolutionNote } = parsed.data;
+    if (!saveReview(invoiceId, itemIds, resolutionStatus, resolutionNote, req.user!.username, true, expectedRevisions)) {
+      res.status(409).json({ error: reviewConflict });
+      return;
+    }
 
     logAudit(
       req.user!.username,
       'BULK_RESOLVE_RECONCILIATION',
       'carrier_invoices',
       invoiceId,
-      `Marked ${result.changes} item(s) on invoice ${existing.invoice_number} as ${parsed.data.resolutionStatus}`
+      `Marked ${itemIds.length} item(s) on invoice ${existing.invoice_number} as ${parsed.data.resolutionStatus}`
     );
 
     const summary = getPeriodReconciliationSummary(existing.billing_period_id);
-    res.json({ updatedCount: result.changes, summary });
+    res.json({ updatedCount: itemIds.length, summary });
   }
 );
 
@@ -5152,7 +5199,12 @@ apiRouter.get(
       return;
     }
 
-    const { whereSql, params, filter } = buildReconciliationItemsQuery(invoiceId, req.query);
+    const query = buildReconciliationItemsQuery(invoiceId, req.query);
+    if (!query) {
+      res.status(400).json({ error: 'Invalid reconciliation filter or search term.' });
+      return;
+    }
+    const { whereSql, params, filter } = query;
 
     const rows = db
       .prepare(
@@ -5331,7 +5383,13 @@ apiRouter.get('/accounting/chargeback', requireAuth, (req, res) => {
     return;
   }
 
-  const deptScope = getDepartmentScope(req.user);
+  res.json(readChargeback(periodRow, getDepartmentScope(req.user)));
+});
+
+function readChargeback(
+  periodRow: { id: number; start_date: string; end_date: string },
+  deptScope: ReturnType<typeof getDepartmentScope>
+) {
   const deptWhere = deptScope.scoped
     ? deptScope.departmentId
       ? 'WHERE d.id = ?'
@@ -5375,7 +5433,7 @@ apiRouter.get('/accounting/chargeback', requireAuth, (req, res) => {
        ${deptWhere}
        GROUP BY d.id
        HAVING d.id IS NOT NULL OR COUNT(lc.id) > 0
-       ORDER BY subscriberChargeCentavos DESC, d.name ASC`
+       ORDER BY subscriberChargeCentavos DESC, d.name ASC, d.id ASC`
     )
     .all(periodRow.id, periodRow.id, periodRow.start_date, `${periodRow.end_date}T23:59:59Z`, ...deptParams) as Array<{
     departmentId: number | null;
@@ -5415,7 +5473,7 @@ apiRouter.get('/accounting/chargeback', requireAuth, (req, res) => {
          AND (lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND lc.started_at >= ? AND lc.started_at <= ?))
          ${catSqlWhere}
        GROUP BY lc.department_id, lc.destination_type
-       ORDER BY subscriberChargeCentavos DESC, calls DESC`
+       ORDER BY subscriberChargeCentavos DESC, calls DESC, lc.destination_type ASC`
     )
     .all(periodRow.id, periodRow.start_date, `${periodRow.end_date}T23:59:59Z`, ...deptParams) as Array<{
     departmentId: number | null;
@@ -5489,14 +5547,15 @@ apiRouter.get('/accounting/chargeback', requireAuth, (req, res) => {
     }
   );
 
-  res.json({
+  return {
+    revision: billingRevision([mapped, periodAdjustments]),
     period: periodRow,
     rows: mapped,
     adjustments: periodAdjustments,
     unallocatedAdjustmentCentavos: unallocatedRow.amt,
     totals,
-  });
-});
+  };
+}
 
 apiRouter.get('/accounting/volume-trends', requireAuth, (req, res) => {
   let periodRow:
