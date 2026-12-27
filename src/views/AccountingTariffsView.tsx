@@ -11,7 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { apiFetch, formatPhp } from '../lib/api.ts';
 import { localIsoDate, localYearMonth, parseServerUtcDate } from '../lib/date.ts';
 import type { CallFilterPreset, UserRole } from '../types/smdr.ts';
@@ -607,6 +607,7 @@ export function AccountingTariffsView({
   const documentTheme = useDocumentTheme();
   const chartTheme = getChartTheme(documentTheme.dark, documentTheme.accentHue);
   const planDrafts = useRef(new Map<number, {
+    dirty: boolean;
     patterns: DraftTariffRule[];
     key: string;
     versionId: number | null;
@@ -615,9 +616,7 @@ export function AccountingTariffsView({
     to: string;
     note: string;
   }>());
-  const [impactError, setImpactError] = useState('');
   const [impactRetry, setImpactRetry] = useState(0);
-  const [tarImpact, setTarImpact] = useState<TariffImpact | null>(null);
 
   // Dialing classifier tab state
   const [clsHomeArea, setClsHomeArea] = useState('');
@@ -753,7 +752,8 @@ export function AccountingTariffsView({
   const baseVersionPatterns = data?.patterns.filter(p => p.rate_version_id === baseVersionId).map(patternToDraft) ?? [];
   const tarDirty = JSON.stringify(draftPatterns.map(versionRule)) !== JSON.stringify(baseVersionPatterns.map(versionRule))
     || versionEffectiveFrom !== initialFields.from || versionEffectiveTo !== initialFields.to || versionNote !== initialFields.note;
-  useUnsavedChanges(mode === 'tariffs' && canManageTariffs && tarDirty, 'tariff-draft-editor');
+  const otherDraftDirty = data?.plans.some(plan => planDrafts.current.get(plan.id)?.dirty) ?? false;
+  useUnsavedChanges(mode === 'tariffs' && canManageTariffs && (tarDirty || otherDraftDirty), 'tariff-draft-editor');
 
 
   async function loadChargeback(periodId: number, signal: { cancelled: boolean }) {
@@ -774,6 +774,7 @@ export function AccountingTariffsView({
   function switchPlan(res: TariffData, id: number | null) {
     if (selectedPlanId && res.plans.some(plan => plan.id === selectedPlanId)) {
       planDrafts.current.set(selectedPlanId, {
+        dirty: tarDirty,
         patterns: draftPatterns, key: selectedDraftKey, versionId: baseVersionId, initial: initialFields,
         from: versionEffectiveFrom, to: versionEffectiveTo, note: versionNote,
       });
@@ -882,44 +883,46 @@ export function AccountingTariffsView({
     };
   }, [mode, data, selectedPeriodId, markupCallType, markupPct, markupRetry]);
 
-  // Live tariff version impact preview
+  // Only the save dialog uses this potentially expensive check. A result
+  // belongs to one opening and one set of inputs, even before effect cleanup.
+  const impactRequest = useMemo(() => {
+    if (!showSaveTariffModal || mode !== 'tariffs' || tariffTab !== 'rates' || !selectedPlanId || !draftPatterns.length) return null;
+    const from = versionEffectiveFrom.trim();
+    const to = versionEffectiveTo.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) return null;
+    if (to && !/^\d{4}-\d{2}-\d{2}$/.test(to)) return { error: 'Enter an end date as YYYY-MM-DD or leave it blank.' };
+    if (to && to < from) return { error: 'The end date must be on or after the start date.' };
+    return { body: JSON.stringify({
+      tariffPlanId: selectedPlanId, effectiveFrom: from, effectiveTo: to || null, patterns: draftPatterns.map(versionRule),
+    }) };
+  }, [showSaveTariffModal, mode, tariffTab, selectedPlanId, versionEffectiveFrom, versionEffectiveTo, draftPatterns, data?.plans, impactRetry]);
+  const [checkedImpact, setCheckedImpact] = useState<{
+    request: typeof impactRequest; impact?: TariffImpact; error?: string;
+  }>();
+  const currentImpact = checkedImpact?.request === impactRequest ? checkedImpact : undefined;
+  const tarImpact = currentImpact?.impact;
+  const impactError = impactRequest?.error || currentImpact?.error;
   useEffect(() => {
-    setTarImpact(null);
-    setImpactError('');
-    if (mode !== 'tariffs' || tariffTab !== 'rates' || !selectedPlanId || draftPatterns.length === 0) return;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(versionEffectiveFrom.trim())) {
-      return;
-    }
-    const cleanTo = versionEffectiveTo.trim();
-    if (cleanTo && !/^\d{4}-\d{2}-\d{2}$/.test(cleanTo)) {
-      setImpactError('Enter an end date as YYYY-MM-DD or leave it blank.');
-      return;
-    }
-    if (cleanTo && cleanTo < versionEffectiveFrom.trim()) {
-      setImpactError('The end date must be on or after the start date.');
-      return;
-    }
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      apiFetch<TariffImpact>('/api/v1/tariffs/impact-preview', {
-        method: 'POST',
-        body: JSON.stringify({
-          tariffPlanId: selectedPlanId,
-          effectiveFrom: versionEffectiveFrom.trim(),
-          effectiveTo: cleanTo || null,
-          patterns: draftPatterns.map(versionRule),
-        }),
-      })
-        .then((impact) => { if (!cancelled) setTarImpact(impact); })
-        .catch(err => {
-          if (!cancelled) setImpactError(err instanceof Error ? err.message : 'Price impact unavailable.');
+    if (!impactRequest?.body) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(async () => {
+      try {
+        const impact = await apiFetch<TariffImpact>('/api/v1/tariffs/impact-preview', {
+          method: 'POST', body: impactRequest.body, signal,
         });
+        if (!signal.aborted) setCheckedImpact({ request: impactRequest, impact });
+      } catch (err) {
+        if (!signal.aborted) setCheckedImpact({
+          request: impactRequest, error: err instanceof Error ? err.message : 'Price impact unavailable.',
+        });
+      }
     }, 150);
     return () => {
-      cancelled = true;
+      controller.abort();
       clearTimeout(timer);
     };
-  }, [mode, tariffTab, selectedPlanId, versionEffectiveFrom, versionEffectiveTo, draftPatterns, data?.plans, impactRetry]);
+  }, [impactRequest]);
 
   // Cancel pending requests when the input, PBX or active tab changes.
   useEffect(() => {
@@ -1488,7 +1491,7 @@ export function AccountingTariffsView({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {mode === 'accounting' ? (
             <>
               {currentPeriod && (
@@ -1541,11 +1544,11 @@ export function AccountingTariffsView({
                     setErrorMsg('');
                     switchPlan(data, Number(e.target.value));
                   }}
-                  className="glass-input px-3 py-1.5 text-xs rounded-[11px] font-medium"
+                  className="glass-input min-w-0 max-w-full truncate px-3 py-1.5 text-xs rounded-[11px] font-medium"
                 >
                   {data.plans.map((p) => (
                     <option key={p.id} value={String(p.id)}>
-                      {p.name} {p.is_default ? '(Default)' : ''}
+                      {p.name} {p.is_default ? '(Default)' : ''}{planDrafts.current.get(p.id)?.dirty ? ' · Unsaved' : ''}
                     </option>
                   ))}
                 </select>
