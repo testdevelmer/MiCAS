@@ -303,6 +303,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
       setConfirmDeleteWhId(null);
       setNotice('Webhook endpoint deleted.');
       setWebhooks(prev => prev.filter(wh => wh.id !== id));
+      setPendingWebhookSwitch(prev => (prev?.kind === 'edit' && prev.webhook.id === id ? null : prev));
       if (editingWebhookId === id) resetWebhookForm();
       onDeliveryActivity?.();
     } catch (err) {
@@ -336,7 +337,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
             <div className="px-4 py-2 text-xs rounded-[12px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200 flex items-center justify-between gap-2">
               <span role="alert">{errorMsg}</span>
               <button type="button" aria-label="Dismiss error" onClick={() => setErrorMsg('')} className="text-red-700 dark:text-red-300">
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
           )}
@@ -349,7 +350,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
           <form id={smtpFormId} aria-label="SMTP settings" onSubmit={handleSaveSmtp} className="space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
               <div className="flex items-start gap-2">
-                <Mail className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
+                <Mail className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                     Direct SMTP Delivery
@@ -541,7 +542,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
         <div className="@container min-w-0 glass-panel rounded-[18px] p-5 space-y-4 text-xs flex flex-col">
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
             <div className="flex items-start gap-2">
-              <Webhook className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
+              <Webhook className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" aria-hidden="true" />
               <div>
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Webhook Endpoints
@@ -570,7 +571,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                 }}
                 className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Add Webhook</span>
               </button>
             )}

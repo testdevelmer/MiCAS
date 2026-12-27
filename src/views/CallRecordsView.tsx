@@ -1,4 +1,4 @@
-import { escapeCsvCell } from '../lib/csv.ts';
+import { escapeCsvCell, escapeTsvCell } from '../lib/csv.ts';
 import {
   AlertTriangle,
   ArrowDown,
@@ -851,7 +851,7 @@ export function CallRecordsView({
       const { header, rows } = buildExportRows(calls);
       const sep = fmt === 'tsv' ? '\t' : ',';
       payload = [header, ...rows]
-        .map((r) => r.map((cell) => (fmt === 'csv' ? escapeCsvCell(cell) : String(cell).replace(/\t/g, ' '))).join(sep))
+        .map((r) => r.map((cell) => (fmt === 'csv' ? escapeCsvCell(cell) : escapeTsvCell(cell))).join(sep))
         .join('\n');
     }
     try {

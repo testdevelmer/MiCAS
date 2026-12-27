@@ -84,19 +84,19 @@ function PhoneKeypad({
   return (
     <div role="group" aria-label="Phone keys" className="flex justify-between gap-4 px-2 pb-1">
       <div className="w-16 flex flex-col justify-between gap-2">
-        {renderKey('contacts', 'Contacts', <User className={iconSize} />)}
-        {renderKey('history', 'Call history', <History className={iconSize} />)}
-        {renderKey('voicemail', 'Voicemail', <Voicemail className={iconSize} />)}
-        {renderKey('settings', 'Settings', <Settings className={iconSize} />)}
+        {renderKey('contacts', 'Contacts', <User className={iconSize} aria-hidden="true" />)}
+        {renderKey('history', 'Call history', <History className={iconSize} aria-hidden="true" />)}
+        {renderKey('voicemail', 'Voicemail', <Voicemail className={iconSize} aria-hidden="true" />)}
+        {renderKey('settings', 'Settings', <Settings className={iconSize} aria-hidden="true" />)}
         <div className="flex gap-px">
           {renderKey(
             'volume-down',
             'Volume down',
-            <Volume1 className="w-3.5 h-3.5" />,
+            <Volume1 className="w-3.5 h-3.5" aria-hidden="true" />,
             void 0,
             'flex-1',
           )}
-          {renderKey('volume-up', 'Volume up', <Volume2 className="w-3.5 h-3.5" />, void 0, 'flex-1')}
+          {renderKey('volume-up', 'Volume up', <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />, void 0, 'flex-1')}
         </div>
       </div>
       <div className="grid grid-cols-3 gap-x-3 gap-y-2 flex-1 max-w-[300px] self-center">
@@ -114,17 +114,17 @@ function PhoneKeypad({
         ))}
       </div>
       <div className="w-16 flex flex-col justify-between gap-2">
-        {renderKey('goodbye', 'Goodbye', <PhoneOff className={`${iconSize} text-rose-400`} />)}
-        {renderKey('redial', 'Redial', <RotateCcw className={iconSize} />)}
-        {renderKey('hold', 'Hold', <Pause className={iconSize} />, held)}
-        {renderKey('mute', 'Mute', <MicOff className={iconSize} />, muted)}
+        {renderKey('goodbye', 'Goodbye', <PhoneOff className={`${iconSize} text-rose-400`} aria-hidden="true" />)}
+        {renderKey('redial', 'Redial', <RotateCcw className={iconSize} aria-hidden="true" />)}
+        {renderKey('hold', 'Hold', <Pause className={iconSize} aria-hidden="true" />, held)}
+        {renderKey('mute', 'Mute', <MicOff className={iconSize} aria-hidden="true" />, muted)}
         {renderKey(
           'speaker',
           'Speaker',
           <React.Fragment>
-            <Volume2 className="w-3.5 h-3.5" />
+            <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
             {'/'}
-            <Headphones className="w-3.5 h-3.5" />
+            <Headphones className="w-3.5 h-3.5" aria-hidden="true" />
           </React.Fragment>,
           speaker,
         )}

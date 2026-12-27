@@ -143,6 +143,13 @@ export function parseEmailList(value: string): string[] | null {
   return [...new Set(addresses.map((a) => a.toLowerCase()))];
 }
 
+export function isSingleEmailAddress(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || /[;,]/.test(trimmed)) return false;
+  const parsed = parseEmailList(trimmed);
+  return parsed !== null && parsed.length === 1 && parsed[0] === trimmed.toLowerCase();
+}
+
 function getSetting(key: string): string {
   const row = db.prepare('SELECT value FROM system_settings WHERE key = ?').get(key) as { value: string } | undefined;
   return row?.value ?? '';
@@ -205,7 +212,7 @@ export function getSmtpSettingsPublic(): SmtpSettingsPublic {
   const sendmailConfigured = Boolean(
     process.env.SMDR_REPORT_SENDMAIL?.trim() &&
       process.env.SMDR_REPORT_FROM?.trim() &&
-      (parseEmailList(process.env.SMDR_REPORT_FROM) ?? []).length === 1
+      isSingleEmailAddress(process.env.SMDR_REPORT_FROM)
   );
   return {
     enabled: internal.enabled,
@@ -223,7 +230,7 @@ export function getSmtpSettingsPublic(): SmtpSettingsPublic {
 }
 
 export function saveSmtpSettings(input: z.infer<typeof smtpSettingsSchema>): SmtpSettingsPublic {
-  if (input.fromAddress && (parseEmailList(input.fromAddress)?.length ?? 0) !== 1) {
+  if (input.fromAddress && !isSingleEmailAddress(input.fromAddress)) {
     throw new Error('From address must be a single valid email address.');
   }
   if (input.alertRecipients && parseEmailList(input.alertRecipients) === null) {
@@ -648,7 +655,7 @@ async function sendViaSendmail(opts: {
 }): Promise<boolean> {
   const command = process.env.SMDR_REPORT_SENDMAIL;
   const from = process.env.SMDR_REPORT_FROM;
-  if (!command || !from || parseEmailList(from)?.[0] !== from.toLowerCase().trim()) {
+  if (!command || !from || !isSingleEmailAddress(from)) {
     return false;
   }
   const safeFrom = from.trim();
@@ -1030,7 +1037,10 @@ async function deliver(deliveryId: number): Promise<NotificationDeliveryRow | nu
     const errMessage = err instanceof Error ? err.message.slice(0, 400) : 'Delivery failed.';
     // A destination can be retired while the transport is awaiting a response.
     const destination = db.prepare('SELECT webhook_id, retired_at FROM notification_deliveries WHERE id=?')
-      .get(deliveryId) as Pick<NotificationDeliveryRow, 'webhook_id' | 'retired_at'>;
+      .get(deliveryId) as Pick<NotificationDeliveryRow, 'webhook_id' | 'retired_at'> | undefined;
+    if (!destination) {
+      return null;
+    }
     if (destination.retired_at || (row.channel === 'webhook' && !destination.webhook_id)) {
       const removedMessage = row.channel === 'webhook'
         ? 'Webhook endpoint was removed.'

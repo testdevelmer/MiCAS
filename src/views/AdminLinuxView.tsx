@@ -714,7 +714,7 @@ export function AdminLinuxView({
               onClick={handleBackup}
               className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
             >
-              <Database className="w-3.5 h-3.5" />
+              <Database aria-hidden="true" className="w-3.5 h-3.5" />
               <span>{creatingBackup ? 'Snapshotting...' : 'Snapshot DB'}</span>
             </button>
           )}
@@ -958,7 +958,7 @@ export function AdminLinuxView({
                       aria-label={showResetPassword ? 'Hide reset password' : 'Show reset password'}
                       className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                     >
-                      {showResetPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      {showResetPassword ? <EyeOff aria-hidden="true" className="w-3.5 h-3.5" /> : <Eye aria-hidden="true" className="w-3.5 h-3.5" />}
                     </button>
                   </div>
                   <input
@@ -1246,7 +1246,7 @@ export function AdminLinuxView({
                   })}
                   className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
                 >
-                  <Check className="w-3.5 h-3.5" />
+                  <Check aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>{themeSaving ? 'Saving...' : 'Save Theme to Server'}</span>
                 </button>
               )}
@@ -1343,7 +1343,7 @@ export function AdminLinuxView({
                       onClick={handleBackup}
                       className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap disabled:opacity-60"
                     >
-                      <Database className="w-3.5 h-3.5" />
+                      <Database aria-hidden="true" className="w-3.5 h-3.5" />
                       <span>{creatingBackup ? 'Snapshotting...' : 'Create Snapshot'}</span>
                     </button>
                     <button
@@ -1352,7 +1352,7 @@ export function AdminLinuxView({
                       onClick={handleDownloadCurrentBackup}
                       className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
                     >
-                      <Download className="w-3.5 h-3.5" />
+                      <Download aria-hidden="true" className="w-3.5 h-3.5" />
                       <span>{downloadingFreshBackup ? 'Preparing...' : 'Download Backup'}</span>
                     </button>
                   </div>
@@ -1418,7 +1418,7 @@ export function AdminLinuxView({
                                 }
                                 className="inline-flex items-center gap-1 text-[var(--dashboard-accent)] font-medium hover:underline whitespace-nowrap"
                               >
-                                <Download className="w-3.5 h-3.5" />
+                                <Download aria-hidden="true" className="w-3.5 h-3.5" />
                                 <span>Download</span>
                               </button>
                             </td>
@@ -1451,14 +1451,14 @@ export function AdminLinuxView({
                 ) : (
                   <div className="space-y-3 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
-                      <label className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] cursor-pointer font-medium whitespace-nowrap">
-                        <Upload className="w-3.5 h-3.5" />
+                      <label className="glass-btn-secondary relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] focus-within:ring-2 focus-within:ring-[var(--dashboard-accent)] cursor-pointer font-medium whitespace-nowrap">
+                        <Upload aria-hidden="true" className="w-3.5 h-3.5" />
                         <span>Choose Backup File</span>
                         <input
                           ref={restoreInputRef}
                           type="file"
                           accept=".db,.sqlite,.sqlite3"
-                          className="hidden"
+                          className="sr-only"
                           onChange={(e) => {
                             const file = e.target.files?.[0] ?? null;
                             setSelectedBackupFile(file);
@@ -1480,7 +1480,7 @@ export function AdminLinuxView({
                           onClick={() => setConfirmRestore(true)}
                           className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
                         >
-                          <Upload className="w-3.5 h-3.5" />
+                          <Upload aria-hidden="true" className="w-3.5 h-3.5" />
                           <span>Upload &amp; Restore</span>
                         </button>
                         <button
@@ -1593,7 +1593,7 @@ export function AdminLinuxView({
             >
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
                 <div className="flex items-start gap-2">
-                  <Archive className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
+                  <Archive aria-hidden="true" className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
                   <div>
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                       Automated Data Retention &amp; Archival
@@ -1831,7 +1831,7 @@ export function AdminLinuxView({
                   onClick={() => handlePreviewRetention()}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium disabled:opacity-60"
                 >
-                  <Search className="w-3.5 h-3.5" />
+                  <Search aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>{retentionLoading ? 'Calculating...' : 'Preview Impact'}</span>
                 </button>
 
@@ -1842,7 +1842,7 @@ export function AdminLinuxView({
                       disabled={retentionBusy}
                       className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                     >
-                      <Check className="w-3.5 h-3.5" />
+                      <Check aria-hidden="true" className="w-3.5 h-3.5" />
                       <span>{retentionSaving ? 'Saving...' : 'Save Retention Policy'}</span>
                     </button>
 
@@ -1853,7 +1853,7 @@ export function AdminLinuxView({
                         onClick={() => handlePreviewRetention(true)}
                         className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium"
                       >
-                        <Play className="w-3.5 h-3.5" />
+                        <Play aria-hidden="true" className="w-3.5 h-3.5" />
                         <span>Run Archival &amp; Purge Now</span>
                       </button>
                     ) : (
@@ -1942,7 +1942,7 @@ export function AdminLinuxView({
                                 }
                                 className="inline-flex items-center gap-1 text-[var(--dashboard-accent)] font-medium hover:underline whitespace-nowrap"
                               >
-                                <Download className="w-3.5 h-3.5" />
+                                <Download aria-hidden="true" className="w-3.5 h-3.5" />
                                 <span>Download</span>
                               </button>
                             </td>
@@ -2073,7 +2073,7 @@ export function AdminLinuxView({
             <div className="glass-panel rounded-[18px] overflow-hidden">
               <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
-                  <FileText className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
+                  <FileText aria-hidden="true" className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
                   <div className="min-w-0">
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                       MiVoice Business SMDR Options Configuration Guidelines
@@ -2089,7 +2089,7 @@ export function AdminLinuxView({
                   download="SMDR_Options_MIVB.pdf"
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>Download Reference PDF</span>
                 </a>
               </div>
@@ -2131,7 +2131,7 @@ export function AdminLinuxView({
                   </div>
 
                   <div className="relative w-full sm:w-72">
-                    <Search className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Search aria-hidden="true" className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
                       value={guidelineSearch}

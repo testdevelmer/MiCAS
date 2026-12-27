@@ -38,7 +38,9 @@ export function PeriodComparison({
   const chartTheme = useMemo(() => getChartTheme(isDark, resolvedHue), [isDark, resolvedHue]);
 
   const request = JSON.stringify({ reportType, filters });
-  const validRange = filters.startDate && filters.endDate && filters.startDate <= filters.endDate;
+  const hasBothDates = Boolean(filters.startDate && filters.endDate);
+  const invertedRange = Boolean(filters.startDate && filters.endDate && filters.startDate > filters.endDate);
+  const validRange = hasBothDates && !invertedRange;
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [drilldown, setDrilldown] = useState<Drilldown | null>(null);
   const [metric, setMetric] = useState<Metric | null>(null);
@@ -210,7 +212,8 @@ export function PeriodComparison({
           )}
         </div>
 
-        {!validRange && <p>Select both report dates to compare with the preceding period of equal length.</p>}
+        {!hasBothDates && <p>Select both report dates to compare with the preceding period of equal length.</p>}
+        {invertedRange && <p role="alert" className="text-red-700 dark:text-red-300">Start date must be on or before end date to compare periods.</p>}
         {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
         {validRange && !comparison && !error && <p>Loading comparison…</p>}
         {comparison && (

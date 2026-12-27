@@ -558,7 +558,7 @@ export function SmdrInspectorView({
             }}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${subTab !== 'stream' && loading ? 'animate-spin' : ''}`} />
+            <RefreshCw aria-hidden="true" className={`w-3.5 h-3.5 ${subTab !== 'stream' && loading ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
         </div>
@@ -676,7 +676,7 @@ export function SmdrInspectorView({
                       onClick={() => handleCopyRaw(selectedRaw.raw_text)}
                       className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px]"
                     >
-                      {copiedRaw ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedRaw ? <Check aria-hidden="true" className="w-3.5 h-3.5 text-emerald-600" /> : <Copy aria-hidden="true" className="w-3.5 h-3.5" />}
                       <span>{copiedRaw ? 'Copied' : 'Copy Raw Line'}</span>
                     </button>
                   </div>
@@ -864,7 +864,7 @@ export function SmdrInspectorView({
                   onClick={() => handleReprocess(openIds)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[11px] font-medium whitespace-nowrap"
                 >
-                  <RefreshCw className="w-3 h-3" />
+                  <RefreshCw aria-hidden="true" className="w-3 h-3" />
                   <span>Reprocess Eligible on This Page ({openIds.length})</span>
                 </button>
               )}
@@ -918,7 +918,7 @@ export function SmdrInspectorView({
                               disabled={busy} onClick={() => handleReprocess([err.id], true)}
                               className="glass-btn-primary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
                             >
-                              <Check className="w-3 h-3" />
+                              <Check aria-hidden="true" className="w-3 h-3" />
                               <span>Accept Repeat Call</span>
                             </button>
                             <button
@@ -939,7 +939,7 @@ export function SmdrInspectorView({
                             disabled={busy} onClick={() => handleReprocess([err.id])}
                             className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
                           >
-                            <RefreshCw className="w-3 h-3" />
+                            <RefreshCw aria-hidden="true" className="w-3 h-3" />
                             <span>Reprocess</span>
                           </button>
                         )
@@ -1089,7 +1089,7 @@ export function SmdrInspectorView({
                 ))}
               </select>
               <label className={`glass-btn-secondary relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] focus-within:ring-2 focus-within:ring-[var(--dashboard-accent)] font-medium whitespace-nowrap ${canImport ? 'cursor-pointer' : 'opacity-50'}`}>
-                <Upload className="w-3.5 h-3.5" />
+                <Upload aria-hidden="true" className="w-3.5 h-3.5" />
                 <span>Upload File</span>
                 <input
                   type="file"

@@ -886,7 +886,7 @@ export function ReportsAlertsView({
                               onClick={() => onNavigateCalls({ callId: ev.logical_call_id! })}
                               className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
                             >
-                              <ExternalLink className="w-3 h-3" />
+                              <ExternalLink aria-hidden="true" className="w-3 h-3" />
                               <span>View call #{ev.logical_call_id}</span>
                             </button>
                           )}
@@ -900,7 +900,7 @@ export function ReportsAlertsView({
                               onClick={() => handleAckAlert(ev.id)}
                               className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
                             >
-                              <Check className="w-3.5 h-3.5" />
+                              <Check aria-hidden="true" className="w-3.5 h-3.5" />
                               <span>Acknowledge</span>
                             </button>
                           ) : (
@@ -1039,7 +1039,7 @@ export function ReportsAlertsView({
                           onClick={() => onNavigateCalls(getCallPresetForAlertRule(r))}
                           className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium whitespace-nowrap"
                         >
-                          <ExternalLink className="w-3 h-3" />
+                          <ExternalLink aria-hidden="true" className="w-3 h-3" />
                           <span>View calls</span>
                         </button>
                       )}
@@ -1746,7 +1746,7 @@ export function ReportsAlertsView({
                     }
                     className="text-[var(--dashboard-accent)] font-medium hover:underline inline-flex items-center gap-1 whitespace-nowrap"
                   >
-                    <ExternalLink className="w-3 h-3" />
+                    <ExternalLink aria-hidden="true" className="w-3 h-3" />
                     <span>Inspect matching calls ({preview.reconciliation.totals.calls.toLocaleString()})</span>
                   </button>
                 )}
@@ -2248,9 +2248,9 @@ export function ReportsAlertsView({
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
                   {copiedCsv ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <Check aria-hidden="true" className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                   ) : (
-                    <Copy className="w-3.5 h-3.5" />
+                    <Copy aria-hidden="true" className="w-3.5 h-3.5" />
                   )}
                   <span>{copiedCsv ? 'Copied CSV' : 'Copy CSV'}</span>
                 </button>
@@ -2260,7 +2260,7 @@ export function ReportsAlertsView({
                   onClick={() => handleExport('csv')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>Export CSV</span>
                 </button>
                 <button
@@ -2269,7 +2269,7 @@ export function ReportsAlertsView({
                   onClick={() => handleExport('xlsx')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <FileSpreadsheet aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>Export Excel</span>
                 </button>
                 <button
@@ -2278,7 +2278,7 @@ export function ReportsAlertsView({
                   onClick={() => handleExport('pdf')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
-                  <FileText className="w-3.5 h-3.5" />
+                  <FileText aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>Export PDF</span>
                 </button>
               </div>
@@ -2367,7 +2367,7 @@ export function ReportsAlertsView({
                 }}
                 className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-semibold whitespace-nowrap shrink-0"
               >
-                <ExternalLink className="w-3.5 h-3.5" />
+                <ExternalLink aria-hidden="true" className="w-3.5 h-3.5" />
                 <span>Open in Call Records</span>
               </button>
             )}
@@ -2377,7 +2377,7 @@ export function ReportsAlertsView({
               className="glass-btn-secondary p-1.5 rounded-[11px] shrink-0"
               aria-label="Close drill-down"
             >
-              <X className="w-4 h-4" />
+              <X aria-hidden="true" className="w-4 h-4" />
             </button>
           </div>
         </div>

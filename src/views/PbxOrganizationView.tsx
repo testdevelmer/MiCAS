@@ -1897,7 +1897,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
             title="Reload topology and collector status"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw aria-hidden="true" className="w-3.5 h-3.5" />
             <span>Refresh</span>
           </button>
 
@@ -1912,7 +1912,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
               aria-expanded={showAddSite}
               className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus aria-hidden="true" className="w-3.5 h-3.5" />
               <span>Add Site</span>
             </button>
           )}
@@ -2539,9 +2539,9 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                             className="glass-btn-secondary px-2 py-1 rounded-[8px] inline-flex items-center gap-1"
                           >
                             {copiedProbe ? (
-                              <Check className="w-3 h-3 text-emerald-600" />
+                              <Check aria-hidden="true" className="w-3 h-3 text-emerald-600" />
                             ) : (
-                              <Copy className="w-3 h-3" />
+                              <Copy aria-hidden="true" className="w-3 h-3" />
                             )}
                             <span>{copiedProbe ? 'Copied' : 'Copy'}</span>
                           </button>
@@ -2705,7 +2705,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                   pbxData.events.map((ev) => (
                     <div key={ev.id} className="px-4 py-2.5 flex items-start gap-2.5">
                       {ev.event_type === 'connected' ? (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
+                        <CheckCircle2 aria-hidden="true" className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
                       ) : (
                         <XCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
                       )}
@@ -2817,7 +2817,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                         onClick={() => setShowAddSite(true)}
                         className="glass-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-[11px]"
                       >
-                        <Plus className="w-3 h-3" />
+                        <Plus aria-hidden="true" className="w-3 h-3" />
                         <span>Add Site</span>
                       </button>
                     )}
@@ -3174,7 +3174,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                     onClick={() => setShowBulkImport((v) => !v)}
                     className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px]"
                   >
-                    <Upload className="w-3.5 h-3.5" />
+                    <Upload aria-hidden="true" className="w-3.5 h-3.5" />
                     <span>{showBulkImport ? 'Hide CSV Import' : 'Bulk CSV Import'}</span>
                   </button>
                 )}
@@ -3276,7 +3276,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                             {canManageInfra ? (
                               <button type="button" onClick={() => startEditEmployee(e)} className="text-left hover:underline"
                                 aria-label={`Edit ${e.full_name} (${e.employee_code})`}>
-                                {e.full_name} <Pencil className="inline size-3 opacity-60 sm:hidden" />
+                                {e.full_name} <Pencil aria-hidden="true" className="inline size-3 opacity-60 sm:hidden" />
                               </button>
                             ) : e.full_name}
                           </td>
@@ -3441,7 +3441,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       disabled={savingEmployee}
                       className="glass-btn-primary inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-60"
                     >
-                      {!editingEmployeeId && <Plus className="w-3.5 h-3.5" />}
+                      {!editingEmployeeId && <Plus aria-hidden="true" className="w-3.5 h-3.5" />}
                       <span>{savingEmployee ? 'Saving...' : editingEmployeeId ? 'Save Employee' : 'Add Employee'}</span>
                     </button>
                   </div>
@@ -3529,11 +3529,11 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                   <button type="button" disabled={savingExt} onClick={() => startEditExtension(ext)}
                                     aria-label={`Manage assignment for ${ext.extension_number} on ${ext.pbx_name}`}
                                     className="glass-btn-secondary inline-flex items-center gap-1 px-3 py-2">
-                                    <Pencil className="size-3" />{ext.assigned_employee ? 'Edit / reassign' : 'Edit / assign'}
+                                    <Pencil aria-hidden="true" className="size-3" />{ext.assigned_employee ? 'Edit / reassign' : 'Edit / assign'}
                                   </button>
                                   <button type="button" disabled={savingExt} aria-label={`Delete extension ${ext.extension_number} on ${ext.pbx_name}`}
                                     onClick={() => setConfirmDeleteExtId(ext.id)} className="glass-btn-secondary p-2 text-red-700 dark:text-red-400">
-                                    <Trash2 className="size-4" />
+                                    <Trash2 aria-hidden="true" className="size-4" />
                                   </button>
                                 </>
                               )}
@@ -3873,7 +3873,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       disabled={savingAreaCode}
                       className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-50"
                     >
-                      <Plus className="w-3.5 h-3.5" />
+                      <Plus aria-hidden="true" className="w-3.5 h-3.5" />
                       <span>{savingAreaCode ? 'Adding…' : 'Add Area Code'}</span>
                     </button>
                   </form>
@@ -3906,7 +3906,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                         onClick={handleRerateOpenCallsForTrunks}
                         className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-medium disabled:opacity-60"
                       >
-                        <RefreshCw className={`w-3.5 h-3.5 ${reratingCalls ? 'animate-spin' : ''}`} />
+                        <RefreshCw aria-hidden="true" className={`w-3.5 h-3.5 ${reratingCalls ? 'animate-spin' : ''}`} />
                         <span>{reratingCalls ? 'Syncing & Re-rating...' : 'Sync & Re-rate Open Calls'}</span>
                       </button>
                     )}
@@ -3935,7 +3935,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                         }}
                         className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] text-xs font-semibold"
                       >
-                        <Plus className="w-3.5 h-3.5" />
+                        <Plus aria-hidden="true" className="w-3.5 h-3.5" />
                         <span>{showTrunkGroupForm && !editingTrunkGroupId ? 'Close Form' : 'Add Trunk Group'}</span>
                       </button>
                     )}
@@ -4272,7 +4272,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                   {(orgData.unmappedTrunks ?? []).length > 0 && (
                     <div className="px-4 py-2.5 border-b border-[var(--glass-line)] bg-amber-500/10 text-xs flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <AlertTriangle aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
                         <span>
                           Unmapped SMDR trunk identifier{(orgData.unmappedTrunks ?? []).length === 1 ? '' : 's'} detected in calls:
                         </span>
@@ -4506,7 +4506,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                   {(orgData.unmappedAccountCodes ?? []).length > 0 && (
                     <div className="px-4 py-2.5 border-b border-[var(--glass-line)] bg-amber-500/10 text-xs flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <AlertTriangle aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
                         <span>
                           Detected SMDR account code{(orgData.unmappedAccountCodes ?? []).length === 1 ? '' : 's'} in calls:
                         </span>

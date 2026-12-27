@@ -349,8 +349,15 @@ function AppShell() {
     if (guarded !== activeTab) {
       setActiveTab(guarded);
       setActiveSubTab(undefined);
+      return;
     }
-  }, [user, activeTab]);
+    if (guarded !== 'calls') {
+      const guardedSubTab = normalizeModuleTab(guarded, activeSubTab, user.role);
+      if (guardedSubTab !== activeSubTab) {
+        setActiveSubTab(guardedSubTab);
+      }
+    }
+  }, [user, activeTab, activeSubTab]);
 
   useEffect(() => {
     if (!user) return;
@@ -419,7 +426,7 @@ function AppShell() {
         setCallsRouteQuery(query);
         setCallFilterPreset(query);
         if (guarded === 'calls') setCallsEntry(entry => entry + 1);
-        setOpenQuarantine(false);
+        setOpenQuarantine(guarded === 'inspector' && guardedSubTab === 'quarantine');
         setMobileNavOpen(false);
       };
 
@@ -592,7 +599,7 @@ function AppShell() {
         ? { ...preset, minSubtotal: preset.minSubtotal ?? preset.minCost }
         : null;
       pushedCallDrawerRef.current = false;
-      setOpenQuarantine(false);
+      setOpenQuarantine(guarded === 'inspector' && normalizedTab === 'quarantine');
       setCallFilterPreset(query);
       setCallsRouteQuery(query);
       if (guarded === 'calls') setCallsEntry(entry => entry + 1);
@@ -932,7 +939,6 @@ function AppShell() {
                 onAlertCount={updateAlertBadge}
                 onOpenQuarantine={isDepartmentScopedRole(user.role) ? undefined : () => {
                   navigateToModule('inspector', undefined, siteFilter, 'quarantine');
-                  setOpenQuarantine(true);
                 }}
               />
             )}

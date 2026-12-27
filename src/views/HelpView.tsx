@@ -604,7 +604,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
       <div className="glass-panel p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="min-w-0 max-w-2xl">
           <div className="flex items-center gap-2 text-xs font-semibold text-[var(--dashboard-accent)]">
-            <BookOpen className="w-4 h-4 shrink-0" />
+            <BookOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>MiCAS Documentation &amp; Operations Manual</span>
           </div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100 mt-1">
@@ -616,7 +616,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
         </div>
 
         <div className="relative w-full sm:w-80 shrink-0">
-          <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+          <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2.5 pointer-events-none" aria-hidden="true" />
           <input
             type="text"
             value={search}
@@ -647,7 +647,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
               className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
               aria-label="Clear help search"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -782,7 +782,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold"
                   >
                     <span>Open PBX Systems</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -790,7 +790,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
                   >
                     <span>Configure Organization &amp; Trunks</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 </div>
               </section>
@@ -829,7 +829,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
                               <span className="w-7 h-7 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent-soft-border)] flex items-center justify-center shrink-0">
-                                <Icon className="w-3.5 h-3.5 text-[var(--dashboard-accent)]" />
+                                <Icon className="w-3.5 h-3.5 text-[var(--dashboard-accent)]" aria-hidden="true" />
                               </span>
                               <div className="min-w-0">
                                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
@@ -868,7 +868,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                               className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--dashboard-accent)] hover:underline"
                             >
                               <span>Open {mod.title}</span>
-                              <ArrowRight className="w-3.5 h-3.5" />
+                              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
                           ) : (
                             <span className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -903,7 +903,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
                   >
                     <span>Open SMDR Inspector</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>}
                 </div>
 
@@ -967,7 +967,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
               <section className="glass-panel overflow-hidden">
                 <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-start gap-2.5 min-w-0">
-                    <FileText className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
+                    <FileText className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" aria-hidden="true" />
                     <div className="min-w-0">
                       <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                         MiVoice Business SMDR Options Configuration Guidelines
@@ -982,7 +982,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     download="SMDR_Options_MIVB.pdf"
                     className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
                   >
-                    <Download className="w-3.5 h-3.5" />
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Download Reference PDF</span>
                   </a>
                 </div>
@@ -1023,7 +1023,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     </div>
 
                     <div className="relative w-full sm:w-72">
-                      <Search className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Search className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
                       <input
                         type="text"
                         value={guidelineSearch}
@@ -1039,7 +1039,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                           className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                           aria-label="Clear MiVB option filter"
                         >
-                          <X className="w-3.5 h-3.5" />
+                          <X className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
                       )}
                     </div>
@@ -1122,7 +1122,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
                   >
                     <span>Open Tariff Plans</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 </div>
 
@@ -1202,7 +1202,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
                   >
                     <span>Open Call Accounting</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 </div>
 
@@ -1251,7 +1251,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
                   >
                     <span>Open Alerts</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 </div>
                 <div tabIndex={0} role="region" aria-label="Automated alert rules table" className="overflow-x-auto">
@@ -1314,7 +1314,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
                   >
                     <span>Manage Users</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 )}
               </div>
@@ -1378,7 +1378,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
               <section className="glass-panel p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4 text-[var(--dashboard-accent)]" />
+                    <ShieldCheck className="w-4 h-4 text-[var(--dashboard-accent)]" aria-hidden="true" />
                     <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                       07. Audit Trails, Backups &amp; System Health
                     </h2>
@@ -1469,7 +1469,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
             <div className="space-y-3">
               <div className="glass-panel p-4 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Wrench className="w-4 h-4 text-[var(--dashboard-accent)]" />
+                  <Wrench className="w-4 h-4 text-[var(--dashboard-accent)]" aria-hidden="true" />
                   <div>
                     <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                       08. Troubleshooting &amp; Frequently Asked Questions
@@ -1493,7 +1493,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                   {filteredFaqs.map((item) => (
                     <div key={item.q} className="glass-panel p-4 space-y-1.5">
                       <div className="flex items-start gap-2">
-                        <HelpCircle className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
+                        <HelpCircle className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" aria-hidden="true" />
                         <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{item.q}</h3>
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 pl-6">
