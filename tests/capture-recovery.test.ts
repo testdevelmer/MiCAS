@@ -379,3 +379,44 @@ it('handles malformed received_at timestamps when inspecting overlap review reco
   const report = inspectBillingAndRecoveryDiscrepancies();
   expect(report.possibleCrossFileDuplicates).toHaveLength(1);
 });
+
+it('accepts only the reviewed occurrence, regardless of later parser and year overrides', () => {
+  importHistoricalSmdrContent(1, 'a.log', a, options);
+  importHistoricalSmdrContent(1, 'ab.log', batch, options);
+  const id = db.prepare("SELECT id FROM smdr_parse_errors WHERE error_code='OVERLAP_DUPLICATE_REVIEW'").pluck().get() as number;
+  const accepted = reprocessQuarantinedRecords([id], 'mivb_standard_90', {
+    acceptOverlapDuplicate: true, importYear: 2025,
+  });
+  expect(accepted).toEqual({ resolved: 1, stillFailing: 0 });
+  expect(db.prepare("SELECT started_at FROM call_legs WHERE call_identifier='RECOV001'").pluck().all())
+    .toEqual(['2026-12-14T10:00:00.000Z', '2026-12-14T10:00:00.000Z']);
+});
+
+it('saves corrected dates and the detected profile before requesting retained-leg overlap review', () => {
+  importHistoricalSmdrContent(1, 'first.log', a, options);
+  runDataRetention({ now: Date.parse('2027-01-01'), policyOverride: {
+    rawRecordsDays: 7, callRecordsDays: 0, archiveBeforePurge: false,
+  } });
+  ingestRawSmdrLine(1, a, 'import', {
+    receivedAt, importYear: 2025, forceQuarantine: { errorCode: 'PARSE_ERROR', errorMessage: 'Check year' },
+  });
+  const id = db.prepare('SELECT id FROM smdr_parse_errors').pluck().get() as number;
+  expect(reprocessQuarantinedRecords([id], 'auto', { importYear: 2026 }).stillFailing).toBe(1);
+  expect(db.prepare('SELECT import_year, detected_profile FROM raw_smdr_records').get())
+    .toEqual({ import_year: 2026, detected_profile: 'mivb_level2_207' });
+  expect(reprocessQuarantinedRecords([id], undefined, { acceptOverlapDuplicate: true }).resolved).toBe(1);
+  expect(db.prepare("SELECT COUNT(*) FROM call_legs WHERE started_at LIKE '2026-12-14%'").pluck().get()).toBe(2);
+});
+
+it('retains the repeat decision when a period locks before confirmation', () => {
+  importHistoricalSmdrContent(1, 'a.log', a, options);
+  importHistoricalSmdrContent(1, 'ab.log', batch, options);
+  const id = db.prepare('SELECT id FROM smdr_parse_errors').pluck().get() as number;
+  db.exec(`INSERT INTO billing_periods (period_code,start_date,end_date,status)
+    VALUES ('2026-12','2026-12-01','2026-12-31','locked')`);
+  expect(reprocessQuarantinedRecords([id], undefined, { acceptOverlapDuplicate: true }).stillFailing).toBe(1);
+  expect(db.prepare('SELECT error_code, resolved FROM smdr_parse_errors').get())
+    .toEqual({ error_code: 'OVERLAP_DUPLICATE_REVIEW', resolved: 0 });
+  expect(db.prepare('SELECT COUNT(*) FROM call_legs').pluck().get()).toBe(2);
+  expect(dismissQuarantinedOverlapRecords([id]).dismissed).toBe(1);
+});

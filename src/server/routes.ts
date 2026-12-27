@@ -3145,7 +3145,7 @@ apiRouter.get('/smdr/errors', requireAuth, requireSmdrDiagnostics, (req, res) =>
   const page = Math.min(requestedPage, pages);
   const errors = db
     .prepare(
-      `SELECT e.*, r.import_year, r.import_start_date, r.import_end_date, r.source_type,
+      `SELECT e.*, r.import_year, r.import_start_date, r.import_end_date, r.source_type, r.detected_profile,
               p.name as pbx_name, p.parser_profile as configured_profile
        FROM smdr_parse_errors e
        JOIN raw_smdr_records r ON r.id = e.raw_record_id
@@ -3441,18 +3441,21 @@ apiRouter.post('/smdr/import', requireAuth, requireRole('System Administrator'),
 
 // Validate the whole selection before processing any rows. A second operator
 // can resolve an entry or move its controller between selection and submission.
-function currentQuarantineSelection({ errorIds, siteId }: { errorIds: number[]; siteId?: number }) {
+function currentQuarantineSelection({ errorIds, siteId }: { errorIds: number[]; siteId?: number }, overlap: boolean) {
   const count = db.prepare(`SELECT COUNT(*) FROM smdr_parse_errors e
+    JOIN raw_smdr_records r ON r.id = e.raw_record_id AND r.pbx_id = e.pbx_id
     JOIN pbx_systems p ON p.id = e.pbx_id
     WHERE e.id IN (SELECT value FROM json_each(?)) AND e.resolved = 0
-      AND (? IS NULL OR p.site_id = ?)`).pluck().get(JSON.stringify(errorIds), siteId ?? null, siteId ?? null);
+      AND (e.error_code = 'OVERLAP_DUPLICATE_REVIEW') = ?
+      AND r.parse_status IN ('pending', 'quarantined')
+      AND (? IS NULL OR p.site_id = ?)`).pluck().get(JSON.stringify(errorIds), Number(overlap), siteId ?? null, siteId ?? null);
   return count === errorIds.length;
 }
 
 apiRouter.post('/smdr/reprocess', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
     siteId: z.number().int().positive().optional(),
-    errorIds: z.array(z.number().int().positive()).min(1),
+    errorIds: z.array(z.number().int().positive()).min(1).max(200),
     overrideProfileCode: z.string().optional(),
     importYear: z.union([z.number().int().min(2000).max(2100), z.string(), z.null()]).optional(),
     startDate: z.string().nullable().optional(),
@@ -3477,23 +3480,33 @@ apiRouter.post('/smdr/reprocess', requireAuth, requireRole('System Administrator
     res.status(400).json({ error: scope.error });
     return;
   }
-  if (!currentQuarantineSelection(parsed.data)) {
-    res.status(409).json({ error: 'The quarantine selection has changed. Refresh before retrying.' });
+  const overlap = Boolean(parsed.data.acceptOverlapDuplicate);
+  if (overlap && (scope.importYear !== null || scope.startDate !== null ||
+      (parsed.data.overrideProfileCode && parsed.data.overrideProfileCode !== 'auto'))) {
+    res.status(400).json({ error: 'Repeat calls must use the original date and parser profile. Remove retry overrides.' });
     return;
   }
-  const result = reprocessQuarantinedRecords(parsed.data.errorIds, parsed.data.overrideProfileCode, {
-    importYear: scope.importYear,
-    startDate: scope.startDate,
-    endDate: scope.endDate,
-    acceptOverlapDuplicate: Boolean(parsed.data.acceptOverlapDuplicate),
-  });
-  logAudit(
-    req.user!.username,
-    parsed.data.acceptOverlapDuplicate ? 'ACCEPT_OVERLAP_SMDR' : 'REPROCESS_SMDR',
-    'smdr_parse_errors',
-    null,
-    `${parsed.data.acceptOverlapDuplicate ? 'Accepted repeat call(s) from overlap quarantine' : 'Reprocessed'} (${parsed.data.errorIds.length} record(s)): ${result.resolved} resolved, ${result.stillFailing} unresolved`
-  );
+  const result = db.transaction(() => {
+    if (!currentQuarantineSelection(parsed.data, overlap)) return null;
+    const result = reprocessQuarantinedRecords(parsed.data.errorIds, parsed.data.overrideProfileCode, {
+      importYear: scope.importYear,
+      startDate: scope.startDate,
+      endDate: scope.endDate,
+      acceptOverlapDuplicate: Boolean(parsed.data.acceptOverlapDuplicate),
+    });
+    logAudit(
+      req.user!.username,
+      parsed.data.acceptOverlapDuplicate ? 'ACCEPT_OVERLAP_SMDR' : 'REPROCESS_SMDR',
+      'smdr_parse_errors',
+      parsed.data.errorIds.length === 1 ? parsed.data.errorIds[0] : null,
+      `${parsed.data.acceptOverlapDuplicate ? 'Reviewed repeat posting' : 'Reprocessed'} (${parsed.data.errorIds.length} record(s)): ${result.resolved} resolved, ${result.stillFailing} unresolved`
+    );
+    return result;
+  }).immediate();
+  if (!result) {
+    res.status(409).json({ error: 'The quarantine selection has changed or is ineligible for this action. Refresh before retrying.' });
+    return;
+  }
   res.json(result);
 });
 
@@ -3508,18 +3521,22 @@ apiRouter.post('/smdr/quarantine/dismiss', requireAuth, requireRole('System Admi
     res.status(400).json({ error: 'Invalid quarantine dismiss payload' });
     return;
   }
-  if (!currentQuarantineSelection(parsed.data)) {
-    res.status(409).json({ error: 'The quarantine selection has changed. Refresh before retrying.' });
+  const result = db.transaction(() => {
+    if (!currentQuarantineSelection(parsed.data, true)) return null;
+    const result = dismissQuarantinedOverlapRecords(parsed.data.errorIds, parsed.data.reason);
+    logAudit(
+      req.user!.username,
+      'DISMISS_OVERLAP_SMDR',
+      'smdr_parse_errors',
+      parsed.data.errorIds.length === 1 ? parsed.data.errorIds[0] : null,
+      `Dismissed ${result.dismissed} overlapping export duplicate(s)${parsed.data.reason ? `: ${parsed.data.reason}` : ''}`
+    );
+    return result;
+  }).immediate();
+  if (!result) {
+    res.status(409).json({ error: 'The quarantine selection has changed or is ineligible for this action. Refresh before retrying.' });
     return;
   }
-  const result = dismissQuarantinedOverlapRecords(parsed.data.errorIds, parsed.data.reason);
-  logAudit(
-    req.user!.username,
-    'DISMISS_OVERLAP_SMDR',
-    'smdr_parse_errors',
-    null,
-    `Dismissed ${result.dismissed} overlapping export duplicate(s)${parsed.data.reason ? `: ${parsed.data.reason}` : ''}`
-  );
   res.json(result);
 });
 

@@ -466,3 +466,35 @@ it('limits coverage to seven days ending at the department’s latest call, incl
     db.exec('ROLLBACK TO coverage; RELEASE coverage');
   }
 });
+
+it('validates the action for every selected quarantine row and rolls back on failed audit writes', async () => {
+  db.exec('SAVEPOINT reviewQueue');
+  try {
+    function held(code: string) {
+      const raw = db.prepare(`INSERT INTO raw_smdr_records(pbx_id,raw_text,record_length,parse_status,source_type)
+        VALUES (1,'fragment',8,'quarantined','import')`).run().lastInsertRowid;
+      return Number(db.prepare(`INSERT INTO smdr_parse_errors(raw_record_id,pbx_id,error_code,error_message,raw_text,record_length)
+        VALUES (?,1,?,'Review','fragment',8)`).run(raw, code).lastInsertRowid);
+    }
+    const overlap = held('OVERLAP_DUPLICATE_REVIEW');
+    const ordinary = held('BAD_LENGTH');
+    const errorIds = [overlap, ordinary];
+    const dismiss = '/smdr/quarantine/dismiss';
+    const retry = '/smdr/reprocess';
+    expect((await admin.request(dismiss, { errorIds })).status).toBe(409);
+    expect((await admin.request(retry, { errorIds, acceptOverlapDuplicate: true })).status).toBe(409);
+    expect((await admin.request(retry, { errorIds })).status).toBe(409);
+    expect((await admin.request(retry, { errorIds: [overlap], acceptOverlapDuplicate: true, importYear: 2025 })).status).toBe(400);
+    expect((await admin.request(retry, { errorIds: Array(201).fill(ordinary) })).status).toBe(400);
+    db.exec(`CREATE TEMP TRIGGER block_review_audit BEFORE INSERT ON audit_logs
+      WHEN NEW.action IN ('DISMISS_OVERLAP_SMDR','REPROCESS_SMDR') BEGIN SELECT RAISE(ABORT, 'audit offline'); END;`);
+    expect((await admin.request(dismiss, { errorIds: [overlap] })).status).toBe(500);
+    expect((await admin.request(retry, { errorIds: [ordinary] })).status).toBe(500);
+    const read = db.prepare('SELECT resolved, error_message FROM smdr_parse_errors WHERE id=?');
+    for (const id of errorIds) expect(read.get(id)).toEqual({ resolved: 0, error_message: 'Review' });
+    db.exec('DROP TRIGGER block_review_audit');
+    expect(await admin.json(dismiss, { errorIds: [overlap] })).toEqual({ dismissed: 1, skipped: 0 });
+  } finally {
+    db.exec('ROLLBACK TO reviewQueue; RELEASE reviewQueue');
+  }
+});

@@ -1402,7 +1402,7 @@ export function reprocessQuarantinedRecords(
     const errRow = db
       .prepare(
         `SELECT e.id, e.raw_record_id, e.pbx_id, e.error_code, e.error_message, e.raw_text,
-                r.received_at, r.source_type, r.source_checksum, r.content_fingerprint,
+                r.received_at, r.source_type, r.source_checksum, r.content_fingerprint, r.detected_profile,
                 r.import_batch_id, r.source_line,
                 r.import_year, r.import_start_date, r.import_end_date,
                 p.site_id, p.parser_profile, p.home_area_code, p.trunk_access_code, p.digit_input_mode
@@ -1420,6 +1420,7 @@ export function reprocessQuarantinedRecords(
           error_message: string;
           raw_text: string;
           received_at: string;
+          detected_profile: string | null;
           source_type: 'tcp' | 'import' | 'simulator';
           source_checksum: string | null;
           content_fingerprint: string | null;
@@ -1437,19 +1438,21 @@ export function reprocessQuarantinedRecords(
       | undefined;
 
     if (!errRow) continue;
+    const overlap = errRow.error_code === 'OVERLAP_DUPLICATE_REVIEW';
 
     // Earlier versions stripped embedded blank lines from stored groups.
     // Retrying those bytes cannot establish that the original wrap was valid.
     if ((errRow.error_code === 'AMBIGUOUS_LINE_BREAK' &&
          errRow.error_message.includes('embedded or blank line breaks')) ||
         (errRow.error_code === 'MISSING_IMPORT_METADATA' && !hasExplicitYear && !hasExplicitRange) ||
-        (errRow.error_code === 'OVERLAP_DUPLICATE_REVIEW' && !acceptOverlapDuplicate)) {
+        overlap !== acceptOverlapDuplicate) {
       stillFailing++;
       continue;
     }
 
     // Historical overrides apply only to imports, even on mixed-source pages.
-    const historical = errRow.source_type === 'import';
+    // Repeat acceptance authorizes the previously reviewed occurrence only.
+    const historical = errRow.source_type === 'import' && !overlap;
     const overrideYear = historical && hasExplicitYear;
     const overrideRange = historical && hasExplicitRange;
     const effectiveImportYear = overrideRange ? null : overrideYear ? options!.importYear! : errRow.import_year;
@@ -1545,7 +1548,13 @@ export function reprocessQuarantinedRecords(
       }
     };
 
-    const profileToUse = overrideProfileCode || errRow.parser_profile;
+    const profileToUse = overlap ? errRow.detected_profile || 'auto' : overrideProfileCode || errRow.parser_profile;
+
+    // Keep the original duplicate evidence and the option to dismiss it if posting fails.
+    const holdRepeat = (reason: string) => {
+      db.prepare('UPDATE smdr_parse_errors SET resolution_note = ? WHERE id = ?')
+        .run(`Repeat not posted. ${reason}`, errRow.id);
+    };
     const refMs = options?.referenceDate
       ? options.referenceDate.getTime()
       : (parseServerUtcDate(errRow.received_at)?.getTime() ?? NaN);
@@ -1562,6 +1571,11 @@ export function reprocessQuarantinedRecords(
       const splitLines = errRow.raw_text.split(/\r?\n/);
       const groupCheck = validateWrappedSmdrGroup(splitLines, splitLines.includes(''), profileToUse, referenceDate, parseOptions);
       if (!groupCheck.ok) {
+        if (overlap) {
+          holdRepeat(groupCheck.errorMessage);
+          stillFailing++;
+          continue;
+        }
         db.transaction(() => {
           db.prepare('UPDATE raw_smdr_records SET detected_profile = ? WHERE id = ?').run(
             groupCheck.profileCode ?? profileToUse,
@@ -1586,6 +1600,10 @@ export function reprocessQuarantinedRecords(
         // Always guard locked periods BEFORE occurrence reconciliation so relocked totals never change
         const lockBlock = findLockedPeriodBlockForParsed(errRow.pbx_id, parsed);
         if (lockBlock) {
+          if (overlap) {
+            holdRepeat(lockBlock.message);
+            return false;
+          }
           db.prepare("UPDATE raw_smdr_records SET parse_status = 'quarantined', detected_profile = ? WHERE id = ?").run(
             parsed.profileCode,
             errRow.raw_record_id
@@ -1599,7 +1617,7 @@ export function reprocessQuarantinedRecords(
         }
 
         // Reconcile exact occurrence inside the posting transaction (unless operator explicitly accepted an overlap duplicate)
-        if (errRow.error_code !== 'OVERLAP_DUPLICATE_REVIEW') {
+        if (!overlap) {
           const targetOccKey = buildOccurrenceKeyFromParsed(errRow.pbx_id, parsed, referenceDate);
           if (targetOccKey) {
             const isoDay = (parsed.startedAtIso ?? referenceDate.toISOString()).slice(0, 10);
@@ -1763,6 +1781,9 @@ export function reprocessQuarantinedRecords(
             });
 
             if (supersededBy?.retainedRawId === null) {
+              persistEffectiveImportMeta();
+              db.prepare('UPDATE raw_smdr_records SET detected_profile = ? WHERE id = ?')
+                .run(parsed.profileCode, errRow.raw_record_id);
               db.prepare('UPDATE smdr_parse_errors SET error_code = ?, error_message = ? WHERE id = ?').run(
                 'OVERLAP_DUPLICATE_REVIEW',
                 `Matches retained leg #${supersededBy.legId} after its raw capture expired. Review before posting.`,
@@ -1811,6 +1832,10 @@ export function reprocessQuarantinedRecords(
         });
 
         if (corr.blockedReason) {
+          if (overlap) {
+            holdRepeat(corr.blockedMessage ?? 'The billing period is locked.');
+            return false;
+          }
           db.prepare("UPDATE raw_smdr_records SET parse_status = 'quarantined', detected_profile = ? WHERE id = ?").run(
             parsed.profileCode,
             errRow.raw_record_id
@@ -1830,7 +1855,6 @@ export function reprocessQuarantinedRecords(
           | { content_fingerprint: string | null; resolved_dates_signature: string | null; source_checksum: string | null }
           | undefined;
 
-        const isAcceptedRepeat = errRow.error_code === 'OVERLAP_DUPLICATE_REVIEW' && acceptOverlapDuplicate;
         persistEffectiveImportMeta();
         db.prepare("UPDATE raw_smdr_records SET parse_status = 'parsed', detected_profile = ? WHERE id = ?").run(
           parsed.profileCode,
@@ -1844,8 +1868,8 @@ export function reprocessQuarantinedRecords(
                resolution_note = ?
            WHERE id = ?`
         ).run(
-          isAcceptedRepeat ? 'accepted_repeat' : 'resolved',
-          isAcceptedRepeat
+          overlap ? 'accepted_repeat' : 'resolved',
+          overlap
             ? `Operator explicitly accepted overlapping record as a legitimate repeat call${corr.logicalCallId ? ` (call #${corr.logicalCallId})` : ''}.`
             : `Reprocessed into posted call${corr.logicalCallId ? ` #${corr.logicalCallId}` : ''}.`,
           errRow.id
@@ -1864,6 +1888,9 @@ export function reprocessQuarantinedRecords(
 
       if (outcome) resolved++;
       else stillFailing++;
+    } else if (overlap) {
+      holdRepeat(parsed.errorMessage ?? 'Unable to parse the original capture.');
+      stillFailing++;
     } else {
       db.transaction(() => {
         db.prepare('UPDATE raw_smdr_records SET detected_profile = ? WHERE id = ?').run(
