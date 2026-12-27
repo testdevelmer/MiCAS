@@ -164,6 +164,16 @@ def check_ui(page, url, password):
     # A webhook change must not replace the operator's unfinished SMTP settings.
     host = page.get_by_label("SMTP Host", exact=True)
     host.fill("draft.example.invalid")
+    locations = page.get_by_label("Global site filter")
+    locations.select_option(label="Branch")
+    button("Stay on page").click()
+    expect(locations).to_have_value("all")
+    expect(host).to_have_value("draft.example.invalid")
+    branch_id = locations.locator("option", has_text="Branch").get_attribute("value")
+    navigate("#/alerts?site=" + branch_id)
+    button("Stay on page").click()
+    expect(host).to_have_value("draft.example.invalid")
+    assert "site" not in query()
     page.route("**/notifications/webhooks", lambda route: route.fulfill(
         status=201, json={"webhook": {**route.request.post_data_json, "id": 99, "secretSource": "none"}}), times=1)
     button("Add Webhook").click()
@@ -224,6 +234,9 @@ def check_ui(page, url, password):
     repeated.get_by_role("spinbutton").fill("1.5")
     expect(repeated.get_by_role("alert")).to_contain_text("whole number")
     expect(repeated.get_by_role("button", name="Save")).to_be_disabled()
+    button("Dashboard").click()
+    button("Stay on page").click()
+    expect(repeated.get_by_role("spinbutton")).to_have_value("1.5")
     repeated.get_by_role("spinbutton").fill("3")
     resize(320)
     repeated.get_by_role("button", name="View calls").click()
@@ -502,15 +515,41 @@ def check_ui(page, url, password):
     assert created.value.post_data_json["filters"]["siteId"] == branch
     schedule = panel.get_by_role("article", name="Branch weekly")
     expect(schedule).to_contain_text("Branch · All departments")
+    # Another administrator changed the recipients while this editor was open.
+    schedule_id = created.value.response().json()["id"]
+    schedule_api = url + "/api/v1/reports/schedules/" + str(schedule_id)
+    schedule.get_by_role("button", name="Edit recipients").click()
+    draft = schedule.get_by_label("Recipients", exact=True)
+    draft.fill("draft@example.invalid")
+    navigate("#/dashboard")
+    button("Stay on page").click()
+    expect(draft).to_have_value("draft@example.invalid")
+    assert page.request.put(schedule_api, headers=headers, data={"recipients": "other@example.invalid"}).ok
+    schedule.get_by_role("button", name="Save recipients").click()
+    expect(panel.get_by_role("alert")).to_contain_text("recipients changed")
+    expect(schedule.get_by_text("other@example.invalid", exact=True)).to_be_visible()
+    expect(draft).to_have_value("draft@example.invalid")
+    expect(schedule.get_by_role("button", name="Save recipients")).to_be_disabled()
+    schedule.get_by_role("button", name="Cancel").click()
+    assert page.request.put(schedule_api, headers=headers, data={"recipients": "latest@example.invalid"}).ok
+    schedule.get_by_role("button", name="Run now").click()
+    expect(schedule.get_by_text("latest@example.invalid", exact=True)).to_be_visible()
+    assert page.request.get(schedule_api + "/runs", headers=headers).json()["runs"] == []
     schedule.get_by_role("button", name="Edit recipients").click()
     expect(schedule.get_by_role("button", name="Run now")).to_be_disabled()
     address = "billing-team-with-long-alias-at-the-branch@example.invalid"
     schedule.get_by_label("Recipients", exact=True).fill(address)
     schedule.get_by_role("button", name="Save recipients").click()
     expect(schedule.get_by_text(address, exact=True)).to_be_visible()
+    page.route("**/reports/catalog", lambda route: route.fulfill(
+        status=503, json={"error": "Catalog offline"}), times=1)
     schedule.get_by_role("button", name="Pause", exact=True).click()
+    expect(panel.get_by_role("alert")).to_contain_text("Catalog offline")
+    expect(schedule.get_by_role("button", name="Run now")).to_be_disabled()
+    panel.get_by_role("button", name="Retry schedules").click()
     expect(schedule.get_by_role("button", name="Resume")).to_be_enabled()
     schedule.get_by_role("button", name="Run now").click()
+    expect(panel.get_by_role("status").first).to_contain_text("Export only")
     history = schedule.get_by_role("region", name="Run history")
     expect(history).to_contain_text("Export only · Mail not configured")
     expect(history).to_contain_text(address)
@@ -545,6 +584,54 @@ def check_ui(page, url, password):
     expect(options).to_be_hidden()
     resize(320)
     assert toolbar.evaluate("card => card.scrollWidth <= card.clientWidth")
+    # Reconciliation tables and downloads must honor the same column projection.
+    breakdown = page.get_by_role("region", name="Site trunk destination breakdown table")
+    for view in ("Usage View", "Cost View"):
+        page.get_by_role("tab", name=view, exact=True).click()
+        columns.click()
+        first_label = breakdown.locator("thead th").first
+        expect(first_label).to_have_text("Site")
+        assert first_label.bounding_box()["height"] < 50
+        options.get_by_label("Site", exact=True).uncheck()
+        options.get_by_label("Destination", exact=True).uncheck()
+        columns.click()
+        heading = breakdown.locator("thead th").all_text_contents()
+        assert "Site" not in heading and "Destination" not in heading and heading[-1] == "Details"
+        assert breakdown.locator("tbody tr").first.locator("td").count() == len(heading)
+        assert breakdown.locator("tfoot td").count() == len(heading)
+        with page.expect_download() as export:
+            button("CSV").first.click()
+        with open(export.value.path(), encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.reader(stream))
+        assert rows[0] == heading[:-1]
+        assert rows[-1] == breakdown.locator("tfoot td").all_text_contents()[:-1]
+        with page.expect_response(lambda r: r.url.endswith("/reports/drilldown")) as detail:
+            breakdown.get_by_role("button").first.press("Enter")
+        assert detail.value.json()["total"] == int(rows[1][rows[0].index("Calls")])
+        button("Close drill-down").click()
+        resize(320)
+
+    # Keep newer input if a save completes late, and allow restoring the saved filters.
+    name = toolbar.get_by_label("Saved report name")
+    name.fill("Branch cost layout")
+    pending = []
+    page.route("**/reports/saved", lambda route: pending.append(route), times=1)
+    with page.expect_request(lambda r: r.url.endswith("/reports/saved") and r.method == "POST"):
+        button("Save current report").click()
+    name.fill("New draft")
+    pending[0].continue_()
+    saved = toolbar.get_by_label("Open saved report")
+    expect(saved).to_have_value(re.compile("[0-9]+"))
+    expect(name).to_have_value("New draft")
+    name.clear()
+    search = page.get_by_placeholder("Ext, number, code...")
+    search.fill("5559876")
+    expect(saved).to_have_value("")
+    saved.select_option(label="Branch cost layout")
+    expect(search).to_have_value("")
+    expect(breakdown.get_by_role("columnheader", name="Site", exact=True)).to_have_count(0)
+    page.get_by_role("tab", name="Summary", exact=True).click()
+    expect(saved).to_have_value("")
     resize(390)
     picker = page.get_by_role("combobox", name="Report catalog")
     charts = page.get_by_role("region", name="Report summary charts")
@@ -946,6 +1033,13 @@ def check_ui(page, url, password):
     note.fill("Mobile VAT update")
     save_modal.get_by_role("button", name="Close").click()
     plan.select_option(label="Alternate plan")
+    expect(plan.locator("option", has_text="Unsaved")).to_have_count(1)
+    button("Dashboard").click()
+    button("Stay on page").click()
+    expect(plan).not_to_have_value(original_plan)
+    resize(320)
+    assert plan.evaluate("el => el.clientWidth <= el.parentElement.clientWidth")
+    resize(1440)
     button("Delete tariff plan").click()
     confirmation = page.get_by_role("group", name="Confirm tariff plan deletion")
     expect(confirmation).to_contain_text("Alternate plan")
@@ -1018,9 +1112,18 @@ def check_ui(page, url, password):
     review = button("Review draft")
     page.route("**/tariffs/impact-preview", lambda route: route.fulfill(
         status=503, json={"error":"Impact unavailable"}), times=1)
+    impact_checks = []
+    def record_impact(request):
+        if request.url.endswith("/tariffs/impact-preview"):
+            impact_checks.append(request.post_data_json)
+    page.on("request", record_impact)
     review.click()
     expect(page.get_by_role("heading", name="Edit IDD tariff")).to_be_focused()
-    button("Save tariff changes").click()
+    with page.expect_response(lambda r: r.url.endswith("/tariffs/impact-preview")) as check:
+        button("Save tariff changes").click()
+    page.remove_listener("request", record_impact)
+    assert check.value.status == 503 and len(impact_checks) == 1
+    assert impact_checks[0]["effectiveFrom"] == "2099-12-01"
     expect(note).to_have_value("UK rates")
     expect(save_modal.get_by_role("alert")).to_contain_text("Impact unavailable")
     expect(button("Publish draft")).to_be_disabled()
