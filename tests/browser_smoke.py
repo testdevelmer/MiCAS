@@ -322,6 +322,32 @@ def check_ui(page, url, password):
     expect(admin).to_be_visible()
     expect(toggle).to_have_attribute("title", "Switch to light mode")
 
+    # Never present a failed read as an empty, editable checklist.
+    page.route("**/admin/commissioning", lambda route: route.fulfill(
+        status=503, json={"error": "Checklist offline"}), times=1)
+    page.get_by_role("tab", name="Commissioning").click()
+    step = page.get_by_role("checkbox", name=re.compile("Configure Enterprise Sites"))
+    expect(page.get_by_role("alert")).to_contain_text("Checklist offline")
+    expect(step).to_have_count(0)
+    button("Reload checklist").click()
+    expect(step).not_to_be_checked()
+    page.route("**/admin/commissioning", lambda route: route.fulfill(
+        status=503, json={"error": "Update unconfirmed"}), times=1)
+    step.click()
+    expect(page.get_by_role("alert")).to_contain_text("Update unconfirmed")
+    button("Reload checklist").click()
+    expect(step).not_to_be_checked()
+    with page.expect_response("**/admin/commissioning") as recorded:
+        step.click()
+    assert recorded.value.ok and recorded.value.request.post_data_json == {
+        "section": "wizard", "key": "site_area", "checked": True}
+    expect(step).to_be_checked()
+    resize(320)
+    resize(1440)
+    page.reload()
+    page.get_by_role("tab", name="Commissioning").click()
+    expect(step).to_be_checked()
+
     # A changed retention selection must clear the old preview and confirmation.
     page.get_by_role("tab", name="Backups").click()
     with page.expect_response("**/admin/retention/preview") as preview:

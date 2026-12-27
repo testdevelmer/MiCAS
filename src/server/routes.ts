@@ -1,3 +1,4 @@
+import { WIZARD_STEPS, ACCEPTANCE_ITEMS, type CommissioningState } from '../lib/commissioning.ts';
 import { activeAssignment, assignmentDay, directoryHolders, setExtensionHolder } from './extension-assignments.ts';
 import { fmtPhpCentavos } from '../lib/charge.ts';
 import { likeLiteral, literalSearch } from './search.ts';
@@ -9269,58 +9270,69 @@ apiRouter.get('/admin/doctor', requireAuth, requireRole('System Administrator', 
   res.json({ checkedAt: new Date().toISOString(), checks });
 });
 
-apiRouter.get('/admin/commissioning', requireAuth, requireRole('System Administrator', 'Auditor'), (_req, res) => {
+const checklistSections = z.object({
+  wizard: z.record(z.string(), z.boolean()).optional(),
+  acceptance: z.record(z.string(), z.boolean()).optional(),
+});
+const storedChecklist = checklistSections.extend({ updatedAt: z.string().optional() });
+const checklistChange = z.object({
+  section: z.enum(['wizard', 'acceptance']),
+  key: z.string(),
+  checked: z.boolean(),
+}).strict().refine(({ section, key }) =>
+  (section === 'wizard' ? WIZARD_STEPS : ACCEPTANCE_ITEMS).some(item => item.id === key));
+const checklistConflict = 'The saved commissioning checklist is unreadable. Have an administrator recover it from a backup.';
+
+function readChecklist(): CommissioningState | null {
   const row = db.prepare("SELECT value FROM system_settings WHERE key = 'commissioning_state'").get() as { value: string } | undefined;
-  let state: { wizard: Record<string, boolean>; acceptance: Record<string, boolean>; updatedAt?: string } = {
-    wizard: {},
-    acceptance: {},
-  };
-  if (row?.value) {
-    try {
-      const parsed = JSON.parse(row.value) as typeof state;
-      state = {
-        wizard: parsed.wizard ?? {},
-        acceptance: parsed.acceptance ?? {},
-        updatedAt: parsed.updatedAt,
-      };
-    } catch {
-      // ignore malformed JSON
-    }
+  if (!row) return { wizard: {}, acceptance: {} };
+  try {
+    const parsed = storedChecklist.parse(JSON.parse(row.value));
+    return { wizard: parsed.wizard ?? {}, acceptance: parsed.acceptance ?? {}, updatedAt: parsed.updatedAt };
+  } catch {
+    return null;
   }
-  res.json(state);
+}
+
+apiRouter.get('/admin/commissioning', requireAuth, requireRole('System Administrator', 'Auditor'), (_req, res) => {
+  const state = readChecklist();
+  if (!state) res.status(409).json({ error: checklistConflict });
+  else res.json(state);
 });
 
-apiRouter.put('/admin/commissioning', requireAuth, requireRole('System Administrator'), (req, res) => {
-  const schema = z.object({
-    wizard: z.record(z.string(), z.boolean()).optional(),
-    acceptance: z.record(z.string(), z.boolean()).optional(),
-  });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) {
+// Preserve the full-section PUT API for existing clients. Interactive updates
+// change only one checkbox against the latest state inside a write transaction.
+const saveChecklist: RequestHandler = (req, res) => {
+  const parsed = req.method === 'PATCH' ? checklistChange.safeParse(req.body) : checklistSections.safeParse(req.body);
+  if (!parsed.success || Object.keys(parsed.data).length === 0) {
     res.status(400).json({ error: 'Invalid commissioning checklist payload' });
     return;
   }
-  const existingRow = db.prepare("SELECT value FROM system_settings WHERE key = 'commissioning_state'").get() as
-    | { value: string }
-    | undefined;
-  let current = { wizard: {} as Record<string, boolean>, acceptance: {} as Record<string, boolean> };
-  if (existingRow?.value) {
-    try {
-      const p = JSON.parse(existingRow.value) as typeof current;
-      current = { wizard: p.wizard ?? {}, acceptance: p.acceptance ?? {} };
-    } catch {
-      // ignore
+  const change = parsed.data;
+  const saved = db.transaction(() => {
+    const state = readChecklist();
+    if (!state) return null;
+    let detail = 'Updated commissioning and acceptance checklist';
+    if ('section' in change) {
+      const { section, key, checked } = change;
+      if (Boolean(state[section][key]) === checked) return state;
+      state[section][key] = checked;
+      detail = `${checked ? 'Checked' : 'Unchecked'} ${section} item ${key}`;
+    } else {
+      state.wizard = change.wizard ?? state.wizard;
+      state.acceptance = change.acceptance ?? state.acceptance;
     }
-  }
-  const next = {
-    wizard: parsed.data.wizard ?? current.wizard,
-    acceptance: parsed.data.acceptance ?? current.acceptance,
-    updatedAt: new Date().toISOString(),
-  };
-  db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('commissioning_state', ?)").run(JSON.stringify(next));
-  logAudit(req.user!.username, 'UPDATE_COMMISSIONING', 'system_settings', 'commissioning_state', 'Updated commissioning and acceptance checklist');
-  res.json(next);
-});
+    state.updatedAt = new Date().toISOString();
+    db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('commissioning_state', ?)").run(JSON.stringify(state));
+    logAudit(req.user!.username, 'UPDATE_COMMISSIONING', 'system_settings', 'commissioning_state', detail);
+    return state;
+  }).immediate();
+  if (!saved) res.status(409).json({ error: checklistConflict });
+  else res.json(saved);
+};
+
+apiRouter.put('/admin/commissioning', requireAuth, requireRole('System Administrator'), saveChecklist);
+apiRouter.patch('/admin/commissioning', requireAuth, requireRole('System Administrator'), saveChecklist);
 
 const retentionPolicySchema = z.object({
   enabled: z.boolean().optional(),

@@ -1,3 +1,4 @@
+import { WIZARD_STEPS, ACCEPTANCE_ITEMS, type CommissioningState } from '../lib/commissioning.ts';
 import {
   Activity,
   Archive,
@@ -138,22 +139,6 @@ const RBAC_MATRIX: Array<{ role: string; calls: string; billing: string; pbx: st
   { role: 'Employee', calls: 'Own Dept', billing: 'Read Only', pbx: 'Read Only', admin: 'No' },
 ];
 
-const WIZARD_STEPS: Array<{ id: string; title: string; detail: string }> = [
-  { id: 'site_area', title: 'Configure Enterprise Sites & PH Area Codes', detail: 'Tie every MiVB branch to its official NTC area code (02, 032, 082, etc.).' },
-  { id: 'mivb_smdr', title: 'Enable MiVB SMDR TCP Output (Port 1752)', detail: 'Set Extended Level 2 reporting, External Callers, and Account Codes on MiVB.' },
-  { id: 'tcp_probe', title: 'Verify Live TCP Connectivity', detail: 'Run Test TCP in PBX Systems and confirm records stream into SMDR Inspector.' },
-  { id: 'tariff_assign', title: 'Assign Carrier-Neutral Tariff Plans', detail: 'Verify Local free/billed policy, NDD, Mobile, and IDD rules per controller or trunk.' },
-  { id: 'dept_map', title: 'Map Extensions & Department Cost Centers', detail: 'Import employees and assign cost centers for clean monthly chargeback.' },
-];
-
-const ACCEPTANCE_ITEMS: Array<{ id: string; label: string }> = [
-  { id: 'acc_parse', label: 'Sample SMDR capture parses with 0 unresolved quarantine records' },
-  { id: 'acc_rate', label: 'Simulated 3m NDD/Mobile/IDD call matches carrier invoice to the centavo' },
-  { id: 'acc_period', label: 'Open billing period reconciled and verified before month-end lock' },
-  { id: 'acc_backup', label: 'Manual SQLite backup snapshot created and verified downloadable' },
-  { id: 'acc_systemd', label: 'Systemd service & firewall allowlist documented for on-prem cutover' },
-];
-
 const preferenceLabels: Record<keyof UserAppearance, string> = {
   accentHue: 'accent', colorMode: 'color mode', glassBlurPx: 'blur', glassTintPct: 'opacity',
 };
@@ -183,11 +168,9 @@ export function AdminLinuxView({
   const [data, setData] = useState<AdminOverview | null>(null);
   const [doctor, setDoctor] = useState<{ checkedAt: string; checks: DoctorCheck[] } | null>(null);
   const [doctorLoading, setDoctorLoading] = useState(false);
-  const [commissioning, setCommissioning] = useState<{
-    wizard: Record<string, boolean>;
-    acceptance: Record<string, boolean>;
-    updatedAt?: string;
-  }>({ wizard: {}, acceptance: {} });
+  const [commissioning, setCommissioning] = useState<CommissioningState | null>(null);
+  const [checklistError, setChecklistError] = useState('');
+  const [savingChecklist, setSavingChecklist] = useState(false);
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [themeSaving, setThemeSaving] = useState(false);
@@ -242,11 +225,8 @@ export function AdminLinuxView({
   async function loadOverview() {
     const revision = themeRevision.current;
     try {
-      const [res, comm, ret] = await Promise.all([
+      const [res, ret] = await Promise.all([
         apiFetch<AdminOverview>('/api/v1/admin/overview'),
-        apiFetch<{ wizard: Record<string, boolean>; acceptance: Record<string, boolean>; updatedAt?: string }>(
-          '/api/v1/admin/commissioning'
-        ).catch(() => ({ wizard: {}, acceptance: {} })),
         apiFetch<{
           policy: DataRetentionPolicy;
           archives: ArchiveFileItem[];
@@ -254,7 +234,6 @@ export function AdminLinuxView({
         }>('/api/v1/admin/retention').catch(() => null),
       ]);
       setData(res);
-      setCommissioning(comm);
       setConfirmRetentionRun(false);
       if (ret) {
         setRetentionError('');
@@ -578,27 +557,31 @@ export function AdminLinuxView({
     }
   }
 
-  async function toggleCommissioning(kind: 'wizard' | 'acceptance', key: string) {
-    if (isAuditor) return;
-    setErrorMsg('');
-    const previousCommissioning = commissioning;
-    const nextState = {
-      wizard: kind === 'wizard' ? { ...commissioning.wizard, [key]: !commissioning.wizard[key] } : commissioning.wizard,
-      acceptance:
-        kind === 'acceptance'
-          ? { ...commissioning.acceptance, [key]: !commissioning.acceptance[key] }
-          : commissioning.acceptance,
-    };
-    setCommissioning((prev) => ({ ...prev, ...nextState }));
+  useEffect(() => {
+    if (subTab !== 'commissioning' || commissioning || checklistError) return;
+    const controller = new AbortController();
+    apiFetch<CommissioningState>('/api/v1/admin/commissioning', { signal: controller.signal })
+      .then(state => { if (!controller.signal.aborted) setCommissioning(state); })
+      .catch(err => {
+        if (!controller.signal.aborted) setChecklistError(err instanceof Error ? err.message : 'Unable to load checklist.');
+      });
+    return () => controller.abort();
+  }, [subTab, commissioning, checklistError]);
+
+  async function toggleCommissioning(section: 'wizard' | 'acceptance', key: string) {
+    if (isAuditor || !commissioning || savingChecklist || checklistError) return;
+    setSavingChecklist(true);
     try {
-      const saved = await apiFetch<typeof commissioning>('/api/v1/admin/commissioning', {
-        method: 'PUT',
-        body: JSON.stringify(nextState),
+      const saved = await apiFetch<CommissioningState>('/api/v1/admin/commissioning', {
+        method: 'PATCH',
+        body: JSON.stringify({ section, key, checked: !commissioning[section][key] }),
       });
       setCommissioning(saved);
     } catch (err) {
-      setCommissioning(previousCommissioning);
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to save commissioning checklist');
+      // The write may have succeeded before the connection failed. Read back before retrying.
+      setChecklistError(err instanceof Error ? err.message : 'Unable to confirm checklist update.');
+    } finally {
+      setSavingChecklist(false);
     }
   }
 
@@ -1823,82 +1806,97 @@ export function AdminLinuxView({
 
         return (
           <div className="space-y-5 ui-view-enter">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              <div className="lg:col-span-6 glass-panel rounded-[18px] p-5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <ClipboardCheck className="w-4 h-4 text-[var(--dashboard-accent)]" />
-                    <h2 className="text-sm font-semibold">First-Time Site Commissioning Wizard</h2>
-                  </div>
-                  <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                    {WIZARD_STEPS.filter((s) => commissioning.wizard[s.id]).length}/{WIZARD_STEPS.length} complete
-                  </span>
-                </div>
-                <div className="space-y-2.5 text-xs">
-                  {WIZARD_STEPS.map((step, idx) => {
-                    const done = Boolean(commissioning.wizard[step.id]);
-                    return (
-                      <label
-                        key={step.id}
-                        className="glass-subsurface border rounded-[12px] p-3 flex items-start gap-3 cursor-pointer hover:bg-[var(--glass-hover)]"
-                      >
-                        <input
-                          type="checkbox"
-                          disabled={isAuditor}
-                          checked={done}
-                          onChange={() => toggleCommissioning('wizard', step.id)}
-                          className="mt-0.5"
-                        />
-                        <div className="min-w-0">
-                          <div className={`font-semibold ${done ? 'line-through text-slate-500' : 'text-slate-900 dark:text-slate-100'}`}>
-                            {idx + 1}. {step.title}
-                          </div>
-                          <div className="text-slate-600 dark:text-slate-400 mt-0.5">{step.detail}</div>
-                        </div>
-                      </label>
-                    );
-                  })}
-                </div>
+            {checklistError ? (
+              <div role="alert" className="glass-panel rounded-[18px] p-4 text-sm flex flex-wrap gap-3 items-center">
+                <span>{checklistError}</span>
+                <button type="button" className="glass-btn-secondary rounded-xl px-3 py-2" onClick={() => {
+                  setCommissioning(null);
+                  setChecklistError('');
+                }}>Reload checklist</button>
               </div>
+            ) : !commissioning ? (
+              <p role="status" className="text-sm">Loading checklist…</p>
+            ) : (
+              <div aria-busy={savingChecklist}>
+                <span role="status" className="sr-only">{savingChecklist ? 'Saving checklist…' : 'Checklist loaded'}</span>
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                  <div className="lg:col-span-6 glass-panel rounded-[18px] p-5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <ClipboardCheck className="w-4 h-4 text-[var(--dashboard-accent)]" />
+                        <h2 className="text-sm font-semibold">First-Time Site Commissioning Wizard</h2>
+                      </div>
+                      <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                        {WIZARD_STEPS.filter((s) => commissioning.wizard[s.id]).length}/{WIZARD_STEPS.length} complete
+                      </span>
+                    </div>
+                    <div className="space-y-2.5 text-xs">
+                      {WIZARD_STEPS.map((step, idx) => {
+                        const done = Boolean(commissioning.wizard[step.id]);
+                        return (
+                          <label
+                            key={step.id}
+                            className="glass-subsurface border rounded-[12px] p-3 flex items-start gap-3 cursor-pointer hover:bg-[var(--glass-hover)]"
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={isAuditor} aria-disabled={isAuditor || savingChecklist}
+                              checked={done}
+                              onChange={() => toggleCommissioning('wizard', step.id)}
+                              className="mt-0.5"
+                            />
+                            <div className="min-w-0">
+                              <div className={`font-semibold ${done ? 'line-through text-slate-500' : 'text-slate-900 dark:text-slate-100'}`}>
+                                {idx + 1}. {step.title}
+                              </div>
+                              <div className="text-slate-600 dark:text-slate-400 mt-0.5">{step.detail}</div>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
 
-              <div className="lg:col-span-6 glass-panel rounded-[18px] p-5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    <h2 className="text-sm font-semibold">Production Cutover Acceptance Checklist</h2>
+                  <div className="lg:col-span-6 glass-panel rounded-[18px] p-5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                        <h2 className="text-sm font-semibold">Production Cutover Acceptance Checklist</h2>
+                      </div>
+                      <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                        {ACCEPTANCE_ITEMS.filter((i) => commissioning.acceptance[i.id]).length}/{ACCEPTANCE_ITEMS.length} signed off
+                      </span>
+                    </div>
+                    <div className="space-y-2.5 text-xs">
+                      {ACCEPTANCE_ITEMS.map((item) => {
+                        const done = Boolean(commissioning.acceptance[item.id]);
+                        return (
+                          <label
+                            key={item.id}
+                            className="glass-subsurface border rounded-[12px] p-3 flex items-center gap-3 cursor-pointer hover:bg-[var(--glass-hover)]"
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={isAuditor} aria-disabled={isAuditor || savingChecklist}
+                              checked={done}
+                              onChange={() => toggleCommissioning('acceptance', item.id)}
+                            />
+                            <span className={done ? 'line-through text-slate-500' : 'text-slate-900 dark:text-slate-100'}>
+                              {item.label}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                    {commissioning.updatedAt && (
+                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 pt-1">
+                        Last saved {formatTimestamp(commissioning.updatedAt)}
+                      </div>
+                    )}
                   </div>
-                  <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                    {ACCEPTANCE_ITEMS.filter((i) => commissioning.acceptance[i.id]).length}/{ACCEPTANCE_ITEMS.length} signed off
-                  </span>
                 </div>
-                <div className="space-y-2.5 text-xs">
-                  {ACCEPTANCE_ITEMS.map((item) => {
-                    const done = Boolean(commissioning.acceptance[item.id]);
-                    return (
-                      <label
-                        key={item.id}
-                        className="glass-subsurface border rounded-[12px] p-3 flex items-center gap-3 cursor-pointer hover:bg-[var(--glass-hover)]"
-                      >
-                        <input
-                          type="checkbox"
-                          disabled={isAuditor}
-                          checked={done}
-                          onChange={() => toggleCommissioning('acceptance', item.id)}
-                        />
-                        <span className={done ? 'line-through text-slate-500' : 'text-slate-900 dark:text-slate-100'}>
-                          {item.label}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-                {commissioning.updatedAt && (
-                  <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 pt-1">
-                    Saved to SQLite system_settings at {formatTimestamp(commissioning.updatedAt)}
-                  </div>
-                )}
               </div>
-            </div>
+            )}
 
             <div className="glass-panel rounded-[18px] overflow-hidden">
               <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
