@@ -339,3 +339,25 @@ it('shows a supervisor only their current holder and withholds other departments
     expect((await admin.json(path)).assignments).toHaveLength(3);
   } finally { db.exec('ROLLBACK TO holder_scope; RELEASE holder_scope'); }
 });
+
+it('keeps historical spend at the call site when a department moves, without widening supervisor scope', async () => {
+  db.exec('SAVEPOINT move_department');
+  try {
+    const site = db.prepare('SELECT site_id FROM logical_calls WHERE id=?').pluck().get(ownCall);
+    const moved = db.prepare("INSERT INTO sites (enterprise_id,name,site_code) SELECT enterprise_id,'Moved','MOVED' FROM sites WHERE id=?")
+      .run(site).lastInsertRowid;
+    db.prepare('UPDATE departments SET site_id=? WHERE id=?').run(moved, own);
+    db.prepare('UPDATE logical_calls SET subscriber_charge_centavos=1500 WHERE id IN (?,?)').run(ownCall, otherCall);
+    db.exec("UPDATE alert_rules SET threshold_value=1000 WHERE rule_type='dept_spend_limit'");
+    const historical = await supervisor.json('/alerts?siteId=' + site);
+    expect(historical.departmentSpend).toMatchObject([{ departmentId: own, callCount: 1, subscriberChargeCentavos: 1500 }]);
+    expect(historical.rules).toContainEqual(expect.objectContaining({ rule_type: 'dept_spend_limit', matchingCount: 1 }));
+    expect((await admin.json('/alerts?siteId=' + site)).departmentSpend).toContainEqual(
+      expect.objectContaining({ departmentId: own, subscriberChargeCentavos: 1500 }));
+    expect((await supervisor.json('/alerts?siteId=' + moved)).departmentSpend).toMatchObject([
+      { departmentId: own, callCount: 0, subscriberChargeCentavos: 0 },
+    ]);
+  } finally {
+    db.exec('ROLLBACK TO move_department; RELEASE move_department');
+  }
+});

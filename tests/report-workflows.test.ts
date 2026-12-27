@@ -271,6 +271,7 @@ describe('Report workflows', () => {
     const filters = { startDate: '2026-08-01', endDate: '2026-08-01', columns: ['Extension'] };
     const detail = buildReportDataset('detailed_calls', filters);
     expect(detail.rows).toHaveLength(500);
+    expect(detail.totalCalls).toBe(501);
     expect(detail.reconciliation.byTrunk[0].calls).toBe(501);
     expect(detail.reconciliation.byDestination[0].calls).toBe(501);
     const result = await writeReportExportFile({ reportType: 'detailed_calls', format: 'csv', filters, generatedBy: 'test' });
@@ -578,4 +579,26 @@ describe('Trunk occupancy scope', () => {
       }
     } finally { db.exec('ROLLBACK TO transfers; RELEASE transfers'); }
   });
+});
+
+it('rejects stale schedule recipients before overwriting, reactivating or generating a report', async () => {
+  const expectedRecipients = 'old@example.invalid';
+  const recipients = 'updated@example.invalid';
+  const { id } = await (await post('/reports/schedules', {
+    name: 'Recipient check', reportType: 'daily_usage', frequency: 'daily', format: 'csv',
+    recipients: expectedRecipients, enabled: false, activateExecution: true,
+  })).json();
+  const url = '/reports/schedules/' + id;
+  const update = (body: object) => fetch(base + url, { method: 'PUT', headers, body: JSON.stringify(body) });
+  expect((await update({ expectedRecipients, recipients })).status).toBe(200);
+  expect((await update({ expectedRecipients, recipients: 'stale@example.invalid' })).status).toBe(409);
+  expect((await update({ expectedRecipients, enabled: true })).status).toBe(409);
+  expect((await post(url + '/run', { expectedRecipients })).status).toBe(409);
+  expect(db.prepare('SELECT recipients, enabled FROM report_schedules WHERE id=?').get(id)).toEqual({ recipients, enabled: 0 });
+  expect(db.prepare('SELECT 1 FROM report_schedule_runs WHERE schedule_id=?').get(id)).toBeUndefined();
+
+  db.prepare("UPDATE report_schedule_settings SET filters_json='broken' WHERE schedule_id=?").run(id);
+  const run = await post(url + '/run', { expectedRecipients: recipients });
+  expect(run.status).toBe(201);
+  expect(await run.json()).toMatchObject({ runId: expect.any(Number), status: 'failed', error: 'Cannot read scheduled report filters.' });
 });

@@ -56,7 +56,7 @@ import {
   REPORT_GROUP_OPTIONS,
   writeReportExportFile,
 } from './reports.ts';
-import { scheduleFilters, normalizeReportCadence, reportRecipients, runReportSchedule, scheduleMailOutcome } from './report-scheduler.ts';
+import { scheduleFilters, normalizeReportCadence, reportRecipients, runReportSchedule, RECIPIENT_CONFLICT, scheduleMailOutcome } from './report-scheduler.ts';
 import { classifyPhilippineNumber, getSmdrOutcome, type AreaCodeRule } from './smdr/classifier.ts';
 import {
   dismissQuarantinedOverlapRecords,
@@ -8390,6 +8390,7 @@ apiRouter.put('/reports/schedules/:id', requireAuth, manageReportSchedules, (req
     return;
   }
   const parsed = z.object({
+    expectedRecipients: z.string().optional(),
     enabled: z.boolean().optional(),
     frequency: z.string().trim().min(2).max(80).optional(),
     recipients: z.string().trim().max(1000).optional(),
@@ -8413,6 +8414,10 @@ apiRouter.put('/reports/schedules/:id', requireAuth, manageReportSchedules, (req
     return;
   }
   const enabled = d.enabled ?? Boolean(existing.enabled);
+  if (d.expectedRecipients !== undefined && d.expectedRecipients !== existing.recipients) {
+    res.status(409).json({ error: RECIPIENT_CONFLICT });
+    return;
+  }
   const changingRecipients = recipients !== existing.recipients;
   if (changingRecipients && db.prepare('SELECT 1 FROM report_schedule_runs WHERE schedule_id = ? AND finished_at IS NULL').get(id)) {
     res.status(409).json({ error: 'Wait for the current run to finish before changing recipients.' });
@@ -8489,7 +8494,12 @@ apiRouter.post('/reports/schedules/:id/run', requireAuth, manageReportSchedules,
     res.status(400).json({ error: 'Invalid report schedule ID.' });
     return;
   }
-  const runId = await runReportSchedule(id, true);
+  const input = z.object({ expectedRecipients: z.string().optional() }).safeParse(req.body ?? {});
+  if (!input.success) {
+    res.status(400).json({ error: 'Invalid schedule run request.' });
+    return;
+  }
+  const runId = await runReportSchedule(id, true, new Date(), input.data.expectedRecipients);
   if (!runId) {
     if (db.prepare('SELECT 1 FROM report_schedule_runs WHERE schedule_id = ? AND finished_at IS NULL').get(id)) {
       res.status(409).json({ error: 'A run for this schedule is already in progress.' });
@@ -8499,7 +8509,10 @@ apiRouter.post('/reports/schedules/:id/run', requireAuth, manageReportSchedules,
     return;
   }
   logAudit(req.user!.username, 'RUN_REPORT_SCHEDULE', 'report_schedules', id, `Executed report schedule run #${runId}`);
-  res.status(201).json({ runId });
+  // The scheduler waits for export and initial delivery attempts before returning.
+  const outcome = db.prepare('SELECT status, error FROM report_schedule_runs WHERE id = ?').get(runId) as
+    { status: string; error: string | null };
+  res.status(201).json({ runId, ...outcome });
 }));
 
 apiRouter.get('/reports/:id/download', requireAuth, (req, res) => {
@@ -8592,7 +8605,9 @@ apiRouter.get('/alerts', requireAuth, (req, res) => {
     }
   }
   if (siteId) {
-    deptSpendConditions.push('d.site_id = ?');
+    // Keep zero-spend local departments and historical calls from teams that moved.
+    // The join already limits every matched call to the requested site.
+    deptSpendConditions.push('(d.site_id = ? OR lc.id IS NOT NULL)');
     deptSpendParams.push(siteId);
   }
   const deptSpendWhere = deptSpendConditions.length > 0 ? `WHERE ${deptSpendConditions.join(' AND ')}` : '';

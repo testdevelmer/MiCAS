@@ -960,15 +960,6 @@ function buildUnprojectedReportDataset(reportType: string, filters: ReportFilter
   }
 
   if (effectiveGroupBy === 'call') {
-    const countRow = db
-      .prepare(
-        `SELECT COUNT(*) as cnt
-         FROM logical_calls lc
-         LEFT JOIN employees emp ON emp.id = lc.employee_id
-         WHERE ${whereSql}`
-      )
-      .get(...params) as { cnt: number };
-
     const rows = db
       .prepare(
         `SELECT lc.started_at, p.name as pbx_name,
@@ -1006,7 +997,7 @@ function buildUnprojectedReportDataset(reportType: string, filters: ReportFilter
       priority,
       tierLabel,
       groupBy: effectiveGroupBy,
-      totalCalls: countRow?.cnt ?? rows.length,
+      totalCalls: reconciliation.totals.calls,
       columns: [
         'Time',
         'Controller',

@@ -134,16 +134,22 @@ function scheduleTimezone() {
   }
 }
 
-export function runReportSchedule(scheduleId: number, manual = false, now = new Date()) {
-  return runDatabaseTask(() => executeReportSchedule(scheduleId, manual, now));
+export const RECIPIENT_CONFLICT = 'The recipients changed. Review the latest list before trying again.';
+
+export function runReportSchedule(scheduleId: number, manual = false, now = new Date(), expectedRecipients?: string) {
+  return runDatabaseTask(() => executeReportSchedule(scheduleId, manual, now, expectedRecipients));
 }
 
-async function executeReportSchedule(scheduleId: number, manual: boolean, now: Date) {
+async function executeReportSchedule(scheduleId: number, manual: boolean, now: Date, expectedRecipients?: string) {
   const schedule = db.prepare(
     `SELECT s.*, c.filters_json, c.activated_at FROM report_schedules s
      JOIN report_schedule_settings c ON c.schedule_id = s.id WHERE s.id = ? AND c.configured = 1 AND (s.enabled = 1 OR ?)`
   ).get(scheduleId, Number(manual)) as Schedule | undefined;
   if (!schedule) return null;
+  // Check the same snapshot that supplies the delivery targets, before claiming a run.
+  if (expectedRecipients !== undefined && schedule.recipients !== expectedRecipients) {
+    throw Object.assign(new Error(RECIPIENT_CONFLICT), { status: 409 });
+  }
   const cadence = normalizeReportCadence(schedule.frequency);
   if (!cadence) return null;
 
