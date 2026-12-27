@@ -361,3 +361,74 @@ it('keeps historical spend at the call site when a department moves, without wid
     db.exec('ROLLBACK TO move_department; RELEASE move_department');
   }
 });
+
+it('applies an explicit account state once, including session revocation and auditing', async () => {
+  const operator = user('Employee', own);
+  const path = '/admin/users/' + operator.id + '/toggle';
+  const change = (active: boolean) => admin.request(path, { active }, 'PATCH');
+  const state = () => db.prepare('SELECT active, token_version FROM users WHERE id=?').get(operator.id);
+  expect(await (await change(false)).json()).toEqual({ active: false });
+  const disabled = state();
+  expect((await operator.request('/calls')).status).toBe(401);
+  expect(await (await change(false)).json()).toEqual({ active: false });
+  expect(state()).toEqual(disabled);
+  expect((await admin.request(path, {}, 'PATCH')).status).toBe(400);
+  expect((await admin.request(path, { active: 'false' }, 'PATCH')).status).toBe(400);
+  expect((await change(true)).status).toBe(200);
+  expect((await change(true)).status).toBe(200);
+  expect(state()).toMatchObject({ active: 1 });
+  expect((await operator.request('/calls')).status).toBe(401);
+  expect(db.prepare("SELECT COUNT(*) FROM audit_logs WHERE action='TOGGLE_USER_ACTIVE' AND entity_id=?")
+    .pluck().get(String(operator.id))).toBe(2);
+});
+
+it('rejects stale department assignments including a previously unassigned operator', async () => {
+  const operator = user('Department Manager');
+  const path = '/admin/users/' + operator.id + '/department';
+  const assign = (departmentId: number, expectedDepartmentId: number | null) =>
+    admin.request(path, { departmentId, expectedDepartmentId }, 'PATCH');
+  expect((await assign(own, null)).status).toBe(200);
+  expect((await assign(other, null)).status).toBe(409);
+  expect((await assign(other, own)).status).toBe(200);
+  expect((await assign(own, own)).status).toBe(409);
+  expect(db.prepare('SELECT department_id FROM users WHERE id=?').pluck().get(operator.id)).toBe(other);
+});
+
+it('guards PBX saves against new controller and site settings while ignoring live counters', async () => {
+  const controller = async () => (await admin.json('/pbx')).controllers[0];
+  const before = await controller();
+  const change = (name: string) => admin.request('/pbx/' + before.id,
+    { name, expectedRevision: before.configRevision }, 'PUT');
+  db.exec('SAVEPOINT settings');
+  try {
+    db.prepare('UPDATE pbx_systems SET records_received=records_received+1 WHERE id=?').run(before.id);
+    expect((await controller()).configRevision).toBe(before.configRevision);
+    db.prepare("UPDATE sites SET name='New location' WHERE id=?").run(before.site_id);
+    expect((await change('Overwrite')).status).toBe(409);
+    db.prepare('UPDATE sites SET name=? WHERE id=?').run(before.site_name, before.site_id);
+    expect((await change('Updated')).status).toBe(200);
+    expect((await change('Stale')).status).toBe(409);
+    expect((await controller()).name).toBe('Updated');
+  } finally {
+    db.exec('ROLLBACK TO settings; RELEASE settings');
+  }
+});
+
+it('validates PBX hosts and withholds invalid legacy diagnostic commands', async () => {
+  const controller = (await admin.json('/pbx')).controllers[0];
+  const change = (ipAddress: string) => admin.request('/pbx/' + controller.id, { ipAddress }, 'PUT');
+  db.exec('SAVEPOINT address');
+  try {
+    db.prepare('UPDATE pbx_systems SET collection_enabled=0, ip_address=? WHERE id=?').run('host with spaces', controller.id);
+    expect((await admin.json('/pbx')).controllers[0].probeCommand).toBeNull();
+    for (const host of ['host with spaces', 'https://example.test', '999.2.2.2', 'pbx:1752', '-invalid']) {
+      expect((await change(host)).status, host).toBe(400);
+    }
+    for (const host of ['192.0.2.1', 'pbx.example.test', '::1', 'local-pbx']) {
+      expect((await change(host)).status, host).toBe(200);
+      expect((await admin.json('/pbx')).controllers[0].probeCommand).toBe('nc -vz ' + host + ' ' + controller.smdr_port);
+    }
+  } finally {
+    db.exec('ROLLBACK TO address; RELEASE address');
+  }
+});

@@ -11,6 +11,7 @@ import { phpToCentavos } from '../lib/money.ts';
 import { isSafeRegexPattern } from './regex-safety.ts';
 export { isSafeRegexPattern };
 import crypto from 'crypto';
+import { isIP } from 'node:net';
 import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import fs from 'fs';
 import multer from 'multer';
@@ -123,7 +124,17 @@ const timezoneSchema = z.string().trim().min(2).max(60).refine(zone => {
     return false;
   }
 });
+const pbxHost = z.string().trim().max(120).refine(value => {
+  if (isIP(value)) return /^[a-fA-F0-9:.]+$/.test(value);
+  const name = value.replace(/\.$/, '');
+  return !/^[0-9.]+$/.test(name) && name.split('.').every(label =>
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
+});
+
 function profileError(error: z.ZodError, fallback: string) {
+  if (error.issues.some(issue => issue.path[0] === 'ipAddress' || issue.path[0] === 'pbxIpAddress')) {
+    return 'Enter a PBX IP address or hostname without a protocol or port.';
+  }
   return error.issues.some(issue => issue.path[0] === 'timezone')
     ? 'Enter a recognized time zone such as Asia/Manila.'
     : fallback;
@@ -357,12 +368,12 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
     pbxLocation: z.string().trim().min(2).max(120).optional(),
     pbxHomeAreaCode: z.string().trim().regex(/^0\d{1,3}$/).optional(),
     pbxName: z.string().trim().min(2).max(80).optional(),
-    pbxIpAddress: z.string().trim().min(3).max(120).optional(),
+    pbxIpAddress: pbxHost.optional(),
     pbxSmdrPort: z.number().int().min(1).max(65535).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid setup details', issues: parsed.error.issues });
+    res.status(400).json({ error: profileError(parsed.error, 'Invalid setup details'), issues: parsed.error.issues });
     return;
   }
 
@@ -2525,6 +2536,14 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
 });
 
 // PBX Systems & Collector Management
+// Exclude volatile counters and connection status from configuration checks.
+function controllerRevision(row: Record<string, unknown>) {
+  return snapshotRevision([row.id, row.site_id, row.site_name, row.site_timezone, row.site_home_area_code,
+    row.name, row.ip_address, row.smdr_port, row.system_id, row.software_version, row.parser_profile,
+    row.home_area_code, row.trunk_access_code, row.digit_input_mode, row.initial_reconnect_sec,
+    row.max_reconnect_sec, row.default_tariff_plan_id, row.collection_enabled]);
+}
+
 apiRouter.get('/pbx', requireAuth, (req, res) => {
   const scope = getDepartmentScope(req.user);
   const deptParams = scope.scoped ? [scope.departmentId] : [];
@@ -2605,7 +2624,12 @@ apiRouter.get('/pbx', requireAuth, (req, res) => {
   }
 
   res.json({
-    controllers,
+    controllers: controllers.map(row => {
+      const host = pbxHost.safeParse(row.ip_address);
+      const port = z.number().int().min(1).max(65535).safeParse(row.smdr_port);
+      return { ...row, configRevision: controllerRevision(row),
+        probeCommand: host.success && port.success ? `nc -vz ${host.data} ${port.data}` : null };
+    }),
     events,
     coverage,
     profiles: [
@@ -2658,7 +2682,7 @@ apiRouter.post('/pbx', requireAuth, requireRole('System Administrator'), (req, r
   const schema = z.object({
     siteId: z.number().int().positive(),
     name: z.string().min(2).max(80),
-    ipAddress: z.string().trim().min(3).max(120),
+    ipAddress: pbxHost,
     smdrPort: z.number().int().min(1).max(65535).default(1752),
     systemId: z.string().trim().min(1).max(10),
     softwareVersion: z.string().trim().min(1).max(20).default('10.6'),
@@ -2671,7 +2695,7 @@ apiRouter.post('/pbx', requireAuth, requireRole('System Administrator'), (req, r
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid PBX configuration', issues: parsed.error.issues });
+    res.status(400).json({ error: profileError(parsed.error, 'Invalid PBX configuration'), issues: parsed.error.issues });
     return;
   }
   const d = parsed.data;
@@ -2729,7 +2753,7 @@ apiRouter.post('/pbx/sites', requireAuth, requireRole('System Administrator'), (
     siteName: z.string().trim().min(2).max(80),
     siteCode: z.string().trim().min(2).max(20),
     pbxName: z.string().trim().min(2).max(80),
-    ipAddress: z.string().trim().min(3).max(120),
+    ipAddress: pbxHost,
     smdrPort: z.number().int().min(1).max(65535).default(1752),
     systemId: z.string().trim().min(1).max(10),
     softwareVersion: z.string().trim().min(1).max(20).default('10.6'),
@@ -2836,11 +2860,12 @@ apiRouter.put('/pbx/:id', requireAuth, requireRole('System Administrator'), (req
   }
 
   const schema = z.object({
+    expectedRevision: z.string().length(64).optional(),
     siteId: z.number().int().positive().optional(),
     siteName: z.string().trim().min(2).max(80).optional(),
     timezone: timezoneSchema.optional(),
     name: z.string().trim().min(2).max(80).optional(),
-    ipAddress: z.string().trim().min(3).max(120).optional(),
+    ipAddress: pbxHost.optional(),
     smdrPort: z.number().int().min(1).max(65535).optional(),
     systemId: z.string().trim().min(1).max(10).optional(),
     softwareVersion: z.string().trim().min(1).max(20).optional(),
@@ -2897,7 +2922,13 @@ apiRouter.put('/pbx/:id', requireAuth, requireRole('System Administrator'), (req
   const nextPlanId = d.defaultTariffPlanId !== undefined ? d.defaultTariffPlanId : existing.default_tariff_plan_id;
   const nextEnabled = d.collectionEnabled !== undefined ? (d.collectionEnabled ? 1 : 0) : existing.collection_enabled;
 
-  db.transaction(() => {
+  const saved = db.transaction(() => {
+    if (d.expectedRevision) {
+      const current = db.prepare(`SELECT p.*, s.name AS site_name, s.timezone AS site_timezone,
+        s.home_area_code AS site_home_area_code FROM pbx_systems p JOIN sites s ON s.id = p.site_id WHERE p.id = ?`)
+        .get(id) as Record<string, unknown> | undefined;
+      if (!current || d.expectedRevision !== controllerRevision(current)) return false;
+    }
     db.prepare(
       `UPDATE pbx_systems
        SET site_id = ?, name = ?, ip_address = ?, smdr_port = ?, system_id = ?, software_version = ?,
@@ -2928,15 +2959,19 @@ apiRouter.put('/pbx/:id', requireAuth, requireRole('System Administrator'), (req
         | { name: string; timezone: string }
         | undefined;
       if (siteRow) {
-        db.prepare('UPDATE sites SET name = ?, timezone = ?, home_area_code = ? WHERE id = ?').run(
+        db.prepare('UPDATE sites SET name = ?, timezone = ? WHERE id = ?').run(
           d.siteName ?? siteRow.name,
           d.timezone ?? siteRow.timezone,
-          nextHomeArea,
           nextSiteId
         );
       }
     }
-  })();
+    return true;
+  }).immediate();
+  if (!saved) {
+    res.status(409).json({ error: 'Controller or site settings changed. Copy any edits you need, then refresh and review the latest configuration.' });
+    return;
+  }
 
   const connChanged =
     nextEnabled !== existing.collection_enabled ||
@@ -4481,7 +4516,7 @@ apiRouter.post('/accounting/periods', requireAuth, requireRole('Billing Administ
 });
 
 // Use the same projections for display and optimistic checks at commit time.
-function billingRevision(value: unknown) {
+function snapshotRevision(value: unknown) {
   return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
@@ -4519,7 +4554,7 @@ apiRouter.post('/accounting/periods/:id/lock', requireAuth, requireRole('Billing
   const { expectedReview } = parsed.data;
   const reconciliationSummary = db.transaction(() => {
     const summary = getPeriodReconciliationSummary(id);
-    if (expectedReview && (expectedReview.reconciliation !== billingRevision(summary) ||
+    if (expectedReview && (expectedReview.reconciliation !== snapshotRevision(summary) ||
         expectedReview.chargeback !== readChargeback(period, getDepartmentScope(req.user)).revision)) return null;
     const changed = db.prepare("UPDATE billing_periods SET status = 'locked', locked_at = datetime('now'), locked_by = ? WHERE id = ? AND status = 'open'")
       .run(req.user!.username, id);
@@ -4616,7 +4651,7 @@ apiRouter.get(
     }
     const summary = getPeriodReconciliationSummary(periodId);
     const invoices = listPeriodCarrierInvoices(periodId);
-    res.json({ period, summary: { ...summary, revision: billingRevision(summary) }, invoices });
+    res.json({ period, summary: { ...summary, revision: snapshotRevision(summary) }, invoices });
   }
 );
 
@@ -4849,7 +4884,7 @@ interface ReviewDecision {
 }
 
 function reviewRevision(row: ReviewDecision) {
-  return billingRevision([row.id, row.resolution_status, row.resolution_note, row.resolved_by, row.resolved_at]);
+  return snapshotRevision([row.id, row.resolution_status, row.resolution_note, row.resolved_by, row.resolved_at]);
 }
 
 // Re-running matching replaces row IDs. Check every selected row before any write,
@@ -5548,7 +5583,7 @@ function readChargeback(
   );
 
   return {
-    revision: billingRevision([mapped, periodAdjustments]),
+    revision: snapshotRevision([mapped, periodAdjustments]),
     period: periodRow,
     rows: mapped,
     adjustments: periodAdjustments,
@@ -9058,7 +9093,10 @@ apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), 
 
 apiRouter.patch('/admin/users/:id/department', requireAuth, requireRole('Super Administrator'), (req, res) => {
   const id = parsePositiveInt(req.params.id);
-  const parsed = z.object({ departmentId: z.number().int().positive() }).safeParse(req.body);
+  const parsed = z.object({
+    departmentId: z.number().int().positive(),
+    expectedDepartmentId: z.number().int().positive().nullable().optional(),
+  }).strict().safeParse(req.body);
   if (!id || !parsed.success) {
     res.status(400).json({ error: 'A valid operator and department are required.' });
     return;
@@ -9073,17 +9111,28 @@ apiRouter.patch('/admin/users/:id/department', requireAuth, requireRole('Super A
     res.status(400).json({ error: 'This role has enterprise-wide access.' });
     return;
   }
-  const { departmentId } = parsed.data;
+  const { departmentId, expectedDepartmentId } = parsed.data;
+  if (expectedDepartmentId !== undefined && target.department_id !== expectedDepartmentId) {
+    res.status(409).json({ error: 'Department assignment changed. Review the latest assignment before saving again.' });
+    return;
+  }
   if (!db.prepare('SELECT id FROM departments WHERE id = ?').get(departmentId)) {
     res.status(404).json({ error: 'Selected department not found.' });
     return;
   }
   if (target.department_id !== departmentId) {
-    db.transaction(() => {
-      db.prepare('UPDATE users SET department_id = ?, token_version = token_version + 1 WHERE id = ?').run(departmentId, id);
+    const saved = db.transaction(() => {
+      const update = db.prepare('UPDATE users SET department_id = ?, token_version = token_version + 1 WHERE id = ? AND department_id IS ?')
+        .run(departmentId, id, target.department_id);
+      if (!update.changes) return false;
       logAudit(req.user!.username, 'ASSIGN_USER_DEPARTMENT', 'users', id,
         `${target.username} department changed from ${target.department_id ?? 'unassigned'} to ${departmentId}`);
-    })();
+      return true;
+    }).immediate();
+    if (!saved) {
+      res.status(409).json({ error: 'Department assignment changed. Review the latest assignment before saving again.' });
+      return;
+    }
   }
   res.json({ departmentId });
 });
@@ -9105,21 +9154,29 @@ apiRouter.patch('/admin/users/:id/toggle', requireAuth, requireRole('Super Admin
     res.status(409).json({ error: 'You cannot deactivate your own active administrator session.' });
     return;
   }
-  if (target.role === 'Super Administrator' && target.active === 1) {
-    const activeSuperAdmins = (
-      db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'Super Administrator' AND active = 1").get() as {
-        c: number;
-      }
-    ).c;
-    if (activeSuperAdmins <= 1) {
-      res.status(409).json({ error: 'Cannot deactivate the last active Super Administrator account.' });
-      return;
-    }
+  // Inverting the stored flag can restore access after a duplicate deactivation.
+  const parsed = z.object({ active: z.boolean() }).strict().safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Specify the desired active status. Refresh the page and try again.' });
+    return;
   }
-  const nextActive = target.active ? 0 : 1;
-  db.prepare('UPDATE users SET active = ?, token_version = token_version + 1 WHERE id = ?').run(nextActive, id);
-  logAudit(req.user!.username, 'TOGGLE_USER_ACTIVE', 'users', id, `${target.username} ${nextActive ? 'activated' : 'deactivated'}`);
-  res.json({ active: Boolean(nextActive) });
+  const { active } = parsed.data;
+  const saved = db.transaction(() => {
+    const changed = db.prepare(`UPDATE users SET active = ?, token_version = token_version + 1
+      WHERE id = ? AND active != ? AND (? = 1 OR role != 'Super Administrator'
+        OR EXISTS (SELECT 1 FROM users WHERE role = 'Super Administrator' AND active = 1 AND id != ?))`)
+      .run(Number(active), id, Number(active), Number(active), id);
+    if (!changed.changes) {
+      return Boolean(db.prepare('SELECT 1 FROM users WHERE id = ? AND active = ?').get(id, Number(active)));
+    }
+    logAudit(req.user!.username, 'TOGGLE_USER_ACTIVE', 'users', id, `${target.username} ${active ? 'activated' : 'deactivated'}`);
+    return true;
+  }).immediate();
+  if (!saved) {
+    res.status(409).json({ error: 'Cannot deactivate the last active Super Administrator account.' });
+    return;
+  }
+  res.json({ active });
 });
 
 apiRouter.post('/admin/users/:id/reset-password', requireAuth, requireRole('Super Administrator'), (req, res) => {
