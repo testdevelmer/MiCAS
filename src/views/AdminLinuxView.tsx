@@ -20,10 +20,12 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { apiDownload, apiFetch, formatTimestamp, setAuthToken } from '../lib/api.ts';
+import { apiDownload, apiFetch, setAuthToken } from '../lib/api.ts';
+import { formatServerTime } from '../lib/date.ts';
 import { MIVB_SMDR_GOLDEN_RULES } from '../lib/mivbGuidelines.ts';
 import { isDepartmentScopedRole } from '../lib/permissions.ts';
 import { AccentPicker, GlassControls } from '../components/WorkspaceAppearance.tsx';
+import { Modal } from '../components/ui/Modal.tsx';
 import { normalizeUiTheme } from '../lib/theme.ts';
 import type { UiThemeSettings, UserAppearance, UserRole } from '../types/smdr.ts';
 
@@ -152,6 +154,8 @@ interface AdminLinuxViewProps {
   onPreviewDefaults: () => void;
   uiTheme: UiThemeSettings;
   userRole?: UserRole;
+  routeTab?: string;
+  onRouteTabChange?: (tab: string) => void;
   onThemeChange: (next: UiThemeSettings) => void;
   onDatabaseRestored?: () => void | Promise<void>;
   onOpenAuditLogs?: () => void;
@@ -161,12 +165,27 @@ export function AdminLinuxView({
   preferences, onPreviewDefaults,
   uiTheme,
   userRole,
+  routeTab,
+  onRouteTabChange,
   onThemeChange,
   onDatabaseRestored,
 }: AdminLinuxViewProps) {
   const isAuditor = userRole === 'Auditor';
   const isSuperAdmin = !userRole || userRole === 'Super Administrator';
-  const [subTab, setSubTab] = useState<'users' | 'system' | 'backups' | 'commissioning'>('users');
+  type AdminTabId = 'users' | 'system' | 'backups' | 'commissioning';
+  const resolveAdminTab = (raw?: string): AdminTabId =>
+    raw === 'system' || raw === 'backups' || raw === 'commissioning' ? raw : 'users';
+  const [subTab, setSubTabState] = useState<AdminTabId>(() => resolveAdminTab(routeTab));
+  useEffect(() => {
+    setSubTabState(resolveAdminTab(routeTab));
+  }, [routeTab]);
+  const setSubTab = (next: AdminTabId) => {
+    if (onRouteTabChange) {
+      onRouteTabChange(next);
+    } else {
+      setSubTabState(next);
+    }
+  };
   const [data, setData] = useState<AdminOverview | null>(null);
   const [doctor, setDoctor] = useState<{ checkedAt: string; checks: DoctorCheck[] } | null>(null);
   const [doctorLoading, setDoctorLoading] = useState(false);
@@ -200,6 +219,11 @@ export function AdminLinuxView({
   const [selectedBackupFile, setSelectedBackupFile] = useState<File | null>(null);
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [restoring, setRestoring] = useState(false);
+  const [creatingBackup, setCreatingBackup] = useState(false);
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [assigningDeptUserId, setAssigningDeptUserId] = useState<number | null>(null);
+  const [togglingUserId, setTogglingUserId] = useState<number | null>(null);
+  const [confirmDeactivateUser, setConfirmDeactivateUser] = useState<{ id: number; username: string; fullName: string } | null>(null);
   const [downloadingFreshBackup, setDownloadingFreshBackup] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -311,18 +335,23 @@ export function AdminLinuxView({
   }
 
   async function handleBackup() {
+    if (creatingBackup) return;
+    setCreatingBackup(true);
     setNotice('');
     setErrorMsg('');
     try {
       const res = await apiFetch<{ fileName: string }>('/api/v1/admin/backup', { method: 'POST' });
       setNotice(`Database backup snapshot created: ${res.fileName}`);
-      loadOverview();
+      void loadOverview();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create database snapshot');
+    } finally {
+      setCreatingBackup(false);
     }
   }
 
   async function handleDownloadCurrentBackup() {
+    if (downloadingFreshBackup) return;
     setDownloadingFreshBackup(true);
     setNotice('');
     setErrorMsg('');
@@ -331,7 +360,7 @@ export function AdminLinuxView({
       const suggestedName = `smdr-insight-backup-${stamp}.db`;
       await apiDownload('/api/v1/admin/backup/download', suggestedName);
       setNotice('Created and downloaded database backup snapshot.');
-      loadOverview();
+      void loadOverview();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to download database backup');
     } finally {
@@ -340,7 +369,7 @@ export function AdminLinuxView({
   }
 
   async function handleRestoreBackupUpload() {
-    if (!selectedBackupFile) return;
+    if (!selectedBackupFile || restoring) return;
     setRestoring(true);
     setNotice('');
     setErrorMsg('');
@@ -374,6 +403,8 @@ export function AdminLinuxView({
 
   async function handleCreateUser(e: FormEvent) {
     e.preventDefault();
+    if (creatingUser) return;
+    setCreatingUser(true);
     setNotice('');
     setErrorMsg('');
     const requiresDepartment = isDepartmentScopedRole(role);
@@ -395,15 +426,19 @@ export function AdminLinuxView({
       setPassword('');
       setDepartmentId('');
       setNotice('Operator account created.');
-      loadOverview();
+      void loadOverview();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create operator account');
+    } finally {
+      setCreatingUser(false);
     }
   }
 
   async function assignDepartment(event: FormEvent<HTMLFormElement>, id: number) {
     event.preventDefault();
+    if (assigningDeptUserId !== null) return;
     const departmentId = Number(new FormData(event.currentTarget).get('department'));
+    setAssigningDeptUserId(id);
     setNotice('');
     setErrorMsg('');
     try {
@@ -414,18 +449,26 @@ export function AdminLinuxView({
       await loadOverview();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to assign department.');
+    } finally {
+      setAssigningDeptUserId(null);
     }
   }
 
   async function handleToggleUser(id: number, targetUsername: string) {
+    if (togglingUserId !== null) return;
+    setTogglingUserId(id);
     setNotice('');
     setErrorMsg('');
     try {
       const res = await apiFetch<{ active: boolean }>(`/api/v1/admin/users/${id}/toggle`, { method: 'PATCH' });
       setNotice(`Operator "${targetUsername}" is now ${res.active ? 'active' : 'inactive'}.`);
+      setConfirmDeactivateUser(null);
       loadOverview();
     } catch (err) {
+      setConfirmDeactivateUser(null);
       setErrorMsg(err instanceof Error ? err.message : 'Failed to update operator status');
+    } finally {
+      setTogglingUserId(null);
     }
   }
 
@@ -599,7 +642,7 @@ export function AdminLinuxView({
 
   if (!data && errorMsg) {
     return (
-      <div className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
+      <div role="alert" className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
         <span>{errorMsg}</span>
         <button
           type="button"
@@ -642,24 +685,26 @@ export function AdminLinuxView({
 
           {!isAuditor && (
             <button
+              type="button"
+              disabled={creatingBackup}
               onClick={handleBackup}
-              className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap"
+              className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
             >
-              <Database className="w-3.5 h-3.5" />
-              <span>Snapshot DB</span>
+              <Database aria-hidden="true" className="w-3.5 h-3.5" />
+              <span>{creatingBackup ? 'Snapshotting...' : 'Snapshot DB'}</span>
             </button>
           )}
         </div>
       </div>
 
       {notice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+        <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
           {notice}
         </div>
       )}
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
           {errorMsg}
         </div>
       )}
@@ -670,7 +715,97 @@ export function AdminLinuxView({
             <div className="px-4 py-3 border-b border-[var(--glass-line)] text-sm font-semibold">
               Operator Accounts &amp; Roles
             </div>
-            <div className="overflow-x-auto">
+            <div className="md:hidden divide-y divide-[var(--glass-line)] text-xs">
+              {data.users.map((u) => (
+                <div key={u.id} className="px-4 py-3 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-mono font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {u.username}
+                      </div>
+                      <div className="text-slate-700 dark:text-slate-300 truncate">{u.full_name}</div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{u.role}</div>
+                    </div>
+                    <span
+                      className={`text-xs font-medium shrink-0 ${
+                        u.active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {u.active ? 'Active' : 'Inactive'}
+                    </span>
+                  </div>
+                  {isDepartmentScopedRole(u.role) && (isSuperAdmin ? (
+                    <form
+                      key={u.department_id ?? 'unassigned'}
+                      onSubmit={(e) => assignDepartment(e, u.id)}
+                      className="flex items-center gap-2"
+                    >
+                      <select
+                        required
+                        name="department"
+                        disabled={assigningDeptUserId === u.id}
+                        defaultValue={u.department_id ?? ''}
+                        aria-label={`Department for ${u.username}`}
+                        className="glass-input rounded-lg px-2 py-1 flex-1 min-w-0"
+                      >
+                        <option value="">Assign department</option>
+                        {data.departments?.map((dept) => (
+                          <option key={dept.id} value={dept.id}>{dept.name}</option>
+                        ))}
+                      </select>
+                      <button type="submit" disabled={assigningDeptUserId === u.id} className="text-[var(--dashboard-accent)] hover:underline shrink-0 disabled:opacity-50">
+                        {assigningDeptUserId === u.id ? 'Saving...' : 'Save'}
+                      </button>
+                    </form>
+                  ) : (
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                      Department: {data.departments?.find((d) => d.id === u.department_id)?.name ?? 'Unassigned'}
+                    </div>
+                  ))}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                    <span className="font-mono tabular-nums">Last login: {formatServerTime(u.last_login_at)}</span>
+                    {isSuperAdmin && (
+                      <div className="inline-flex items-center gap-3">
+                        <button
+                          type="button"
+                          disabled={togglingUserId === u.id}
+                          onClick={() => {
+                            if (u.active) {
+                              setConfirmDeactivateUser({ id: u.id, username: u.username, fullName: u.full_name });
+                            } else {
+                              void handleToggleUser(u.id, u.username);
+                            }
+                          }}
+                          className={`text-xs font-medium hover:underline disabled:opacity-50 ${
+                            u.active
+                              ? 'text-red-700 dark:text-red-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
+                          }`}
+                        >
+                          {togglingUserId === u.id ? 'Updating...' : u.active ? 'Deactivate' : 'Activate'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetTarget({ id: u.id, username: u.username });
+                            setResetNewPassword('');
+                            setResetConfirmPassword('');
+                            setShowResetPassword(false);
+                            setErrorMsg('');
+                            setNotice('');
+                          }}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
+                        >
+                          <KeyRound aria-hidden="true" className="w-3 h-3" />
+                          <span>Reset Password</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div tabIndex={0} role="region" aria-label="Operator accounts table" className="hidden md:block overflow-x-auto">
               <table className="w-full text-xs">
                 <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                   <tr>
@@ -693,63 +828,73 @@ export function AdminLinuxView({
                         {isDepartmentScopedRole(u.role) && (isSuperAdmin ? (
                           <form key={u.department_id ?? 'unassigned'} onSubmit={(e) => assignDepartment(e, u.id)}
                             className="mt-1 flex items-center gap-2">
-                            <select required name="department" defaultValue={u.department_id ?? ''}
+                            <select required name="department" disabled={assigningDeptUserId === u.id} defaultValue={u.department_id ?? ''}
                               aria-label={`Department for ${u.username}`} className="glass-input rounded-lg px-2 py-1 max-w-44">
                               <option value="">Assign department</option>
                               {data.departments?.map((dept) => (
                                 <option key={dept.id} value={dept.id}>{dept.name}</option>
                               ))}
                             </select>
-                            <button type="submit" className="text-[var(--dashboard-accent)] hover:underline">Save</button>
+                            <button type="submit" disabled={assigningDeptUserId === u.id} className="text-[var(--dashboard-accent)] hover:underline disabled:opacity-50">
+                              {assigningDeptUserId === u.id ? 'Saving...' : 'Save'}
+                            </button>
                           </form>
                         ) : (
                           <div>{data.departments?.find((d) => d.id === u.department_id)?.name ?? 'Unassigned'}</div>
                         ))}
                       </td>
-                      <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400 tabular-nums">
-                        {formatTimestamp(u.last_login_at)}
+                      <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                        {formatServerTime(u.last_login_at)}
                       </td>
-                      <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400 tabular-nums">
-                        {formatTimestamp(u.password_changed_at)}
+                      <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                        {formatServerTime(u.password_changed_at)}
                       </td>
-                      <td className="px-4 py-2 text-right">
-                        {isSuperAdmin ? (
-                          <button
-                            type="button"
-                            onClick={() => handleToggleUser(u.id, u.username)}
-                            className={`text-xs font-medium hover:underline ${
-                              u.active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
-                            }`}
-                          >
-                            {u.active ? 'Active' : 'Inactive'}
-                          </button>
-                        ) : (
-                          <span
-                            className={`text-xs font-medium ${
-                              u.active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
-                            }`}
-                          >
-                            {u.active ? 'Active' : 'Inactive'}
-                          </span>
-                        )}
+                      <td className="px-4 py-2 text-right whitespace-nowrap">
+                        <span
+                          className={`text-xs font-medium ${
+                            u.active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {u.active ? 'Active' : 'Inactive'}
+                        </span>
                       </td>
                       {isSuperAdmin && (
-                        <td className="px-4 py-2 text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setResetTarget({ id: u.id, username: u.username });
-                              setResetNewPassword('');
-                              setResetConfirmPassword('');
-                              setShowResetPassword(false);
-                              setErrorMsg('');
-                              setNotice('');
-                            }}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
-                          >
-                            <KeyRound className="w-3 h-3" />
-                            <span>Reset Password</span>
-                          </button>
+                        <td className="px-4 py-2 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-3">
+                            <button
+                              type="button"
+                              disabled={togglingUserId === u.id}
+                              onClick={() => {
+                                if (u.active) {
+                                  setConfirmDeactivateUser({ id: u.id, username: u.username, fullName: u.full_name });
+                                } else {
+                                  void handleToggleUser(u.id, u.username);
+                                }
+                              }}
+                              className={`text-xs font-medium hover:underline disabled:opacity-50 ${
+                                u.active
+                                  ? 'text-red-700 dark:text-red-400'
+                                  : 'text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            >
+                              {togglingUserId === u.id ? 'Updating...' : u.active ? 'Deactivate' : 'Activate'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetTarget({ id: u.id, username: u.username });
+                                setResetNewPassword('');
+                                setResetConfirmPassword('');
+                                setShowResetPassword(false);
+                                setErrorMsg('');
+                                setNotice('');
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
+                            >
+                              <KeyRound aria-hidden="true" className="w-3 h-3" />
+                              <span>Reset Password</span>
+                            </button>
+                          </div>
                         </td>
                       )}
                     </tr>
@@ -778,6 +923,7 @@ export function AdminLinuxView({
                     <input
                       type={showResetPassword ? 'text' : 'password'}
                       required
+                      disabled={resetSaving}
                       minLength={8}
                       maxLength={128}
                       autoComplete="new-password"
@@ -788,16 +934,18 @@ export function AdminLinuxView({
                     />
                     <button
                       type="button"
+                      disabled={resetSaving}
                       onClick={() => setShowResetPassword((v) => !v)}
                       aria-label={showResetPassword ? 'Hide reset password' : 'Show reset password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 disabled:opacity-50"
                     >
-                      {showResetPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      {showResetPassword ? <EyeOff aria-hidden="true" className="w-3.5 h-3.5" /> : <Eye aria-hidden="true" className="w-3.5 h-3.5" />}
                     </button>
                   </div>
                   <input
                     type={showResetPassword ? 'text' : 'password'}
                     required
+                    disabled={resetSaving}
                     minLength={8}
                     maxLength={128}
                     autoComplete="new-password"
@@ -839,6 +987,7 @@ export function AdminLinuxView({
                 <input
                   type="text"
                   required
+                  disabled={creatingUser}
                   aria-label="Username"
                   placeholder="Username"
                   value={username}
@@ -848,6 +997,7 @@ export function AdminLinuxView({
                 <input
                   type="text"
                   required
+                  disabled={creatingUser}
                   aria-label="Full name"
                   placeholder="Full Name"
                   value={fullName}
@@ -857,6 +1007,7 @@ export function AdminLinuxView({
                 <input
                   type="email"
                   required
+                  disabled={creatingUser}
                   aria-label="Email"
                   placeholder="Email"
                   value={email}
@@ -865,6 +1016,7 @@ export function AdminLinuxView({
                 />
                 <select
                   aria-label="New user role"
+                  disabled={creatingUser}
                   value={role}
                   onChange={(e) => { setRole(e.target.value as UserRole); setDepartmentId(''); }}
                   className="glass-input px-2.5 py-1.5 rounded-[11px]"
@@ -881,6 +1033,7 @@ export function AdminLinuxView({
                 {isDepartmentScopedRole(role) && (
                   <select
                     required
+                    disabled={creatingUser}
                     value={departmentId}
                     onChange={(e) => setDepartmentId(e.target.value)}
                     aria-label="Assigned Department"
@@ -897,6 +1050,7 @@ export function AdminLinuxView({
                 <input
                   type="password"
                   required
+                  disabled={creatingUser}
                   minLength={8}
                   autoComplete="new-password"
                   aria-label="New user password"
@@ -907,10 +1061,11 @@ export function AdminLinuxView({
                 />
                 <button
                   type="submit"
-                  className="glass-btn-primary inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold"
+                  disabled={creatingUser}
+                  className="glass-btn-primary inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                 >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  <span>Create User</span>
+                  <UserPlus aria-hidden="true" className="w-3.5 h-3.5" />
+                  <span>{creatingUser ? 'Creating...' : 'Create User'}</span>
                 </button>
               </form>
             )}
@@ -920,7 +1075,7 @@ export function AdminLinuxView({
             <div className="px-4 py-3 border-b border-[var(--glass-line)] text-sm font-semibold">
               Role Permissions Reference
             </div>
-            <div className="overflow-x-auto">
+            <div tabIndex={0} role="region" aria-label="Role permissions reference table" className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                   <tr>
@@ -964,7 +1119,7 @@ export function AdminLinuxView({
                 Disk Spool {(data.spoolSizeBytes / 1024).toFixed(1)} KiB
               </span>
             </div>
-            <div className="overflow-x-auto">
+            <div tabIndex={0} role="region" aria-label="System services table" className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                   <tr>
@@ -1006,11 +1161,11 @@ export function AdminLinuxView({
           <div className="glass-panel rounded-[18px] p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Activity className="w-4 h-4 text-[var(--dashboard-accent)]" />
+                <Activity aria-hidden="true" className="w-4 h-4 text-[var(--dashboard-accent)]" />
                 <div>
                   <h2 className="text-sm font-semibold">Live System Doctor &amp; Runtime Health</h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
-                    {doctor ? `Last verified ${formatTimestamp(doctor.checkedAt)}` : 'Real-time checks across SQLite WAL, directories, collectors, and billing'}
+                    {doctor ? `Last verified ${formatServerTime(doctor.checkedAt)}` : 'Real-time checks across SQLite WAL, directories, collectors, and billing'}
                   </p>
                 </div>
               </div>
@@ -1079,7 +1234,7 @@ export function AdminLinuxView({
                   })}
                   className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
                 >
-                  <Check className="w-3.5 h-3.5" />
+                  <Check aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>{themeSaving ? 'Saving...' : 'Save Theme to Server'}</span>
                 </button>
               )}
@@ -1172,11 +1327,12 @@ export function AdminLinuxView({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      disabled={creatingBackup}
                       onClick={handleBackup}
-                      className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
+                      className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap disabled:opacity-60"
                     >
-                      <Database className="w-3.5 h-3.5" />
-                      <span>Create Snapshot</span>
+                      <Database aria-hidden="true" className="w-3.5 h-3.5" />
+                      <span>{creatingBackup ? 'Snapshotting...' : 'Create Snapshot'}</span>
                     </button>
                     <button
                       type="button"
@@ -1184,14 +1340,14 @@ export function AdminLinuxView({
                       onClick={handleDownloadCurrentBackup}
                       className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
                     >
-                      <Download className="w-3.5 h-3.5" />
+                      <Download aria-hidden="true" className="w-3.5 h-3.5" />
                       <span>{downloadingFreshBackup ? 'Preparing...' : 'Download Backup'}</span>
                     </button>
                   </div>
                 )}
               </div>
 
-              <div className="overflow-x-auto max-h-96">
+              <div tabIndex={0} role="region" aria-label="Backup snapshots table" className="overflow-x-auto max-h-96">
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                     <tr>
@@ -1213,7 +1369,7 @@ export function AdminLinuxView({
                       data.backups.map((b) => (
                         <tr key={b.fileName} className="hover:bg-[var(--glass-hover)]">
                           <td className="px-4 py-2.5 font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300">
-                            {formatTimestamp(b.createdAt)}
+                            {formatServerTime(b.createdAt)}
                           </td>
                           <td className="px-4 py-2.5">
                             <div className="font-medium text-slate-900 dark:text-slate-100">
@@ -1250,7 +1406,7 @@ export function AdminLinuxView({
                                 }
                                 className="inline-flex items-center gap-1 text-[var(--dashboard-accent)] font-medium hover:underline whitespace-nowrap"
                               >
-                                <Download className="w-3.5 h-3.5" />
+                                <Download aria-hidden="true" className="w-3.5 h-3.5" />
                                 <span>Download</span>
                               </button>
                             </td>
@@ -1283,15 +1439,15 @@ export function AdminLinuxView({
                 ) : (
                   <div className="space-y-3 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
-                      <label className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] cursor-pointer focus-within:ring-2 focus-within:ring-[var(--dashboard-accent)] font-medium whitespace-nowrap">
-                        <Upload className="w-3.5 h-3.5" />
+                      <label className={`glass-btn-secondary relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] focus-within:ring-2 focus-within:ring-[var(--dashboard-accent)] font-medium whitespace-nowrap ${restoring ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
+                        <Upload aria-hidden="true" className="w-3.5 h-3.5" />
                         <span>Choose Backup File</span>
                         <input
                           ref={restoreInputRef}
                           type="file"
+                          disabled={restoring}
                           accept=".db,.sqlite,.sqlite3"
                           className="sr-only"
-                          disabled={restoring}
                           onChange={(e) => {
                             const file = e.target.files?.[0] ?? null;
                             setConfirmRestore(false);
@@ -1317,7 +1473,7 @@ export function AdminLinuxView({
                           onClick={() => setConfirmRestore(true)}
                           className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
                         >
-                          <Upload className="w-3.5 h-3.5" />
+                          <Upload aria-hidden="true" className="w-3.5 h-3.5" />
                           <span>Upload &amp; Restore</span>
                         </button>
                         <button
@@ -1367,10 +1523,11 @@ export function AdminLinuxView({
                 <h2 className="text-sm font-semibold">Storage Sizing Estimator</h2>
                 <div>
                   <div className="flex justify-between text-xs mb-1">
-                    <span>SMDR Records / Day</span>
+                    <label htmlFor="estimator-daily-records">SMDR Records / Day</label>
                     <span className="font-mono tabular-nums font-semibold">{dailyRecords.toLocaleString()}</span>
                   </div>
                   <input
+                    id="estimator-daily-records"
                     type="range"
                     min={1000}
                     max={200000}
@@ -1382,8 +1539,9 @@ export function AdminLinuxView({
                 </div>
                 <div className="grid grid-cols-2 gap-3 text-xs">
                   <div>
-                    <label className="block text-slate-600 dark:text-slate-400 mb-1">Retention</label>
+                    <label htmlFor="estimator-retention-months" className="block text-slate-600 dark:text-slate-400 mb-1">Retention</label>
                     <select
+                      id="estimator-retention-months"
                       value={retentionMonths}
                       onChange={(e) => setRetentionMonths(Number(e.target.value))}
                       className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
@@ -1395,8 +1553,9 @@ export function AdminLinuxView({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-slate-600 dark:text-slate-400 mb-1">Footprint / Record</label>
+                    <label htmlFor="estimator-footprint-kb" className="block text-slate-600 dark:text-slate-400 mb-1">Footprint / Record</label>
                     <select
+                      id="estimator-footprint-kb"
                       value={kbPerRecord}
                       onChange={(e) => setKbPerRecord(Number(e.target.value))}
                       className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
@@ -1430,7 +1589,7 @@ export function AdminLinuxView({
             >
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
                 <div className="flex items-start gap-2">
-                  <Archive className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
+                  <Archive aria-hidden="true" className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
                   <div>
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                       Automated Data Retention &amp; Archival
@@ -1442,7 +1601,7 @@ export function AdminLinuxView({
                 </div>
                 {retentionPolicy.lastRunAt && (
                   <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-                    Last Run: {formatTimestamp(retentionPolicy.lastRunAt)}
+                    Last Run: {formatServerTime(retentionPolicy.lastRunAt)}
                   </span>
                 )}
               </div>
@@ -1491,10 +1650,11 @@ export function AdminLinuxView({
 
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                  <label htmlFor="retention-raw-days" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                     Raw SMDR (Days)
                   </label>
                   <input
+                    id="retention-raw-days"
                     type="number"
                     min={0}
                     max={3650}
@@ -1510,10 +1670,11 @@ export function AdminLinuxView({
                 </div>
 
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                  <label htmlFor="retention-call-days" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                     Call Records (Days)
                   </label>
                   <input
+                    id="retention-call-days"
                     type="number"
                     min={0}
                     max={3650}
@@ -1529,10 +1690,11 @@ export function AdminLinuxView({
                 </div>
 
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                  <label htmlFor="retention-events-days" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                     Alerts &amp; Events (Days)
                   </label>
                   <input
+                    id="retention-events-days"
                     type="number"
                     min={0}
                     max={3650}
@@ -1548,10 +1710,11 @@ export function AdminLinuxView({
                 </div>
 
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                  <label htmlFor="retention-audit-days" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                     Audit Logs (Days)
                   </label>
                   <input
+                    id="retention-audit-days"
                     type="number"
                     min={0}
                     max={3650}
@@ -1567,10 +1730,11 @@ export function AdminLinuxView({
                 </div>
 
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                  <label htmlFor="retention-spool-days" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                     Disk Spool (Days)
                   </label>
                   <input
+                    id="retention-spool-days"
                     type="number"
                     min={0}
                     max={3650}
@@ -1586,10 +1750,11 @@ export function AdminLinuxView({
                 </div>
 
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                  <label htmlFor="retention-backup-count" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                     Keep DB Backups
                   </label>
                   <input
+                    id="retention-backup-count"
                     type="number"
                     min={0}
                     max={365}
@@ -1662,7 +1827,7 @@ export function AdminLinuxView({
                   onClick={() => handlePreviewRetention()}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium disabled:opacity-60"
                 >
-                  <Search className="w-3.5 h-3.5" />
+                  <Search aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>{retentionLoading ? 'Calculating...' : 'Preview Impact'}</span>
                 </button>
 
@@ -1673,7 +1838,7 @@ export function AdminLinuxView({
                       disabled={retentionBusy}
                       className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                     >
-                      <Check className="w-3.5 h-3.5" />
+                      <Check aria-hidden="true" className="w-3.5 h-3.5" />
                       <span>{retentionSaving ? 'Saving...' : 'Save Retention Policy'}</span>
                     </button>
 
@@ -1684,7 +1849,7 @@ export function AdminLinuxView({
                         onClick={() => handlePreviewRetention(true)}
                         className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium"
                       >
-                        <Play className="w-3.5 h-3.5" />
+                        <Play aria-hidden="true" className="w-3.5 h-3.5" />
                         <span>Run Archival &amp; Purge Now</span>
                       </button>
                     ) : (
@@ -1730,7 +1895,7 @@ export function AdminLinuxView({
                   Compressed historical records written before purge
                 </p>
               </div>
-              <div className="overflow-x-auto max-h-96 flex-1">
+              <div tabIndex={0} role="region" aria-label="Data archives table" className="overflow-x-auto max-h-96 flex-1">
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                     <tr>
@@ -1754,7 +1919,7 @@ export function AdminLinuxView({
                               {a.fileName}
                             </div>
                             <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                              {formatTimestamp(a.createdAt)}
+                              {formatServerTime(a.createdAt)}
                             </div>
                           </td>
                           <td className="px-4 py-2.5 text-right font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300">
@@ -1773,7 +1938,7 @@ export function AdminLinuxView({
                                 }
                                 className="inline-flex items-center gap-1 text-[var(--dashboard-accent)] font-medium hover:underline whitespace-nowrap"
                               >
-                                <Download className="w-3.5 h-3.5" />
+                                <Download aria-hidden="true" className="w-3.5 h-3.5" />
                                 <span>Download</span>
                               </button>
                             </td>
@@ -1896,7 +2061,7 @@ export function AdminLinuxView({
                     </div>
                     {commissioning.updatedAt && (
                       <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 pt-1">
-                        Last saved {formatTimestamp(commissioning.updatedAt)}
+                        Last saved {formatServerTime(commissioning.updatedAt)}
                       </div>
                     )}
                   </div>
@@ -1907,7 +2072,7 @@ export function AdminLinuxView({
             <div className="glass-panel rounded-[18px] overflow-hidden">
               <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
-                  <FileText className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
+                  <FileText aria-hidden="true" className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" />
                   <div className="min-w-0">
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                       MiVoice Business SMDR Options Configuration Guidelines
@@ -1923,7 +2088,7 @@ export function AdminLinuxView({
                   download="SMDR_Options_MIVB.pdf"
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>Download Reference PDF</span>
                 </a>
               </div>
@@ -1965,7 +2130,7 @@ export function AdminLinuxView({
                   </div>
 
                   <div className="relative w-full sm:w-72">
-                    <Search className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Search aria-hidden="true" className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
                       value={guidelineSearch}
@@ -1978,7 +2143,7 @@ export function AdminLinuxView({
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
+              <div tabIndex={0} role="region" aria-label="MiVoice Business SMDR options table" className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                     <tr>
@@ -2035,6 +2200,46 @@ export function AdminLinuxView({
           </div>
         );
       })()}
+
+      <Modal
+        open={confirmDeactivateUser !== null}
+        onClose={() => { if (togglingUserId === null) setConfirmDeactivateUser(null); }}
+        ariaLabelledBy="confirm-deactivate-user-title"
+        size="sm"
+        panelClassName="p-5 space-y-4"
+      >
+        <div>
+          <h2 id="confirm-deactivate-user-title" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Deactivate operator account?
+          </h2>
+          <p className="text-xs text-slate-600 dark:text-slate-300 mt-1.5 leading-relaxed">
+            Deactivate <strong>{confirmDeactivateUser?.fullName || confirmDeactivateUser?.username}</strong>{' '}
+            (<span className="font-mono">{confirmDeactivateUser?.username}</span>)? They will lose access immediately
+            until reactivated.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            autoFocus
+            disabled={togglingUserId !== null}
+            onClick={() => setConfirmDeactivateUser(null)}
+            className="glass-btn-secondary px-3 py-1.5 rounded-[10px] text-xs font-medium"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={togglingUserId !== null}
+            onClick={() => {
+              if (confirmDeactivateUser) void handleToggleUser(confirmDeactivateUser.id, confirmDeactivateUser.username);
+            }}
+            className="px-3 py-1.5 rounded-[10px] text-xs font-medium bg-red-600 text-white hover:bg-red-700 disabled:opacity-60"
+          >
+            {togglingUserId !== null ? 'Deactivating...' : 'Deactivate user'}
+          </button>
+        </div>
+      </Modal>
     </div>
   );
 }

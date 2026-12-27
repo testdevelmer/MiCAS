@@ -339,21 +339,28 @@ export function parseMoneyToCentavos(raw: string): number | null {
   if (!text) return null;
 
   let negative = false;
+  let hasSign = false;
   if (/^\(.*\)$/.test(text)) {
     negative = true;
+    hasSign = true;
     text = text.slice(1, -1).trim();
   }
+  if (text.startsWith('-') || text.startsWith('+')) {
+    if (hasSign) return null;
+    negative = text.startsWith('-');
+    hasSign = true;
+    text = text.slice(1).trim();
+  }
   text = text.replace(/^(PHP|Php|php|₱|\$|USD)\s*/i, '').trim();
-  if (text.startsWith('-')) {
-    negative = true;
-    text = text.slice(1);
-  } else if (text.startsWith('+')) {
+  if (text.startsWith('-') || text.startsWith('+')) {
+    if (hasSign) return null;
+    negative = text.startsWith('-');
     text = text.slice(1);
   }
   const amount = parseUnsignedDecimal(text.trim());
   if (amount === null || amount > 100_000_000) return null;
   const centavos = phpToCentavos(amount);
-  return negative ? -centavos : centavos;
+  return centavos === 0 ? 0 : negative ? -centavos : centavos;
 }
 
 export function computeCsvChecksum(csvText: string): string {
@@ -440,7 +447,7 @@ export function parseCarrierInvoiceLines(
       continue;
     }
 
-    const rawRow: Record<string, string> = {};
+    const rawRow: Record<string, string> = Object.create(null);
     parsed.headers.forEach((h, colIdx) => {
       rawRow[h] = r[colIdx] ?? '';
     });
@@ -654,9 +661,13 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
   const calls: CandidateSmdrCall[] = rawCalls
     .map((c) => {
       const parsedTs = parseInvoiceTimestamp(c.started_at, 'mdy');
+      const fallbackRaw = c.started_at.trim();
+      const naiveIso = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(fallbackRaw)
+        ? `${fallbackRaw.replace(' ', 'T')}Z`
+        : fallbackRaw;
       return {
         ...c,
-        started_at_ms: parsedTs?.ms ?? Date.parse(c.started_at),
+        started_at_ms: parsedTs?.ms ?? Date.parse(naiveIso),
         called_norm_set: buildNumberNormSet(c),
       };
     })
@@ -749,7 +760,7 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
     }
   }
 
-  candidates.sort((a, b) => a.score - b.score || b.tieBreak - a.tieBreak);
+  candidates.sort((a, b) => a.score - b.score || b.tieBreak - a.tieBreak || a.lineIdx - b.lineIdx || a.callIdx - b.callIdx);
 
   const matchedLines = new Set<number>();
   const matchedCalls = new Set<number>();

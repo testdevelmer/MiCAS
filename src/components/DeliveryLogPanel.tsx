@@ -56,8 +56,6 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
     requestRef.current = request;
     setLoading(true);
     setLoadError('');
-    setItems([]);
-    setTotal(0);
     try {
       const qs = new URLSearchParams({
         page: String(page),
@@ -93,6 +91,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
   }, [loadDeliveries, refreshKey, refresh]);
 
   async function handleRetry(id: number) {
+    if (retryingId !== null) return;
     setErrorMsg('');
     setNotice('');
     setRetryingId(id);
@@ -137,10 +136,11 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
           </span>}
           <button
             type="button"
+            disabled={loading}
             onClick={() => { setNotice(''); setErrorMsg(''); void loadDeliveries(); }}
-            className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] font-medium"
+            className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] font-medium disabled:opacity-50"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             <span>Refresh</span>
           </button>
         </div>
@@ -162,6 +162,8 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
           aria-label="Filter delivery status"
           value={statusFilter}
           onChange={(e) => {
+            setNotice('');
+            setErrorMsg('');
             setStatusFilter(e.target.value);
             setPage(1);
           }}
@@ -177,6 +179,8 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
           aria-label="Filter delivery channel"
           value={channelFilter}
           onChange={(e) => {
+            setNotice('');
+            setErrorMsg('');
             setChannelFilter(e.target.value);
             setPage(1);
           }}
@@ -191,6 +195,8 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
           aria-label="Filter event type"
           value={eventFilter}
           onChange={(e) => {
+            setNotice('');
+            setErrorMsg('');
             setEventFilter(e.target.value);
             setPage(1);
           }}
@@ -204,6 +210,8 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
         </select>
         {(statusFilter !== 'all' || channelFilter !== 'all' || eventFilter !== 'all') && (
           <button type="button" className="underline underline-offset-2" onClick={() => {
+            setNotice('');
+            setErrorMsg('');
             setPage(1);
             setStatusFilter('all');
             setChannelFilter('all');
@@ -212,7 +220,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
         )}
       </div>
 
-      <div className="overflow-x-auto">
+      <div tabIndex={0} role="region" aria-label="Delivery attempts table" className="overflow-x-auto">
         <table className="w-full text-xs @max-[760px]:block" aria-label="Delivery attempts">
           <thead className="@max-[760px]:sr-only glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)]">
             <tr>
@@ -290,7 +298,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
                           onClick={() => void handleRetry(item.id)}
                           className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] text-[11px] font-medium"
                         >
-                          <RotateCcw className="w-3 h-3" />
+                          <RotateCcw className="w-3 h-3" aria-hidden="true" />
                           <span>{retryingId === item.id ? 'Retrying…' : 'Retry'}</span>
                         </button>
                       )}
@@ -311,7 +319,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={page <= 1}
+              disabled={loading || page <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
               className="glass-btn-secondary px-2.5 py-1 rounded-[8px] disabled:opacity-50"
             >
@@ -322,7 +330,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
             </span>
             <button
               type="button"
-              disabled={page >= totalPages}
+              disabled={loading || page >= totalPages}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
               className="glass-btn-secondary px-2.5 py-1 rounded-[8px] disabled:opacity-50"
             >

@@ -1,4 +1,4 @@
-import { escapeCsvCell } from '../lib/csv.ts';
+import { escapeCsvCell, escapeTsvCell } from '../lib/csv.ts';
 import {
   AlertTriangle,
   ArrowDown,
@@ -25,6 +25,7 @@ import { SegmentedControl } from '../components/ui/SegmentedControl.tsx';
 import { Tabs, getTabId, getTabPanelId } from '../components/ui/Tabs.tsx';
 import { useToast } from '../components/ui/ToastRegion.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { formatServerTime } from '../lib/date.ts';
 import { formatEmployeeExtension, formatPartyWithEmployee } from '../lib/formatEmployeeExtension.ts';
 import { ResolveDirectoryEntry, type DirectoryTarget } from '../components/ResolveDirectoryEntry.tsx';
 import type { CallRouteQuery, CallsViewMode } from '../lib/router.ts';
@@ -277,6 +278,10 @@ export function CallRecordsView({
   const [selectedCallId, setSelectedCallId] = useState<number | null>(
     initialRouteQuery?.callId && initialRouteQuery.callId > 0 ? initialRouteQuery.callId : null,
   );
+  const routeCallId = initialRouteQuery?.callId && initialRouteQuery.callId > 0 ? initialRouteQuery.callId : null;
+  useEffect(() => {
+    setSelectedCallId(routeCallId);
+  }, [routeCallId]);
   const initialPagePendingRef = useRef(
     Boolean(initialRouteQuery?.page && initialRouteQuery.page > 1),
   );
@@ -305,6 +310,7 @@ export function CallRecordsView({
   useEffect(() => {
     return () => {
       loadSeqRef.current++;
+      loadAbortRef.current?.abort();
       exportAbortRef.current?.abort();
     };
   }, []);
@@ -382,6 +388,7 @@ export function CallRecordsView({
   ]);
 
   const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
   function buildCallsQueryParams(targetPage: number, targetLimit: number): URLSearchParams {
     if (startDate && endDate && startDate > endDate) throw new Error('Start date must be on or before end date.');
@@ -446,6 +453,9 @@ export function CallRecordsView({
 
   async function loadCalls(targetPage = page, targetLimit = pageSize) {
     const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoading(true);
     setErrorMsg('');
     try {
@@ -457,8 +467,8 @@ export function CallRecordsView({
         page: number;
         directionCounts?: { ALL: number; OUTBOUND: number; INBOUND: number; INTERNAL: number };
         directionSummary?: CallDirectionSummary;
-      }>(`/api/v1/calls?${qs}`);
-      if (seq !== loadSeqRef.current) return;
+      }>(`/api/v1/calls?${qs}`, { signal: controller.signal });
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
       setCalls(res.items);
       setTotal(res.total);
       setPage(res.page);
@@ -478,14 +488,15 @@ export function CallRecordsView({
       }
       setSummaryLoaded(true);
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
       setCalls([]);
       setTotal(0);
+      setSummaryLoaded(false);
       setDirectionSummary(EMPTY_DIRECTION_SUMMARY);
       setDirectionCounts({ ALL: 0, INBOUND: 0, OUTBOUND: 0, INTERNAL: 0 });
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load call records');
     } finally {
-      if (seq === loadSeqRef.current) {
+      if (seq === loadSeqRef.current && !controller.signal.aborted) {
         setLoading(false);
       }
     }
@@ -493,6 +504,9 @@ export function CallRecordsView({
 
   async function loadExceptions(targetPage = unknownPage) {
     const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoading(true);
     setErrorMsg('');
     try {
@@ -513,8 +527,10 @@ export function CallRecordsView({
       if (debouncedSearch.trim()) qs.set('search', debouncedSearch.trim());
 
       if (!isExtensionView) {
-        const res = await apiFetch<{ items: UnknownIdentifier[]; total: number; page: number }>(`/api/v1/calls/exceptions?${qs}`);
-        if (seq !== loadSeqRef.current) return;
+        const res = await apiFetch<{ items: UnknownIdentifier[]; total: number; page: number }>(`/api/v1/calls/exceptions?${qs}`, {
+          signal: controller.signal,
+        });
+        if (seq !== loadSeqRef.current || controller.signal.aborted) return;
         setIdentifierResult({ view: viewMode, items: res.items });
         setUnknownTotal(res.total);
         setUnknownPage(res.page);
@@ -531,15 +547,15 @@ export function CallRecordsView({
         items: UnknownExtensionCallRow[];
         total: number;
         page: number;
-      }>(`/api/v1/calls/exceptions?${qs}`);
-      if (seq !== loadSeqRef.current) return;
+      }>(`/api/v1/calls/exceptions?${qs}`, { signal: controller.signal });
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
       setUnknownSummary(res.summary);
       setUnknownByExtension(res.summaryByExtension ?? []);
       setUnknownCalls(res.items);
       setUnknownTotal(res.total);
       setUnknownPage(res.page);
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
       setUnknownCalls([]);
       setIdentifierResult(undefined);
       setUnknownByExtension([]);
@@ -547,12 +563,15 @@ export function CallRecordsView({
       setUnknownTotal(0);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load unknown identifiers');
     } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
+      if (seq === loadSeqRef.current && !controller.signal.aborted) setLoading(false);
     }
   }
 
   async function loadZeroUsage(targetPage = zeroPage) {
     const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoading(true);
     setErrorMsg('');
     try {
@@ -589,8 +608,8 @@ export function CallRecordsView({
         items: ZeroUsageExtensionRow[];
         total: number;
         page: number;
-      }>(`/api/v1/calls/exceptions?${qs}`);
-      if (seq !== loadSeqRef.current) return;
+      }>(`/api/v1/calls/exceptions?${qs}`, { signal: controller.signal });
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
       setZeroPeriod({ start: res.periodStart, end: res.periodEnd });
       setZeroSummary(res.summary);
       setZeroSiteGaps(res.siteGaps ?? []);
@@ -598,7 +617,7 @@ export function CallRecordsView({
       setZeroTotal(res.total);
       setZeroPage(res.page);
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
       setZeroRows([]);
       setZeroSiteGaps([]);
       setZeroSummary(EMPTY_ZERO_SUMMARY);
@@ -606,7 +625,7 @@ export function CallRecordsView({
       setZeroTotal(0);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load zero usage inventory');
     } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
+      if (seq === loadSeqRef.current && !controller.signal.aborted) setLoading(false);
     }
   }
 
@@ -776,7 +795,7 @@ export function CallRecordsView({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function handleDownloadCsv() {
@@ -845,7 +864,7 @@ export function CallRecordsView({
       const { header, rows } = buildExportRows(calls);
       const sep = fmt === 'tsv' ? '\t' : ',';
       payload = [header, ...rows]
-        .map((r) => r.map((cell) => (fmt === 'csv' ? escapeCsvCell(cell) : String(cell).replace(/\t/g, ' '))).join(sep))
+        .map((r) => r.map((cell) => (fmt === 'csv' ? escapeCsvCell(cell) : escapeTsvCell(cell))).join(sep))
         .join('\n');
     }
     try {
@@ -1088,7 +1107,7 @@ export function CallRecordsView({
             onClick={handleClearScopeOnly}
             className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium whitespace-nowrap"
           >
-            <X className="w-3 h-3" />
+            <X aria-hidden="true" className="w-3 h-3" />
             <span>Clear scope</span>
           </button>
         </div>
@@ -1161,8 +1180,15 @@ export function CallRecordsView({
       )}
 
       {errorMsg && (
-        <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
-          {errorMsg}
+        <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200 flex flex-wrap items-center justify-between gap-2">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => void (viewMode === 'calls' ? loadCalls(page, pageSize) : viewMode === 'zero_usage' ? loadZeroUsage(zeroPage) : loadExceptions(unknownPage))}
+            className="glass-btn-secondary px-3 py-1 rounded-[9px] text-xs font-medium shrink-0"
+          >
+            Retry
+          </button>
         </div>
       )}
 
@@ -1200,10 +1226,11 @@ export function CallRecordsView({
                     key: 'INTERNAL',
                     label: 'Internal Calls',
                     icon: ArrowLeftRight,
-                    iconColor: 'text-indigo-700 dark:text-indigo-300',
+                    iconColor: 'text-purple-700 dark:text-purple-300',
                   },
                 ] as const
               ).map(({ key, label, icon: Icon, iconColor }) => {
+                const summaryUnavailable = Boolean(errorMsg) && !summaryLoaded;
                 const bucket = directionSummary[key];
                 const totalAll = directionSummary.ALL.count;
                 const sharePct = totalAll > 0 ? ((bucket.count / totalAll) * 100).toFixed(1) : '0.0';
@@ -1229,11 +1256,15 @@ export function CallRecordsView({
                         <Icon aria-hidden="true" className={`hidden min-[440px]:block w-4 h-4 ${iconColor}`} />
                         {label.replace(' Calls', '')}
                       </div>
-                      <div className="text-xl font-bold tabular-nums text-strong [overflow-wrap:anywhere]">{bucket.count.toLocaleString()}</div>
-                      <div className="glass-track h-1 overflow-hidden rounded-full">
-                        <div className="h-full bg-[var(--workspace-accent)]" style={{ width: `${answerRate}%` }} />
+                      <div className="text-xl font-bold tabular-nums text-strong [overflow-wrap:anywhere]">
+                        {summaryUnavailable ? '—' : bucket.count.toLocaleString()}
                       </div>
-                      <div className="text-muted tabular-nums">{bucket.answeredCount} answered</div>
+                      <div className="glass-track h-1 overflow-hidden rounded-full">
+                        <div className="h-full bg-[var(--workspace-accent)]" style={{ width: `${summaryUnavailable ? 0 : answerRate}%` }} />
+                      </div>
+                      <div className="text-muted tabular-nums">
+                        {summaryUnavailable ? 'Unavailable' : `${bucket.answeredCount} answered`}
+                      </div>
                     </div>
                     <div className="hidden xl:block">
                       <div className="flex items-center justify-between gap-2">
@@ -1244,19 +1275,23 @@ export function CallRecordsView({
                           <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">{label}</span>
                         </div>
                         <span className="text-[11px] font-medium tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                          {active ? `Filtered · ${sharePct}%` : `${sharePct}% of total`}
+                          {summaryUnavailable
+                            ? 'Unavailable'
+                            : active
+                              ? `Filtered · ${sharePct}%`
+                              : `${sharePct}% of total`}
                         </span>
                       </div>
 
                       <div className="mt-2.5 flex items-baseline justify-between gap-2">
                         <div className="flex items-baseline gap-1.5">
                           <span className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
-                            {bucket.count.toLocaleString()}
+                            {summaryUnavailable ? '—' : bucket.count.toLocaleString()}
                           </span>
-                          <span className="text-xs text-slate-500 dark:text-slate-400">calls</span>
+                          {!summaryUnavailable && <span className="text-xs text-slate-500 dark:text-slate-400">calls</span>}
                         </div>
                         <span className="text-xs font-medium tabular-nums text-slate-600 dark:text-slate-300">
-                          {bucket.answeredCount.toLocaleString()} answered ({answerRate}%)
+                          {summaryUnavailable ? '—' : `${bucket.answeredCount.toLocaleString()} answered (${answerRate}%)`}
                         </span>
                       </div>
 
@@ -1265,7 +1300,7 @@ export function CallRecordsView({
                           <div
                             className="h-full rounded-l-full"
                             style={{
-                              width: `${answerRate}%`,
+                              width: `${summaryUnavailable ? 0 : answerRate}%`,
                               background:
                                 key === 'OUTBOUND'
                                   ? 'var(--dashboard-accent)'
@@ -1274,7 +1309,7 @@ export function CallRecordsView({
                                     : '#4f46e5',
                             }}
                           />
-                          {missedCount > 0 && bucket.count > 0 && (
+                          {!summaryUnavailable && missedCount > 0 && bucket.count > 0 && (
                             <div
                               className="h-full bg-amber-500/75 rounded-r-full"
                               style={{ width: `${Math.max(0, 100 - answerRate)}%` }}
@@ -1287,10 +1322,10 @@ export function CallRecordsView({
                         <div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">Talk Time</div>
                           <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                            {formatDuration(bucket.durationSec)}
+                            {summaryUnavailable ? '—' : formatDuration(bucket.durationSec)}
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                            Avg {formatDuration(avgSec)}
+                            {summaryUnavailable ? 'Unavailable' : `Avg ${formatDuration(avgSec)}`}
                           </div>
                         </div>
                         <div className="text-right">
@@ -1298,19 +1333,21 @@ export function CallRecordsView({
                             <>
                               <div className="text-[11px] text-slate-500 dark:text-slate-400">Incl. VAT / Subtotal</div>
                               <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                                {formatPhp(bucket.subscriberChargeCentavos + bucket.taxCentavos)}
+                                {summaryUnavailable ? '—' : formatPhp(bucket.subscriberChargeCentavos + bucket.taxCentavos)}
                               </div>
                               <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                                Base {formatPhp(bucket.baseCostCentavos)} · Sub {formatPhp(bucket.subscriberChargeCentavos)}
+                                {summaryUnavailable ? 'Unavailable' : `Base ${formatPhp(bucket.baseCostCentavos)} · Sub ${formatPhp(bucket.subscriberChargeCentavos)}`}
                               </div>
                             </>
                           ) : (
                             <>
                               <div className="text-[11px] text-slate-500 dark:text-slate-400">Unanswered / Other</div>
                               <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                                {missedCount.toLocaleString()}
+                                {summaryUnavailable ? '—' : missedCount.toLocaleString()}
                               </div>
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400">No PSTN toll charge</div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {summaryUnavailable ? 'Unavailable' : 'No PSTN toll charge'}
+                              </div>
                             </>
                           )}
                         </div>
@@ -1398,7 +1435,10 @@ export function CallRecordsView({
                     onClick={() => setDirection(d)}
                     className="glass-seg-btn text-slate-700 dark:text-slate-300"
                   >
-                    {label} <span className="opacity-65 ml-1 tabular-nums">{count}</span>
+                    {label}{' '}
+                    <span className="opacity-65 ml-1 tabular-nums">
+                      {errorMsg && !summaryLoaded ? '—' : count}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -1630,7 +1670,9 @@ export function CallRecordsView({
           <div className="glass-panel overflow-hidden">
             <div className="px-4 py-2.5 border-b border-line flex flex-wrap items-center justify-between gap-2 text-xs">
               <span role="status" className="text-muted tabular-nums">
-                {total.toLocaleString()} logical call{total === 1 ? '' : 's'}
+                {errorMsg && !summaryLoaded
+                  ? 'Call count unavailable'
+                  : `${total.toLocaleString()} logical call${total === 1 ? '' : 's'}`}
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 <label className="inline-flex items-center gap-1.5 text-muted">
@@ -1672,7 +1714,7 @@ export function CallRecordsView({
                 </label>
                 <button type="button" className="glass-btn-secondary inline-flex items-center gap-1 px-2 py-2"
                   aria-label={sortDir === 'desc' ? 'Sort ascending' : 'Sort descending'} onClick={() => handleSort(sortBy)}>
-                  {sortDir === 'desc' ? <ArrowDown size={15}/> : <ArrowUp size={15}/>}
+                  {sortDir === 'desc' ? <ArrowDown size={15} aria-hidden="true" /> : <ArrowUp size={15} aria-hidden="true" />}
                   {sortDir === 'desc' ? 'Desc' : 'Asc'}
                 </button>
               </div>
@@ -1706,7 +1748,7 @@ export function CallRecordsView({
                 ))}
               </ul>
             )}
-            <div className={calls.length ? 'hidden lg:block overflow-x-auto' : 'overflow-x-auto'}>
+            <div tabIndex={0} role="region" aria-label="Call records table" className={calls.length ? 'hidden lg:block overflow-x-auto' : 'overflow-x-auto'}>
               <table className={`w-full text-xs ${density === 'compact' ? 'calls-table-compact' : ''}`}>
                 <caption className="sr-only">Call records</caption>
                 <thead className="hidden lg:table-header-group glass-subsurface border-b text-slate-600 dark:text-slate-400">
@@ -1851,7 +1893,9 @@ export function CallRecordsView({
 
             <div className="px-4 py-3 border-t border-line flex items-center justify-between text-xs text-muted">
               <span className="tabular-nums">
-                Showing {calls.length} of {total.toLocaleString()} logical calls · Page {page} of {totalPages}
+                {errorMsg && !summaryLoaded
+                  ? 'Call records unavailable'
+                  : `Showing ${calls.length} of ${total.toLocaleString()} logical calls · Page ${page} of ${totalPages}`}
               </span>
               <div className="flex items-center gap-1.5">
                 <button
@@ -1898,7 +1942,7 @@ export function CallRecordsView({
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
               <div className="glass-panel p-4">
                 <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-                  <UserX className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <UserX aria-hidden="true" className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                   <span>Exception Calls</span>
                 </div>
                 <div className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
@@ -1951,7 +1995,7 @@ export function CallRecordsView({
             )}
 
             <div className="relative flex-1 min-w-[200px]">
-              <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" />
+              <Search aria-hidden="true" className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" />
               <input
                 type="text"
                 value={search}
@@ -1967,7 +2011,7 @@ export function CallRecordsView({
                   className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                   aria-label="Clear search"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X aria-hidden="true" className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
@@ -2011,7 +2055,7 @@ export function CallRecordsView({
                   {unknownByExtension.length} extension {unknownByExtension.length === 1 ? 'group' : 'groups'} · Click row to filter calls
                 </span>
               </div>
-              <div className="overflow-x-auto max-h-60">
+              <div tabIndex={0} role="region" aria-label="Unattributed extensions summary table" className="overflow-x-auto max-h-60">
                 <table className="w-full text-xs">
                   <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400 sticky top-0">
                     <tr>
@@ -2081,7 +2125,7 @@ export function CallRecordsView({
           {/* Matching Calls Table */}
           <div className="glass-panel overflow-hidden">
             {!isExtensionView ? (
-              <div className="overflow-x-auto">
+              <div tabIndex={0} role="region" aria-label={isTrunkView ? 'Unmapped trunks table' : 'Unmapped account codes table'} className="overflow-x-auto">
                 <h2 className="px-4 py-3 text-sm font-semibold">{isTrunkView ? 'Unmapped trunks by PBX' : 'Unmapped account codes'}</h2>
                 <table className="w-full text-xs whitespace-nowrap text-left">
                   <thead className="glass-subsurface text-muted"><tr>
@@ -2126,7 +2170,7 @@ export function CallRecordsView({
                 Click any call to inspect SMDR & rating trace
               </span>
             </div>
-            <div className="overflow-x-auto">
+            <div tabIndex={0} role="region" aria-label="Calls from unknown or unassigned extensions table" className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead className="glass-subsurface border-b text-slate-600 dark:text-slate-400">
                   <tr>
@@ -2232,7 +2276,7 @@ export function CallRecordsView({
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
                   aria-label="Previous exception page"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <ChevronLeft aria-hidden="true" className="w-3.5 h-3.5" />
                 </button>
                 <button
                   disabled={unknownPage >= unknownTotalPages}
@@ -2240,7 +2284,7 @@ export function CallRecordsView({
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
                   aria-label="Next exception page"
                 >
-                  <ChevronRight className="w-3.5 h-3.5" />
+                  <ChevronRight aria-hidden="true" className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
@@ -2268,7 +2312,7 @@ export function CallRecordsView({
             </div>
             <div className="glass-panel p-4">
               <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
-                <PhoneOff className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                <PhoneOff aria-hidden="true" className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                 <span>Zero-Usage Total</span>
               </div>
               <div className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
@@ -2284,7 +2328,7 @@ export function CallRecordsView({
             </div>
             <div className="glass-panel p-4">
               <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <AlertTriangle aria-hidden="true" className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                 <span>Collection Gap Silence</span>
               </div>
               <div className="text-2xl font-bold font-display tabular-nums text-amber-700 dark:text-amber-300 mt-1.5">
@@ -2334,7 +2378,7 @@ export function CallRecordsView({
                       </div>
                       <div className="text-slate-600 dark:text-slate-400 tabular-nums mt-0.5">
                         {sg.callsInPeriod.toLocaleString()} calls captured in period · {sg.connectedPbxCount}/{sg.pbxCount} PBX connected
-                        {sg.lastRecordAt ? ` · Last record ${formatTimestamp(sg.lastRecordAt)}` : ' · No records received'}
+                        {sg.lastRecordAt ? ` · Last record ${formatServerTime(sg.lastRecordAt)}` : ' · No records received'}
                       </div>
                     </div>
                     <div className="text-right">
@@ -2377,7 +2421,7 @@ export function CallRecordsView({
             </div>
 
             <div className="relative flex-1 min-w-[200px]">
-              <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" />
+              <Search aria-hidden="true" className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" />
               <input
                 type="text"
                 value={search}
@@ -2393,7 +2437,7 @@ export function CallRecordsView({
                   className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                   aria-label="Clear search"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X aria-hidden="true" className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
@@ -2438,7 +2482,7 @@ export function CallRecordsView({
 
           {/* Assigned Inventory Zero Usage Table */}
           <div className="@container glass-panel overflow-hidden [overflow-wrap:anywhere]">
-            <div className="overflow-x-auto">
+            <div tabIndex={0} role="region" aria-label="Zero usage inventory table" className="overflow-x-auto">
               <table aria-label="Zero usage inventory" className="w-full text-xs @max-[940px]:block">
                 <thead className="@max-[940px]:sr-only glass-subsurface border-b text-slate-600 dark:text-slate-400">
                   <tr>
@@ -2536,7 +2580,7 @@ export function CallRecordsView({
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
                   aria-label="Previous zero usage page"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <ChevronLeft aria-hidden="true" className="w-3.5 h-3.5" />
                 </button>
                 <button
                   disabled={zeroPage >= zeroTotalPages}
@@ -2544,7 +2588,7 @@ export function CallRecordsView({
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
                   aria-label="Next zero usage page"
                 >
-                  <ChevronRight className="w-3.5 h-3.5" />
+                  <ChevronRight aria-hidden="true" className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>

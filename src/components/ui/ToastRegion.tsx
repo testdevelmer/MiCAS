@@ -49,6 +49,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     const trimmed = message.trim();
     if (!trimmed) return;
     const id = nextIdRef.current++;
+    while (timersRef.current.size >= 5) {
+      const oldestId = timersRef.current.keys().next().value;
+      if (oldestId === undefined) break;
+      const oldestTimer = timersRef.current.get(oldestId);
+      if (oldestTimer !== undefined) window.clearTimeout(oldestTimer);
+      timersRef.current.delete(oldestId);
+    }
     setToasts((prev) => [...prev.slice(-4), { id, tone, message: trimmed }]);
     const duration = tone === 'error' ? 7000 : 4000;
     const timer = window.setTimeout(() => {
@@ -89,7 +96,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
 function ToastRegion({ toasts, onDismiss }: { toasts: ToastItem[]; onDismiss: (id: number) => void }) {
   return (
-    <div aria-live="polite" aria-atomic="false" className="ui-toast-region">
+    <div className="ui-toast-region">
       {toasts.map((toast) => {
         const Icon =
           toast.tone === 'success' ? CheckCircle2 : toast.tone === 'error' ? AlertCircle : Info;

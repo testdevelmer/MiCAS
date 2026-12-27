@@ -50,7 +50,8 @@ export function resolvePlanAndTrunkForControllerCall(
         `SELECT tg.id as trunk_group_id, tg.trunk_type, tg.tariff_plan_id
          FROM trunks t
          JOIN trunk_groups tg ON tg.id = t.trunk_group_id
-         WHERE t.pbx_id = ? AND UPPER(TRIM(t.trunk_identifier)) = UPPER(TRIM(?))`
+         WHERE t.pbx_id = ? AND UPPER(TRIM(t.trunk_identifier)) = UPPER(TRIM(?))
+         ORDER BY t.id LIMIT 1`
       )
       .get(params.pbxId, params.trunkIdentifier) as
       | { trunk_group_id: number; trunk_type: string; tariff_plan_id: number | null }
@@ -139,15 +140,64 @@ export function resolvePublishedRateVersionForDate(
   return row ?? null;
 }
 
+const DEFAULT_BUSINESS_TIMEZONE = 'Asia/Manila';
+
+export function isoDateInTimeZone(date: Date, timeZone?: string | null): string {
+  const candidates = [timeZone?.trim(), DEFAULT_BUSINESS_TIMEZONE].filter(Boolean) as string[];
+  for (const tz of candidates) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: tz,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(date);
+      const y = parts.find((p) => p.type === 'year')?.value;
+      const m = parts.find((p) => p.type === 'month')?.value;
+      const d = parts.find((p) => p.type === 'day')?.value;
+      if (y && m && d) return `${y}-${m}-${d}`;
+    } catch {
+      // Try next fallback timezone
+    }
+  }
+  return date.toISOString().slice(0, 10);
+}
+
+export function getBusinessTimezone(scope?: { pbxId?: number | null; siteId?: number | null }): string {
+  if (scope?.pbxId) {
+    const row = db
+      .prepare('SELECT s.timezone FROM pbx_systems p JOIN sites s ON s.id = p.site_id WHERE p.id = ?')
+      .get(scope.pbxId) as { timezone: string | null } | undefined;
+    if (row?.timezone?.trim()) return row.timezone.trim();
+  }
+  if (scope?.siteId) {
+    const row = db
+      .prepare('SELECT timezone FROM sites WHERE id = ?')
+      .get(scope.siteId) as { timezone: string | null } | undefined;
+    if (row?.timezone?.trim()) return row.timezone.trim();
+  }
+  const ent = db
+    .prepare('SELECT timezone FROM enterprises ORDER BY id LIMIT 1')
+    .get() as { timezone: string | null } | undefined;
+  return ent?.timezone?.trim() || DEFAULT_BUSINESS_TIMEZONE;
+}
+
+export function getBusinessTodayIso(
+  scope?: { pbxId?: number | null; siteId?: number | null },
+  now: Date = new Date()
+): string {
+  return isoDateInTimeZone(now, getBusinessTimezone(scope));
+}
+
 export function resolveCurrentActivePublishedRateVersion(
   tariffPlanId: number,
-  todayIso: string = new Date().toISOString().slice(0, 10)
+  todayIso: string = getBusinessTodayIso()
 ): PublishedRateVersionSummary | null {
   // The cached flag can outlive a version's end date or lag a scheduled start.
   return resolvePublishedRateVersionForDate(tariffPlanId, todayIso);
 }
 
-export function currentPublishedVersionIds(todayIso = new Date().toISOString().slice(0, 10)): number[] {
+export function currentPublishedVersionIds(todayIso: string = getBusinessTodayIso()): number[] {
   const plans = db.prepare('SELECT id FROM tariff_plans').all() as Array<{ id: number }>;
   const ids: number[] = [];
   for (const plan of plans) {
@@ -289,7 +339,7 @@ export function resolveEffectiveTariffForCall(
   }
 
   const usedOverride = Boolean(options?.useCurrentActiveTariff);
-  const todayIso = options?.todayIso ?? new Date().toISOString().slice(0, 10);
+  const todayIso = options?.todayIso ?? getBusinessTodayIso({ pbxId: params.pbxId });
   const rv = usedOverride
     ? resolveCurrentActivePublishedRateVersion(ctx.tariffPlanId, todayIso)
     : resolvePublishedRateVersionForDate(ctx.tariffPlanId, params.callStartedAt);
@@ -309,7 +359,7 @@ export function resolveEffectiveTariffForCall(
       noEffectiveTariffReason: buildNoEffectiveTariffReason(
         ctx.tariffPlanId,
         ctx.tariffPlanName,
-        params.callStartedAt.slice(0, 10),
+        usedOverride ? todayIso : params.callStartedAt.slice(0, 10),
         usedOverride
       ),
       usedOverride,
@@ -356,30 +406,32 @@ export function rateStoredCall(c: {
 export function saveRepricedCharge(
   callId: number, ctx: Pick<EffectiveTariffResolution, 'tariffPlanId' | 'rateVersionId'>, trace: RatingTrace
 ) {
-  const sourceRawRecordId = db.prepare(`
-    SELECT leg.raw_record_id
-    FROM call_charges cc
-    JOIN call_legs leg ON leg.logical_call_id = cc.logical_call_id
-      AND leg.raw_record_id = CASE WHEN json_valid(cc.trace_json) THEN json_extract(cc.trace_json, '$.sourceRawRecordId') END
-    WHERE cc.logical_call_id = ?
-    ORDER BY cc.id DESC LIMIT 1
-  `).pluck().get(callId);
-  db.prepare(
-    'UPDATE logical_calls SET billing_status = ?, base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ? WHERE id = ?'
-  ).run(trace.status, trace.baseSubtotalCentavos, trace.subscriberChargeCentavos, trace.taxCentavos, callId);
-  db.prepare(
-    `INSERT INTO call_charges (logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id,
-       base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    callId, ctx.tariffPlanId, ctx.rateVersionId, trace.matchedPatternId, trace.baseSubtotalCentavos,
-    trace.subscriberChargeCentavos, trace.taxCentavos, JSON.stringify({ ...trace, sourceRawRecordId })
-  );
+  db.transaction(() => {
+    const sourceRawRecordId = db.prepare(`
+      SELECT leg.raw_record_id
+      FROM call_charges cc
+      JOIN call_legs leg ON leg.logical_call_id = cc.logical_call_id
+        AND leg.raw_record_id = CASE WHEN json_valid(cc.trace_json) THEN json_extract(cc.trace_json, '$.sourceRawRecordId') END
+      WHERE cc.logical_call_id = ?
+      ORDER BY cc.id DESC LIMIT 1
+    `).pluck().get(callId);
+    db.prepare(
+      'UPDATE logical_calls SET billing_status = ?, base_cost_centavos = ?, subscriber_charge_centavos = ?, tax_centavos = ? WHERE id = ?'
+    ).run(trace.status, trace.baseSubtotalCentavos, trace.subscriberChargeCentavos, trace.taxCentavos, callId);
+    db.prepare(
+      `INSERT INTO call_charges (logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id,
+         base_cost_centavos, subscriber_charge_centavos, tax_centavos, trace_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      callId, ctx.tariffPlanId, ctx.rateVersionId, trace.matchedPatternId, trace.baseSubtotalCentavos,
+      trace.subscriberChargeCentavos, trace.taxCentavos, JSON.stringify({ ...trace, sourceRawRecordId })
+    );
+  })();
 }
 
 export function refreshActiveRateVersionForPlan(
   tariffPlanId: number,
-  todayIso: string = new Date().toISOString().slice(0, 10)
+  todayIso: string = getBusinessTodayIso()
 ): number | null {
   db.prepare('UPDATE rate_versions SET is_active = 0 WHERE tariff_plan_id = ?').run(tariffPlanId);
   const inForce = resolvePublishedRateVersionForDate(tariffPlanId, todayIso);

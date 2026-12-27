@@ -21,7 +21,7 @@ export function measureTrunkLoad(intervals: TrunkInterval[], capacity: number | 
     if (interval.end <= interval.start) continue;
     events.push({ at: interval.start, interval, delta: 1 }, { at: interval.end, interval, delta: -1 });
   }
-  events.sort((a, b) => a.at - b.at);
+  events.sort((a, b) => a.at - b.at || a.delta - b.delta);
   const activeCalls = new Map<number, number>();
   const activeChannels = new Map<string, number>();
   let peakCalls = 0;
@@ -138,7 +138,11 @@ export function getTrunkConcurrency(filters: ReportFilterInput, where: { whereSq
   }>();
   for (const row of rows) {
     const route = row.groupId ? `TG:${row.groupId}` : `ID:${row.trunk}`;
-    const starting = Date.parse(row.startedAt);
+    const normalizedStart = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(row.startedAt)
+      ? `${row.startedAt.replace(' ', 'T')}Z`
+      : row.startedAt;
+    const starting = Date.parse(normalizedStart);
+    if (!Number.isFinite(starting)) continue;
     const start = Math.max(from, starting);
     const end = Math.min(until, starting + row.durationSec * 1000);
     if (!(start < end)) continue;
@@ -150,7 +154,7 @@ export function getTrunkConcurrency(filters: ReportFilterInput, where: { whereSq
     }
     const trunk = `${row.pbxId}:${row.trunk}`;
     const previous = previousByTrunk.get(trunk);
-    const tolerance = /T\d{2}:\d{2}:00/.test(row.startedAt) ? 60_000 : 0;
+    const tolerance = /[T ]\d{2}:\d{2}:00/.test(row.startedAt) ? 60_000 : 0;
     const targetMatches = previous?.target && [row.callingParty, row.calledParty].includes(previous.target);
     const callId = !row.callIdentifier && previous?.transfer && targetMatches && starting <= previous.end + tolerance
       ? previous.estimatedCallId : row.callId;

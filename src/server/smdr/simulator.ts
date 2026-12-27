@@ -2,7 +2,11 @@ import net from 'net';
 import { randomInt } from 'node:crypto';
 import { encodeFixedWidthRecord } from './profiles.ts';
 
-export const SIMULATOR_PORT = Number(process.env.SMDR_SIMULATOR_PORT || 11752);
+const parsedSimulatorPort = Number(process.env.SMDR_SIMULATOR_PORT || 11752);
+export const SIMULATOR_PORT =
+  Number.isInteger(parsedSimulatorPort) && parsedSimulatorPort >= 0 && parsedSimulatorPort <= 65535
+    ? parsedSimulatorPort
+    : 11752;
 
 const clients = new Set<net.Socket>();
 const pendingFragments = new Map<net.Socket, { tail: string; timer: ReturnType<typeof setTimeout> }>();
@@ -202,13 +206,14 @@ export function startSmdrSimulator(): Promise<number> {
   return new Promise((resolve) => {
     const srv = net.createServer((socket) => {
       clients.add(socket);
-      socket.on('close', () => {
+      const cleanupSocket = () => {
         clients.delete(socket);
         const pending = pendingFragments.get(socket);
         if (pending) clearTimeout(pending.timer);
         pendingFragments.delete(socket);
-      });
-      socket.on('error', () => clients.delete(socket));
+      };
+      socket.on('close', cleanupSocket);
+      socket.on('error', cleanupSocket);
     });
     const onStartupError = (err: Error) => {
       console.warn(`[SMDR Simulator] Unable to bind 127.0.0.1:${SIMULATOR_PORT}: ${err.message}`);

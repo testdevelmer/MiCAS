@@ -38,7 +38,9 @@ export function PeriodComparison({
   const chartTheme = useMemo(() => getChartTheme(isDark, resolvedHue), [isDark, resolvedHue]);
 
   const request = JSON.stringify({ reportType, filters });
-  const validRange = filters.startDate && filters.endDate && filters.startDate <= filters.endDate;
+  const hasBothDates = Boolean(filters.startDate && filters.endDate);
+  const invertedRange = Boolean(filters.startDate && filters.endDate && filters.startDate > filters.endDate);
+  const validRange = hasBothDates && !invertedRange;
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [drilldown, setDrilldown] = useState<Drilldown | null>(null);
   const [metric, setMetric] = useState<Metric | null>(null);
@@ -57,7 +59,11 @@ export function PeriodComparison({
     if (validRange) {
       apiFetch<Comparison>('/api/v1/reports/compare', { method: 'POST', body: request, signal: controller.signal })
         .then((result) => { if (!controller.signal.aborted) setComparison(result); })
-        .catch((err) => { if (!controller.signal.aborted) setError(err.message); });
+        .catch((err) => {
+          if (!controller.signal.aborted) {
+            setError(err instanceof Error ? err.message : 'Unable to load period comparison.');
+          }
+        });
     }
     return () => controller.abort();
   }, [request, validRange, refreshKey]);
@@ -70,7 +76,11 @@ export function PeriodComparison({
     const body = JSON.stringify({ ...JSON.parse(request), metric, period, page });
     apiFetch<Drilldown>('/api/v1/reports/compare', { method: 'POST', body, signal: controller.signal })
       .then((result) => { if (!controller.signal.aborted) setDrilldown(result); })
-      .catch((err) => { if (!controller.signal.aborted) setDrillError(err.message); });
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setDrillError(err instanceof Error ? err.message : 'Unable to load contributing calls.');
+        }
+      });
     return () => controller.abort();
   }, [request, metric, period, page, comparison]);
 
@@ -98,10 +108,17 @@ export function PeriodComparison({
           const prev = comparison.previous.totals[id];
           const diff = cur - prev;
           const pct = prev > 0 ? `${diff > 0 ? '+' : ''}${Math.round(((cur - prev) * 1000) / prev) / 10}%` : '—';
+          const positiveGood = id !== 'unanswered' && id !== 'carrierCost';
+          const varianceColor =
+            diff === 0
+              ? chartTheme.muted
+              : (positiveGood ? diff > 0 : diff < 0)
+                ? chartTheme.good
+                : chartTheme.warn;
           return formatChartTooltipHtml(chartTheme, labels[idx], [
             { name: 'Current', value: fmt(cur), color: chartTheme.accent },
             { name: 'Previous', value: fmt(prev), color: chartTheme.muted },
-            { name: 'Variance', value: `${diff > 0 ? '+' : ''}${fmt(diff)} (${pct})`, color: diff >= 0 ? chartTheme.good : chartTheme.warn },
+            { name: 'Variance', value: `${diff > 0 ? '+' : ''}${fmt(diff)} (${pct})`, color: varianceColor },
           ]);
         },
       },
@@ -195,9 +212,10 @@ export function PeriodComparison({
           )}
         </div>
 
-        {!validRange && <p>Select both report dates to compare with the preceding period of equal length.</p>}
-        {error && <p role="alert">{error}</p>}
-        {validRange && !comparison && !error && <p>Loading comparison…</p>}
+        {!hasBothDates && <p>Select both report dates to compare with the preceding period of equal length.</p>}
+        {invertedRange && <p role="alert" className="text-red-700 dark:text-red-300">Start date must be on or before end date to compare periods.</p>}
+        {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
+        {validRange && !comparison && !error && <p role="status">Loading comparison…</p>}
         {comparison && (
           <>
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
@@ -208,11 +226,11 @@ export function PeriodComparison({
                   </span>
                   <span className="inline-flex items-center gap-3">
                     <span className="inline-flex items-center gap-1">
-                      <i className="inline-block w-2 h-2 rounded-xs" style={{ background: chartTheme.accent }} />
+                      <i aria-hidden="true" className="inline-block w-2 h-2 rounded-xs" style={{ background: chartTheme.accent }} />
                       Current
                     </span>
                     <span className="inline-flex items-center gap-1">
-                      <i className="inline-block w-2 h-2 rounded-xs bg-slate-400/60" />
+                      <i aria-hidden="true" className="inline-block w-2 h-2 rounded-xs bg-slate-400/60" />
                       Previous
                     </span>
                   </span>
@@ -244,7 +262,7 @@ export function PeriodComparison({
                   const delta = current - previous;
                   const pct = previous > 0 ? Math.round(((current - previous) * 1000) / previous) / 10 : null;
                   const format = (n: number) => (currency ? formatPhp(n) : n.toLocaleString());
-                  const positiveGood = id !== 'unanswered';
+                  const positiveGood = id !== 'unanswered' && id !== 'carrierCost';
                   const deltaTone =
                     delta === 0
                       ? 'text-slate-500 dark:text-slate-400'
@@ -284,7 +302,7 @@ export function PeriodComparison({
               <div className="space-y-2 border-t border-[var(--glass-line)] pt-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-semibold">{metrics.find((item) => item.id === metric)?.label} · Contributing records</h3>
-                  <div className="glass-seg">
+                  <div className="glass-seg" role="group" aria-label="Comparison period">
                     {(['current', 'previous'] as const).map((item) => (
                       <button type="button" key={item} className="glass-seg-btn" aria-pressed={period === item}
                         onClick={() => { setPeriod(item); setPage(1); }}>
@@ -293,8 +311,8 @@ export function PeriodComparison({
                     ))}
                   </div>
                 </div>
-                {drillError && <p role="alert">{drillError}</p>}
-                {!drilldown && !drillError && <p>Loading records…</p>}
+                {drillError && <p role="alert" className="text-red-700 dark:text-red-300">{drillError}</p>}
+                {!drilldown && !drillError && <p role="status">Loading records…</p>}
                 {drilldown?.items.length === 0 && <p>No contributing calls in this period.</p>}
                 {!!drilldown?.items.length && (
                   <ul className="max-h-64 divide-y divide-[var(--glass-line)] overflow-auto">
@@ -303,7 +321,7 @@ export function PeriodComparison({
                         <button type="button" className="w-full px-2 py-2 text-left hover:bg-[var(--glass-hover)]"
                           onClick={() => setCallId(call.id)}>
                           <span className="font-semibold">#{call.id} · {call.calling_party} → {call.called_party}</span>
-                          <span className="mx-2">{formatTimestamp(call.started_at)} · {call.outcome}</span>
+                          <span className="mx-2">{formatTimestamp(call.started_at)} UTC · {call.outcome}</span>
                           {metric === 'carrierCost' && <span>{formatPhp(call.base_cost_centavos)}</span>}
                           {metric === 'internalCharges' && <span>{formatPhp(call.subscriber_charge_centavos)}</span>}
                         </button>

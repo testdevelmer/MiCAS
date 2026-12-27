@@ -1,5 +1,5 @@
 import { ArrowUpRight, RotateCcw } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -156,6 +156,9 @@ export function CallVolumeTrendsPanel({
   onNavigateCalls,
 }: CallVolumeTrendsPanelProps) {
   const { dark, accentHue } = useDocumentTheme();
+  const gradientPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const primaryGradientId = `${gradientPrefix}-vol-primary`;
+  const secondaryGradientId = `${gradientPrefix}-vol-secondary`;
   const chartTheme = useMemo(() => getChartTheme(dark, accentHue), [dark, accentHue]);
   const isDeptScoped = isDepartmentScopedRole(userRole);
 
@@ -187,9 +190,12 @@ export function CallVolumeTrendsPanel({
   }, [periodId]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    // Series keys represent rank, so a different metric can put a new extension at the same key.
+    // Series keys represent rank, so scope/metric changes can map a new extension to the same key.
     setHiddenSeriesKeys({});
+  }, [periodId, metric, departmentFilter, selectedExtension]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     apiFetch<VolumeTrendsResponse>(request.url, { signal: controller.signal })
       .then(data => {
         if (!controller.signal.aborted) setResult({ request, data });
@@ -273,6 +279,11 @@ export function CallVolumeTrendsPanel({
   function handleDrillToCalls() {
     if (!onNavigateCalls || !hasCalls) return;
     const ext = selectedExtension;
+    const departmentLabel = departmentFilter === 'unassigned'
+      ? 'Unassigned dept'
+      : departmentFilter
+        ? departments.find((d) => String(d.id) === departmentFilter)?.name ?? `Dept #${departmentFilter}`
+        : null;
     onNavigateCalls({
       billingPeriodId: periodId,
       periodLabel,
@@ -284,6 +295,7 @@ export function CallVolumeTrendsPanel({
           : {}),
       scopeLabel: [
         periodLabel,
+        departmentLabel,
         ext ? (ext === 'Unassigned' ? 'Unassigned ext' : `Ext ${ext}`) : null,
       ]
         .filter(Boolean)
@@ -370,7 +382,9 @@ export function CallVolumeTrendsPanel({
           >
             <option value="">All extensions</option>
             {selectedExtension && !topExtensionsChartData.some(ext => ext.extension === selectedExtension) && (
-              <option value={selectedExtension}>{selectedExtension}</option>
+              <option value={selectedExtension}>
+                {selectedExtension === 'Unassigned' ? 'Unassigned' : `Ext ${selectedExtension}`}
+              </option>
             )}
             {topExtensionsChartData.length > 0 && (
               <optgroup label="Top extensions">
@@ -432,7 +446,7 @@ export function CallVolumeTrendsPanel({
               }}
               className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Reset</span>
             </button>
           )}
@@ -444,7 +458,7 @@ export function CallVolumeTrendsPanel({
               className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
             >
               <span>View calls</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
+              <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -562,11 +576,11 @@ export function CallVolumeTrendsPanel({
                 ) : (
                   <AreaChart data={hourlyBillingData} margin={{ top: 8, right: 8, left: 0, bottom: 2 }}>
                     <defs>
-                      <linearGradient id="micasVolPrimary" x1="0" y1="0" x2="0" y2="1">
+                      <linearGradient id={primaryGradientId} x1="0" y1="0" x2="0" y2="1">
                         <stop offset="5%" stopColor={chartTheme.accent} stopOpacity={0.34} />
                         <stop offset="95%" stopColor={chartTheme.accent} stopOpacity={0.02} />
                       </linearGradient>
-                      <linearGradient id="micasVolSecondary" x1="0" y1="0" x2="0" y2="1">
+                      <linearGradient id={secondaryGradientId} x1="0" y1="0" x2="0" y2="1">
                         <stop offset="5%" stopColor={chartTheme.muted} stopOpacity={0.28} />
                         <stop offset="95%" stopColor={chartTheme.muted} stopOpacity={0.02} />
                       </linearGradient>
@@ -631,7 +645,7 @@ export function CallVolumeTrendsPanel({
                       name="Billable"
                       stroke={chartTheme.accent}
                       strokeWidth={2}
-                      fill="url(#micasVolPrimary)"
+                      fill={`url(#${primaryGradientId})`}
                       activeDot={{ r: 4, strokeWidth: 0, fill: chartTheme.accent }}
                     />
                     <Area
@@ -640,7 +654,7 @@ export function CallVolumeTrendsPanel({
                       name="Non-billable"
                       stroke={chartTheme.muted}
                       strokeWidth={1.75}
-                      fill="url(#micasVolSecondary)"
+                      fill={`url(#${secondaryGradientId})`}
                       activeDot={{ r: 4, strokeWidth: 0, fill: chartTheme.muted }}
                     />
                   </AreaChart>
@@ -659,7 +673,7 @@ export function CallVolumeTrendsPanel({
                       aria-pressed={!isHidden}
                       disabled={!isHidden && visibleSeries === 1}
                       onClick={() => toggleSeriesVisibility(s.key)}
-                      className={`inline-flex items-center gap-1.5 whitespace-nowrap transition-opacity ${
+                      className={`inline-flex items-center gap-1.5 whitespace-nowrap transition-opacity disabled:cursor-not-allowed ${
                         isHidden ? 'opacity-40 line-through' : 'opacity-100'
                       } text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white`}
                     >

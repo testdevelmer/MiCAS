@@ -1,9 +1,10 @@
 import { IMPORT_LIMIT, uploadLimitMessage } from '../lib/upload-limits.ts';
-import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
 import { Check, Copy, RefreshCw, Upload } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { SmdrLiveVerification } from '../components/SmdrLiveVerification.tsx';
-import { apiFetch, formatTimestamp } from '../lib/api.ts';
+import { getTabId, getTabPanelId, Tabs } from '../components/ui/Tabs.tsx';
+import { apiFetch } from '../lib/api.ts';
+import { formatServerTime, localYear } from '../lib/date.ts';
 import type { UserRole } from '../types/smdr.ts';
 
 const recoveryIssues = {
@@ -87,16 +88,34 @@ function buildByteRuler(length: number) {
 export function SmdrInspectorView({
   userRole,
   onAlertsChanged,
-  initialQuarantine, siteFilter, onShowAllSites,
+  initialQuarantine, routeTab, onRouteTabChange, siteFilter, onShowAllSites,
 }: {
   userRole?: UserRole;
   onAlertsChanged?: () => void;
   initialQuarantine: boolean;
+  routeTab?: string;
+  onRouteTabChange?: (tab: string) => void;
   siteFilter: string;
   onShowAllSites: () => void;
 }) {
   const canManageSmdr = !userRole || userRole === 'Super Administrator' || userRole === 'System Administrator';
-  const [subTab, setSubTab] = useState<'raw' | 'quarantine' | 'stream' | 'import' | 'map'>(initialQuarantine ? 'quarantine' : 'stream');
+  type InspectorTabId = 'raw' | 'quarantine' | 'stream' | 'import' | 'map';
+  const resolveInspectorTab = (raw?: string): InspectorTabId => {
+    if (raw === 'raw' || raw === 'quarantine' || raw === 'map') return raw;
+    if (raw === 'import' && canManageSmdr) return raw;
+    return initialQuarantine ? 'quarantine' : 'stream';
+  };
+  const [subTab, setSubTabState] = useState<InspectorTabId>(() => resolveInspectorTab(routeTab));
+  useEffect(() => {
+    setSubTabState(resolveInspectorTab(routeTab));
+  }, [routeTab, initialQuarantine, canManageSmdr]);
+  const setSubTab = (next: InspectorTabId) => {
+    if (onRouteTabChange) {
+      onRouteTabChange(next);
+    } else {
+      setSubTabState(next);
+    }
+  };
   const siteId = siteFilter === 'all' ? undefined : Number(siteFilter);
   const [loadedSite, setLoadedSite] = useState<string | null>(null);
   const [failedPage, setFailedPage] = useState<number | null>(null);
@@ -116,11 +135,11 @@ export function SmdrInspectorView({
   const [pasteContent, setPasteContent] = useState('');
   const [importPbxId, setImportPbxId] = useState('');
   const [importScopeMode, setImportScopeMode] = useState<'auto' | 'year' | 'range'>('auto');
-  const [importYear, setImportYear] = useState(String(new Date().getUTCFullYear()));
+  const [importYear, setImportYear] = useState(() => String(localYear()));
   const [importStartDate, setImportStartDate] = useState('');
   const [importEndDate, setImportEndDate] = useState('');
   const [reprocessScopeMode, setReprocessScopeMode] = useState<'persisted' | 'year' | 'range'>('persisted');
-  const [reprocessYear, setReprocessYear] = useState(String(new Date().getUTCFullYear()));
+  const [reprocessYear, setReprocessYear] = useState(() => String(localYear()));
   const [reprocessStartDate, setReprocessStartDate] = useState('');
   const [reprocessEndDate, setReprocessEndDate] = useState('');
   const [loading, setLoading] = useState(true);
@@ -183,8 +202,16 @@ export function SmdrInspectorView({
   const [burstSending, setBurstSending] = useState(false);
 
   const loadSequence = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const rawGridRef = useRef<HTMLDivElement | null>(null);
+  const burstTimerRef = useRef<number | null>(null);
+  const copiedRawTimerRef = useRef<number | null>(null);
+  const auditAbortRef = useRef<AbortController | null>(null);
 
   async function loadData(page = pagination.page) {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     const sequence = ++loadSequence.current;
     setLoading(true);
     setErrorMsg('');
@@ -192,10 +219,10 @@ export function SmdrInspectorView({
     if (siteId) query.set('siteId', String(siteId));
     try {
       const [errRes, profRes] = await Promise.all([
-        apiFetch<{ errors: QuarantineError[]; rawRecords: RawRecord[]; pagination: QuarantinePage; controllers: ControllerOption[] }>(`/api/v1/smdr/errors?${query}`),
-        apiFetch<{ profiles: ProfileSpec[] }>('/api/v1/smdr/profiles'),
+        apiFetch<{ errors: QuarantineError[]; rawRecords: RawRecord[]; pagination: QuarantinePage; controllers: ControllerOption[] }>(`/api/v1/smdr/errors?${query}`, { signal: controller.signal }),
+        apiFetch<{ profiles: ProfileSpec[] }>('/api/v1/smdr/profiles', { signal: controller.signal }),
       ]);
-      if (sequence !== loadSequence.current) return;
+      if (controller.signal.aborted || sequence !== loadSequence.current) return;
       setErrors(errRes.errors);
       setPagination(errRes.pagination);
       setRawRecords(errRes.rawRecords);
@@ -212,7 +239,7 @@ export function SmdrInspectorView({
         return errRes.controllers.length === 1 && !pasteContent ? String(errRes.controllers[0].id) : '';
       });
     } catch (err) {
-      if (sequence === loadSequence.current) {
+      if (!controller.signal.aborted && sequence === loadSequence.current) {
         setFailedPage(page);
         setLoadedSite(null);
         setErrors([]);
@@ -221,6 +248,7 @@ export function SmdrInspectorView({
         setErrorMsg(err instanceof Error ? err.message : 'Unable to load SMDR inspector records');
       }
     } finally {
+      if (loadAbortRef.current === controller) loadAbortRef.current = null;
       if (sequence === loadSequence.current) setLoading(false);
     }
   }
@@ -228,18 +256,72 @@ export function SmdrInspectorView({
   useEffect(() => {
     setFailedPage(null);
     setErrorMsg('');
+    auditAbortRef.current?.abort();
+    auditAbortRef.current = null;
+    setDiscrepancyLoading(false);
     setDiscrepancyReport(null);
     setRawInspectProfile('');
     setHoverField(null);
     if (subTab !== 'stream') void loadData(1);
-    return () => { loadSequence.current++; };
+    return () => {
+      loadSequence.current++;
+      loadAbortRef.current?.abort();
+      loadAbortRef.current = null;
+    };
   }, [subTab, siteFilter]);
+
+  useEffect(() => {
+    return () => {
+      if (burstTimerRef.current !== null) window.clearTimeout(burstTimerRef.current);
+      if (copiedRawTimerRef.current !== null) window.clearTimeout(copiedRawTimerRef.current);
+      loadAbortRef.current?.abort();
+      auditAbortRef.current?.abort();
+    };
+  }, []);
 
   // Refresh the current selection after writes, even if the operator navigated
   // to a different site or page while the request was in flight.
   useEffect(() => {
     if (revision && subTab !== 'stream') void loadData(loadedSite === siteFilter ? pagination.page : 1);
   }, [revision]);
+
+  const dataReady = !loading && loadedSite === siteFilter;
+
+  useLayoutEffect(() => {
+    if (subTab !== 'raw' || !dataReady) return;
+    const el = rawGridRef.current;
+    if (!el) return;
+
+    const syncHeight = () => {
+      if (window.innerWidth < 1024) {
+        el.style.removeProperty('--raw-panel-height');
+        return;
+      }
+      const sidebar = document.querySelector<HTMLElement>('[data-app-sidebar="desktop"]');
+      const marginBottom = sidebar ? parseFloat(getComputedStyle(sidebar).marginBottom) || 14 : 14;
+      const targetBottom = window.innerHeight - marginBottom;
+      let docTop = 0;
+      let node: HTMLElement | null = el;
+      while (node) {
+        docTop += node.offsetTop;
+        node = node.offsetParent as HTMLElement | null;
+      }
+      const nextHeight = Math.max(320, Math.floor(targetBottom - docTop));
+      el.style.setProperty('--raw-panel-height', `${nextHeight}px`);
+    };
+
+    syncHeight();
+    const observer = new ResizeObserver(syncHeight);
+    const root = el.closest<HTMLElement>('[data-inspector-root]') ?? el.parentElement;
+    if (root) observer.observe(root);
+    const header = root?.firstElementChild;
+    if (header) observer.observe(header);
+    window.addEventListener('resize', syncHeight);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', syncHeight);
+    };
+  }, [subTab, dataReady, notice, errorMsg]);
 
   async function handleEmitBurst() {
     setBurstSending(true);
@@ -255,7 +337,9 @@ export function SmdrInspectorView({
           ? `Sent ${res.sentCount} sample SMDR records over live TCP stream.`
           : `No active TCP collector sockets connected to simulator port.`
       );
-      setTimeout(() => {
+      if (burstTimerRef.current !== null) window.clearTimeout(burstTimerRef.current);
+      burstTimerRef.current = window.setTimeout(() => {
+        burstTimerRef.current = null;
         setStreamRefreshKey((key) => key + 1);
         onAlertsChanged?.();
       }, 250);
@@ -306,7 +390,6 @@ export function SmdrInspectorView({
     return { ok: true, payload: {} };
   }
 
-  const dataReady = !loading && loadedSite === siteFilter;
   const canImport = dataReady && !busy && controllers.some(c => String(c.id) === importPbxId);
 
   async function submitImport(file?: File) {
@@ -398,16 +481,26 @@ export function SmdrInspectorView({
   }
 
   async function handleRunDiscrepancyAudit() {
+    auditAbortRef.current?.abort();
+    const controller = new AbortController();
+    auditAbortRef.current = controller;
     setDiscrepancyReport(null);
     setDiscrepancyLoading(true);
     setErrorMsg('');
     try {
-      const report = await apiFetch<NonNullable<typeof discrepancyReport>>('/api/v1/smdr/discrepancies');
-      setDiscrepancyReport(report);
+      const report = await apiFetch<NonNullable<typeof discrepancyReport>>('/api/v1/smdr/discrepancies', {
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted) setDiscrepancyReport(report);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to run read-only discrepancy audit');
+      if (!controller.signal.aborted) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to run read-only discrepancy audit');
+      }
     } finally {
-      setDiscrepancyLoading(false);
+      if (auditAbortRef.current === controller) {
+        auditAbortRef.current = null;
+        setDiscrepancyLoading(false);
+      }
     }
   }
 
@@ -419,12 +512,17 @@ export function SmdrInspectorView({
   ).map((e) => e.id);
 
   async function handleCopyRaw(text: string) {
+    setErrorMsg('');
     try {
       await navigator.clipboard.writeText(text);
       setCopiedRaw(true);
-      setTimeout(() => setCopiedRaw(false), 1800);
+      if (copiedRawTimerRef.current !== null) window.clearTimeout(copiedRawTimerRef.current);
+      copiedRawTimerRef.current = window.setTimeout(() => {
+        copiedRawTimerRef.current = null;
+        setCopiedRaw(false);
+      }, 1800);
     } catch {
-      setNotice('Copy to clipboard unavailable.');
+      setErrorMsg('Copy to clipboard unavailable.');
     }
   }
 
@@ -442,7 +540,7 @@ export function SmdrInspectorView({
   const unresolvedCount = loadedSite === siteFilter ? pagination.unresolved : 0;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5" data-inspector-root>
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
@@ -454,15 +552,15 @@ export function SmdrInspectorView({
         </div>
 
         <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
-          <Tabs<typeof subTab>
-            idPrefix="inspector"
+          <Tabs
+            idPrefix="smdr-inspector"
             ariaLabel="SMDR Inspector sections"
             value={subTab}
             onChange={setSubTab}
             items={[
               { id: 'stream', label: 'Live Verification' },
               { id: 'raw', label: 'Raw vs Parsed' },
-              { id: 'quarantine', label: 'Quarantine' + (unresolvedCount > 0 ? ` (${unresolvedCount})` : '') },
+              { id: 'quarantine', label: `Quarantine${unresolvedCount > 0 ? ` (${unresolvedCount})` : ''}` },
               ...(canManageSmdr ? [{ id: 'import' as const, label: 'Import Capture' }] : []),
               { id: 'map', label: 'Field Offset Map' },
             ]}
@@ -476,7 +574,7 @@ export function SmdrInspectorView({
             }}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${subTab !== 'stream' && loading ? 'animate-spin' : ''}`} />
+            <RefreshCw aria-hidden="true" className={`w-3.5 h-3.5 ${subTab !== 'stream' && loading ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
         </div>
@@ -498,19 +596,27 @@ export function SmdrInspectorView({
           )}
         </div>
       )}
-      <div {...tabPanelProps('inspector', subTab)} className="space-y-5">
+      <div
+        id={getTabPanelId('smdr-inspector', subTab)}
+        role="tabpanel"
+        aria-labelledby={getTabId('smdr-inspector', subTab)}
+        className="space-y-5"
+      >
       {subTab !== 'stream' && !dataReady && (loading || failedPage === null) && (
         <p role="status" className="glass-panel rounded-[18px] p-5 text-xs">Loading inspector data…</p>
       )}
 
       {subTab === 'raw' && dataReady && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 ui-view-enter">
-          <div className="lg:col-span-4 glass-panel rounded-[18px] overflow-hidden flex flex-col">
-            <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between">
+        <div
+          ref={rawGridRef}
+          className="grid grid-cols-1 lg:grid-cols-12 gap-4 ui-view-enter lg:h-[var(--raw-panel-height)] lg:min-h-[320px] lg:-mb-[14px]"
+        >
+          <div className="lg:col-span-4 glass-panel rounded-[18px] overflow-hidden flex flex-col min-h-0">
+            <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between shrink-0">
               <h2 className="text-sm font-semibold">Recent Raw Captures</h2>
               <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">{rawRecords.length} lines</span>
             </div>
-            <div className="max-h-[540px] overflow-y-auto divide-y divide-[var(--glass-line)] text-xs">
+            <div className="max-h-[540px] lg:max-h-none lg:flex-1 min-h-0 overflow-y-auto divide-y divide-[var(--glass-line)] text-xs">
               {rawRecords.length === 0 ? (
                 <div className="p-6 text-center text-slate-500 dark:text-slate-400">
                   No raw SMDR captures recorded yet.
@@ -548,21 +654,21 @@ export function SmdrInspectorView({
             </div>
           </div>
 
-          <div className="lg:col-span-8 min-w-0 glass-panel rounded-[18px] p-5 space-y-4">
+          <div className="lg:col-span-8 min-w-0 glass-panel rounded-[18px] p-5 flex flex-col gap-4 min-h-0">
             {!selectedRaw ? (
               <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">
                 Select a raw SMDR capture from the left to inspect its byte-level field breakdown.
               </div>
             ) : (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
                   <div>
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                       Capture #{selectedRaw.id} · {selectedRaw.pbx_name} ({selectedRaw.record_length} chars)
                     </h2>
                     <div className="text-xs text-slate-600 dark:text-slate-400 font-mono mt-0.5">
                       Profile: {selectedRaw.detected_profile || 'unmatched'} · Status: {selectedRaw.parse_status} ·{' '}
-                      {formatTimestamp(selectedRaw.received_at)}
+                      {formatServerTime(selectedRaw.received_at)}
                     </div>
                   </div>
                   <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
@@ -586,14 +692,14 @@ export function SmdrInspectorView({
                       onClick={() => handleCopyRaw(selectedRaw.raw_text)}
                       className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px]"
                     >
-                      {copiedRaw ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedRaw ? <Check aria-hidden="true" className="w-3.5 h-3.5 text-emerald-600" /> : <Copy aria-hidden="true" className="w-3.5 h-3.5" />}
                       <span>{copiedRaw ? 'Copied' : 'Copy Raw Line'}</span>
                     </button>
                   </div>
                 </div>
 
                 {selectedRawError && (
-                  <div className="glass-subsurface border border-amber-500/30 rounded-[12px] px-3 py-2 text-xs text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2">
+                  <div className="glass-subsurface border border-amber-500/30 rounded-[12px] px-3 py-2 text-xs text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2 shrink-0">
                     <span>
                       <strong>{selectedRawError.error_code}:</strong> {selectedRawError.error_message}
                     </span>
@@ -616,7 +722,7 @@ export function SmdrInspectorView({
                   const raw = selectedRaw.raw_text;
                   const ruler = buildByteRuler(raw.length);
                   return (
-                    <div className="raw-smdr-block">
+                    <div className="raw-smdr-block shrink-0">
                       <div className="text-slate-400 dark:text-slate-500 select-none leading-tight">
                         {ruler.hundreds && <div>{ruler.hundreds}</div>}
                         <div>{ruler.tens}</div>
@@ -640,7 +746,7 @@ export function SmdrInspectorView({
                 })()}
 
                 {inspectSpec && (
-                  <div className="overflow-x-auto max-h-72">
+                  <div tabIndex={0} role="region" aria-label="SMDR extracted field slices table" className="overflow-x-auto overflow-y-auto max-h-72 lg:max-h-none lg:flex-1 min-h-0">
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                         <tr>
@@ -774,7 +880,7 @@ export function SmdrInspectorView({
                   onClick={() => handleReprocess(openIds)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[11px] font-medium whitespace-nowrap"
                 >
-                  <RefreshCw className="w-3 h-3" />
+                  <RefreshCw aria-hidden="true" className="w-3 h-3" />
                   <span>Reprocess Eligible on This Page ({openIds.length})</span>
                 </button>
               )}
@@ -828,7 +934,7 @@ export function SmdrInspectorView({
                               disabled={busy} onClick={() => handleReprocess([err.id], true)}
                               className="glass-btn-primary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
                             >
-                              <Check className="w-3 h-3" />
+                              <Check aria-hidden="true" className="w-3 h-3" />
                               <span>Accept Repeat Call</span>
                             </button>
                             <button
@@ -849,7 +955,7 @@ export function SmdrInspectorView({
                             disabled={busy} onClick={() => handleReprocess([err.id])}
                             className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
                           >
-                            <RefreshCw className="w-3 h-3" />
+                            <RefreshCw aria-hidden="true" className="w-3 h-3" />
                             <span>Reprocess</span>
                           </button>
                         )
@@ -877,7 +983,12 @@ export function SmdrInspectorView({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setDiscrepancyReport(null)}
+                  onClick={() => {
+                    auditAbortRef.current?.abort();
+                    auditAbortRef.current = null;
+                    setDiscrepancyLoading(false);
+                    setDiscrepancyReport(null);
+                  }}
                   className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
                 >
                   Close
@@ -994,7 +1105,7 @@ export function SmdrInspectorView({
                 ))}
               </select>
               <label className={`glass-btn-secondary relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] focus-within:ring-2 focus-within:ring-[var(--dashboard-accent)] font-medium whitespace-nowrap ${canImport ? 'cursor-pointer' : 'opacity-50'}`}>
-                <Upload className="w-3.5 h-3.5" />
+                <Upload aria-hidden="true" className="w-3.5 h-3.5" />
                 <span>Upload File</span>
                 <input
                   type="file"
@@ -1113,7 +1224,7 @@ export function SmdrInspectorView({
               ))}
             </select>
           </div>
-          <div className="overflow-x-auto">
+          <div tabIndex={0} role="region" aria-label="Parser profile field map table" className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                 <tr>

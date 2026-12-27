@@ -5,6 +5,10 @@ import { classifyCallLeg, classifyPhilippineNumber, DEFAULT_PH_AREA_CODES } from
 import { cleanTelnetAndLineEndings, parseSmdrRecord } from '../src/server/smdr/parser.ts';
 import { encodeFixedWidthRecord, SMDR_PROFILES } from '../src/server/smdr/profiles.ts';
 import { calculateChargeFromRule, rateClassifiedCall } from '../src/server/smdr/rating.ts';
+import { parseMoneyToCentavos } from '../src/server/carrier-reconciliation.ts';
+import { parseDelimitedRows } from '../src/server/delimited.ts';
+import { getCompiledSafeRegex } from '../src/server/regex-safety.ts';
+import { measureTrunkLoad } from '../src/server/trunk-concurrency.ts';
 
 describe('Fixed-Width SMDR Parser Engine (All 8 MiVB Formats)', () => {
   it('assigns distinct identifiers to independently emitted simulator legs', () => {
@@ -365,7 +369,7 @@ describe('Fixed-Width SMDR Parser Engine (All 8 MiVB Formats)', () => {
     expect(transit.destinationType).toBe('PRIVATE_NETWORK');
   });
 
-  it('strips Telnet IAC bytes and handles Dec/Jan year rollover', () => {
+  it('strips Telnet IAC bytes (RFC 854) and handles Dec/Jan year rollover', () => {
     const raw = encodeFixedWidthRecord('level2_207', {
       date: '12/31',
       start_time: '23:55:10',
@@ -380,6 +384,17 @@ describe('Fixed-Width SMDR Parser Engine (All 8 MiVB Formats)', () => {
     const parsed = parseSmdrRecord(withTelnet, 'level2_207', new Date('2027-01-01T00:05:00Z'));
     expect(parsed.ok).toBe(true);
     expect(parsed.startedAtIso?.startsWith('2026-12-31')).toBe(true);
+
+    // 2-byte commands (IAC NOP, IAC GA) must not eat the first character of the SMDR line
+    expect(cleanTelnetAndLineEndings('\xff\xf1\xff\xf9' + raw)).toBe(raw);
+    // 3-byte option negotiation (WILL/WONT/DO/DONT)
+    expect(cleanTelnetAndLineEndings('\xff\xfc\x03\xff\xfd\x18\xff\xfe\x1f' + raw)).toBe(raw);
+    // Variable-length subnegotiation (IAC SB ... IAC SE), including escaped 0xFF inside payload
+    expect(cleanTelnetAndLineEndings('\xff\xfa\x18\x00\xff\xff\xf0\xff\xf0' + raw + '\xff')).toBe(raw);
+    // Escaped literal 0xFF (IAC IAC) decodes to a single 0xFF byte
+    expect(cleanTelnetAndLineEndings('A\xff\xffB')).toBe('A\xffB');
+    // preserveNewlines keeps LF while stripping IAC, NUL, and CR
+    expect(cleanTelnetAndLineEndings('\xff\xf1L1\x00\r\n\xff\xfb\x01L2\r\n', true)).toBe('L1\nL2\n');
   });
 
   it('detects special Time Change & Clock Malfunction records and quarantines unknown formats', () => {
@@ -832,3 +847,89 @@ it('rounds exact half-centavo markup and VAT ties up for fractional percentages'
     ...rule, initialChargeCentavos: 375, subscriberMarkupPct: 0, taxPercent: 9.2,
   }).taxCentavos).toBe(35);
 });
+
+describe('Pass 3 Audit Regression Guards', () => {
+  it('refuses to compile unsafe nested-quantifier patterns and caches safe regexes', () => {
+    const safe1 = getCompiledSafeRegex('^09');
+    const safe2 = getCompiledSafeRegex('^09');
+    expect(safe1).toBeInstanceOf(RegExp);
+    expect(safe2).toBe(safe1);
+    expect(getCompiledSafeRegex('(a+)+')).toBeNull();
+    expect(getCompiledSafeRegex('(?=09)09')).toBeNull();
+
+    const fallback = rateClassifiedCall({
+      direction: 'OUTBOUND',
+      destinationType: 'MOBILE',
+      outcome: 'ANSWERED',
+      durationSec: 60,
+      normalizedDigits: '(a+)+123',
+      patterns: [
+        {
+          id: 901,
+          rateName: 'Unsafe Pattern Fallback',
+          callType: 'MOBILE',
+          pattern: '(a+)+',
+          priority: 100,
+          initialChargeCentavos: 500,
+          initialIntervalSec: 60,
+          subsequentChargeCentavos: 500,
+          subsequentIntervalSec: 60,
+          subscriberMarkupPct: 0,
+          minDurationSec: 0,
+          connectionFeeCentavos: 0,
+          roundingMode: 'ceil',
+          timeBand: 'all',
+          taxPercent: 0,
+          enabled: true,
+        },
+      ],
+    });
+    expect(fallback.status).toBe('RATED');
+    expect(fallback.matchedPatternId).toBe(901);
+  });
+
+  it('classifies whitespace-padded internal extension tokens as INTERNAL', () => {
+    const res = classifyCallLeg({
+      callingParty: ' 2001 ',
+      calledParty: ' 2002 ',
+      dialedDigits: null,
+      ani: null,
+      dnis: null,
+      completionStatus: 'A',
+      durationSec: 45,
+      homeAreaCode: '02',
+      trunkAccessCode: '9',
+      digitInputMode: 'smdr',
+      areaCodes: DEFAULT_PH_AREA_CODES,
+    });
+    expect(res.direction).toBe('INTERNAL');
+    expect(res.destinationType).toBe('PRIVATE_NETWORK');
+  });
+
+  it('rejects malformed CSV rows with unexpected characters after a closing quote', () => {
+    expect(() => parseDelimitedRows('a,b\n"hello"world,2\n')).toThrow(/unexpected character after closing quote/i);
+    expect(parseDelimitedRows('a,b\n"hello" ,2\n')).toHaveLength(2);
+    expect(parseDelimitedRows('a,b\n"he""llo",2\n')[1]?.values[0]).toBe('he"llo');
+  });
+
+  it('orders simultaneous trunk end/start events deterministically at boundary timestamps', () => {
+    const base = Date.parse('2026-12-22T08:00:00Z');
+    const load = measureTrunkLoad(
+      [
+        { callId: 1, trunk: '1:T001', start: base, end: base + 60_000 },
+        { callId: 2, trunk: '1:T001', start: base + 60_000, end: base + 120_000 },
+      ],
+      1
+    );
+    expect(load.peakCalls).toBe(1);
+    expect(load.peakChannels).toBe(1);
+    expect(load.nearCapacitySec).toBe(120);
+  });
+
+  it('normalizes negative-zero currency strings to +0 centavos', () => {
+    expect(Object.is(parseMoneyToCentavos('-0.00'), 0)).toBe(true);
+    expect(Object.is(parseMoneyToCentavos('(0.00)'), 0)).toBe(true);
+    expect(parseMoneyToCentavos('-12.34')).toBe(-1234);
+  });
+});
+

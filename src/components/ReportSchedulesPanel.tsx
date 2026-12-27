@@ -1,5 +1,5 @@
 import { Plus, RefreshCw } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiDownload, apiFetch, formatTimestamp } from '../lib/api.ts';
 import type { ReportScheduleRun, ReportSettings, SavedReport } from '../types/smdr.ts';
 
@@ -54,14 +54,27 @@ function RunHistory({ id, refreshKey }: { id: number; refreshKey: number }) {
   const [error, setError] = useState('');
   const [version, setVersion] = useState(0);
   const [downloadError, setDownloadError] = useState('');
+  const [downloadingRunId, setDownloadingRunId] = useState<number | null>(null);
+  const activeKeyRef = useRef('');
   useEffect(() => {
+    const key = `${id}:${refreshKey}:${version}`;
+    activeKeyRef.current = key;
     const controller = new AbortController();
     setError('');
+    setDownloadError('');
+    setDownloadingRunId(null);
     setRuns(undefined);
     apiFetch<{ runs: ReportScheduleRun[] }>(`/api/v1/reports/schedules/${id}/runs`, { signal: controller.signal })
       .then(data => { if (!controller.signal.aborted) setRuns(data.runs); })
-      .catch(err => { if (!controller.signal.aborted) setError(err.message || 'Unable to load run history.'); });
-    return () => controller.abort();
+      .catch(err => {
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : 'Unable to load run history.');
+        }
+      });
+    return () => {
+      controller.abort();
+      activeKeyRef.current = '';
+    };
   }, [id, refreshKey, version]);
 
   return (
@@ -69,7 +82,7 @@ function RunHistory({ id, refreshKey }: { id: number; refreshKey: number }) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold">Run history</h3>
         <button type="button" className={button} disabled={!runs && !error} onClick={() => setVersion(v => v + 1)}>
-          <RefreshCw className="inline size-3 mr-1" />{error ? 'Retry history' : 'Refresh history'}
+          <RefreshCw aria-hidden="true" className={`inline size-3 mr-1 ${!runs && !error ? 'animate-spin' : ''}`} />{error ? 'Retry history' : 'Refresh history'}
         </button>
       </div>
       {error ? <p className={errorStyle} role="alert">{error}</p> :
@@ -84,11 +97,32 @@ function RunHistory({ id, refreshKey }: { id: number; refreshKey: number }) {
                   <p>{run.start_date} to {run.end_date}</p>
                   <p className="app-muted">Started {formatTimestamp(run.started_at)} UTC</p>
                 </div>
-                {run.job_id && <button type="button" className={button} onClick={() => {
-                  setDownloadError('');
-                  apiDownload(`/api/v1/reports/${run.job_id}/download`, run.file_name || 'scheduled-report')
-                    .catch(err => setDownloadError(err.message));
-                }}>Download export</button>}
+                {run.job_id && (
+                  <button
+                    type="button"
+                    className={button}
+                    disabled={downloadingRunId === run.id}
+                    onClick={() => {
+                      if (downloadingRunId === run.id) return;
+                      const reqKey = activeKeyRef.current;
+                      setDownloadError('');
+                      setDownloadingRunId(run.id);
+                      apiDownload(`/api/v1/reports/${run.job_id}/download`, run.file_name || 'scheduled-report')
+                        .catch(err => {
+                          if (activeKeyRef.current === reqKey) {
+                            setDownloadError(err instanceof Error ? err.message : 'Unable to download export.');
+                          }
+                        })
+                        .finally(() => {
+                          if (activeKeyRef.current === reqKey) {
+                            setDownloadingRunId(current => (current === run.id ? null : current));
+                          }
+                        });
+                    }}
+                  >
+                    {downloadingRunId === run.id ? 'Downloading…' : 'Download export'}
+                  </button>
+                )}
               </div>
               {run.error && <p className={errorStyle}>{run.error}</p>}
               {run.deliveries.map(delivery => (
@@ -134,11 +168,20 @@ export function ReportSchedulesPanel({
     setBusy(id);
     setError('');
     setMessage('');
+    let savedMessage = '';
     try {
-      setMessage(await task());
-      await reload();
+      savedMessage = await task();
+      setMessage(savedMessage);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update schedule.');
+      setBusy(undefined);
+      return;
+    }
+    try {
+      await reload();
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'Unable to refresh schedules.';
+      setError(`Saved, but failed to refresh the schedule list: ${reason}`);
     } finally {
       setBusy(undefined);
     }
@@ -179,7 +222,7 @@ export function ReportSchedulesPanel({
       await apiFetch(`/api/v1/reports/schedules/${schedule.id}/run`, { method: 'POST' });
       setHistoryId(schedule.id);
       onDeliveryActivity();
-      return '';
+      return `Run started for “${schedule.name}”.`;
     });
   }
 
@@ -191,7 +234,7 @@ export function ReportSchedulesPanel({
           <p className="app-muted">Runs at 06:00 in the enterprise time zone for the previous completed period.</p>
         </div>
         <button type="button" className={button} disabled={waiting} aria-expanded={adding} onClick={() => setAdding(!adding)}>
-          {!adding && <Plus className="inline size-3.5 mr-1" />}{adding ? 'Close' : 'Add schedule'}
+          {!adding && <Plus aria-hidden="true" className="inline size-3.5 mr-1" />}{adding ? 'Close' : 'Add schedule'}
         </button>
       </header>
       {message && <p className="px-4 pb-3" role="status">{message}</p>}
@@ -281,7 +324,7 @@ export function ReportSchedulesPanel({
             update(s, { recipients: String(new FormData(event.currentTarget).get('recipients')) });
           }}>
             <label className={label}>Recipients
-              <input className={input} name="recipients" defaultValue={s.recipients} required maxLength={1000} disabled={waiting} />
+              <input className={input} name="recipients" autoFocus defaultValue={s.recipients} required maxLength={1000} disabled={waiting} />
             </label>
             <p className="app-muted">Use commas to separate up to 20 addresses. Removing an address stops its queued reports.</p>
             <div className="flex gap-2 flex-wrap">

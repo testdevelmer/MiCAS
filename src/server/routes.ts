@@ -8,6 +8,8 @@ import { accountCenterSql, accountCodeJoinSql, callAttributionSql, callIsOpenSql
 import { parseDelimitedRows } from './delimited.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
 import { phpToCentavos } from '../lib/money.ts';
+import { isSafeRegexPattern } from './regex-safety.ts';
+export { isSafeRegexPattern };
 import crypto from 'crypto';
 import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import fs from 'fs';
@@ -72,7 +74,7 @@ import {
   SMDR_PROFILES,
 } from './smdr/profiles.ts';
 import { calculateChargeFromRule, rateClassifiedCall, type RatingPatternRule } from './smdr/rating.ts';
-import { currentPublishedVersionIds, rateStoredCall, refreshActiveRateVersionForPlan, resolveEffectiveTariffForCall, resolvePlanAndTrunkForControllerCall, saveRepricedCharge } from './smdr/tariffs.ts';
+import { currentPublishedVersionIds, getBusinessTodayIso, rateStoredCall, refreshActiveRateVersionForPlan, resolveEffectiveTariffForCall, resolvePlanAndTrunkForControllerCall, saveRepricedCharge } from './smdr/tariffs.ts';
 import { emitSimulatedBurst, getSimulatorStatus } from './smdr/simulator.ts';
 import type { SmdrLiveCapture, SmdrLiveController } from '../types/smdr.ts';
 import { appearanceSchema, getUiThemeSettings, getUserAppearance, saveUiThemeSettings, saveUserAppearance } from './theme.ts';
@@ -204,22 +206,28 @@ function countOpenAlerts(siteId: number | null, departmentScope: ReturnType<type
   return row.count;
 }
 
-export function isSafeRegexPattern(pattern: string): { ok: boolean; error?: string } {
-  const trimmed = pattern.trim();
-  if (!trimmed || trimmed.length > 60) {
-    return { ok: false, error: 'Digit pattern must be 1 to 60 characters.' };
-  }
-  if (trimmed === '*') return { ok: true };
-  // Reject nested quantifiers / catastrophic backtracking constructs like (a+)+ or ([0-9]*)*
-  if (/(\+|\*|\{\d+,?\d*\})\s*\)*\s*(\+|\*|\?|\{\d+,?\d*\})/.test(trimmed) || /\([^)]*(\+|\*)[^)]*\)\s*(\+|\*|\{)/.test(trimmed)) {
-    return { ok: false, error: 'Digit pattern contains unsafe nested quantifiers.' };
-  }
-  try {
-    new RegExp(trimmed);
-    return { ok: true };
-  } catch {
-    return { ok: false, error: 'Invalid digit pattern syntax. Use "*" or a valid regular expression (e.g. ^09).' };
-  }
+function isRegularFileInside(baseDir: string, filePath: string): boolean {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedFile = path.resolve(filePath);
+  if (!resolvedFile.startsWith(resolvedBase + path.sep)) return false;
+  const st = fs.lstatSync(resolvedFile, { throwIfNoEntry: false });
+  return Boolean(st?.isFile());
+}
+
+function isAllowedBackupFileName(fileName: string): boolean {
+  if (!fileName || fileName.startsWith('.')) return false;
+  const lower = fileName.toLowerCase();
+  return (
+    lower.endsWith('.db') ||
+    lower.endsWith('.sqlite') ||
+    lower.endsWith('.sqlite3') ||
+    lower.endsWith('.tar.gz')
+  );
+}
+
+function sanitizeUploadFilename(raw: string | undefined, fallback: string): string {
+  const base = path.basename(String(raw ?? '').replace(/[\u0000-\u001f\u007f]+/g, '')).trim();
+  return (base || fallback).slice(0, 200);
 }
 
 class BootstrapAlreadyConfiguredError extends Error {}
@@ -257,7 +265,13 @@ apiRouter.get('/health', (_req, res) => {
 });
 
 apiRouter.get('/docs/smdr-options', requireAuth, (_req, res) => {
-  res.download(path.resolve('docs/reference/SMDR_Options_MIVB.pdf'));
+  const docsDir = path.resolve('docs/reference');
+  const filePath = path.resolve(docsDir, 'SMDR_Options_MIVB.pdf');
+  if (!isRegularFileInside(docsDir, filePath)) {
+    res.status(404).json({ error: 'SMDR reference document not found.' });
+    return;
+  }
+  res.download(filePath);
 });
 
 // Auth & First-Run Admin Claim
@@ -2142,11 +2156,21 @@ apiRouter.get('/calls/:id', requireAuth, (req, res) => {
       roundingMode: parsedTrace.roundingMode ?? (hasRule ? ch.rule_rounding_mode : undefined),
       subscriberMarkupPct: parsedTrace.subscriberMarkupPct ?? (hasRule ? Number(ch.rule_subscriber_markup_pct) : undefined),
       minimumChargeCentavos: parsedTrace.minimumChargeCentavos ?? (hasRule ? Number(ch.rule_minimum_charge_centavos ?? 0) : 0),
-      fixedFeeCentavos: parsedTrace.fixedFeeCentavos ?? recomputed?.fixedFeeCentavos ?? 0,
+      fixedFeeCentavos:
+        typeof parsedTrace.fixedFeeCentavos === 'number' && Number.isFinite(parsedTrace.fixedFeeCentavos)
+          ? parsedTrace.fixedFeeCentavos
+          : recomputed?.fixedFeeCentavos ?? 0,
       markupAmountCentavos:
         parsedTrace.markupAmountCentavos ??
         recomputed?.markupAmountCentavos ??
-        Math.max(0, Number(ch.subscriber_charge_centavos ?? 0) - Number(ch.base_cost_centavos ?? 0) - Number(parsedTrace.fixedFeeCentavos ?? 0)),
+        Math.max(
+          0,
+          Number(ch.subscriber_charge_centavos ?? 0) -
+            Number(ch.base_cost_centavos ?? 0) -
+            (typeof parsedTrace.fixedFeeCentavos === 'number' && Number.isFinite(parsedTrace.fixedFeeCentavos)
+              ? parsedTrace.fixedFeeCentavos
+              : recomputed?.fixedFeeCentavos ?? 0)
+        ),
       traceSteps:
         savedSteps ? parsedTrace.traceSteps
           : recomputed?.traceSteps ?? savedAmounts,
@@ -2443,7 +2467,15 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
     trunk_group_id: number | null;
   }>;
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const todayByPbx = new Map<number, string>();
+  const getTodayForPbx = (pbxId: number): string => {
+    const cached = todayByPbx.get(pbxId);
+    if (cached) return cached;
+    const computed = getBusinessTodayIso({ pbxId }, now);
+    todayByPbx.set(pbxId, computed);
+    return computed;
+  };
   let rerated = 0;
   let overrideAppliedCount = 0;
   db.transaction(() => {
@@ -2459,7 +2491,7 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
         {
           syncTrunkGroup: true,
           useCurrentActiveTariff,
-          todayIso,
+          todayIso: getTodayForPbx(c.pbx_id),
         }
       );
 
@@ -3174,7 +3206,14 @@ apiRouter.get('/smdr/stream', requireAuth, requireSmdrDiagnostics, (req, res) =>
       time_to_answer_sec, trunk_number, ani, dnis, call_identifier, account_code, diagnostics_json,
       error_code, error_message, ...capture
     } = row;
-    const diagnostics: unknown = diagnostics_json ? JSON.parse(diagnostics_json) : [];
+    let diagnostics: unknown = [];
+    if (diagnostics_json) {
+      try {
+        diagnostics = JSON.parse(diagnostics_json);
+      } catch {
+        diagnostics = [];
+      }
+    }
     return {
       ...capture,
       parsed: record_type ? {
@@ -3291,11 +3330,11 @@ apiRouter.post('/smdr/import', requireAuth, requireRole('System Administrator'),
   try {
     if (req.file) {
       resolvedUpload = path.resolve(req.file.path);
-      if (!resolvedUpload.startsWith(IMPORTS_DIR + path.sep)) {
+      if (!isRegularFileInside(IMPORTS_DIR, resolvedUpload)) {
         res.status(400).json({ error: 'Invalid upload path' });
         return;
       }
-      fileName = req.file.originalname;
+      fileName = sanitizeUploadFilename(req.file.originalname, 'imported_smdr.log');
       content = fs.readFileSync(resolvedUpload, 'utf8');
     }
 
@@ -4213,7 +4252,7 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
     }
   }
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getBusinessTodayIso();
   let versionId = 0;
   let versionName = '';
   let replaced = false;
@@ -4362,7 +4401,7 @@ apiRouter.post('/tariffs/versions/:id/publish', requireAuth, requireRole('Billin
     return;
   }
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getBusinessTodayIso();
   let rerated = 0;
   const publish = z.object({ expectedDraftRevision: z.string().length(64).optional() }).safeParse(req.body ?? {});
   if (!publish.success) {
@@ -4496,9 +4535,8 @@ function readUploadedImportFile(file: Express.Multer.File | undefined): string {
   if (!file) {
     throw Object.assign(new Error('No CSV file was uploaded.'), { status: 400 });
   }
-  const baseDir = path.resolve(IMPORTS_DIR);
   const resolved = path.resolve(file.path);
-  if (!resolved.startsWith(baseDir + path.sep)) {
+  if (!isRegularFileInside(IMPORTS_DIR, resolved)) {
     throw Object.assign(new Error('Invalid upload path.'), { status: 400 });
   }
   return fs.readFileSync(resolved, 'utf8');
@@ -4533,7 +4571,9 @@ const carrierMappingSchema = z.object({
 });
 
 function formatCsvFilename(value: string): string {
-  return value.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'carrier-reconciliation';
+  const withoutExt = value.replace(/\.csv$/i, '');
+  const stem = withoutExt.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 76);
+  return `${stem || 'carrier-reconciliation'}.csv`;
 }
 
 apiRouter.get(
@@ -4570,7 +4610,7 @@ apiRouter.post(
       const parsed = parseCsvRecords(csvText);
       const suggestedMapping = suggestColumnMapping(parsed.headers);
       res.json({
-        filename: req.file?.originalname || 'carrier-invoice.csv',
+        filename: sanitizeUploadFilename(req.file?.originalname, 'carrier-invoice.csv'),
         headers: parsed.headers,
         sampleRows: parsed.rows.slice(0, 5),
         totalRows: parsed.totalRows,
@@ -4677,7 +4717,7 @@ apiRouter.post(
             metaParsed.data.providerName,
             metaParsed.data.invoiceNumber,
             metaParsed.data.invoiceDate || null,
-            (req.file?.originalname || 'carrier-invoice.csv').slice(0, 200),
+            sanitizeUploadFilename(req.file?.originalname, 'carrier-invoice.csv'),
             checksum,
             JSON.stringify(mapping),
             tolerances.timeToleranceSec,
@@ -4805,12 +4845,13 @@ apiRouter.get(
       return;
     }
 
-    const page = Math.max(1, parsePositiveInt(req.query.page) ?? 1);
+    const requestedPage = Math.max(1, parsePositiveInt(req.query.page) ?? 1);
     const pageSize = Math.min(200, Math.max(1, parsePositiveInt(req.query.pageSize) ?? 50));
-    const offset = (page - 1) * pageSize;
 
     const { whereSql, params } = buildReconciliationItemsQuery(invoiceId, req.query);
-    const total = db.prepare(`SELECT COUNT(*) ${reconciliationTables} WHERE ${whereSql}`).pluck().get(...params);
+    const total = Number(db.prepare(`SELECT COUNT(*) ${reconciliationTables} WHERE ${whereSql}`).pluck().get(...params) ?? 0);
+    const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / pageSize)));
+    const offset = (page - 1) * pageSize;
 
     const items = db
       .prepare(
@@ -8480,7 +8521,7 @@ apiRouter.get('/reports/:id/download', requireAuth, (req, res) => {
     return;
   }
   const safePath = path.resolve(REPORTS_DIR, path.basename(job.file_name));
-  if (!safePath.startsWith(REPORTS_DIR + path.sep) || !fs.existsSync(safePath)) {
+  if (!isRegularFileInside(REPORTS_DIR, safePath)) {
     res.status(404).json({ error: 'Report file missing' });
     return;
   }
@@ -8707,7 +8748,7 @@ apiRouter.post(
     }
 
     const throughId = parsePositiveInt(req.body?.throughId);
-    if (req.body?.throughId !== undefined && !throughId) {
+    if (req.body?.throughId !== undefined && req.body?.throughId !== null && !throughId) {
       res.status(400).json({ error: 'Invalid last alert ID.' });
       return;
     }
@@ -8784,9 +8825,9 @@ apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator'
   const backups = fs.existsSync(BACKUPS_DIR)
     ? fs
         .readdirSync(BACKUPS_DIR)
-        .filter((f) => f.endsWith('.db') || f.endsWith('.sqlite') || f.endsWith('.sqlite3') || f.endsWith('.tar.gz'))
+        .filter((f) => isAllowedBackupFileName(f))
         .map((f) => {
-          const st = fs.statSync(path.join(BACKUPS_DIR, f), { throwIfNoEntry: false });
+          const st = fs.lstatSync(path.join(BACKUPS_DIR, f), { throwIfNoEntry: false });
           return st && st.isFile()
             ? {
                 fileName: f,
@@ -9082,9 +9123,20 @@ apiRouter.get('/admin/backup/download', requireAuth, requireRole('System Adminis
 }));
 
 apiRouter.get('/admin/backups/:fileName', requireAuth, requireRole('System Administrator'), (req, res) => {
-  const cleanName = path.basename(String(req.params.fileName));
+  const rawName = String(req.params.fileName);
+  const cleanName = path.basename(rawName);
+  if (
+    !cleanName ||
+    rawName !== cleanName ||
+    rawName.includes('\\') ||
+    rawName.includes('..') ||
+    !isAllowedBackupFileName(cleanName)
+  ) {
+    res.status(400).json({ error: 'Invalid backup filename' });
+    return;
+  }
   const target = path.resolve(BACKUPS_DIR, cleanName);
-  if (!target.startsWith(BACKUPS_DIR + path.sep) || !fs.existsSync(target)) {
+  if (!isRegularFileInside(BACKUPS_DIR, target)) {
     res.status(404).json({ error: 'Backup not found' });
     return;
   }
@@ -9109,7 +9161,7 @@ apiRouter.post(
     const originalName = path.basename(req.file.originalname || 'uploaded-backup.db');
     const ext = path.extname(originalName).toLowerCase();
 
-    if (!resolvedUpload.startsWith(IMPORTS_DIR + path.sep)) {
+    if (!isRegularFileInside(IMPORTS_DIR, resolvedUpload)) {
       res.status(400).json({ error: 'Invalid upload path' });
       return;
     }
@@ -9409,13 +9461,20 @@ apiRouter.post('/admin/retention/run', requireAuth, requireRole('System Administ
 });
 
 apiRouter.get('/admin/archives/:fileName', requireAuth, requireRole('System Administrator'), (req, res) => {
-  const cleanName = path.basename(String(req.params.fileName));
-  if (!cleanName || (!cleanName.endsWith('.json.gz') && !cleanName.endsWith('.json'))) {
+  const rawName = String(req.params.fileName);
+  const cleanName = path.basename(rawName);
+  if (
+    !cleanName ||
+    rawName !== cleanName ||
+    rawName.includes('\\') ||
+    rawName.includes('..') ||
+    (!cleanName.endsWith('.json.gz') && !cleanName.endsWith('.json'))
+  ) {
     res.status(400).json({ error: 'Invalid archive filename' });
     return;
   }
   const target = path.resolve(ARCHIVES_DIR, cleanName);
-  if (!target.startsWith(ARCHIVES_DIR + path.sep) || !fs.existsSync(target)) {
+  if (!isRegularFileInside(ARCHIVES_DIR, target)) {
     res.status(404).json({ error: 'Archive file not found' });
     return;
   }
@@ -9716,10 +9775,10 @@ apiRouter.get('/audit-logs/export', requireAuth, requireRole('System Administrat
     `Exported ${rows.length} audit event(s) (scope=${filters.scope}, category=${filters.category}, excludeLogins=${filters.excludeLogins})`
   );
 
-  const stamp = new Date().toISOString().slice(0, 10);
+  const stamp = getBusinessTodayIso();
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="smdr-audit-logs-${stamp}.csv"`);
-  res.send(csvLines.join('\n'));
+  res.send(`\uFEFF${csvLines.join('\r\n')}`);
 });
 
 // Notification Settings, Webhooks, Test Sends, and Delivery Outbox / Retry Logs
@@ -9781,8 +9840,9 @@ apiRouter.post(
         delivery.id,
         `Test email to ${parsed.data.recipient}: ${delivery.status}${delivery.last_error ? ` (${delivery.last_error})` : ''}`
       );
+      const { payload_json: _payload, ...summary } = delivery;
       res.status(delivery.status === 'sent' ? 200 : 502).json({
-        delivery,
+        delivery: summary,
         ...(delivery.status !== 'sent' ? { error: delivery.last_error || 'SMTP test delivery failed.' } : {}),
       });
     } catch (err) {
@@ -9891,12 +9951,14 @@ apiRouter.post(
         delivery.id,
         `Test webhook #${id}: ${delivery.status}${delivery.last_error ? ` (${delivery.last_error})` : ''}`
       );
+      const { payload_json: _payload, ...summary } = delivery;
       res.status(delivery.status === 'sent' ? 200 : 502).json({
-        delivery,
+        delivery: summary,
         ...(delivery.status !== 'sent' ? { error: delivery.last_error || 'Webhook test delivery failed.' } : {}),
       });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Webhook test failed.' });
+      const status = (err as { status?: number })?.status === 404 ? 404 : 400;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'Webhook test failed.' });
     }
   })
 );

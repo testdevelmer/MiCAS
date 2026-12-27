@@ -222,6 +222,7 @@ export function processAndCorrelateParsedLeg(params: {
           billing_period_id: number | null;
           billing_status: string;
           department_id: number | null;
+          classification_reason: string | null;
         }
       | undefined;
 
@@ -239,7 +240,8 @@ export function processAndCorrelateParsedLeg(params: {
          SELECT lc.id, lc.total_duration_sec, lc.billable_duration_sec, lc.leg_count, lc.has_transfer,
                 lc.has_conference, lc.started_at, lc.ended_at, lc.direction, lc.destination_type,
                 lc.outcome, lc.normalized_number, lc.trunk_identifier, lc.trunk_group_id,
-                lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.billing_period_id, lc.billing_status, lc.department_id
+                lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.billing_period_id, lc.billing_status, lc.department_id,
+                lc.classification_reason
          FROM matching_calls m JOIN logical_calls lc ON lc.id = m.id
          WHERE julianday(lc.started_at) <= julianday(@latestStart)
            AND julianday(lc.ended_at) >= julianday(@earliestEnd)
@@ -479,6 +481,22 @@ export function processAndCorrelateParsedLeg(params: {
               saveRepricedCharge(logicalCallId, ctx, trace);
               subscriberCharge = trace.subscriberChargeCentavos;
               becameUnrated = trace.status === 'UNRATED' && logicalCall.billing_status !== 'UNRATED';
+              if (becameUnrated && ctx.noEffectiveTariffReason) {
+                const existingReason = logicalCall.classification_reason ?? '';
+                if (!existingReason.includes(ctx.noEffectiveTariffReason)) {
+                  const nextReason = existingReason
+                    ? `${existingReason} ${ctx.noEffectiveTariffReason}`
+                    : ctx.noEffectiveTariffReason;
+                  db.prepare('UPDATE logical_calls SET classification_reason = ? WHERE id = ?').run(nextReason, logicalCallId);
+                }
+              } else if (logicalCall.billing_status === 'UNRATED' && trace.status !== 'UNRATED' && logicalCall.classification_reason) {
+                const cleanedReason = logicalCall.classification_reason
+                  .replace(/\s*(?:No tariff plan is assigned to controller #\d+ for \d{4}-\d{2}-\d{2}|Call date \d{4}-\d{2}-\d{2} precedes the earliest published tariff effective date \([^)]+\) on .+|Call date \d{4}-\d{2}-\d{2} is after the latest published tariff expiry \([^)]+\) on .+|No published tariff version on .+ covers call date \d{4}-\d{2}-\d{2} \(validity gap\))\. Marked Unrated with ₱0\.00 charge\./g, '')
+                  .trim();
+                if (cleanedReason !== logicalCall.classification_reason) {
+                  db.prepare('UPDATE logical_calls SET classification_reason = ? WHERE id = ?').run(cleanedReason, logicalCallId);
+                }
+              }
             }
           }
         }
@@ -629,7 +647,7 @@ export function processAndCorrelateParsedLeg(params: {
 }
 
 function isAfterHoursIso(startedAtIso: string): boolean {
-  const m = startedAtIso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  const m = startedAtIso.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
   if (!m) return false;
   const year = Number(m[1]);
   const month = Number(m[2]) - 1;
@@ -703,11 +721,11 @@ function evaluateAlertsForCall(
         SELECT d.name, (SELECT SUM(subscriber_charge_centavos) FROM logical_calls WHERE department_id=d.id) AS total
         FROM logical_calls current_call JOIN departments d ON d.id=current_call.department_id
         WHERE current_call.id=? AND
-          (SELECT SUM(subscriber_charge_centavos) FROM (
+          COALESCE((SELECT SUM(subscriber_charge_centavos) FROM (
             SELECT subscriber_charge_centavos FROM logical_calls
             WHERE department_id=d.id AND subscriber_charge_centavos>0
             ORDER BY subscriber_charge_centavos DESC LIMIT 128
-          )) + COALESCE((SELECT SUM(subscriber_charge_centavos) FROM logical_calls
+          )), 0) + COALESCE((SELECT SUM(subscriber_charge_centavos) FROM logical_calls
                          WHERE department_id=d.id AND subscriber_charge_centavos<0), 0) < ?
       `).get(logicalCallId, r.threshold_value + increase) as { name: string; total: number } | undefined;
       if (spend && spend.total >= r.threshold_value && spend.total - increase < r.threshold_value) {

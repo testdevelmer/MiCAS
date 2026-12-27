@@ -349,6 +349,10 @@ EOF
     else
       printf '\nPORT=%s\n' "${APP_PORT}" >> "${ETC_DIR}/secrets.env"
     fi
+    if ! grep -q '^SMDR_SESSION_SECRET=.\{16,\}' "${ETC_DIR}/secrets.env"; then
+      sed -i '/^SMDR_SESSION_SECRET=/d' "${ETC_DIR}/secrets.env"
+      printf '\nSMDR_SESSION_SECRET=%s\n' "$(openssl rand -hex 32)" >> "${ETC_DIR}/secrets.env"
+    fi
     if ! grep -q '^SMDR_SECRETS_KEY=.\{16,\}' "${ETC_DIR}/secrets.env"; then
       sed -i '/^SMDR_SECRETS_KEY=/d' "${ETC_DIR}/secrets.env"
       printf '\nSMDR_SECRETS_KEY=%s\n' "$(openssl rand -hex 32)" >> "${ETC_DIR}/secrets.env"
@@ -371,6 +375,9 @@ EOF
     local PRIMARY_IP CERT_CN SAN_EXT
     PRIMARY_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo '127.0.0.1')"
     CERT_CN="${SERVER_DOMAIN:-$(hostname -f 2>/dev/null || hostname)}"
+    if ! [[ "${CERT_CN}" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]; then
+      CERT_CN="localhost"
+    fi
 
     if [[ ! -f /etc/ssl/certs/smdr-insight.crt || ! -f /etc/ssl/private/smdr-insight.key ]]; then
       mkdir -p /etc/ssl/certs /etc/ssl/private

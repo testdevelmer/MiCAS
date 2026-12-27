@@ -92,7 +92,7 @@ export function usePhoneSound(defaultEnabled = true) {
         }
         const ctx = ctxRef.current;
         if (ctx.state === 'suspended') {
-          void ctx.resume();
+          void ctx.resume().catch(() => undefined);
         }
 
         const now = ctx.currentTime;

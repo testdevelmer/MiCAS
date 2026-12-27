@@ -1,5 +1,6 @@
 import { percentageCentavos } from '../../lib/money.ts';
 import { calculateChargeFromRule, fmtPhpCentavos } from '../../lib/charge.ts';
+import { getCompiledSafeRegex } from '../regex-safety.ts';
 export { calculateChargeFromRule };
 export interface RatingPatternRule {
   id: number;
@@ -190,17 +191,16 @@ export function rateClassifiedCall(params: {
   // Match active digit patterns by specificity/priority — NEVER fall back to arbitrary local rate for unknown destinations!
   const enabledPatterns = params.patterns
     .filter((p) => p.enabled)
-    .sort((a, b) => b.priority - a.priority || b.pattern.length - a.pattern.length);
+    .sort((a, b) => b.priority - a.priority || b.pattern.trim().length - a.pattern.trim().length || a.id - b.id);
 
   const matched = enabledPatterns.find((p) => {
     if (p.callType !== params.destinationType) return false;
-    if (p.pattern === '*') return true;
-    try {
-      const re = new RegExp(p.pattern);
-      return re.test(params.normalizedDigits);
-    } catch {
-      return params.normalizedDigits.startsWith(p.pattern);
-    }
+    const pattern = p.pattern.trim();
+    if (!pattern) return false;
+    if (pattern === '*') return true;
+    const re = getCompiledSafeRegex(pattern);
+    if (re) return re.test(params.normalizedDigits);
+    return params.normalizedDigits.startsWith(pattern);
   });
 
   if (!matched) {

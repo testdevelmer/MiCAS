@@ -416,6 +416,11 @@ export function PhoneTouchscreen({
           onValidationError('Password must be at least 8 characters.');
           return;
         }
+        const parsedPort = Number(pbxSmdrPort.trim());
+        if (!pbxSmdrPort.trim() || !Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+          onValidationError('SMDR port must be an integer between 1 and 65535.');
+          return;
+        }
         await onSubmitBootstrap({
           username,
           fullName,
@@ -425,7 +430,7 @@ export function PhoneTouchscreen({
           pbxLocation,
           pbxHomeAreaCode,
           pbxIpAddress,
-          pbxSmdrPort: Number(pbxSmdrPort) || 1752,
+          pbxSmdrPort: parsedPort,
         });
       } else {
         persistRememberedUsername(username, rememberUsername);
@@ -714,17 +719,18 @@ export function PhoneTouchscreen({
                   noValidate={false}
                 >
                   {mode === 'bootstrap' && (
-                    <React.Fragment>
+                    <fieldset disabled={submitting} className="space-y-3.5 min-w-0">
                       <div className="glass-subsurface border rounded-xl p-3 space-y-2.5">
                         <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                           {'Company & MiVoice Business Endpoint'}
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                           <div>
-                            <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                            <label htmlFor="micas-boot-company" className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
                               {'Company Name'}
                             </label>
                             <input
+                              id="micas-boot-company"
                               type="text"
                               required={true}
                               value={entName}
@@ -739,10 +745,11 @@ export function PhoneTouchscreen({
                             />
                           </div>
                           <div>
-                            <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                            <label htmlFor="micas-boot-location" className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
                               {'MiVoice Business Location'}
                             </label>
                             <input
+                              id="micas-boot-location"
                               type="text"
                               required={true}
                               value={pbxLocation}
@@ -762,10 +769,11 @@ export function PhoneTouchscreen({
                           </div>
                         </div>
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          <label htmlFor="micas-boot-area" className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
                             {'Location PH Area Code (Local vs. NDD Classification)'}
                           </label>
                           <select
+                            id="micas-boot-area"
                             value={pbxHomeAreaCode}
                             onFocus={() => onInputFocusChange(true)}
                             onBlur={() => onInputFocusChange(false)}
@@ -789,10 +797,11 @@ export function PhoneTouchscreen({
                         </div>
                         <div className="grid grid-cols-3 gap-2.5">
                           <div className="col-span-2">
-                            <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                            <label htmlFor="micas-boot-ip" className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
                               {'MiVoice Business IP Address'}
                             </label>
                             <input
+                              id="micas-boot-ip"
                               type="text"
                               required={true}
                               value={pbxIpAddress}
@@ -807,10 +816,11 @@ export function PhoneTouchscreen({
                             />
                           </div>
                           <div>
-                            <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                            <label htmlFor="micas-boot-port" className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
                               {'SMDR Port'}
                             </label>
                             <input
+                              id="micas-boot-port"
                               type="number"
                               required={true}
                               min={1}
@@ -832,10 +842,11 @@ export function PhoneTouchscreen({
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          <label htmlFor="micas-boot-fullname" className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
                             {'Full Name'}
                           </label>
                           <input
+                            id="micas-boot-fullname"
                             type="text"
                             required={true}
                             value={fullName}
@@ -850,10 +861,11 @@ export function PhoneTouchscreen({
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          <label htmlFor="micas-boot-email" className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
                             {'Email'}
                           </label>
                           <input
+                            id="micas-boot-email"
                             type="email"
                             required={true}
                             value={email}
@@ -868,7 +880,7 @@ export function PhoneTouchscreen({
                           />
                         </div>
                       </div>
-                    </React.Fragment>
+                    </fieldset>
                   )}
                   <div>
                     <label
@@ -928,7 +940,10 @@ export function PhoneTouchscreen({
                           value={password}
                           disabled={submitting}
                           onFocus={() => onInputFocusChange(true)}
-                          onBlur={() => onInputFocusChange(false)}
+                          onBlur={() => {
+                            onInputFocusChange(false);
+                            setCapsLock(false);
+                          }}
                           onChange={(e) => {
                             bumpActivity();
                             onClearError();
@@ -1013,12 +1028,13 @@ export function PhoneTouchscreen({
                         <input
                           type="checkbox"
                           checked={rememberUsername}
+                          disabled={submitting}
                           onChange={(e) => {
                             const t = e.target.checked;
                             setRememberUsername(t);
                             persistRememberedUsername(username, t);
                           }}
-                          className="w-4 h-4 rounded border-slate-300 accent-[var(--accent-primary)] cursor-pointer"
+                          className="w-4 h-4 rounded border-slate-300 accent-[var(--accent-primary)] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                         />
                         <span>{'Remember username'}</span>
                       </label>
@@ -1053,39 +1069,39 @@ export function PhoneTouchscreen({
                   {error && (
                     <div
                       role="alert"
-                      aria-live="assertive"
                       className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-xs border ${isConnError ? 'bg-amber-500/15 border-amber-400/40 text-amber-800 dark:text-amber-200' : 'bg-red-500/15 border-red-400/40 text-red-700 dark:text-red-300'}`}
                     >
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex flex-col gap-0.5 min-w-0">
                         {isConnError ? (
-                          <OfflinePhoneBadge />
-                        ) : (
                           <React.Fragment>
+                            <OfflinePhoneBadge />
+                            <span className="text-[11px] text-amber-900/90 dark:text-amber-100/90">
+                              {error}
+                              {' Verify the MiCAS service is running and try again.'}
+                            </span>
+                          </React.Fragment>
+                        ) : (
+                          <div className="flex items-center gap-2 min-w-0">
                             <CircleAlert
                               className="w-4 h-4 shrink-0 text-red-500 dark:text-red-400"
                               aria-hidden="true"
                             />
                             <span>{error}</span>
-                          </React.Fragment>
+                          </div>
                         )}
                       </div>
                       {isConnError && (
                         <button
                           type="button"
-                          onClick={() => void executeSubmit()}
-                          className="inline-flex items-center gap-1 shrink-0 font-semibold text-amber-900 dark:text-amber-200 hover:underline cursor-pointer"
+                          disabled={submitting}
+                          onClick={() => formRef.current?.requestSubmit()}
+                          className="inline-flex items-center gap-1 shrink-0 font-semibold text-amber-900 dark:text-amber-200 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <RefreshCw className="w-3 h-3" aria-hidden="true" />
                           <span>{'Retry'}</span>
                         </button>
                       )}
                     </div>
-                  )}
-                  {isConnError && (
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {error}
-                      {' Verify the MiCAS service is running and try again.'}
-                    </p>
                   )}
                   <button
                     type="submit"
@@ -1130,8 +1146,9 @@ export function PhoneTouchscreen({
                   {needsBootstrap && (
                     <button
                       type="button"
+                      disabled={submitting}
                       onClick={() => onModeChange(mode === 'bootstrap' ? 'login' : 'bootstrap')}
-                      className="w-full text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 pt-1 cursor-pointer transition-colors"
+                      className="w-full text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 pt-1 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {mode === 'bootstrap'
                         ? 'Already have an account? Sign in'

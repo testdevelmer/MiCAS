@@ -7,7 +7,7 @@ import { Modal } from './ui/Modal.tsx';
 import { useToast } from './ui/ToastRegion.tsx';
 
 const accentNames: Record<UiAccentHue, string> = {
-  burgundy: 'Burgundy', teal: 'Teal', sky: 'Sky Blue', indigo: 'Indigo', emerald: 'Emerald', wooden: 'Wooden',
+  burgundy: 'Burgundy', teal: 'Teal', sky: 'Sky Blue', purple: 'Purple', emerald: 'Emerald', wooden: 'Wooden',
 };
 
 export function AccentPicker({ value, disabled, onChange }: {
@@ -126,7 +126,8 @@ export function WorkspaceAppearance({ theme, preferences, original, setOriginal,
         disabled={saving} onClick={() => setOriginal(preferences)}>
         <Palette size={18} aria-hidden="true" />
       </button>
-      <button type="button" className="app-icon-button" aria-label="Toggle color theme"
+      <button type="button" className="app-icon-button"
+        aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
         title={dark ? 'Switch to light mode' : 'Switch to dark mode'} disabled={saving}
         onClick={() => save({ ...preferences, colorMode: dark ? 'light' : 'dark' })}>
         {dark ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}

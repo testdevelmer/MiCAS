@@ -13,10 +13,12 @@ export function parseDelimitedRows(input: string, delimiter: ',' | '\t' = ',') {
   let row: string[] = [];
   let field = '';
   let inQuotes = false;
+  let closedQuote = false;
 
   function finishRow(end: number) {
     row.push(field.trim());
     field = '';
+    closedQuote = false;
     if (row.some((cell) => cell.length > 0)) {
       rows.push({ values: row, line: rowLine, raw: text.slice(start, end) });
       if (rows.length > MAX_CSV_ROWS + 1) {
@@ -36,9 +38,29 @@ export function parseDelimitedRows(input: string, delimiter: ',' | '\t' = ',') {
           i++;
         } else {
           inQuotes = false;
+          closedQuote = true;
         }
       } else {
         field += ch;
+      }
+      continue;
+    }
+
+    if (closedQuote) {
+      if (ch === delimiter) {
+        row.push(field.trim());
+        field = '';
+        closedQuote = false;
+      } else if (ch === '\r' || ch === '\n') {
+        finishRow(i);
+        if (ch === '\r' && text[i + 1] === '\n') {
+          i++;
+          line++;
+        }
+        rowLine = line;
+        start = i + 1;
+      } else if (ch !== ' ' && ch !== '\t') {
+        throw new Error(`Malformed CSV on line ${rowLine}: unexpected character after closing quote.`);
       }
       continue;
     }

@@ -10,7 +10,8 @@ function escapeHtml(value: string): string {
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
 }
 
 export interface SparkPoint {
@@ -311,7 +312,8 @@ export function TelemetryGauge({
   ariaLabel: string;
 }) {
   const theme = useMemo(() => getChartTheme(dark, accentHue), [dark, accentHue]);
-  const clamped = Math.max(0, Math.min(100, Math.round(value * 10) / 10));
+  const safeValue = Number.isFinite(value) ? value : 0;
+  const clamped = Math.max(0, Math.min(100, Math.round(safeValue * 10) / 10));
   const arcColor =
     statusColor ??
     (clamped >= 85 ? theme.good : clamped >= 60 ? theme.warn : theme.danger);
@@ -451,10 +453,10 @@ export function HorizontalAttributionChart({
           </span>
           <span className="dash-ranking-track" aria-hidden="true">
             <span style={{
-              width: (100 * item.value / maximum) + '%',
+              width: `${Math.max(0, Math.min(100, Number.isFinite(item.value) ? (100 * item.value) / maximum : 0))}%`,
               backgroundColor: item.color ?? theme.series[index % theme.series.length],
             }} />
-            {showTarget && <i style={{ left: (100 * targetValue / maximum) + '%' }} />}
+            {showTarget && <i style={{ left: `${Math.max(0, Math.min(100, (100 * targetValue) / maximum))}%` }} />}
           </span>
           {item.secondary && <small>{item.secondary}</small>}
         </button>

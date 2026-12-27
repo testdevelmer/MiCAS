@@ -185,6 +185,7 @@ it('pages the full alert feed per department and preserves the original acknowle
       expect((await admin.request('/alerts?' + qs)).status).toBe(400);
     }
     expect((await admin.request('/alerts/acknowledge-all', { throughId: 0 })).status).toBe(400);
+    expect(await admin.json('/alerts/acknowledge-all', { throughId: null })).toMatchObject({ ok: true });
   } finally {
     db.exec('ROLLBACK TO pagedAlerts; RELEASE pagedAlerts');
   }

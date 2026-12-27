@@ -1,6 +1,7 @@
 import { Copy, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { formatServerTime } from '../lib/date.ts';
 import type { CallRecordRow } from '../types/smdr.ts';
 import { Drawer } from './ui/Drawer.tsx';
 import { getTabId, getTabPanelId, Tabs } from './ui/Tabs.tsx';
@@ -160,9 +161,32 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
   }, [callId, tab, legIndex]);
 
   useEffect(() => {
-    if (tab === 'raw' && highlightField) {
-      markRef.current?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    if (tab !== 'raw' || !highlightField) return;
+    const mark = markRef.current;
+    if (!mark) return;
+    const scrollToMark = () => {
+      mark.scrollIntoView({ block: 'nearest', inline: 'center' });
+    };
+    scrollToMark();
+    const rafId = window.requestAnimationFrame(scrollToMark);
+    const scroller = mark.closest('.raw-smdr-block');
+    let lastWidth = scroller?.clientWidth ?? 0;
+    const observer =
+      typeof ResizeObserver !== 'undefined' && scroller
+        ? new ResizeObserver(() => {
+            if (scroller.clientWidth !== lastWidth) {
+              lastWidth = scroller.clientWidth;
+              scrollToMark();
+            }
+          })
+        : null;
+    if (observer && scroller) {
+      observer.observe(scroller);
     }
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+    };
   }, [tab, legIndex, highlightField]);
 
   useEffect(() => {
@@ -383,7 +407,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                   </div>
                   {data.timeline.gaps.length > 0 && (
                     <ul aria-label="Route gaps" className="glass-notice space-y-1 rounded-xl p-3 text-xs">
-                      {data.timeline.gaps.map((gap) => <li key={gap}>{gap}</li>)}
+                      {data.timeline.gaps.map((gap, idx) => <li key={`${gap}-${idx}`}>{gap}</li>)}
                     </ul>
                   )}
                   <ol className="space-y-3">
@@ -518,7 +542,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
 
                       <div className="text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
                         <span>{trace?.reason}</span>
-                        <span className="font-mono tabular-nums">Rated {formatTimestamp(latestCharge.rated_at)}</span>
+                        <span className="font-mono tabular-nums">Rated {formatServerTime(latestCharge.rated_at)}</span>
                       </div>
                     </div>
                   ) : (
@@ -534,7 +558,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                     {selectedLeg.raw_text !== null && (
                       <button type="button" onClick={() => handleCopyRaw(selectedLeg)}
                         className="glass-btn-secondary inline-flex items-center gap-1 px-3 py-2">
-                        <Copy className="size-3" /> Copy record
+                        <Copy className="size-3" aria-hidden="true" /> Copy record
                       </button>
                     )}
                   </div>
@@ -595,15 +619,15 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                   <div className="glass-subsurface border rounded-[14px] p-4 space-y-2">
                     <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">Parser Diagnostics</div>
                     {(!warnings || diagnostics.length !== warnings.length) && <p role="status">Some saved diagnostics could not be read.</p>}
-                    {warnings?.length === 0 ? (
+                    {warnings && warnings.length === 0 ? (
                       <p className="text-slate-500 dark:text-slate-400">No warnings reported during fixed-width parsing.</p>
-                    ) : (
+                    ) : diagnostics.length > 0 ? (
                       <ul className="list-disc pl-4 space-y-1 text-slate-600 dark:text-slate-300">
                         {diagnostics.map((d, idx) => (
                           <li key={idx}>{d}</li>
                         ))}
                       </ul>
-                    )}
+                    ) : null}
                   </div>
                 </div>
               )}
@@ -617,7 +641,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                     <li>
                       <div className="font-semibold text-slate-900 dark:text-slate-100">1. Record received</div>
                       <div className="text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums">
-                        Source: {selectedLeg.source_type || 'Unavailable'} · {selectedLeg.received_at ? formatTimestamp(selectedLeg.received_at) : 'Receipt time unavailable'} · Raw #{selectedLeg.raw_record_id ?? '—'}
+                        Source: {selectedLeg.source_type || 'Unavailable'} · {selectedLeg.received_at ? formatServerTime(selectedLeg.received_at) : 'Receipt time unavailable'} · Raw #{selectedLeg.raw_record_id ?? '—'}
                       </div>
                     </li>
                     <li>
@@ -635,7 +659,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                     <li>
                       <div className="font-semibold text-slate-900 dark:text-slate-100">4. Correlated call rating</div>
                       <div className="text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums">
-                        Status: {data.call.billing_status} · Base {formatPhp(data.call.base_cost_centavos)} · Charge {formatPhp(data.call.subscriber_charge_centavos)} · Rated {latestCharge ? formatTimestamp(latestCharge.rated_at) : '—'}
+                        Status: {data.call.billing_status} · Base {formatPhp(data.call.base_cost_centavos)} · Charge {formatPhp(data.call.subscriber_charge_centavos)} · Rated {latestCharge ? formatServerTime(latestCharge.rated_at) : '—'}
                       </div>
                     </li>
                   </ol>

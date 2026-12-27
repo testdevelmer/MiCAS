@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { apiDownload, apiFetch, formatTimestamp } from '../lib/api.ts';
+import { localIsoDate } from '../lib/date.ts';
 import type { AuditLogActorOption, AuditLogEntry, AuditLogResponse } from '../types/smdr.ts';
 
 interface AuditLogsViewProps {
@@ -126,7 +127,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
     setErrorMsg('');
     try {
       const qs = buildFilterQuery();
-      const stamp = new Date().toISOString().slice(0, 10);
+      const stamp = localIsoDate();
       await apiDownload(`/api/v1/audit-logs/export?${qs}`, `smdr-audit-logs-${stamp}.csv`);
       // A download can finish after the operator changes filters or pages.
       if (exportSeq === loadSeqRef.current) await loadAuditLogs(page);
@@ -176,7 +177,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             title="Refresh audit logs"
             aria-label="Refresh audit logs"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -184,7 +185,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             disabled={exporting || filtersPending || total === 0}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{exporting ? 'Exporting...' : total > 5000 ? 'Export latest 5,000 (CSV)' : 'Export CSV'}</span>
           </button>
         </div>
@@ -214,7 +215,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
           >
             <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
               <span className="font-medium">Others’ changes</span>
-              <UserCheck className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0" />
+              <UserCheck className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0" aria-hidden="true" />
             </div>
             <div className="mt-2 text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
               {summary.otherUsersChangeEvents.toLocaleString()}
@@ -239,7 +240,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
           >
             <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
               <span className="font-medium">All changes</span>
-              <ShieldCheck className="w-4 h-4 text-sky-700 dark:text-sky-300 shrink-0" />
+              <ShieldCheck className="w-4 h-4 text-sky-700 dark:text-sky-300 shrink-0" aria-hidden="true" />
             </div>
             <div className="mt-2 text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
               {summary.changeEvents.toLocaleString()}
@@ -264,7 +265,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
           >
             <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
               <span className="font-medium">Total events</span>
-              <ScrollText className="w-4 h-4 text-indigo-700 dark:text-indigo-300 shrink-0" />
+              <ScrollText className="w-4 h-4 text-purple-700 dark:text-purple-300 shrink-0" aria-hidden="true" />
             </div>
             <div className="mt-2 text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
               {summary.totalEvents.toLocaleString()}
@@ -277,7 +278,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
           <div className="glass-panel p-4">
             <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
               <span className="font-medium">Operators</span>
-              <Users className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0" />
+              <Users className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0" aria-hidden="true" />
             </div>
             <div className="mt-2 text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100">
               {summary.distinctActors.toLocaleString()}
@@ -292,7 +293,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
       {/* Filter Bar */}
       <div className="glass-panel p-4 space-y-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="glass-seg">
+          <div className="glass-seg" role="group" aria-label="Audit log operator scope">
             {(
               [
                 ['others', 'Other Users Only'],
@@ -327,12 +328,12 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
                 : 'glass-btn-secondary text-slate-700 dark:text-slate-300'
             }`}
           >
-            <Filter className="w-3.5 h-3.5" />
+            <Filter className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Changes Only (Hide Logins)</span>
           </button>
 
           <div className="relative flex-1 min-w-[220px]">
-            <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" />
+            <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" aria-hidden="true" />
             <input
               type="text"
               value={search}
@@ -357,7 +358,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
                 className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                 aria-label="Clear audit search"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             )}
           </div>
@@ -403,6 +404,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             <input
               type="date"
               value={startDate}
+              max={endDate || undefined}
               onChange={(e) => setStartDate(e.target.value)}
               aria-label="Audit log start date"
               className="glass-input min-w-0 w-full sm:w-auto px-2 py-1 text-xs font-mono"
@@ -411,6 +413,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             <input
               type="date"
               value={endDate}
+              min={startDate || undefined}
               onChange={(e) => setEndDate(e.target.value)}
               aria-label="Audit log end date"
               className="glass-input min-w-0 w-full sm:w-auto px-2 py-1 text-xs font-mono"
@@ -437,7 +440,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
 
       {/* Audit Event Table */}
       <div className="glass-panel overflow-hidden @container">
-        <div className="overflow-x-auto">
+        <div tabIndex={0} role="region" aria-label="Audit events table" className="overflow-x-auto">
           <table aria-label="Audit events" className="w-full text-xs @max-[850px]:block">
             <thead className="@max-[850px]:sr-only glass-subsurface border-b text-slate-600 dark:text-slate-400">
               <tr>
@@ -523,7 +526,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
               className="glass-btn-secondary p-2.5 disabled:opacity-40"
               aria-label="Previous audit page"
             >
-              <ChevronLeft className="w-3.5 h-3.5" />
+              <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -532,7 +535,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
               className="glass-btn-secondary p-2.5 disabled:opacity-40"
               aria-label="Next audit page"
             >
-              <ChevronRight className="w-3.5 h-3.5" />
+              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           </div>
         </div>

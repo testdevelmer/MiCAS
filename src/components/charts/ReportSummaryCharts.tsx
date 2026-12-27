@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ExternalLink } from 'lucide-react';
 import { formatDuration, formatPhp } from '../../lib/api.ts';
 import { destinationColor, getChartTheme } from '../../lib/chart-theme.ts';
@@ -53,7 +53,12 @@ function Trend({ points, title, dark, accentHue, format, onInspectDay }: Pick<Pr
     while (last > 0 && !points[last].totals) last--;
     return last;
   });
-  const activeIndex = Math.min(index, points.length - 1);
+  useEffect(() => {
+    let last = points.length - 1;
+    while (last > 0 && !points[last].totals) last--;
+    setIndex(Math.max(0, last));
+  }, [points.length, points[0]?.label, points[points.length - 1]?.label]);
+  const activeIndex = Math.max(0, Math.min(index, points.length - 1));
   const point = points[activeIndex];
   const option = useMemo(() => {
     const theme = getChartTheme(dark, accentHue);
@@ -94,7 +99,7 @@ function Trend({ points, title, dark, accentHue, format, onInspectDay }: Pick<Pr
           <button type="button" aria-label={`Inspect calls on ${point.label}`} disabled={!point.totals?.calls}
             className="glass-btn-secondary inline-flex items-center gap-1 px-2 py-1 disabled:opacity-50"
             onClick={() => onInspectDay(point.label)}>
-            <ExternalLink className="w-3 h-3" /> View calls
+            <ExternalLink className="w-3 h-3" aria-hidden="true" /> View calls
           </button>
         )}
       </div>
@@ -116,6 +121,9 @@ export function ReportSummaryCharts({ report, filter, financial, dark, accentHue
   const [channels, setChannels] = useState(false);
   const [expanded, setExpanded] = useState<number | null>(null);
   const trend = !!summaryGroups && (groupBy === 'day' || groupBy === 'hour');
+  useEffect(() => {
+    setExpanded(null);
+  }, [report.reportType, groupBy, filter.startDate, filter.endDate]);
   const dimension = summaryPeaks ? 'Controller / trunk' : summaryGroups ? report.columns[0] : 'Trunk / route';
   const [metricName, format] = summaryPeaks
     ? [channels ? 'Peak channels' : 'Peak calls', count] as const
@@ -141,8 +149,9 @@ export function ReportSummaryCharts({ report, filter, financial, dark, accentHue
   if (!points.length && !reconciliation.totals.calls) return null;
   const bars = trend ? [] : points.slice(0, 5);
   // Margins can be negative. Put losses to the left of a shared zero baseline.
-  const minimum = Math.min(0, ...bars.map(p => p.value));
-  const span = Math.max(0, ...bars.map(p => p.value)) - minimum || 1;
+  const finiteValues = bars.map(p => (Number.isFinite(p.value) ? p.value : 0));
+  const minimum = Math.min(0, ...finiteValues);
+  const span = Math.max(0, ...finiteValues) - minimum || 1;
   const bySite = !!summaryGroups && groupBy === 'dest';
   const slices = bySite ? reconciliation.bySite : reconciliation.byDestination;
   const split = points.length > 0 && slices.length > 0;
@@ -175,8 +184,10 @@ export function ReportSummaryCharts({ report, filter, financial, dark, accentHue
                 ) : undefined} />
             ) : (
               <div className="grid grow content-stretch gap-1" role="group" aria-label={metricName + ' by ' + dimension.toLowerCase()}>
-                {bars.map((point, i) => (
-                  <button key={i} type="button" className="min-w-0 w-full text-left px-1 py-1.5 rounded-lg hover:bg-[var(--glass-hover)]"
+                {bars.map((point, i) => {
+                  const safeValue = Number.isFinite(point.value) ? point.value : 0;
+                  return (
+                  <button key={`${point.label}-${i}`} type="button" className="min-w-0 w-full text-left px-1 py-1.5 rounded-lg hover:bg-[var(--glass-hover)]"
                     aria-expanded={point.drillFilter ? undefined : expanded === i}
                     onClick={() => point.drillFilter
                       ? onDrill(point.drillFilter, 'Trunk / route · ' + point.label, point.label)
@@ -184,14 +195,14 @@ export function ReportSummaryCharts({ report, filter, financial, dark, accentHue
                     <span className="flex items-center gap-2 text-[11px]">
                       <span className="truncate" title={point.label}>{point.label}</span>
                       <strong className="ml-auto tabular-nums">{format(point.value)}</strong>
-                      {point.drillFilter ? <ExternalLink size={12} /> : <ChevronDown size={13} className={expanded === i ? 'rotate-180' : ''} />}
+                      {point.drillFilter ? <ExternalLink size={12} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" className={expanded === i ? 'rotate-180' : ''} />}
                     </span>
                     <span className="relative block mt-1 h-1.5 rounded-full bg-[var(--glass-line)]">
                       {minimum < 0 && <span className="absolute -inset-y-0.5 border-l border-current" style={{ left: (-100 * minimum / span) + '%' }} />}
                       <span className="absolute rounded-full h-full" style={{
-                        left: (100 * (Math.min(0, point.value) - minimum) / span) + '%',
-                        width: (100 * Math.abs(point.value) / span) + '%',
-                        backgroundColor: point.value < 0 ? theme.danger : theme.accent,
+                        left: (100 * (Math.min(0, safeValue) - minimum) / span) + '%',
+                        width: (100 * Math.abs(safeValue) / span) + '%',
+                        backgroundColor: safeValue < 0 ? theme.danger : theme.accent,
                       }} />
                     </span>
                     {expanded === i && <span className="block mt-2 text-[11px] break-words app-muted">
@@ -201,7 +212,8 @@ export function ReportSummaryCharts({ report, filter, financial, dark, accentHue
                         : point.detail}
                     </span>}
                   </button>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -221,6 +233,7 @@ export function ReportSummaryCharts({ report, filter, financial, dark, accentHue
               }))}
               onSelect={({ id }) => {
                 const row = slices[Number(id)];
+                if (!row) return;
                 onDrill(row.drillFilter, (bySite ? 'Site' : 'Destination') + ' · ' + row.label);
               }} />
           </div>

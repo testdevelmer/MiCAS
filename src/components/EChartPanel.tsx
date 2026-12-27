@@ -60,6 +60,7 @@ export function EChartPanel({
   const chartRef = useRef<echarts.ECharts | null>(null);
   const clickRef = useRef(onChartClick);
   const hoverRef = useRef(onSliceHover);
+  const prevActiveRef = useRef<number | null>(null);
 
   clickRef.current = onChartClick;
   hoverRef.current = onSliceHover;
@@ -115,6 +116,7 @@ export function EChartPanel({
       chart.off('globalout', handleGlobalOut);
       chart.dispose();
       chartRef.current = null;
+      prevActiveRef.current = null;
     };
   }, [dark]);
 
@@ -135,19 +137,17 @@ export function EChartPanel({
     );
   }, [option, dark]);
 
-  const prevActiveRef = useRef<number | null>(null);
-
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
-    if (prevActiveRef.current !== null) {
+    if (prevActiveRef.current !== null && prevActiveRef.current !== activeSliceIndex) {
       chart.dispatchAction({ type: 'downplay', seriesIndex: 0, dataIndex: prevActiveRef.current });
     }
     if (activeSliceIndex !== null && activeSliceIndex >= 0) {
       chart.dispatchAction({ type: 'highlight', seriesIndex: 0, dataIndex: activeSliceIndex });
     }
     prevActiveRef.current = activeSliceIndex;
-  }, [activeSliceIndex]);
+  }, [activeSliceIndex, dark, option]);
 
   return (
     <div

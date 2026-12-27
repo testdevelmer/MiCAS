@@ -10,7 +10,7 @@ const dir = vi.hoisted(() => {
 });
 
 import { ARCHIVES_DIR, BACKUPS_DIR, createDatabaseBackup, db, initSchema, restoreDatabaseFromBackupFile, spoolScope } from '../src/server/db.ts';
-import { previewDataRetention, runDataRetention } from '../src/server/retention.ts';
+import { listArchiveFiles, previewDataRetention, runDataRetention } from '../src/server/retention.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 
 beforeAll(() => {
@@ -65,6 +65,17 @@ it('excludes empty files and directories from backup rotation', () => {
   fs.writeFileSync(path.join(BACKUPS_DIR, 'empty.db'), '');
   fs.mkdirSync(path.join(BACKUPS_DIR, 'folder.db'));
   expect(previewDataRetention({ backupRetentionCount: 3 }).counts.backupsToPrune).toBe(0);
+});
+
+it('ignores directories and broken symlinks when listing archive files', () => {
+  fs.mkdirSync(ARCHIVES_DIR, { recursive: true });
+  const dirEntry = path.join(ARCHIVES_DIR, 'folder.json');
+  const brokenLink = path.join(ARCHIVES_DIR, 'dangling.json.gz');
+  fs.mkdirSync(dirEntry, { recursive: true });
+  fs.symlinkSync(path.join(ARCHIVES_DIR, 'nonexistent.json.gz'), brokenLink);
+  const names = listArchiveFiles().map((entry) => entry.fileName);
+  expect(names).not.toContain('folder.json');
+  expect(names).not.toContain('dangling.json.gz');
 });
 
 it('leaves the live database open when a backup cannot be migrated', async () => {
@@ -152,3 +163,26 @@ it('requires a new confirmation if an equally sized set of captures replaces the
     db.exec('ROLLBACK TO changedPreview; RELEASE changedPreview');
   }
 });
+
+it('ignores symlinked .db files during backup pruning and leaves their targets intact', () => {
+  const target = path.join(dir, 'external-snapshot.db');
+  const link = path.join(BACKUPS_DIR, 'smdr-insight-backup-2000-01-01.db');
+  fs.writeFileSync(target, 'external snapshot data');
+  fs.symlinkSync(target, link);
+  try {
+    const beforePreview = previewDataRetention({ backupRetentionCount: 3, archiveBeforePurge: false });
+    const regularCount = fs.readdirSync(BACKUPS_DIR).filter((name) => {
+      if (!name.endsWith('.db')) return false;
+      const stat = fs.lstatSync(path.join(BACKUPS_DIR, name), { throwIfNoEntry: false });
+      return Boolean(stat?.isFile() && stat.size > 0);
+    }).length;
+    expect(beforePreview.counts.backupsToPrune).toBe(Math.max(0, regularCount - 3));
+    runDataRetention({ policyOverride: { backupRetentionCount: 3, archiveBeforePurge: false } });
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(target)).toBe(true);
+  } finally {
+    fs.rmSync(link, { force: true });
+    fs.rmSync(target, { force: true });
+  }
+});
+

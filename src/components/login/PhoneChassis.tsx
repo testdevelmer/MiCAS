@@ -84,19 +84,19 @@ function PhoneKeypad({
   return (
     <div role="group" aria-label="Phone keys" className="flex justify-between gap-4 px-2 pb-1">
       <div className="w-16 flex flex-col justify-between gap-2">
-        {renderKey('contacts', 'Contacts', <User className={iconSize} />)}
-        {renderKey('history', 'Call history', <History className={iconSize} />)}
-        {renderKey('voicemail', 'Voicemail', <Voicemail className={iconSize} />)}
-        {renderKey('settings', 'Settings', <Settings className={iconSize} />)}
+        {renderKey('contacts', 'Contacts', <User className={iconSize} aria-hidden="true" />)}
+        {renderKey('history', 'Call history', <History className={iconSize} aria-hidden="true" />)}
+        {renderKey('voicemail', 'Voicemail', <Voicemail className={iconSize} aria-hidden="true" />)}
+        {renderKey('settings', 'Settings', <Settings className={iconSize} aria-hidden="true" />)}
         <div className="flex gap-px">
           {renderKey(
             'volume-down',
             'Volume down',
-            <Volume1 className="w-3.5 h-3.5" />,
+            <Volume1 className="w-3.5 h-3.5" aria-hidden="true" />,
             void 0,
             'flex-1',
           )}
-          {renderKey('volume-up', 'Volume up', <Volume2 className="w-3.5 h-3.5" />, void 0, 'flex-1')}
+          {renderKey('volume-up', 'Volume up', <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />, void 0, 'flex-1')}
         </div>
       </div>
       <div className="grid grid-cols-3 gap-x-3 gap-y-2 flex-1 max-w-[300px] self-center">
@@ -104,7 +104,7 @@ function PhoneKeypad({
           <button
             key={e}
             type="button"
-            aria-label={`Dial ${e}`}
+            aria-label={`${e}${t ? ` ${t}` : ''}`}
             onClick={() => onDigit(e)}
             className={`${keyStyle} h-10`}
           >
@@ -114,17 +114,17 @@ function PhoneKeypad({
         ))}
       </div>
       <div className="w-16 flex flex-col justify-between gap-2">
-        {renderKey('goodbye', 'Goodbye', <PhoneOff className={`${iconSize} text-rose-400`} />)}
-        {renderKey('redial', 'Redial', <RotateCcw className={iconSize} />)}
-        {renderKey('hold', 'Hold', <Pause className={iconSize} />, held)}
-        {renderKey('mute', 'Mute', <MicOff className={iconSize} />, muted)}
+        {renderKey('goodbye', 'Goodbye', <PhoneOff className={`${iconSize} text-rose-400`} aria-hidden="true" />)}
+        {renderKey('redial', 'Redial', <RotateCcw className={iconSize} aria-hidden="true" />)}
+        {renderKey('hold', 'Hold', <Pause className={iconSize} aria-hidden="true" />, held)}
+        {renderKey('mute', 'Mute', <MicOff className={iconSize} aria-hidden="true" />, muted)}
         {renderKey(
           'speaker',
           'Speaker',
           <React.Fragment>
-            <Volume2 className="w-3.5 h-3.5" />
+            <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
             {'/'}
-            <Headphones className="w-3.5 h-3.5" />
+            <Headphones className="w-3.5 h-3.5" aria-hidden="true" />
           </React.Fragment>,
           speaker,
         )}
@@ -146,21 +146,21 @@ export function PhoneChassis({
   keys,
   children,
 }: PhoneChassisProps) {
-  const [glare, setGlare] = React.useState({
-    x: 50,
-    y: 20,
-  });
+  const glareRef = React.useRef<HTMLDivElement>(null);
   const chassisRef = React.useRef<HTMLDivElement>(null);
   const [scale, setScale] = React.useState(1);
   React.useLayoutEffect(() => {
-    function e() {
-      const e = chassisRef.current;
-      if (!e || mode !== 'login' || window.innerWidth < 768) return setScale(1);
-      setScale(Math.max(0.72, Math.min(1, (window.innerHeight - 100) / (e.offsetHeight + 40))));
+    function updateScale() {
+      const el = chassisRef.current;
+      if (!el || mode !== 'login' || window.innerWidth < 768 || el.offsetHeight <= 0) {
+        setScale(1);
+        return;
+      }
+      setScale(Math.max(0.72, Math.min(1, (window.innerHeight - 100) / (el.offsetHeight + 40))));
     }
-    e();
-    window.addEventListener('resize', e);
-    return () => window.removeEventListener('resize', e);
+    updateScale();
+    window.addEventListener('resize', updateScale);
+    return () => window.removeEventListener('resize', updateScale);
   }, [mode]);
   const isEntering = transitionMode === 'entering';
   const enteringReduced = transitionMode === 'entering-reduced';
@@ -189,14 +189,12 @@ export function PhoneChassis({
             ease: 'easeOut',
           };
   function handlePointerMove(event: React.MouseEvent<HTMLDivElement>) {
-    if (reducedMotion || transitionMode !== 'none') return;
+    if (reducedMotion || transitionMode !== 'none' || !glareRef.current) return;
     const bounds = event.currentTarget.getBoundingClientRect();
     const xPercent = Math.round(((event.clientX - bounds.left) / Math.max(bounds.width, 1)) * 100);
     const yPercent = Math.round(((event.clientY - bounds.top) / Math.max(bounds.height, 1)) * 100);
-    setGlare({
-      x: xPercent,
-      y: yPercent,
-    });
+    glareRef.current.style.setProperty('--glare-x', `${xPercent}%`);
+    glareRef.current.style.setProperty('--glare-y', `${yPercent}%`);
   }
   return (
     <motion.div
@@ -247,9 +245,11 @@ export function PhoneChassis({
           }}
         >
           <div
+            ref={glareRef}
             className="pointer-events-none absolute inset-0 transition-opacity duration-300"
             style={{
-              background: `radial-gradient(520px circle at ${glare.x}% ${glare.y}%, rgba(255,255,255,0.06), transparent 60%)`,
+              background:
+                'radial-gradient(520px circle at var(--glare-x, 50%) var(--glare-y, 20%), rgba(255,255,255,0.06), transparent 60%)',
             }}
           />
           <div className="pointer-events-none absolute inset-[2px] rounded-[20px] border border-white/[0.06]" />

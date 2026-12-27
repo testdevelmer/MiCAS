@@ -1,22 +1,5 @@
 import { type ReactNode, useEffect, useRef } from 'react';
-
-let openDialogCount = 0;
-let previousBodyOverflow = '';
-
-function lockBodyScroll() {
-  if (openDialogCount === 0) {
-    previousBodyOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-  }
-  openDialogCount += 1;
-}
-
-function unlockBodyScroll() {
-  openDialogCount = Math.max(0, openDialogCount - 1);
-  if (openDialogCount === 0) {
-    document.body.style.overflow = previousBodyOverflow;
-  }
-}
+import { lockOverlayScroll, unlockOverlayScroll } from './scrollLock.ts';
 
 export type ModalSize = 'sm' | 'md' | 'lg' | 'xl' | '6xl';
 
@@ -41,6 +24,7 @@ export function Modal({
 }: ModalProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
+  const pointerDownOnBackdropRef = useRef(false);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -51,9 +35,9 @@ export function Modal({
       if (!dialog.open) {
         dialog.showModal();
       }
-      lockBodyScroll();
+      lockOverlayScroll();
       return () => {
-        unlockBodyScroll();
+        unlockOverlayScroll();
         if (dialog.open) {
           dialog.close();
         }
@@ -81,8 +65,13 @@ export function Modal({
         e.preventDefault();
         onClose();
       }}
+      onPointerDown={(e) => {
+        pointerDownOnBackdropRef.current = e.target === dialogRef.current;
+      }}
       onClick={(e) => {
-        if (e.target === dialogRef.current) {
+        const startedOnBackdrop = pointerDownOnBackdropRef.current;
+        pointerDownOnBackdropRef.current = false;
+        if (startedOnBackdrop && e.target === dialogRef.current) {
           onClose();
         }
       }}

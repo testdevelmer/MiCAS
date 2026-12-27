@@ -1,22 +1,5 @@
 import { type ReactNode, useEffect, useRef } from 'react';
-
-let openDrawerCount = 0;
-let previousDrawerBodyOverflow = '';
-
-function lockDrawerScroll() {
-  if (openDrawerCount === 0) {
-    previousDrawerBodyOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-  }
-  openDrawerCount += 1;
-}
-
-function unlockDrawerScroll() {
-  openDrawerCount = Math.max(0, openDrawerCount - 1);
-  if (openDrawerCount === 0) {
-    document.body.style.overflow = previousDrawerBodyOverflow;
-  }
-}
+import { lockOverlayScroll, unlockOverlayScroll } from './scrollLock.ts';
 
 export type DrawerSize = 'sm' | 'md' | 'lg' | '3xl';
 
@@ -45,6 +28,7 @@ export function Drawer({
 }: DrawerProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
+  const pointerDownOnBackdropRef = useRef(false);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -55,9 +39,9 @@ export function Drawer({
       if (!dialog.open) {
         dialog.showModal();
       }
-      lockDrawerScroll();
+      lockOverlayScroll();
       return () => {
-        unlockDrawerScroll();
+        unlockOverlayScroll();
         if (dialog.open) {
           dialog.close();
         }
@@ -87,8 +71,13 @@ export function Drawer({
         e.preventDefault();
         onClose();
       }}
+      onPointerDown={(e) => {
+        pointerDownOnBackdropRef.current = e.target === dialogRef.current;
+      }}
       onClick={(e) => {
-        if (e.target === dialogRef.current) {
+        const startedOnBackdrop = pointerDownOnBackdropRef.current;
+        pointerDownOnBackdropRef.current = false;
+        if (startedOnBackdrop && e.target === dialogRef.current) {
           onClose();
         }
       }}

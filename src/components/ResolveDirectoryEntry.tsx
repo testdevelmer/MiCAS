@@ -28,14 +28,25 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
   const [busy, setBusy] = useState(false);
   const [selection, setSelection] = useState('');
   const [department, setDepartment] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const { kind, identifier } = target;
   const isTrunk = kind === 'trunk';
   const isExt = kind === 'extension';
   const parent = isTrunk ? 'trunk group' : 'cost center';
   const creatingParent = !isExt && selection === 'new';
   useEffect(() => {
-    apiFetch<OrgData>('/api/v1/organization').then(setDirectory).catch((err) => setError(err.message));
-  }, []);
+    const controller = new AbortController();
+    setError('');
+    setDirectory(undefined);
+    apiFetch<OrgData>('/api/v1/organization', { signal: controller.signal })
+      .then(setDirectory)
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : 'Unable to load directory.');
+        }
+      });
+    return () => controller.abort();
+  }, [loadAttempt]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -58,8 +69,15 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
           }] });
           setSelection(String(id));
         } else {
-          const { id } = await create('cost-centers', { code, name, departmentId: Number(value('departmentId')) || null });
-          setDirectory({ ...directory, costCenters: [...(directory.costCenters ?? []), { id, code, name }] });
+          const departmentId = Number(value('departmentId')) || null;
+          const { id } = await create('cost-centers', { code, name, departmentId });
+          const departmentName = departmentId
+            ? directory.departments.find((d) => d.id === departmentId)?.name ?? null
+            : null;
+          setDirectory({
+            ...directory,
+            costCenters: [...(directory.costCenters ?? []), { id, code, name, department_name: departmentName }],
+          });
           setSelection(String(id));
         }
         return;
@@ -92,7 +110,7 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
           <h2 id="map-entry" className="font-semibold text-base">{isExt ? 'Assign' : 'Map'} {kind} {identifier}</h2>
           <p className="text-muted mt-1">Organization · {target.kind === 'account code' ? 'All sites' : target.pbxName}</p>
         </div>
-        {!directory && !error && <p>Loading directory…</p>}
+        {!directory && !error && <p role="status">Loading directory…</p>}
         {directory && (
           <fieldset disabled={busy} className="space-y-3 min-w-0">
             <label className={field}>
@@ -105,7 +123,9 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
                 )) : isTrunk ? directory.trunkGroups.filter((g) => g.pbx_id === target.pbxId).map((g) => (
                   <option key={g.id} value={g.id}>{g.group_code} · {g.name} ({g.trunk_type})</option>
                 )) : directory.costCenters?.map((c) => (
-                  <option key={c.id} value={c.id}>{c.code} · {c.name} {c.department_name}</option>
+                  <option key={c.id} value={c.id}>
+                    {c.code} · {c.name}{c.department_name ? ` · ${c.department_name}` : ''}
+                  </option>
                 ))}
               </select>
             </label>
@@ -124,26 +144,43 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
               </>}
               <label className={field}>Effective from<input className={input} type="date" name="from" required defaultValue={target.firstSeenAt.slice(0, 10)}/></label>
               <p className="text-muted">The assignment stops when the next recorded assignment begins. Locked calls keep their existing tags.</p>
-            </> : creatingParent ? <>
-              <label className={field}>Code<input name="code" className={input} required minLength={isTrunk ? 1 : 2} maxLength={isTrunk ? 20 : 30}/></label>
-              <label className={field}>Name<input name="name" className={input} required minLength={2} maxLength={100}/></label>
-              {isTrunk ? <label className={field}>Trunk type
-                <select name="type" className={input}><option value="public">Public</option><option value="private">Private</option></select>
-              </label> : <label className={field}>Department
-                <select className={input} name="departmentId">
-                  <option value="">No department</option>
-                  {directory.departments.map((d) => <option key={d.id} value={d.id}>{d.name} · {d.site_name}</option>)}
-                </select>
-              </label>}
-              <p className="text-muted">This saves the {parent} in Organization. You can then confirm the mapping.</p>
-            </> : <>
-              <label className={field}>Description<input name="description" className={input} required={!isTrunk} minLength={isTrunk ? 0 : 2} maxLength={120}/></label>
-              {!isTrunk && <label className="flex items-center gap-2"><input type="checkbox" name="billable" defaultChecked/> Billable</label>}
-              <p className="text-muted">{isTrunk ? 'Maps open calls on this PBX. Re-rate separately if prices should change.' : 'Applies across all sites to open calls with a missing or employee-default cost center.'} Locked calls keep their existing tags.</p>
-            </>}
+            </> : creatingParent ? (
+              <div key="create-parent" className="space-y-3">
+                <label className={field}>Code<input key="code" name="code" className={input} required minLength={isTrunk ? 1 : 2} maxLength={isTrunk ? 20 : 30}/></label>
+                <label className={field}>Name<input key="name" name="name" className={input} required minLength={2} maxLength={100}/></label>
+                {isTrunk ? <label className={field}>Trunk type
+                  <select name="type" className={input}><option value="public">Public</option><option value="private">Private</option></select>
+                </label> : <label className={field}>Department
+                  <select className={input} name="departmentId">
+                    <option value="">No department</option>
+                    {directory.departments.map((d) => <option key={d.id} value={d.id}>{d.name} · {d.site_name}</option>)}
+                  </select>
+                </label>}
+                <p className="text-muted">This saves the {parent} in Organization. You can then confirm the mapping.</p>
+              </div>
+            ) : (
+              <div key="map-entry" className="space-y-3">
+                <label className={field}>Description<input key="description" name="description" className={input} required={!isTrunk} minLength={isTrunk ? 0 : 2} maxLength={120}/></label>
+                {!isTrunk && <label className="flex items-center gap-2"><input type="checkbox" name="billable" defaultChecked/> Billable</label>}
+                <p className="text-muted">{isTrunk ? 'Maps open calls on this PBX. Re-rate separately if prices should change.' : 'Applies across all sites to open calls with a missing or employee-default cost center.'} Locked calls keep their existing tags.</p>
+              </div>
+            )}
           </fieldset>
         )}
-        {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
+        {error && (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-red-700 dark:text-red-300">
+            <span>{error}</span>
+            {!directory && (
+              <button
+                type="button"
+                className="glass-btn-secondary px-2.5 py-1 rounded-[9px] text-xs font-medium"
+                onClick={() => setLoadAttempt((n) => n + 1)}
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        )}
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" className="glass-btn-secondary px-3 py-2 rounded-[11px]" disabled={busy} onClick={onClose}>Cancel</button>
           <button type="submit" className={submit} disabled={!directory || busy}>

@@ -13,12 +13,20 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiFetch, formatPhp } from '../lib/api.ts';
+import { localIsoDate, localYearMonth, parseServerUtcDate } from '../lib/date.ts';
 import type { CallFilterPreset, UserRole } from '../types/smdr.ts';
 import {
   CarrierReconciliationPanel,
   type CarrierInvoiceSummary,
 } from '../components/CarrierReconciliationPanel.tsx';
 import { CallVolumeTrendsPanel } from '../components/CallVolumeTrendsPanel.tsx';
+import { EChartPanel } from '../components/EChartPanel.tsx';
+import { formatChartTooltipHtml } from '../components/charts/TelemetryCharts.tsx';
+import { Modal } from '../components/ui/Modal.tsx';
+import { getChartTheme, rgbaFromHex, useDocumentTheme } from '../lib/chart-theme.ts';
+import { IDD_COUNTRIES } from '../lib/idd-countries.ts';
+import { isSafeRegexPattern } from '../lib/regex-safety.ts';
+import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 
 interface TariffPlan {
   id: number;
@@ -447,10 +455,9 @@ function formatPeriodLabel(periodCode: string): string {
 
 function formatShortDate(iso?: string | null): string {
   if (!iso) return '—';
-  const normalized = iso.includes('T') ? iso : iso.replace(' ', 'T') + 'Z';
-  const d = new Date(normalized);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
-  return `${d.getUTCDate()} ${SHORT_MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+  const d = parseServerUtcDate(iso);
+  if (!d) return iso.slice(0, 10);
+  return `${d.getDate()} ${SHORT_MONTHS[d.getMonth()]} ${d.getFullYear()}`;
 }
 
 function formatSignedPhp(centavos: number): string {
@@ -532,12 +539,16 @@ export interface AccountingTariffsViewProps {
     tariffPlanId?: number;
     direction?: string;
   }) => void;
+  routeTab?: string;
+  onRouteTabChange?: (tab: string) => void;
   onNavigateCalls?: (preset: CallFilterPreset) => void;
 }
 
 export function AccountingTariffsView({
   mode,
   userRole,
+  routeTab,
+  onRouteTabChange,
   simulatorPreset,
   onClearSimulatorPreset,
   onOpenSimulator: _onOpenSimulator,
@@ -561,17 +572,40 @@ export function AccountingTariffsView({
   const [errorMsg, setErrorMsg] = useState('');
 
   // Tariffs page sub-tabs ("Rates and markup" | "Dialing classifier" | "Costing simulator")
-  const [tariffTab, setTariffTab] = useState<TariffSubTab>('rates');
+  const resolveTariffTab = (raw?: string): TariffSubTab =>
+    raw === 'cls' || raw === 'sim' ? raw : 'rates';
+  const [tariffTab, setTariffTabState] = useState<TariffSubTab>(() => resolveTariffTab(routeTab));
+  useEffect(() => {
+    if (mode !== 'tariffs') return;
+    setTariffTabState(resolveTariffTab(routeTab));
+  }, [mode, routeTab]);
+  const setTariffTab = (next: TariffSubTab) => {
+    if (mode === 'tariffs' && onRouteTabChange) {
+      onRouteTabChange(next);
+    } else {
+      setTariffTabState(next);
+    }
+  };
   const [baseVersionId, setBaseVersionId] = useState<number | null>(null);
   const [draftPatterns, setDraftPatterns] = useState<DraftTariffRule[]>([]);
   const [selectedDraftKey, setSelectedDraftKey] = useState<string>('');
-  const [versionEffectiveFrom, setVersionEffectiveFrom] = useState(() => new Date().toISOString().slice(0, 10));
+  const [versionEffectiveFrom, setVersionEffectiveFrom] = useState(() => localIsoDate());
   const [versionEffectiveTo, setVersionEffectiveTo] = useState('');
   const [versionNote, setVersionNote] = useState('');
   const [savingVersion, setSavingVersion] = useState(false);
   const [initialFields, setInitialFields] = useState<VersionFields>({ from: versionEffectiveFrom, to: '', note: '' });
   const editorHeading = useRef<HTMLHeadingElement>(null);
   const [versionError, setVersionError] = useState('');
+  const [showSaveTariffModal, setShowSaveTariffModal] = useState(false);
+  const [showAddIddPanel, setShowAddIddPanel] = useState(false);
+  const [iddDraftTemplateKey, setIddDraftTemplateKey] = useState('JP');
+  const [iddDraftName, setIddDraftName] = useState('IDD Japan');
+  const [iddDraftPattern, setIddDraftPattern] = useState('^0081');
+  const [iddDraftCostPhp, setIddDraftCostPhp] = useState('20.00');
+  const [iddDraftMarkupPct, setIddDraftMarkupPct] = useState('20');
+  const [iddDraftError, setIddDraftError] = useState('');
+  const documentTheme = useDocumentTheme();
+  const chartTheme = getChartTheme(documentTheme.dark, documentTheme.accentHue);
   const planDrafts = useRef(new Map<number, {
     patterns: DraftTariffRule[];
     key: string;
@@ -645,10 +679,7 @@ export function AccountingTariffsView({
   const [planDefault, setPlanDefault] = useState(false);
 
   // Billing adjustments & periods form state
-  const [newPeriodCode, setNewPeriodCode] = useState(() => {
-    const now = new Date();
-    return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
-  });
+  const [newPeriodCode, setNewPeriodCode] = useState(() => localYearMonth());
   const [adjustmentDrafts, setAdjustmentDrafts] = useState<Record<number, {
     departmentId: string; amount: string; reason: string;
   }>>({});
@@ -688,7 +719,7 @@ export function AccountingTariffsView({
       planVersions[0];
     const useSavedFields = versionId !== undefined || chosenVer?.status === 'draft';
     const initial = {
-      from: useSavedFields && chosenVer ? chosenVer.effective_from : new Date().toISOString().slice(0, 10),
+      from: useSavedFields && chosenVer ? chosenVer.effective_from : localIsoDate(),
       to: useSavedFields ? chosenVer?.effective_to ?? '' : '',
       note: useSavedFields ? chosenVer?.note ?? '' : '',
       revision: chosenVer?.draftRevision,
@@ -719,6 +750,11 @@ export function AccountingTariffsView({
   const currentMarkups = [...new Set(data?.patterns.filter(p =>
     p.enabled && p.call_type === markupCallType && activeVersions.has(p.rate_version_id)
   ).map(p => p.subscriber_markup_pct))].sort((a, b) => a - b);
+  const baseVersionPatterns = data?.patterns.filter(p => p.rate_version_id === baseVersionId).map(patternToDraft) ?? [];
+  const tarDirty = JSON.stringify(draftPatterns.map(versionRule)) !== JSON.stringify(baseVersionPatterns.map(versionRule))
+    || versionEffectiveFrom !== initialFields.from || versionEffectiveTo !== initialFields.to || versionNote !== initialFields.note;
+  useUnsavedChanges(mode === 'tariffs' && canManageTariffs && tarDirty, 'tariff-draft-editor');
+
 
   async function loadChargeback(periodId: number, signal: { cancelled: boolean }) {
     try {
@@ -762,11 +798,13 @@ export function AccountingTariffsView({
     try {
       const [res, orgRes] = await Promise.all([
         apiFetch<TariffData>('/api/v1/tariffs'),
-        apiFetch<{ departments: DepartmentOption[] }>('/api/v1/organization').catch(() => ({ departments: [] })),
+        apiFetch<{ departments: DepartmentOption[] }>('/api/v1/organization').catch(() => null),
       ]);
       setData(res);
       setTrendsVersion(version => version + 1);
-      setDepartments(orgRes.departments ?? []);
+      if (orgRes) {
+        setDepartments(orgRes.departments ?? []);
+      }
       const resolvedPlanId =
         (preferredPlanId && res.plans.some((p) => p.id === preferredPlanId) ? preferredPlanId : null) ??
         (selectedPlanId && res.plans.some((p) => p.id === selectedPlanId) ? selectedPlanId : null) ??
@@ -1179,6 +1217,7 @@ export function AccountingTariffsView({
           ? `${res.versionName} saved as draft (not active for call rating until published).`
           : `${res.versionName} ${res.replaced ? 'updated' : 'saved'}, effective ${effFrom}${effTo ? `..${effTo}` : ''}. ${res.rerated} open-period call(s) evaluated.`
       );
+      setShowSaveTariffModal(false);
       await loadData(selectedPlan.id, res.versionId);
     } catch (err) {
       setVersionError(err instanceof Error ? err.message : 'Failed to save tariff version');
@@ -1198,6 +1237,7 @@ export function AccountingTariffsView({
         `/api/v1/tariffs/versions/${version.id}/publish`,
         { method: 'POST', body: JSON.stringify({ expectedDraftRevision: initialFields.revision }) }
       );
+      setShowSaveTariffModal(false);
       setNotice(`Published ${version.version_name} (eff. ${version.effective_from}). ${res.rerated} open-period call(s) evaluated.`);
       await loadData(selectedPlan.id, res.versionId);
     } catch (err) {
@@ -1291,12 +1331,7 @@ export function AccountingTariffsView({
     ? planVersions.find((v) => v.is_active && v.status !== 'draft') ?? null
     : null;
   const baseVersion = (baseVersionId ? planVersions.find((v) => v.id === baseVersionId) : null) ?? activeVersion ?? planVersions[0] ?? null;
-  const baseDraftRules = baseVersion
-    ? data.patterns.filter((p) => p.rate_version_id === baseVersion.id).map(patternToDraft)
-    : [];
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const tarDirty = JSON.stringify(draftPatterns.map(versionRule)) !== JSON.stringify(baseDraftRules.map(versionRule))
-    || versionEffectiveFrom !== initialFields.from || versionEffectiveTo !== initialFields.to || versionNote !== initialFields.note;
+  const todayIso = localIsoDate();
   const supersededDraft = (v: RateVersion) => v.status === 'draft' && planVersions.some(other =>
     other.status !== 'draft' && other.effective_from === v.effective_from && other.id > v.id);
   const draftOnDate = planVersions.find(v => v.status === 'draft' && v.effective_from === versionEffectiveFrom.trim() && !supersededDraft(v));
@@ -1315,27 +1350,96 @@ export function AccountingTariffsView({
   const iddOverview = iddDefault ?? iddProfiles[0];
   const iddTemplate = DEFAULT_DRAFT_TEMPLATES.find((r) => r.call_type === 'IDD')!;
 
-  function addIddCountry(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const values = new FormData(form);
-    const country = String(values.get('country')).trim();
-    const code = String(values.get('code')).trim().replace(/^\+/, '');
-    const field = form.elements.namedItem('code') as HTMLInputElement;
-    const pattern = '^00' + code;
-    if (code === '63' || iddProfiles.some((r) => r.pattern === pattern)) {
-      field.setCustomValidity(code === '63' ? 'Philippine calls use domestic rates.' : 'This calling code already has a profile.');
-      field.reportValidity();
+  function openAddIddPanel() {
+    const template = iddDefault ?? iddTemplate;
+    const usedPatterns = new Set(iddProfiles.map((r) => r.pattern));
+    const preferred =
+      IDD_COUNTRIES.find((c) => c.key === 'JP' && !usedPatterns.has(c.pattern)) ??
+      IDD_COUNTRIES.find((c) => !usedPatterns.has(c.pattern)) ??
+      IDD_COUNTRIES[0];
+    setIddDraftTemplateKey(preferred.key);
+    setIddDraftName(`IDD ${preferred.name}`);
+    setIddDraftPattern(preferred.pattern);
+    setIddDraftCostPhp((template.initial_charge_centavos / 100).toFixed(2));
+    setIddDraftMarkupPct(String(template.subscriber_markup_pct));
+    setIddDraftError('');
+    setShowAddIddPanel(true);
+  }
+
+  function handleSelectIddTemplate(key: string) {
+    setIddDraftTemplateKey(key);
+    setIddDraftError('');
+    if (key === 'custom') {
+      setIddDraftName('');
+      setIddDraftPattern('^00');
       return;
     }
+    const country = IDD_COUNTRIES.find((c) => c.key === key);
+    if (!country) return;
+    setIddDraftName(`IDD ${country.name}`);
+    setIddDraftPattern(country.pattern);
+  }
+
+  function addIddCountry(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setIddDraftError('');
+    const name = iddDraftName.trim();
+    const pattern = iddDraftPattern.trim();
+    if (!name) {
+      setIddDraftError('Enter a profile name.');
+      return;
+    }
+    const regexCheck = isSafeRegexPattern(pattern);
+    if (!regexCheck.ok) {
+      setIddDraftError(regexCheck.error || 'Enter a valid prefix or regular expression (e.g. ^0081).');
+      return;
+    }
+    if (/^\^?0063(?:$|\D)/.test(pattern) || pattern === '^0063') {
+      setIddDraftError('Philippine calls use domestic rates.');
+      return;
+    }
+    if (iddProfiles.some((r) => r.pattern.trim() === pattern)) {
+      setIddDraftError('This prefix / regex already has a profile.');
+      return;
+    }
+    const costValue = Number(iddDraftCostPhp);
+    const markupValue = Number(iddDraftMarkupPct);
+    if (!Number.isFinite(costValue) || costValue < 0) {
+      setIddDraftError('Cost per minute must be 0 or higher.');
+      return;
+    }
+    if (!Number.isFinite(markupValue) || markupValue < 0 || markupValue > 300) {
+      setIddDraftError('Markup must be between 0% and 300%.');
+      return;
+    }
+    const costCentavos = phpToCentavos(costValue);
     const template = iddDefault ?? iddTemplate;
+    const baseKey =
+      'idd-' +
+      pattern
+        .replace(/[^a-zA-Z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .toLowerCase();
+    const existingKeys = new Set(draftPatterns.map((r) => r.draftKey));
+    const draftKey = existingKeys.has(baseKey) ? `${baseKey}-${Date.now()}` : baseKey || `idd-${Date.now()}`;
     const profile: DraftTariffRule = {
-      ...template, draftKey: 'country-' + code, pattern, enabled: true,
-      rate_name: country + ' (+' + code + ')',
+      ...template,
+      draftKey,
+      rate_name: name,
+      call_type: 'IDD',
+      pattern,
       priority: Math.min(999, Math.max(template.priority + 1, 40)),
+      initial_charge_centavos: costCentavos,
+      initial_interval_sec: 60,
+      subsequent_charge_centavos: costCentavos,
+      subsequent_interval_sec: 60,
+      subscriber_markup_pct: markupValue,
+      enabled: true,
     };
     setDraftPatterns((rules) => [...rules, profile]);
     setSelectedDraftKey(profile.draftKey);
+    setIddDraftError('');
+    setShowAddIddPanel(false);
   }
 
   const currentPeriod = data.periods.find((p) => p.id === selectedPeriodId) ?? data.periods[0] ?? null;
@@ -1410,7 +1514,7 @@ export function AccountingTariffsView({
                   onClick={() => setShowOpenMonthForm((s) => !s)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>Open Month</span>
                 </button>
               )}
@@ -1421,7 +1525,7 @@ export function AccountingTariffsView({
                   onClick={() => handleRerate(currentPeriod)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
+                  <RefreshCw aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>{rerating ? 'Re-rating…' : 'Re-rate Open Period'}</span>
                 </button>
               )}
@@ -1452,7 +1556,7 @@ export function AccountingTariffsView({
                   onClick={() => setShowNewPlanForm((s) => !s)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>New Plan</span>
                 </button>
               )}
@@ -1463,7 +1567,7 @@ export function AccountingTariffsView({
                   onClick={() => handleRerate(openPeriod)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
+                  <RefreshCw aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>{rerating ? 'Re-rating…' : `Re-rate ${formatPeriodLabel(openPeriod.period_code)} · All plans`}</span>
                 </button>
               )}
@@ -1473,13 +1577,13 @@ export function AccountingTariffsView({
       </div>
 
       {notice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+        <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
           {notice}
         </div>
       )}
 
       {errorMsg && (
-        <div className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
           {errorMsg}
         </div>
       )}
@@ -1502,6 +1606,7 @@ export function AccountingTariffsView({
                 <input
                   type="text"
                   required
+                  aria-label="Billing period code (YYYY-MM)"
                   pattern="\d{4}-(0[1-9]|1[0-2])"
                   title="Format: YYYY-MM (e.g. 2027-01)"
                   placeholder="YYYY-MM"
@@ -1554,7 +1659,7 @@ export function AccountingTariffsView({
                   <div className="flex items-center gap-2 text-xs">
                     {periodLocked ? (
                       <span className="inline-flex items-center gap-1.5 font-medium text-slate-600 dark:text-slate-300">
-                        <Lock className="w-3.5 h-3.5" />
+                        <Lock aria-hidden="true" className="w-3.5 h-3.5" />
                         <span>Locked</span>
                       </span>
                     ) : (
@@ -1591,7 +1696,7 @@ export function AccountingTariffsView({
                           onClick={() => setConfirmLockId(currentPeriod.id)}
                           className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
                         >
-                          <Lock className="w-3.5 h-3.5" />
+                          <Lock aria-hidden="true" className="w-3.5 h-3.5" />
                           <span>Lock period</span>
                         </button>
                       ))
@@ -1599,7 +1704,128 @@ export function AccountingTariffsView({
                   </div>
                 </div>
 
-                <div className="overflow-x-auto">
+                <div className="md:hidden divide-y divide-[var(--glass-line)] text-xs">
+                  {!chargeback || chargeback.rows.length === 0 ? (
+                    <div className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
+                      {chargeback ? 'No department chargeback activity recorded for this billing period.' : 'Chargeback data unavailable.'}
+                    </div>
+                  ) : (
+                    <>
+                      {chargeback.rows.map((row) => {
+                        const isStmtOpen = statementDeptId === row.departmentId;
+                        return (
+                          <div
+                            key={row.departmentId}
+                            className={`px-4 py-3 space-y-2 ${isStmtOpen ? 'bg-[var(--accent-soft)]' : ''}`}
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                  {row.departmentName}
+                                </div>
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  {row.division}
+                                  {row.costCenterCode ? ` · ${row.costCenterCode}` : ''}
+                                </div>
+                              </div>
+                              <div className="text-right shrink-0">
+                                <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                  Total due
+                                </div>
+                                {onNavigateCalls && row.totalCalls > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onNavigateCalls({
+                                        view: 'calls',
+                                        departmentId: row.departmentId,
+                                        departmentName: row.departmentName,
+                                        billingPeriodId: currentPeriod.id,
+                                        periodLabel: formatPeriodLabel(currentPeriod.period_code),
+                                        defaultDrawerTab: 'accounting',
+                                        scopeLabel: `${row.departmentName} · ${formatPeriodLabel(currentPeriod.period_code)}`,
+                                      })
+                                    }
+                                    className="font-mono tabular-nums text-sm font-semibold text-[var(--dashboard-accent)] hover:underline"
+                                  >
+                                    {formatPhp(row.totalDueCentavos)}
+                                  </button>
+                                ) : (
+                                  <div className="font-mono tabular-nums text-sm font-semibold text-slate-900 dark:text-slate-100">
+                                    {formatPhp(row.totalDueCentavos)}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                              <div className="flex items-center gap-3 font-mono tabular-nums">
+                                <span>
+                                  {row.billableCalls.toLocaleString()} billable
+                                </span>
+                                <span>{formatDurationCompact(row.durationSec)}</span>
+                                <span>VAT {formatPhp(row.taxCentavos)}</span>
+                              </div>
+                              <div className="inline-flex items-center gap-1.5">
+                                {onNavigateCalls && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onNavigateCalls({
+                                        view: 'calls',
+                                        departmentId: row.departmentId,
+                                        departmentName: row.departmentName,
+                                        billingPeriodId: currentPeriod.id,
+                                        periodLabel: formatPeriodLabel(currentPeriod.period_code),
+                                        defaultDrawerTab: 'accounting',
+                                        scopeLabel: `${row.departmentName} · ${formatPeriodLabel(currentPeriod.period_code)}`,
+                                      })
+                                    }
+                                    className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap"
+                                  >
+                                    <ExternalLink aria-hidden="true" className="w-3 h-3" />
+                                    <span>Calls</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setStatementDeptId(isStmtOpen ? null : row.departmentId)}
+                                  className="glass-btn-secondary px-2.5 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap"
+                                >
+                                  {isStmtOpen ? 'Hide' : 'Statement'}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {chargeback.unallocatedAdjustmentCentavos !== 0 && (
+                        <div className="px-4 py-2.5 bg-[var(--glass-sunken)] flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-700 dark:text-slate-300">
+                            Unallocated Adjustments
+                          </span>
+                          <span className="font-mono tabular-nums font-semibold">
+                            {formatSignedPhp(chargeback.unallocatedAdjustmentCentavos)}
+                          </span>
+                        </div>
+                      )}
+                      {chargeback.totals && (
+                        <div className="px-4 py-3 glass-subsurface flex items-center justify-between gap-2 font-semibold text-slate-900 dark:text-slate-100">
+                          <span>Period Total ({chargeback.totals.billableCalls.toLocaleString()} billable)</span>
+                          <span className="font-mono tabular-nums">
+                            {formatPhp(chargeback.totals.totalDueCentavos)}
+                          </span>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                <div
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Department chargeback table"
+                  className="hidden md:block overflow-x-auto"
+                >
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                       <tr>
@@ -1612,7 +1838,7 @@ export function AccountingTariffsView({
                         <th className="text-right px-3 py-2.5 font-medium">VAT</th>
                         <th className="text-right px-3 py-2.5 font-medium">Adjustments</th>
                         <th className="text-right px-3 py-2.5 font-medium">Total due</th>
-                        <th className="text-right px-4 py-2.5 font-medium"></th>
+                        <th className="relative text-right px-4 py-2.5 font-medium"><span className="sr-only">Actions</span></th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--glass-line)]">
@@ -1724,7 +1950,7 @@ export function AccountingTariffsView({
                                       title="Open exact matching calls with tariff version, matched rule, and calculation trace"
                                       className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap shrink-0"
                                     >
-                                      <ExternalLink className="w-3 h-3" />
+                                      <ExternalLink aria-hidden="true" className="w-3 h-3" />
                                       <span>Calls</span>
                                     </button>
                                   )}
@@ -1831,7 +2057,7 @@ export function AccountingTariffsView({
                           }
                           className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1 rounded-[9px] text-xs font-semibold whitespace-nowrap shrink-0"
                         >
-                          <ExternalLink className="w-3 h-3" />
+                          <ExternalLink aria-hidden="true" className="w-3 h-3" />
                           <span>View Exact Calls</span>
                         </button>
                       )}
@@ -1873,7 +2099,7 @@ export function AccountingTariffsView({
                       </div>
                     </div>
 
-                    <div className="glass-subsurface border rounded-[12px] overflow-x-auto">
+                    <div tabIndex={0} role="region" aria-label="Department statement category breakdown table" className="glass-subsurface border rounded-[12px] overflow-x-auto">
                       <table className="w-full text-xs">
                         <thead className="border-b border-[var(--glass-line)] text-slate-600 dark:text-slate-400">
                           <tr>
@@ -1918,7 +2144,7 @@ export function AccountingTariffsView({
                                       <span className="inline-flex items-center gap-1.5">
                                         <span>{CALL_TYPE_LABELS[cat.callType] || cat.callType}</span>
                                         {canDrillCategory && (
-                                          <ExternalLink className="w-3 h-3 text-[var(--dashboard-accent)] opacity-75" />
+                                          <ExternalLink aria-hidden="true" className="w-3 h-3 text-[var(--dashboard-accent)] opacity-75" />
                                         )}
                                       </span>
                                     </td>
@@ -2014,7 +2240,7 @@ export function AccountingTariffsView({
                     <p className="text-xs text-slate-600 dark:text-slate-400">Approved financial corrections</p>
                   </div>
 
-                  <div className="overflow-x-auto flex-1">
+                  <div tabIndex={0} role="region" aria-label="Billing adjustments table" className="overflow-x-auto flex-1">
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                         <tr>
@@ -2336,7 +2562,7 @@ export function AccountingTariffsView({
                         aria-label="Delete tariff plan"
                         title="Delete tariff plan"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 aria-hidden="true" className="w-3.5 h-3.5" />
                       </button>
                     )}
                   </>
@@ -2358,7 +2584,7 @@ export function AccountingTariffsView({
                   className="p-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
                   aria-label="Close form"
                 >
-                  <X className="w-4 h-4" />
+                  <X aria-hidden="true" className="w-4 h-4" />
                 </button>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
@@ -2407,7 +2633,7 @@ export function AccountingTariffsView({
                   </label>
                 </div>
                 <button type="submit" className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[11px] font-semibold">
-                  <Check className="w-3.5 h-3.5" />
+                  <Check aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>Save Tariff Plan</span>
                 </button>
               </div>
@@ -2425,23 +2651,141 @@ export function AccountingTariffsView({
                       Tariff by call classification
                     </h2>
                     <p className="text-xs text-slate-600 dark:text-slate-400">
-                      Prices show a 60-second call with each rule’s fees and VAT. Select a row to edit it.
+                      The dialing classifier gives each outbound call one classification. Select a row to edit, or add country-specific IDD profiles.
                     </p>
                   </div>
-                  {selectedPlan && canManageTariffs && !iddDefault && draftPatterns.length < 100 && (
-                    <button type="button" className="glass-btn-secondary px-3 py-2 text-xs rounded-xl" onClick={() => {
-                      setDraftPatterns((rules) => [...rules, { ...iddTemplate, tax_percent: selectedPlan.tax_percent }]);
-                      setSelectedDraftKey(iddTemplate.draftKey);
-                    }}>Add standard IDD profile</button>
-                  )}
-                  {selectedPlan && (
-                    <span className="text-xs text-slate-600 dark:text-slate-400">
-                      {selectedPlan.name} · Default VAT {selectedPlan.tax_percent}%
-                    </span>
-                  )}
+                  <div className="flex flex-wrap items-center gap-3">
+                    {selectedPlan && (
+                      <span className="text-xs text-slate-600 dark:text-slate-400">
+                        {selectedPlan.name} · Default VAT {selectedPlan.tax_percent}%
+                      </span>
+                    )}
+                    {selectedPlan && canManageTariffs && !iddDefault && draftPatterns.length < 100 && (
+                      <button type="button" className="glass-btn-secondary px-3 py-1.5 text-xs rounded-[11px]" onClick={() => {
+                        setDraftPatterns((rules) => [...rules, { ...iddTemplate, tax_percent: selectedPlan.tax_percent }]);
+                        setSelectedDraftKey(iddTemplate.draftKey);
+                      }}>Add standard IDD profile</button>
+                    )}
+                    {selectedPlan && canManageTariffs && (
+                      <button
+                        type="button"
+                        disabled={draftPatterns.length >= 100}
+                        onClick={() => (showAddIddPanel ? setShowAddIddPanel(false) : openAddIddPanel())}
+                        className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-medium whitespace-nowrap disabled:opacity-50"
+                      >
+                        <Plus aria-hidden="true" className="w-3.5 h-3.5" />
+                        <span>Add country / IDD profile</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                <div className="overflow-x-auto">
+                {selectedPlan && canManageTariffs && showAddIddPanel && (
+                  <form
+                    className="px-4 py-3.5 border-b border-[var(--glass-line)] glass-subsurface space-y-3"
+                    onSubmit={addIddCountry}
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        New IDD Country Profile Template
+                      </h3>
+                      <button
+                        type="button"
+                        aria-label="Close"
+                        onClick={() => setShowAddIddPanel(false)}
+                        className="p-1 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-[var(--glass-hover)]"
+                      >
+                        <X aria-hidden="true" className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[minmax(220px,2fr)_minmax(150px,1.2fr)_minmax(130px,1fr)_minmax(120px,0.9fr)_auto] gap-3 items-end text-xs">
+                      <label className="flex flex-col gap-1 min-w-0">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Country template</span>
+                        <select
+                          aria-label="Country template"
+                          value={iddDraftTemplateKey}
+                          onChange={(e) => handleSelectIddTemplate(e.target.value)}
+                          className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                        >
+                          {IDD_COUNTRIES.map((c) => (
+                            <option key={c.key} value={c.key}>
+                              {c.name} ({c.prefix})
+                            </option>
+                          ))}
+                          <option value="custom">Custom prefix / regex</option>
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1 min-w-0">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Profile name</span>
+                        <input
+                          type="text"
+                          required
+                          maxLength={70}
+                          value={iddDraftName}
+                          onChange={(e) => setIddDraftName(e.target.value)}
+                          placeholder="IDD Japan"
+                          className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1 min-w-0">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Prefix / Regex</span>
+                        <input
+                          type="text"
+                          required
+                          maxLength={60}
+                          value={iddDraftPattern}
+                          onChange={(e) => {
+                            setIddDraftError('');
+                            setIddDraftPattern(e.target.value);
+                          }}
+                          placeholder="^0081"
+                          className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1 min-w-0">
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400">Cost / min (PHP)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          required
+                          value={iddDraftCostPhp}
+                          onChange={(e) => setIddDraftCostPhp(e.target.value)}
+                          className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                        />
+                      </label>
+                      <div className="flex items-end gap-2">
+                        <label className="flex flex-col gap-1 w-20">
+                          <span className="text-[11px] text-slate-600 dark:text-slate-400">Markup %</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={300}
+                            step="0.01"
+                            required
+                            value={iddDraftMarkupPct}
+                            onChange={(e) => setIddDraftMarkupPct(e.target.value)}
+                            className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                          />
+                        </label>
+                        <button
+                          type="submit"
+                          disabled={draftPatterns.length >= 100}
+                          className="glass-btn-primary px-3.5 py-1.5 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
+                        >
+                          Add
+                        </button>
+                      </div>
+                    </div>
+                    {iddDraftError && (
+                      <p role="alert" className="text-[11px] text-red-700 dark:text-red-300">
+                        {iddDraftError}
+                      </p>
+                    )}
+                  </form>
+                )}
+
+                <div tabIndex={0} role="region" aria-label="Tariff by call classification table" className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                       <tr>
@@ -2461,9 +2805,12 @@ export function AccountingTariffsView({
                           </td>
                         </tr>
                       ) : (
-                        draftPatterns.filter((r) => r.call_type !== 'IDD' || r === iddOverview).map((r) => {
-                          const isSelected = r.call_type === 'IDD' ? selectedDraftRule?.call_type === 'IDD' : selectedDraftRule === r;
+                        draftPatterns.map((r) => {
+                          const isSelected = selectedDraftRule === r;
                           const localFree = r.call_type === 'LOCAL' && selectedPlan?.local_calls_free === 1;
+                          const isRemovableIdd = Boolean(
+                            canManageTariffs && r.call_type === 'IDD' && iddDefault && r !== iddDefault
+                          );
                           const sample = computeDraftRuleSample(r, 60, localFree);
                           const callCount = data.ratedCallCounts?.[r.call_type] ?? 0;
                           return (
@@ -2485,13 +2832,29 @@ export function AccountingTariffsView({
                                 )}
                               </td>
                               <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">
-                                <span>{r.rate_name}</span>
-                                {r.call_type === 'IDD' && iddProfiles.length > 1 && (
-                                  <span className="ml-2 font-medium text-[var(--dashboard-accent)]">· {iddDefault ? 'Default of ' : ''}{iddProfiles.length} profiles</span>
-                                )}
-                                <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 ml-2">
-                                  ({r.pattern})
-                                </span>
+                                <div className="inline-flex items-center gap-2">
+                                  <span>{r.rate_name}</span>
+                                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                    ({r.pattern})
+                                  </span>
+                                  {isRemovableIdd && (
+                                    <button
+                                      type="button"
+                                      aria-label={`Remove ${r.rate_name}`}
+                                      title={`Remove ${r.rate_name}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setDraftPatterns((rules) => rules.filter((item) => item.draftKey !== r.draftKey));
+                                        if (selectedDraftKey === r.draftKey) {
+                                          setSelectedDraftKey(iddDefault!.draftKey);
+                                        }
+                                      }}
+                                      className="p-1 rounded-lg text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10"
+                                    >
+                                      <Trash2 aria-hidden="true" className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono tabular-nums">{formatPhp(sample.baseCostCentavos)}</td>
                               <td className="px-3 py-2.5 text-right font-mono tabular-nums">
@@ -2518,26 +2881,45 @@ export function AccountingTariffsView({
                 <div className="grid grid-cols-1 gap-5 @min-[860px]:grid-cols-2 @min-[860px]:gap-y-0">
                   {/* Left: Edit Tariff Draft */}
                   <section className="glass-panel rounded-[18px] min-w-0 overflow-hidden @min-[860px]:grid @min-[860px]:row-span-2 @min-[860px]:grid-rows-subgrid">
-                    <div className="px-4 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-start justify-between gap-3">
-                      <div>
+                    <div className="px-4 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
                         <h2 ref={editorHeading} tabIndex={-1} className="scroll-mt-24 text-sm font-semibold text-slate-900 dark:text-slate-100">
                           Edit {CALL_TYPE_LABELS[selectedDraftRule.call_type] || selectedDraftRule.call_type} tariff
                         </h2>
                         <p className="text-xs text-slate-600 dark:text-slate-400">
-                          {baseVersion ? `${baseVersion.version_name} · ${baseVersion.status === 'draft' ? 'Draft' : 'Published'}` : 'Save a version to keep your edits.'}
+                          {baseVersion?.version_name ?? 'New tariff'} ·{' '}
+                          <span
+                            className={`font-medium ${
+                              tarDirty ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-400'
+                            }`}
+                          >
+                            {tarDirty ? 'Unsaved changes' : editingDraft ? 'Draft saved' : 'All changes saved'}
+                          </span>
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          applyDraftRuleToSimulator(selectedDraftRule);
-                          setTariffTab('sim');
-                        }}
-                        className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[11px] text-xs font-medium whitespace-nowrap"
-                      >
-                        <Play className="w-3 h-3" />
-                        <span>Try in simulator</span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            applyDraftRuleToSimulator(selectedDraftRule);
+                            setTariffTab('sim');
+                          }}
+                          className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[11px] text-xs font-medium whitespace-nowrap"
+                        >
+                          <Play aria-hidden="true" className="w-3 h-3" />
+                          <span>Try in simulator</span>
+                        </button>
+                        {canManageTariffs && (
+                          <button
+                            type="button"
+                            onClick={() => setShowSaveTariffModal(true)}
+                            className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-semibold whitespace-nowrap"
+                          >
+                            <Check aria-hidden="true" className="w-3.5 h-3.5" />
+                            <span>Save tariff changes</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex flex-col justify-between gap-4 p-4 text-xs">
@@ -2559,11 +2941,11 @@ export function AccountingTariffsView({
                         })}
                       </div>
 
-                      {(selectedDraftRule.call_type === 'IDD' || draftPatterns.filter((p) => p.call_type === selectedDraftRule.call_type).length > 1) && (
+                      {selectedDraftRule.call_type !== 'IDD' && draftPatterns.filter((p) => p.call_type === selectedDraftRule.call_type).length > 1 && (
                         <label className="flex flex-col gap-1">
-                          <span className="text-[11px] text-slate-600 dark:text-slate-400">{selectedDraftRule.call_type === 'IDD' ? 'IDD profile' : 'Rule in classification'}</span>
+                          <span className="text-[11px] text-slate-600 dark:text-slate-400">Rule in classification</span>
                           <select
-                            aria-label={selectedDraftRule.call_type === 'IDD' ? 'IDD profile' : 'Rule in classification'}
+                            aria-label="Rule in classification"
                             value={selectedDraftRule.draftKey}
                             onChange={(e) => setSelectedDraftKey(e.target.value)}
                             className="glass-input px-2.5 py-1.5 rounded-[11px]"
@@ -2572,39 +2954,41 @@ export function AccountingTariffsView({
                               .filter((p) => p.call_type === selectedDraftRule.call_type)
                               .map((p) => (
                                 <option key={p.draftKey} value={p.draftKey}>
-                                  {p.rate_name} {p === iddDefault ? '· Default' : '· ' + p.pattern.replace(/^\^00/, '+')}
+                                  {p.rate_name} · {p.pattern}
                                 </option>
                               ))}
                           </select>
                         </label>
                       )}
 
-                      {selectedDraftRule.call_type === 'IDD' && canManageTariffs && (
-                        <div className="space-y-2">
-                          <details key={selectedDraftRule.draftKey} className="glass-subsurface rounded-xl p-3">
-                            <summary className="cursor-pointer font-semibold text-[var(--dashboard-accent)]">Add country profile</summary>
-                            <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={addIddCountry}>
-                              <p className="w-full text-muted">Start with the standard IDD prices, then adjust the rates for this calling code.</p>
-                              <label className="flex flex-col gap-1 flex-1 min-w-36">
-                                Country or region
-                                <input name="country" required pattern=".*\S.*" maxLength={70} placeholder="United Kingdom"
-                                  className="glass-input rounded-lg px-2 py-2"/>
-                              </label>
-                              <label className="flex flex-col gap-1">
-                                Calling code
-                                <input name="code" required pattern="[+]?[1-9][0-9]{0,2}" maxLength={4} placeholder="+44"
-                                  title="Enter a 1 to 3 digit international calling code, e.g. +44"
-                                  onChange={(e) => e.target.setCustomValidity('')}
-                                  className="glass-input rounded-lg px-2 py-2 w-24"/>
-                              </label>
-                              <button type="submit" disabled={draftPatterns.length >= 100} className="glass-btn-secondary px-3 py-2 rounded-lg">Add to draft</button>
-                            </form>
-                          </details>
-                          {iddDefault && selectedDraftRule !== iddDefault && /^\^00[1-9]\d{0,2}$/.test(selectedDraftRule.pattern) && (
-                            <button type="button" className="text-red-700 dark:text-red-400" onClick={() => {
-                              setDraftPatterns((rules) => rules.filter((r) => r.draftKey !== selectedDraftRule.draftKey));
-                              setSelectedDraftKey(iddDefault.draftKey);
-                            }}>Remove {selectedDraftRule.rate_name} from draft</button>
+                      {selectedDraftRule.call_type === 'IDD' && canManageTariffs && iddDefault && selectedDraftRule !== iddDefault && (
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="text-slate-600 dark:text-slate-400">
+                            Editing <span className="font-medium text-slate-900 dark:text-slate-100">{selectedDraftRule.rate_name}</span>{' '}
+                            <span className="font-mono text-[11px]">({selectedDraftRule.pattern})</span>
+                          </span>
+                          <button type="button" className="text-red-700 dark:text-red-400 hover:underline whitespace-nowrap" onClick={() => {
+                            setDraftPatterns((rules) => rules.filter((r) => r.draftKey !== selectedDraftRule.draftKey));
+                            setSelectedDraftKey(iddDefault.draftKey);
+                          }}>Remove from draft</button>
+                        </div>
+                      )}
+
+                      {selectedDraftRule.call_type === 'LOCAL' && (
+                        <div className="glass-subsurface px-3 py-2.5 rounded-[12px] flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="text-slate-700 dark:text-slate-300">
+                            {selectedPlan.local_calls_free
+                              ? 'Local landline calls are free in this plan (₱0.00). Edit the rates below anytime, then enable billing to charge clients.'
+                              : 'Local landline calls are charged using the rules below.'}
+                          </span>
+                          {canManageTariffs && (
+                            <button
+                              type="button"
+                              onClick={() => handleTogglePlanLocalFree(selectedPlan, !selectedPlan.local_calls_free)}
+                              className="glass-btn-secondary px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
+                            >
+                              {selectedPlan.local_calls_free ? 'Charge by rules' : 'Make free in plan'}
+                            </button>
                           )}
                         </div>
                       )}
@@ -2804,13 +3188,15 @@ export function AccountingTariffsView({
                         Price preview, {CALL_TYPE_LABELS[selectedDraftRule.call_type] || selectedDraftRule.call_type}
                       </h2>
                       <p className="text-xs text-slate-600 dark:text-slate-400">
-                        {selectedDraftRule.rate_name} · Cost and billed price by duration
+                        {selectedDraftRule.call_type === 'IDD' && selectedDraftRule !== iddDefault
+                          ? `${selectedDraftRule.rate_name} · What different call lengths cost and bill under this tariff`
+                          : 'What different call lengths cost and bill under this tariff'}
                       </p>
                     </div>
 
-                    <div className="flex min-w-0 flex-col">
-                      <div className="overflow-x-auto flex-auto">
-                        <table className="h-full w-full text-xs">
+                    <div className="flex min-w-0 flex-col justify-between gap-4 pb-4">
+                      <div tabIndex={0} role="region" aria-label="Tariff price preview table" className="overflow-x-auto">
+                        <table className="w-full text-xs">
                           <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                             <tr>
                               <th className="text-left px-4 py-2.5 font-medium">Call length</th>
@@ -2849,179 +3235,336 @@ export function AccountingTariffsView({
                         </table>
                       </div>
 
-                      <div className="px-4 py-3.5 border-y border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                            Save tariff changes
-                          </h2>
-                          <p className="text-xs text-slate-600 dark:text-slate-400">
-                            {editingDraft
-                              ? `Editing ${baseVersion?.version_name}. Save edits to the draft before publishing.`
-                              : 'Publishing recalculates open calls within the effective dates.'}
-                          </p>
-                        </div>
-                        <div className="text-xs flex flex-wrap items-center gap-2">
-                          <span
-                            className={`font-medium ${
-                              tarDirty ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-400'
-                            }`}
-                          >
-                            {tarDirty ? 'Unsaved changes' : editingDraft ? 'Draft saved' : 'All changes saved'}
-                          </span>
-                          {activeVersion && (
-                            <>
-                              <span className="text-slate-400" aria-hidden="true">·</span>
-                              <span className="text-slate-600 dark:text-slate-400">
-                                In force today: {activeVersion.version_name}, effective {activeVersion.effective_from}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="p-4 space-y-4 text-xs">
-                        <div className="flex flex-wrap items-end gap-3">
-                          <label className="flex flex-col gap-1">
-                            <span className="text-[11px] text-slate-600 dark:text-slate-400">Effective from</span>
-                            <input
-                              type="text"
-                              value={versionEffectiveFrom}
-                              onChange={(e) => setVersionEffectiveFrom(e.target.value)}
-                              placeholder="YYYY-MM-DD"
-                              className="glass-input w-36 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
-                            />
-                          </label>
-                          <label className="flex flex-col gap-1">
-                            <span className="text-[11px] text-slate-600 dark:text-slate-400">Effective to (optional)</span>
-                            <input
-                              type="text"
-                              value={versionEffectiveTo}
-                              onChange={(e) => setVersionEffectiveTo(e.target.value)}
-                              placeholder="Open-ended"
-                              className="glass-input w-36 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
-                            />
-                          </label>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setVersionEffectiveFrom(todayIso)}
-                              className="glass-btn-secondary px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
-                            >
-                              Today
-                            </button>
-                            {openPeriod && (
-                              <button
-                                type="button"
-                                onClick={() => setVersionEffectiveFrom(openPeriod.start_date)}
-                                className="glass-btn-secondary px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
-                              >
-                                Start of this billing period
-                              </button>
-                            )}
-                          </div>
-                          <label className="flex flex-col gap-1 flex-1 min-w-[220px]">
-                            <span className="text-[11px] text-slate-600 dark:text-slate-400">Note for the history</span>
-                            <input
-                              type="text"
-                              maxLength={240}
-                              value={versionNote}
-                              onChange={(e) => setVersionNote(e.target.value)}
-                              placeholder="For example: provider price increase"
-                              className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                            />
-                          </label>
-                        </div>
-
-                        <div className="text-xs text-slate-600 dark:text-slate-400">
-                          {!/^\d{4}-\d{2}-\d{2}$/.test(versionEffectiveFrom.trim()) ? (
-                            <span>Enter a date as YYYY-MM-DD to see its effect.</span>
-                          ) : impactError ? (
-                            <div role="alert" className="flex items-center flex-wrap gap-2 text-red-700 dark:text-red-300">
-                              {impactError}
-                              <button type="button" className="glass-btn-secondary px-3 py-2" onClick={() => setImpactRetry(n => n + 1)}>
-                                Retry price check
-                              </button>
-                            </div>
-                          ) : !tarImpact ? (
-                            <span role="status">Checking price impact…</span>
-                          ) : tarImpact.closedPeriod ? (
-                            <span className="text-red-700 dark:text-red-400 font-medium">
-                              Closed period · Billing periods through {tarImpact.lockedUntil} are final.
-                            </span>
-                          ) : (
-                            <div role="status" className="space-y-1">
-                              {tarImpact.changedCalls > 0 ? (
-                                <p>Tariff changes affect {tarImpact.changedCalls} open call(s) · {formatSignedPhp(tarImpact.deltaTotalCentavos)}</p>
-                              ) : (
-                                <p>No open calls change price under these rates.</p>
-                              )}
-                              {tarImpact.privateCallsCredited > 0 && (
-                                <p>Private trunk credits · {tarImpact.privateCallsCredited} call(s) · {formatSignedPhp(-tarImpact.privateCreditCentavos)}</p>
-                              )}
-                              <p className="font-semibold text-slate-900 dark:text-slate-100">
-                                Net change including VAT · {formatSignedPhp(tarImpact.deltaTotalCentavos - tarImpact.privateCreditCentavos)}
-                              </p>
-                            </div>
-                          )}
-                        </div>
-                        {versionError && <p role="alert" className="text-red-700 dark:text-red-300">{versionError}</p>}
-                        {staleDraft ? (
-                          <p role="alert">This draft changed elsewhere. Reload Tariff Plans to review the latest prices.</p>
-                        ) : draftOnDate && !editingDraft ? (
-                          <p>To update {draftOnDate.version_name}, open it from Version history. Saving a new version will supersede that draft.</p>
-                        ) : baseVersion?.status === 'draft' && !editingDraft && (
-                          <p>Saving creates a separate version. The original draft stays in history.</p>
-                        )}
-
-                        {canManageTariffs && (
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={!canPublish}
-                              onClick={() => editingDraft && baseVersion ? handlePublishDraftVersion(baseVersion) : handleSaveNewVersion('published')}
-                              className="glass-btn-primary px-3.5 py-2 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
-                            >
-                              {savingVersion ? 'Saving…' : editingDraft ? 'Publish draft' : 'Save as new version'}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={(!tarDirty && !canCopyVersion) || savingVersion || staleDraft || Boolean(draftOnDate && !editingDraft)}
-                              onClick={() => handleSaveNewVersion('draft')}
-                              className="glass-btn-secondary px-3 py-2 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
-                            >
-                              {editingDraft ? 'Update draft' : 'Save as draft'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDraftPatterns(baseDraftRules);
-                                restoreFields(initialFields);
-                                setSimRuleKey('');
-                                if (!baseDraftRules.some(p => p.draftKey === selectedDraftKey)) setSelectedDraftKey(baseDraftRules[0]?.draftKey ?? '');
-                                setNotice('Changes discarded.');
+                      {(() => {
+                        const localFree =
+                          selectedDraftRule.call_type === 'LOCAL' && selectedPlan?.local_calls_free === 1;
+                        const curve = MATRIX_DURATIONS.map((d) => ({
+                          label: d.label,
+                          ...computeDraftRuleSample(selectedDraftRule, d.sec, Boolean(localFree)),
+                        }));
+                        const costColor = documentTheme.dark ? '#38bdf8' : '#0284c7';
+                        const billedColor = chartTheme.accent;
+                        const maxPhp = Math.max(
+                          ...curve.map((c) => Math.max(c.baseCostCentavos, c.totalCentavos) / 100),
+                          0
+                        );
+                        return (
+                          <div className="px-4">
+                            <EChartPanel
+                              height={210}
+                              dark={documentTheme.dark}
+                              label={`Cost curve for ${selectedDraftRule.rate_name}`}
+                              option={{
+                                animationDuration: 300,
+                                tooltip: {
+                                  ...chartTheme.tooltip,
+                                  trigger: 'axis',
+                                  formatter: (params: unknown) => {
+                                    const items = Array.isArray(params) ? params : [];
+                                    if (!items.length) return '';
+                                    const title = String((items[0] as { axisValueLabel?: string }).axisValueLabel ?? '');
+                                    return formatChartTooltipHtml(
+                                      chartTheme,
+                                      `Call length ${title}`,
+                                      items.map((item) => {
+                                        const entry = item as { color?: string; seriesName?: string; value?: number };
+                                        const centavos = Math.round(Number(entry.value ?? 0) * 100);
+                                        return {
+                                          name: String(entry.seriesName ?? ''),
+                                          value: formatPhp(centavos),
+                                          color: typeof entry.color === 'string' ? entry.color : chartTheme.accent,
+                                        };
+                                      })
+                                    );
+                                  },
+                                },
+                                legend: {
+                                  top: 0,
+                                  icon: 'roundRect',
+                                  itemWidth: 10,
+                                  itemHeight: 4,
+                                  textStyle: { color: chartTheme.muted, fontSize: 11 },
+                                  data: ['Provider Cost', 'Billed (incl. VAT)'],
+                                },
+                                grid: { left: 54, right: 18, top: 32, bottom: 26 },
+                                xAxis: {
+                                  type: 'category',
+                                  boundaryGap: false,
+                                  data: curve.map((c) => c.label),
+                                  axisLine: { lineStyle: { color: chartTheme.axisLine } },
+                                  axisTick: { show: false },
+                                  axisLabel: { color: chartTheme.axisLabel, fontSize: 11, fontFamily: 'monospace' },
+                                },
+                                yAxis: {
+                                  type: 'value',
+                                  min: 0,
+                                  splitNumber: 3,
+                                  axisLine: { show: false },
+                                  axisTick: { show: false },
+                                  splitLine: { lineStyle: { color: chartTheme.splitLine } },
+                                  axisLabel: {
+                                    color: chartTheme.axisLabel,
+                                    fontSize: 11,
+                                    fontFamily: 'monospace',
+                                    formatter: (val: number) =>
+                                      maxPhp > 0 && maxPhp < 10
+                                        ? `₱${val.toFixed(2)}`
+                                        : `₱${Math.round(val).toLocaleString()}`,
+                                  },
+                                },
+                                series: [
+                                  {
+                                    name: 'Provider Cost',
+                                    type: 'line',
+                                    smooth: false,
+                                    symbol: 'circle',
+                                    symbolSize: 6,
+                                    itemStyle: { color: costColor },
+                                    lineStyle: { width: 2, type: 'dashed', color: costColor },
+                                    data: curve.map((c) => Number((c.baseCostCentavos / 100).toFixed(2))),
+                                  },
+                                  {
+                                    name: 'Billed (incl. VAT)',
+                                    type: 'line',
+                                    smooth: false,
+                                    symbol: 'circle',
+                                    symbolSize: 6,
+                                    itemStyle: { color: billedColor },
+                                    lineStyle: { width: 2.5, color: billedColor },
+                                    areaStyle: {
+                                      color: {
+                                        type: 'linear',
+                                        x: 0,
+                                        y: 0,
+                                        x2: 0,
+                                        y2: 1,
+                                        colorStops: [
+                                          { offset: 0, color: rgbaFromHex(billedColor, documentTheme.dark ? 0.28 : 0.2) },
+                                          { offset: 1, color: rgbaFromHex(billedColor, 0.01) },
+                                        ],
+                                      },
+                                    },
+                                    data: curve.map((c) => Number((c.totalCentavos / 100).toFixed(2))),
+                                  },
+                                ],
                               }}
-                              className="glass-btn-secondary px-3 py-2 rounded-[11px] font-medium whitespace-nowrap"
-                            >
-                              Discard changes
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDraftPatterns(DEFAULT_DRAFT_TEMPLATES.map((t) => ({ ...t })));
-                                setSelectedDraftKey(DEFAULT_DRAFT_TEMPLATES[0].draftKey);
-                                setNotice('Draft reset to the example defaults. Save as new version to keep it.');
-                              }}
-                              className="px-3 py-2 rounded-[11px] font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 whitespace-nowrap"
-                            >
-                              Reset draft to example defaults
-                            </button>
+                            />
                           </div>
-                        )}
+                        );
+                      })()}
+
+                      <div className="px-4">
+                        <div className="glass-notice px-3 py-2.5 rounded-[12px] text-xs text-slate-700 dark:text-slate-300">
+                          Enter the prices on your own provider bill, then set the markup the company wants to apply. The app does not depend on which provider carries the call.
+                        </div>
                       </div>
                     </div>
                   </section>
                 </div>
               )}
+
+              {/* Save tariff changes modal */}
+              <Modal
+                open={showSaveTariffModal && Boolean(selectedPlan && selectedDraftRule)}
+                onClose={() => { if (!savingVersion) setShowSaveTariffModal(false); }}
+                ariaLabelledBy="save-tariff-modal-title"
+                size="lg"
+              >
+                <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 id="save-tariff-modal-title" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Save tariff changes
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                      {editingDraft
+                        ? `Editing ${baseVersion?.version_name}. Save edits to the draft before publishing.`
+                        : 'Publishing recalculates open calls within the effective dates.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close"
+                    disabled={savingVersion}
+                    onClick={() => setShowSaveTariffModal(false)}
+                    className="p-1.5 rounded-[10px] text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-[var(--glass-hover)]"
+                  >
+                    <X aria-hidden="true" className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="p-5 space-y-4 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`font-medium ${
+                        tarDirty ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    >
+                      {tarDirty ? 'Unsaved changes' : editingDraft ? 'Draft saved' : 'All changes saved'}
+                    </span>
+                    {activeVersion && (
+                      <>
+                        <span className="text-slate-400" aria-hidden="true">·</span>
+                        <span className="text-slate-600 dark:text-slate-400">
+                          In force today: {activeVersion.version_name}, effective {activeVersion.effective_from}
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  {errorMsg && (
+                    <div
+                      role="alert"
+                      className="px-3.5 py-2.5 rounded-[12px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200"
+                    >
+                      {errorMsg}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-end gap-3">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[11px] text-slate-600 dark:text-slate-400">Effective from</span>
+                      <input
+                        type="text"
+                        value={versionEffectiveFrom}
+                        onChange={(e) => setVersionEffectiveFrom(e.target.value)}
+                        placeholder="YYYY-MM-DD"
+                        className="glass-input w-36 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[11px] text-slate-600 dark:text-slate-400">Effective to (optional)</span>
+                      <input
+                        type="text"
+                        value={versionEffectiveTo}
+                        onChange={(e) => setVersionEffectiveTo(e.target.value)}
+                        placeholder="Open-ended"
+                        className="glass-input w-36 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                      />
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setVersionEffectiveFrom(todayIso)}
+                        className="glass-btn-secondary px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
+                      >
+                        Today
+                      </button>
+                      {openPeriod && (
+                        <button
+                          type="button"
+                          onClick={() => setVersionEffectiveFrom(openPeriod.start_date)}
+                          className="glass-btn-secondary px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
+                        >
+                          Start of this billing period
+                        </button>
+                      )}
+                    </div>
+                    <label className="flex flex-col gap-1 flex-1 min-w-[220px]">
+                      <span className="text-[11px] text-slate-600 dark:text-slate-400">Note for the history</span>
+                      <input
+                        type="text"
+                        maxLength={240}
+                        value={versionNote}
+                        onChange={(e) => setVersionNote(e.target.value)}
+                        placeholder="For example: provider price increase"
+                        className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="glass-subsurface px-3.5 py-2.5 rounded-[12px] text-xs text-slate-600 dark:text-slate-400">
+                    {!/^\d{4}-\d{2}-\d{2}$/.test(versionEffectiveFrom.trim()) ? (
+                      <span>Enter a date as YYYY-MM-DD to see its effect.</span>
+                    ) : impactError ? (
+                      <div role="alert" className="flex items-center flex-wrap gap-2 text-red-700 dark:text-red-300">
+                        {impactError}
+                        <button type="button" className="glass-btn-secondary px-3 py-2" onClick={() => setImpactRetry(n => n + 1)}>
+                          Retry price check
+                        </button>
+                      </div>
+                    ) : !tarImpact ? (
+                      <span role="status">Checking price impact…</span>
+                    ) : tarImpact.closedPeriod ? (
+                      <span className="text-red-700 dark:text-red-400 font-medium">
+                        Closed period · Billing periods through {tarImpact.lockedUntil} are final.
+                      </span>
+                    ) : (
+                      <div role="status" className="space-y-1">
+                        {tarImpact.changedCalls > 0 ? (
+                          <p>Tariff changes affect {tarImpact.changedCalls} open call(s) · {formatSignedPhp(tarImpact.deltaTotalCentavos)}</p>
+                        ) : (
+                          <p>No open calls change price under these rates.</p>
+                        )}
+                        {tarImpact.privateCallsCredited > 0 && (
+                          <p>Private trunk credits · {tarImpact.privateCallsCredited} call(s) · {formatSignedPhp(-tarImpact.privateCreditCentavos)}</p>
+                        )}
+                        <p className="font-semibold text-slate-900 dark:text-slate-100">
+                          Net change including VAT · {formatSignedPhp(tarImpact.deltaTotalCentavos - tarImpact.privateCreditCentavos)}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                  {versionError && <p role="alert" className="text-red-700 dark:text-red-300">{versionError}</p>}
+                  {staleDraft ? (
+                    <p role="alert">This draft changed elsewhere. Reload Tariff Plans to review the latest prices.</p>
+                  ) : draftOnDate && !editingDraft ? (
+                    <p>To update {draftOnDate.version_name}, open it from Version history. Saving a new version will supersede that draft.</p>
+                  ) : baseVersion?.status === 'draft' && !editingDraft && (
+                    <p>Saving creates a separate version. The original draft stays in history.</p>
+                  )}
+
+
+                  {canManageTariffs && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--glass-line)]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDraftPatterns(baseVersionPatterns);
+                            restoreFields(initialFields);
+                            setSimRuleKey('');
+                            if (!baseVersionPatterns.some(p => p.draftKey === selectedDraftKey)) setSelectedDraftKey(baseVersionPatterns[0]?.draftKey ?? '');
+                            setNotice('Changes discarded.');
+                            setShowSaveTariffModal(false);
+                          }}
+                          className="glass-btn-secondary px-3 py-2 rounded-[11px] font-medium whitespace-nowrap"
+                        >
+                          Discard changes
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDraftPatterns(DEFAULT_DRAFT_TEMPLATES.map((t) => ({ ...t })));
+                            setSelectedDraftKey(DEFAULT_DRAFT_TEMPLATES[0].draftKey);
+                            setNotice('Draft reset to the example defaults. Save as new version to keep it.');
+                          }}
+                          className="px-3 py-2 rounded-[11px] font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 whitespace-nowrap"
+                        >
+                          Reset draft to example defaults
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={(!tarDirty && !canCopyVersion) || savingVersion || staleDraft || Boolean(draftOnDate && !editingDraft)}
+                          onClick={() => handleSaveNewVersion('draft')}
+                          className="glass-btn-secondary px-3 py-2 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
+                        >
+                          {editingDraft ? 'Update draft' : 'Save as draft'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canPublish}
+                          onClick={() => editingDraft && baseVersion ? handlePublishDraftVersion(baseVersion) : handleSaveNewVersion('published')}
+                          className="glass-btn-primary px-3.5 py-2 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
+                        >
+                          {savingVersion ? 'Saving…' : editingDraft ? 'Publish draft' : 'Save as new version'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </Modal>
               {selectedPlan && !selectedDraftRule && canManageTariffs && (
                 <button type="button" className="glass-btn-secondary p-3 rounded-xl text-xs" onClick={() => setDraftPatterns(DEFAULT_DRAFT_TEMPLATES)}>
                   Load starter rates
@@ -3039,7 +3582,7 @@ export function AccountingTariffsView({
                   </p>
                 </div>
 
-                <div className="overflow-x-auto">
+                <div tabIndex={0} role="region" aria-label="Rate versions table" className="relative overflow-x-auto">
                   <table aria-label="Tariff version history" className="tariff-history w-full text-xs">
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                       <tr>
@@ -3049,7 +3592,7 @@ export function AccountingTariffsView({
                         <th className="text-left px-3 py-2.5 font-medium">Note</th>
                         <th className="text-left px-3 py-2.5 font-medium">Saved by</th>
                         <th className="text-left px-3 py-2.5 font-medium">Markups</th>
-                        <th className="text-right px-4 py-2.5 font-medium"></th>
+                        <th className="relative text-right px-4 py-2.5 font-medium"><span className="sr-only">Actions</span></th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--glass-line)]">
@@ -3109,7 +3652,7 @@ export function AccountingTariffsView({
                             <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-2">
                               <button
                                 type="button"
-                                disabled={tarDirty || savingVersion}
+                                disabled={(canManageTariffs && tarDirty) || savingVersion}
                                 onClick={() => {
                                   hydrateDraftFromVersion(data, v.tariff_plan_id, v.id);
                                   setNotice('');
@@ -3120,7 +3663,7 @@ export function AccountingTariffsView({
                                 }}
                                 className="glass-btn-secondary px-2.5 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap disabled:opacity-50"
                               >
-                                {isDraft && !supersededDraft(v) ? 'Review draft' : 'Load into editor'}
+                                {isDraft && !supersededDraft(v) ? 'Review draft' : canManageTariffs ? 'Load into editor' : 'View rates'}
                               </button>
                             </td>
                           </tr>
@@ -3285,7 +3828,7 @@ export function AccountingTariffsView({
                     </label>
                   </div>
 
-                  <div className="overflow-auto max-h-[340px] flex-1">
+                  <div tabIndex={0} role="region" aria-label="Area codes table" className="overflow-auto max-h-[340px] flex-1">
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                         <tr>

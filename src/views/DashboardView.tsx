@@ -20,7 +20,13 @@ import {
 } from '../components/charts/TelemetryCharts.tsx';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import { destinationColor, getChartTheme, rgbaFromHex } from '../lib/chart-theme.ts';
-import { getDashboardTrend, type DashboardTrendData } from '../lib/dashboard-trends.ts';
+import {
+  computeDashboardComparisonBadges,
+  getDashboardTrend,
+  type DashboardTrendData,
+  type PeriodComparisonPayload,
+  type PeriodDeltaBadge,
+} from '../lib/dashboard-trends.ts';
 import { formatEmployeeExtension } from '../lib/formatEmployeeExtension.ts';
 import type { CallFilterPreset, UiThemeSettings, UserRole } from '../types/smdr.ts';
 
@@ -83,28 +89,15 @@ const destinationLabels: Record<string, string> = {
   INVALID: 'Invalid', UNKNOWN: 'Unknown',
 };
 
-function computeHalfDelta(values: number[]): { pct: number; direction: 'up' | 'down' | 'flat' } | null {
-  const nonZero = values.filter((v) => v > 0);
-  if (nonZero.length < 2 || values.length < 4) return null;
-  const mid = Math.floor(values.length / 2);
-  const firstHalf = values.slice(0, mid).reduce((a, b) => a + b, 0);
-  const secondHalf = values.slice(mid).reduce((a, b) => a + b, 0);
-  if (firstHalf === 0 && secondHalf === 0) return null;
-  if (firstHalf === 0) return { pct: 100, direction: 'up' };
-  const pct = Math.round(((secondHalf - firstHalf) / firstHalf) * 1000) / 10;
-  return {
-    pct,
-    direction: pct > 0.4 ? 'up' : pct < -0.4 ? 'down' : 'flat',
-  };
-}
-
 function Metric({
-  label, value, detail, sparkPoints, color, dark, icon, formatSpark, invertDelta = false, onClick,
+  label, value, detail, sparkPoints, sparkRangeLabel, delta, color, dark, icon, formatSpark, invertDelta = false, onClick,
 }: {
   label: string;
   value: string;
   detail: string;
   sparkPoints: SparkPoint[];
+  sparkRangeLabel?: string;
+  delta?: PeriodDeltaBadge | null;
   color: string;
   dark: boolean;
   icon: ReactNode;
@@ -112,7 +105,6 @@ function Metric({
   invertDelta?: boolean;
   onClick?: () => void;
 }) {
-  const delta = useMemo(() => computeHalfDelta(sparkPoints.map((p) => p.value)), [sparkPoints]);
   const deltaClass = delta
     ? delta.direction === 'flat'
       ? 'dash-metric-delta-flat'
@@ -129,8 +121,8 @@ function Metric({
           <span>{label}</span>
         </div>
         {delta && (
-          <span className={`dash-metric-delta ${deltaClass}`}>
-            {delta.pct > 0 ? `+${delta.pct}%` : `${delta.pct}%`}
+          <span className={`dash-metric-delta ${deltaClass}`} title={delta.label}>
+            {delta.label}
           </span>
         )}
       </div>
@@ -139,14 +131,14 @@ function Metric({
           <div className="dash-metric-value">{value}</div>
           <div className="dash-metric-detail">{detail}</div>
         </div>
-        <div className="dash-spark-wrap">
+        <div className="dash-spark-wrap" title={sparkRangeLabel}>
           <InteractiveSparkline
             points={sparkPoints}
             color={color}
             dark={dark}
             height={46}
             formatValue={formatSpark}
-            label={`${label} trend`}
+            label={sparkRangeLabel ? `${label} trend (${sparkRangeLabel})` : `${label} trend`}
           />
         </div>
       </div>
@@ -193,6 +185,11 @@ export function DashboardView({
   const [error, setError] = useState('');
   const [activeCallId, setActiveCallId] = useState<number | null>(null);
   const lastRequest = useRef('');
+  const simRefreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => () => {
+    clearTimeout(simRefreshTimer.current);
+  }, []);
 
   const scope = `${siteFilter}:${dateWindow}`;
   const data = snapshot?.scope === scope ? snapshot.data : null;
@@ -209,6 +206,7 @@ export function DashboardView({
     if (siteFilter !== 'all') params.set('siteId', siteFilter);
     if (dateWindow !== 'all') params.set('window', dateWindow);
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let consecutiveErrors = 0;
 
     async function fetchSnapshot(initial: boolean) {
       if (initial) {
@@ -219,6 +217,7 @@ export function DashboardView({
         if (initial || !document.hidden) {
           const result = await apiFetch<DashboardData>(`/api/v1/dashboard/summary?${params}`, { signal: request.signal });
           if (!request.signal.aborted) {
+            consecutiveErrors = 0;
             lastRequest.current = requestKey;
             setSnapshot({ scope, data: result });
             onAlertCount?.(result.openAlerts);
@@ -227,13 +226,19 @@ export function DashboardView({
         }
       } catch (err) {
         if (!request.signal.aborted) {
+          consecutiveErrors += 1;
           lastRequest.current = requestKey;
           setError(err instanceof Error ? err.message : 'Unable to load dashboard metrics.');
         }
       } finally {
         if (!request.signal.aborted) {
           if (initial) setLoading(false);
-          if (live) timer = setTimeout(() => void fetchSnapshot(false), 15000);
+          if (live) {
+            const delayMs = consecutiveErrors === 0
+              ? 15000
+              : Math.min(60000, 15000 * (2 ** Math.min(consecutiveErrors, 2)));
+            timer = setTimeout(() => void fetchSnapshot(false), delayMs);
+          }
         }
       }
     }
@@ -245,9 +250,52 @@ export function DashboardView({
     };
   }, [dateWindow, siteFilter, scope, live, refreshCount, onAlertCount]);
 
+  const [periodComparisonState, setPeriodComparisonState] = useState<{
+    key: string;
+    data: PeriodComparisonPayload;
+  } | null>(null);
+  const compStartDate = data?.range.startDate ?? null;
+  const compEndDate = data?.range.endDate ?? null;
+  const compKey =
+    dateWindow !== 'all' && compStartDate && compEndDate && compStartDate <= compEndDate
+      ? `${scope}:${compStartDate}:${compEndDate}:${refreshCount}`
+      : null;
+
+  useEffect(() => {
+    if (!compKey || !compStartDate || !compEndDate) return;
+    const controller = new AbortController();
+    const filters = {
+      startDate: compStartDate,
+      endDate: compEndDate,
+      ...(siteFilter !== 'all' ? { siteId: Number(siteFilter) } : {}),
+    };
+    apiFetch<PeriodComparisonPayload>('/api/v1/reports/compare', {
+      method: 'POST',
+      body: JSON.stringify({ reportType: 'detailed_calls', filters }),
+      signal: controller.signal,
+    })
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          setPeriodComparisonState({ key: compKey, data: result });
+        }
+      })
+      .catch(() => {
+        // Badges simply stay hidden when comparison data is unavailable.
+      });
+    return () => controller.abort();
+  }, [compKey, compStartDate, compEndDate, siteFilter]);
+
+  const periodComparisonData = compKey && periodComparisonState?.key === compKey ? periodComparisonState.data : null;
+  const comparisonBadges = useMemo(
+    () => computeDashboardComparisonBadges(periodComparisonData, dateWindow),
+    [periodComparisonData, dateWindow],
+  );
+
   async function simulate(fragmented: boolean) {
+    if (simRunning) return;
     setSimRunning(true);
     setNotice('');
+    setError('');
     try {
       const result = await apiFetch<{ sentCount: number; activeSockets: number }>('/api/v1/simulator/burst', {
         method: 'POST', body: JSON.stringify({ fragmented }),
@@ -255,9 +303,10 @@ export function DashboardView({
       setNotice(result.activeSockets
         ? `Sent ${result.sentCount} sample records to ${result.activeSockets} collector connection(s).`
         : 'The simulator has no connected collectors.');
-      setTimeout(() => { refresh(); void onAlertsChanged?.(); }, 400);
+      clearTimeout(simRefreshTimer.current);
+      simRefreshTimer.current = setTimeout(() => { refresh(); void onAlertsChanged?.(); }, 400);
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'The sample burst failed.');
+      setError(err instanceof Error ? err.message : 'The sample burst failed.');
     } finally {
       setSimRunning(false);
     }
@@ -290,10 +339,7 @@ export function DashboardView({
     [interval]
   );
 
-  const primaryDelta = useMemo(() => {
-    const vals = series.map((s) => (dimension === 'traffic' ? s.calls : s.charge));
-    return computeHalfDelta(vals);
-  }, [series, dimension]);
+  const primaryDelta = dimension === 'traffic' ? comparisonBadges.calls : comparisonBadges.internalCharges;
 
   // 1. Primary Time-Series Histogram + Rolling Avg / Carrier Cost Overlay
   const rollingColor = chartTheme.series[4];
@@ -504,6 +550,14 @@ export function DashboardView({
 
   // 4. Key Performance Triad Sparklines
   const sparkWindow = useMemo(() => series.slice(-16), [series]);
+  const sparkRangeLabel = useMemo(() => {
+    if (sparkWindow.length === 0) return undefined;
+    const first = formatBucketLabel(sparkWindow[0].label);
+    const last = formatBucketLabel(sparkWindow[sparkWindow.length - 1].label);
+    return sparkWindow.length < series.length
+      ? `Last ${sparkWindow.length} ${interval}s (${first}–${last})`
+      : `${first}–${last}`;
+  }, [sparkWindow, series.length, interval, formatBucketLabel]);
   const answerRatePct = data?.kpis.totalCalls
     ? Math.round(((data.kpis.totalCalls - data.kpis.noAnswerCalls) * 1000) / data.kpis.totalCalls) / 10
     : 0;
@@ -832,11 +886,11 @@ export function DashboardView({
           </div>
           <button type="button" className="dash-action" aria-pressed={live} aria-label={live ? 'Pause live updates' : 'Resume live updates'}
             title={live ? 'Refreshes every 15 seconds' : 'Live updates paused'} onClick={() => setLive(!live)}>
-            {live ? <span className={`dash-live-dot ${error ? 'dash-live-error' : ''}`} /> : <Pause size={13} />}
+            {live ? <span className={`dash-live-dot ${error ? 'dash-live-error' : ''}`} /> : <Pause size={13} aria-hidden="true" />}
             {live ? 'Live' : 'Paused'}
           </button>
           <button type="button" className="dash-action dash-icon-action" disabled={loading}
-            aria-label="Refresh dashboard" title="Refresh dashboard" onClick={refresh}><RefreshCw size={15} /></button>
+            aria-label="Refresh dashboard" title="Refresh dashboard" onClick={refresh}><RefreshCw size={15} aria-hidden="true" /></button>
           <button type="button" className="dash-action" aria-pressed={comparePeriods}
             onClick={() => {
               if (!comparePeriods && dateWindow === 'all') selectWindow('7d');
@@ -892,8 +946,10 @@ export function DashboardView({
               detail="View call records"
               color={chartTheme.accent}
               dark={darkMode}
-              icon={<PhoneCall size={15} />}
+              icon={<PhoneCall size={15} aria-hidden="true" />}
               sparkPoints={sparkWindow.map((row) => ({ label: formatBucketLabel(row.label), value: row.calls }))}
+              sparkRangeLabel={sparkRangeLabel}
+              delta={comparisonBadges.calls}
               onClick={() => calls()}
             />
             <Metric
@@ -902,8 +958,10 @@ export function DashboardView({
               detail={`${formatPhp(data.kpis.taxCentavos)} VAT recorded`}
               color={chartTheme.series[1]}
               dark={darkMode}
-              icon={<Wallet size={15} />}
+              icon={<Wallet size={15} aria-hidden="true" />}
               sparkPoints={sparkWindow.map((row) => ({ label: formatBucketLabel(row.label), value: row.charge }))}
+              sparkRangeLabel={sparkRangeLabel}
+              delta={comparisonBadges.internalCharges}
               formatSpark={formatPhp}
             />
             <Metric
@@ -912,8 +970,11 @@ export function DashboardView({
               detail={`${formatPhp(billingMarginCentavos)} billing margin`}
               color={chartTheme.series[2]}
               dark={darkMode}
-              icon={<CircleDollarSign size={15} />}
+              icon={<CircleDollarSign size={15} aria-hidden="true" />}
               sparkPoints={sparkWindow.map((row) => ({ label: formatBucketLabel(row.label), value: row.baseCostCentavos }))}
+              sparkRangeLabel={sparkRangeLabel}
+              delta={comparisonBadges.carrierCost}
+              invertDelta
               formatSpark={formatPhp}
             />
             <Metric
@@ -922,8 +983,10 @@ export function DashboardView({
               detail={data.kpis.totalCalls ? `${(100 * data.kpis.noAnswerCalls / data.kpis.totalCalls).toFixed(1)}% of calls` : 'No calls in range'}
               color={chartTheme.warn}
               dark={darkMode}
-              icon={<PhoneMissed size={15} />}
+              icon={<PhoneMissed size={15} aria-hidden="true" />}
               sparkPoints={sparkWindow.map((row) => ({ label: formatBucketLabel(row.label), value: row.noAnswerCalls }))}
+              sparkRangeLabel={sparkRangeLabel}
+              delta={comparisonBadges.unanswered}
               invertDelta
               onClick={() => calls({ outcome: 'UNANSWERED' })}
             />
@@ -964,7 +1027,7 @@ export function DashboardView({
                         ? 'dash-metric-delta-down'
                         : 'dash-metric-delta-flat'
                   }>
-                    {primaryDelta.pct > 0 ? `+${primaryDelta.pct}%` : `${primaryDelta.pct}%`} vs prior half
+                    {primaryDelta.label}
                   </span>
                 )}
               </div>
@@ -1045,7 +1108,7 @@ export function DashboardView({
             <section className="dash-panel dash-departments">
               <PanelHeading title="Department spend" subtitle="Ranked attribution vs average">
                 <button type="button" className="dash-link" onClick={() => onNavigate('accounting')}>
-                  Accounting <ArrowUpRight size={13} />
+                  Accounting <ArrowUpRight size={13} aria-hidden="true" />
                 </button>
               </PanelHeading>
               {departmentBarItems.length === 0 ? (
@@ -1148,7 +1211,7 @@ export function DashboardView({
                     <button type="button" aria-pressed={gaugeMode === 'collectors'} onClick={() => setGaugeMode('collectors')}>PBX</button>
                   </div>
                   <button className="dash-link" onClick={() => onNavigate('pbx')} type="button">
-                    Systems <ArrowUpRight size={13} />
+                    Systems <ArrowUpRight size={13} aria-hidden="true" />
                   </button>
                 </div>
               </PanelHeading>
@@ -1271,15 +1334,15 @@ export function DashboardView({
             {/* Operational Tables Strip */}
             <section className="dash-panel dash-activity">
               <PanelHeading title="Recent call activity">
-                <button className="dash-link" onClick={() => calls()} type="button">Call records <ArrowUpRight size={13} /></button>
+                <button className="dash-link" onClick={() => calls()} type="button">Call records <ArrowUpRight size={13} aria-hidden="true" /></button>
               </PanelHeading>
               {data.recentCalls.length === 0 && <Empty>No calls in this period.</Empty>}
               <ul className="dash-event-list">
                 {data.recentCalls.map((call) => (
                   <li key={call.id}>
-                    <button type="button" onClick={() => setActiveCallId(call.id)} aria-label={`Open call #${call.id}`}>
+                    <button type="button" onClick={() => setActiveCallId(call.id)}>
                       <span className="dash-event-icon">
-                        {call.direction === 'INBOUND' ? <ArrowDownLeft size={15} /> : call.direction === 'OUTBOUND' ? <ArrowUpRight size={15} /> : <ArrowRight size={15} />}
+                        {call.direction === 'INBOUND' ? <ArrowDownLeft size={15} aria-hidden="true" /> : call.direction === 'OUTBOUND' ? <ArrowUpRight size={15} aria-hidden="true" /> : <ArrowRight size={15} aria-hidden="true" />}
                       </span>
                       <span className="min-w-0">
                         <strong className="block truncate">{call.callingParty} → {call.calledParty}</strong>
@@ -1293,7 +1356,7 @@ export function DashboardView({
             </section>
 
             <section className="dash-panel dash-table-card">
-              <PanelHeading title="Top extensions"><button className="dash-link" onClick={() => calls()} type="button">Call records <ArrowUpRight size={13} /></button></PanelHeading>
+              <PanelHeading title="Top extensions"><button className="dash-link" onClick={() => calls()} type="button">Call records <ArrowUpRight size={13} aria-hidden="true" /></button></PanelHeading>
               {!data.topExtensions.length ? <Empty>No extension activity in this period.</Empty> : (
                 <div className="dash-table-wrap">
                   <table className="dash-table">
@@ -1328,7 +1391,7 @@ export function DashboardView({
 
             <section className="dash-panel dash-table-card">
               <PanelHeading title="Trunk group usage">
-                <button className="dash-link" onClick={() => onNavigate('organization')} type="button">Trunk mapping <ArrowUpRight size={13} /></button>
+                <button className="dash-link" onClick={() => onNavigate('organization')} type="button">Trunk mapping <ArrowUpRight size={13} aria-hidden="true" /></button>
               </PanelHeading>
               {!data.trunkGroups.length ? <Empty>No trunk groups in scope.</Empty> : (
                 <div className="dash-table-wrap">
@@ -1350,7 +1413,7 @@ export function DashboardView({
             <span><Clock3 size={14} aria-hidden="true" /> Average duration {formatDuration(avgDurationSec)}</span>
             {data.simulator.listening && ['Super Administrator', 'System Administrator'].includes(userRole ?? '') && (
               <div>
-                <button type="button" className="dash-action" disabled={simRunning} onClick={() => void simulate(false)}><Play size={13} /> Sample burst</button>
+                <button type="button" className="dash-action" disabled={simRunning} onClick={() => void simulate(false)}><Play size={13} aria-hidden="true" /> Sample burst</button>
                 <button type="button" className="dash-action" disabled={simRunning} onClick={() => void simulate(true)}>Test fragmentation</button>
               </div>
             )}

@@ -19,7 +19,7 @@ export function PhoneHandset({
   onHoverChange: (hovered: boolean) => void;
   onToggleOffHook: () => void;
 }) {
-  const gradientId = React.useId().replace(/:/g, '');
+  const gradientId = React.useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const failed = phoneState === 'AUTHENTICATION_FAILED';
   const connecting = phoneState === 'AUTHENTICATING';
   return compact ? (
@@ -182,12 +182,14 @@ export function PhoneHandset({
           ))}
           {connecting && (
             <circle cx="50" cy="20" r="3" fill="#F59E0B">
-              <animate
-                attributeName="opacity"
-                values="0.35;1;0.35"
-                dur="0.75s"
-                repeatCount="indefinite"
-              />
+              {!reducedMotion && (
+                <animate
+                  attributeName="opacity"
+                  values="0.35;1;0.35"
+                  dur="0.75s"
+                  repeatCount="indefinite"
+                />
+              )}
             </circle>
           )}
         </g>

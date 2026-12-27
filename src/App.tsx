@@ -31,12 +31,15 @@ import { ViewErrorBoundary } from './components/ui/ViewErrorBoundary.tsx';
 import { apiFetch, setAuthToken, setUnauthorizedHandler } from './lib/api.ts';
 import { isDepartmentScopedRole } from './lib/permissions.ts';
 import {
+  areCallQueriesEqualExceptCall,
   type CallRouteQuery,
   formatRouteHash,
   guardRouteModule,
   type NavModuleId,
+  normalizeModuleTab,
   parseRouteHash,
 } from './lib/router.ts';
+import { UnsavedChangesProvider, useConfirmUnsavedChanges } from './lib/unsavedChanges.tsx';
 import {
   applyUiThemeToDocument,
   DEFAULT_CLIENT_UI_THEME,
@@ -203,7 +206,21 @@ function readPrefersReducedMotion(): boolean {
   }
 }
 
+function readInitialModuleTab(): string | undefined {
+  const hashed = parseRouteHash(window.location.hash);
+  return hashed && hashed.module !== 'calls' ? hashed.tab : undefined;
+}
+
 export default function App() {
+  return (
+    <UnsavedChangesProvider>
+      <AppShell />
+    </UnsavedChangesProvider>
+  );
+}
+
+function AppShell() {
+  const { confirmLeave } = useConfirmUnsavedChanges();
   const [authStatus, setAuthStatus] = useState<{
     needsBootstrap: boolean;
     envPasscodeActive: boolean;
@@ -220,10 +237,19 @@ export default function App() {
   const [sessionNotice, setSessionNotice] = useState('');
   const [signOutState, setSignOutState] = useState<'idle' | 'pending' | 'failed'>(() => pendingSignOut() ? 'failed' : 'idle');
   const [activeTab, setActiveTab] = useState<NavModuleId>(() => readStoredTab());
+  const [activeSubTab, setActiveSubTab] = useState<string | undefined>(() => readInitialModuleTab());
   const [callsRouteQuery, setCallsRouteQuery] = useState<CallRouteQuery | null>(() => readInitialCallsRoute());
   const [callFilterPreset, setCallFilterPreset] = useState<CallFilterPreset | null>(callsRouteQuery);
   const [callsEntry, setCallsEntry] = useState(0);
   const syncedHash = useRef(window.location.hash);
+  const pushedCallDrawerRef = useRef(false);
+  const callsRouteQueryRef = useRef<CallRouteQuery | null>(callsRouteQuery);
+  const activeTabRef = useRef<NavModuleId>(activeTab);
+  const activeSubTabRef = useRef<string | undefined>(activeSubTab);
+  const siteFilterRef = useRef<string>('');
+  callsRouteQueryRef.current = callsRouteQuery;
+  activeTabRef.current = activeTab;
+  activeSubTabRef.current = activeSubTab;
   const [openQuarantine, setOpenQuarantine] = useState(false);
   const [simulatorPreset, setSimulatorPreset] = useState<{
     dialedNumber?: string;
@@ -232,9 +258,11 @@ export default function App() {
     direction?: string;
   } | null>(null);
   const [siteFilter, setSiteFilter] = useState<string>(() => readStoredSiteFilter());
+  siteFilterRef.current = siteFilter;
   const [sites, setSites] = useState<Array<{ id: number; name: string }>>([]);
   const [alertBadge, setAlertBadge] = useState<{ user: SessionUser; site: string; count: number } | null>(null);
   const alertsRequest = useRef<AbortController | null>(null);
+  const sitesRequest = useRef<AbortController | null>(null);
   const openAlertsCount = alertBadge?.user === user && alertBadge.site === siteFilter ? alertBadge.count : 0;
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => readStoredSidebarCollapsed());
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -283,12 +311,15 @@ export default function App() {
     setTransitionMode('none');
     setAuthToken(null);
     alertsRequest.current?.abort();
+    sitesRequest.current?.abort();
     setSessionNotice(notice);
     setActiveTab('dashboard');
+    setActiveSubTab(undefined);
     setSiteFilter('all');
     setSites([]);
     setCallsRouteQuery(null);
     setCallFilterPreset(null);
+    pushedCallDrawerRef.current = false;
     setOpenQuarantine(false);
     setSimulatorPreset(null);
     setAlertBadge(null);
@@ -328,28 +359,102 @@ export default function App() {
     const guarded = guardRouteModule(activeTab, user.role);
     if (guarded !== activeTab) {
       setActiveTab(guarded);
+      setActiveSubTab(undefined);
+      return;
     }
-  }, [user, activeTab]);
+    if (guarded !== 'calls') {
+      const guardedSubTab = normalizeModuleTab(guarded, activeSubTab, user.role);
+      if (guardedSubTab !== activeSubTab) {
+        setActiveSubTab(guardedSubTab);
+      }
+    }
+  }, [user, activeTab, activeSubTab]);
 
   useEffect(() => {
     if (!user) return;
     const handleHashChange = () => {
-      syncedHash.current = window.location.hash;
-      const parsed = parseRouteHash(window.location.hash);
-      if (!parsed) return;
+      const incomingHash = window.location.hash;
+      const parsed = parseRouteHash(incomingHash);
+      const currentCanonicalHash = formatRouteHash({
+        module: activeTabRef.current,
+        siteFilter: siteFilterRef.current,
+        tab: activeTabRef.current !== 'calls' ? activeSubTabRef.current : undefined,
+        calls: activeTabRef.current === 'calls' ? callsRouteQueryRef.current ?? undefined : undefined,
+      });
+
+      if (!parsed) {
+        // F14: keep URL aligned with the view actually shown when hash is unknown.
+        if (window.location.hash !== currentCanonicalHash) {
+          window.history.replaceState(null, '', currentCanonicalHash);
+        }
+        syncedHash.current = currentCanonicalHash;
+        return;
+      }
+
       const guarded = guardRouteModule(parsed.module, user.role);
+      const guardedSubTab = guarded === parsed.module && guarded !== 'calls'
+        ? normalizeModuleTab(guarded, parsed.tab, user.role)
+        : undefined;
       const query = guarded === 'calls' ? parsed.calls ?? null : null;
-      setActiveTab(guarded);
-      setSiteFilter(parsed.siteFilter);
-      setCallsRouteQuery(query);
-      setCallFilterPreset(query);
-      if (guarded === 'calls') setCallsEntry(entry => entry + 1);
-      setOpenQuarantine(false);
-      setMobileNavOpen(false);
+
+      // F07: When only ?call= changed inside Calls view, update drawer without remounting or losing filters/scroll.
+      const isDrawerOnlyChange =
+        guarded === 'calls' &&
+        activeTabRef.current === 'calls' &&
+        parsed.siteFilter === siteFilterRef.current &&
+        areCallQueriesEqualExceptCall(query, callsRouteQueryRef.current);
+
+      if (isDrawerOnlyChange) {
+        pushedCallDrawerRef.current = Boolean(
+          query?.callId && (window.history.state as { micasCallDrawer?: boolean } | null)?.micasCallDrawer,
+        );
+        syncedHash.current = incomingHash;
+        setCallsRouteQuery(query);
+        return;
+      }
+
+      const applyRoute = () => {
+        pushedCallDrawerRef.current = Boolean(
+          query?.callId && (window.history.state as { micasCallDrawer?: boolean } | null)?.micasCallDrawer,
+        );
+        if (guarded !== parsed.module || (guarded !== 'calls' && parsed.tab && guardedSubTab !== parsed.tab)) {
+          const safeHash = formatRouteHash({
+            module: guarded,
+            siteFilter: parsed.siteFilter,
+            tab: guardedSubTab,
+            calls: query ?? undefined,
+          });
+          if (window.location.hash !== safeHash) {
+            window.history.replaceState(null, '', safeHash);
+          }
+          syncedHash.current = safeHash;
+        } else {
+          syncedHash.current = incomingHash;
+        }
+        setActiveTab(guarded);
+        setActiveSubTab(guardedSubTab);
+        setSiteFilter(parsed.siteFilter);
+        setCallsRouteQuery(query);
+        setCallFilterPreset(query);
+        if (guarded === 'calls') setCallsEntry(entry => entry + 1);
+        setOpenQuarantine(guarded === 'inspector' && guardedSubTab === 'quarantine');
+        setMobileNavOpen(false);
+      };
+
+      if (guarded !== activeTabRef.current) {
+        confirmLeave(applyRoute, {
+          onCancel: () => {
+            window.history.replaceState(null, '', currentCanonicalHash);
+            syncedHash.current = currentCanonicalHash;
+          },
+        });
+      } else {
+        applyRoute();
+      }
     };
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
-  }, [user]);
+  }, [user, confirmLeave]);
 
   useEffect(() => {
     applyUiThemeToDocument(activeTheme);
@@ -357,8 +462,16 @@ export default function App() {
 
   useEffect(() => {
     const enterpriseName = authStatus?.enterpriseName;
-    document.title = enterpriseName && enterpriseName !== 'MiCAS' ? `${enterpriseName} — MiCAS` : 'MiCAS';
-  }, [authStatus?.enterpriseName]);
+    if (user) {
+      const currentNav = NAV_ITEMS.find((entry) => entry.id === activeTab);
+      const pageLabel = currentNav?.label || 'Dashboard';
+      document.title = enterpriseName && enterpriseName !== 'MiCAS'
+        ? `${pageLabel} · ${enterpriseName} — MiCAS`
+        : `${pageLabel} — MiCAS`;
+    } else {
+      document.title = enterpriseName && enterpriseName !== 'MiCAS' ? `${enterpriseName} — MiCAS` : 'MiCAS';
+    }
+  }, [authStatus?.enterpriseName, user, activeTab]);
 
   const refreshAuthStatus = useCallback(() => {
     return apiFetch<{
@@ -414,14 +527,17 @@ export default function App() {
       // A blocked session store should not disable shareable links.
     }
     const nextHash = formatRouteHash({
-      module: activeTab, siteFilter, calls: activeTab === 'calls' ? callsRouteQuery ?? undefined : undefined,
+      module: activeTab,
+      siteFilter,
+      tab: activeTab !== 'calls' ? activeSubTab : undefined,
+      calls: activeTab === 'calls' ? callsRouteQuery ?? undefined : undefined,
     });
     // Back/Forward changes location before hashchange. A pending drawer close
     // or filter update must not replace the history entry we just landed on.
     if (window.location.hash !== syncedHash.current) return;
     if (window.location.hash !== nextHash) window.history.replaceState(null, '', nextHash);
     syncedHash.current = window.location.hash;
-  }, [user, activeTab, siteFilter, callsRouteQuery]);
+  }, [user, activeTab, activeSubTab, siteFilter, callsRouteQuery]);
 
   useEffect(() => {
     const desktop = window.matchMedia('(min-width: 768px)');
@@ -436,8 +552,14 @@ export default function App() {
 
   const loadSites = useCallback(() => {
     if (!user) return Promise.resolve();
-    return apiFetch<{ sites: Array<{ id: number; name: string }> }>('/api/v1/organization')
+    sitesRequest.current?.abort();
+    const request = new AbortController();
+    sitesRequest.current = request;
+    return apiFetch<{ sites: Array<{ id: number; name: string }> }>('/api/v1/organization', {
+      signal: request.signal,
+    })
       .then((res) => {
+        if (request.signal.aborted) return;
         setSites(res.sites);
         setSiteFilter((prev) =>
           prev === 'all' || res.sites.some((s) => String(s.id) === prev) ? prev : 'all'
@@ -470,7 +592,8 @@ export default function App() {
   }, [clearWorkspace, refreshAuthStatus]);
 
   useEffect(() => {
-    loadSites();
+    void loadSites();
+    return () => sitesRequest.current?.abort();
   }, [loadSites]);
 
   useEffect(() => {
@@ -478,24 +601,73 @@ export default function App() {
     return () => alertsRequest.current?.abort();
   }, [refreshOpenAlerts, activeTab]);
 
-  function navigateToModule(target: NavModuleId, preset?: CallFilterPreset, site = siteFilter) {
+  function navigateToModule(target: NavModuleId, preset?: CallFilterPreset, site = siteFilter, tab?: string) {
     const guarded = guardRouteModule(target, user?.role);
-    if (guarded !== target || (guarded === activeTab && !preset)) return;
-    const query = guarded === 'calls' && preset
-      ? { ...preset, minSubtotal: preset.minSubtotal ?? preset.minCost }
-      : null;
-    setOpenQuarantine(false);
-    setCallFilterPreset(query);
-    setCallsRouteQuery(query);
-    if (guarded === 'calls') setCallsEntry(entry => entry + 1);
-    const hash = formatRouteHash({ module: guarded, siteFilter: site, calls: query ?? undefined });
-    if (window.location.hash !== hash) window.history.pushState(null, '', hash);
-    syncedHash.current = window.location.hash;
-    setSiteFilter(site);
-    setActiveTab(guarded);
+    if (guarded !== target || (guarded === activeTab && !preset && !tab)) return;
+    const runNavigate = () => {
+      const normalizedTab = guarded !== 'calls' ? normalizeModuleTab(guarded, tab, user?.role) : undefined;
+      const query = guarded === 'calls' && preset
+        ? { ...preset, minSubtotal: preset.minSubtotal ?? preset.minCost }
+        : null;
+      pushedCallDrawerRef.current = false;
+      setOpenQuarantine(guarded === 'inspector' && normalizedTab === 'quarantine');
+      setCallFilterPreset(query);
+      setCallsRouteQuery(query);
+      if (guarded === 'calls') setCallsEntry(entry => entry + 1);
+      const hash = formatRouteHash({ module: guarded, siteFilter: site, tab: normalizedTab, calls: query ?? undefined });
+      if (window.location.hash !== hash) window.history.pushState(null, '', hash);
+      syncedHash.current = window.location.hash;
+      setSiteFilter(site);
+      setActiveSubTab(normalizedTab);
+      setActiveTab(guarded);
+    };
+    if (guarded !== activeTab) {
+      confirmLeave(runNavigate);
+    } else {
+      runNavigate();
+    }
   }
 
+  const handleModuleSubTabChange = useCallback((nextTab: string) => {
+    const normalized = normalizeModuleTab(activeTabRef.current, nextTab, user?.role);
+    if (normalized === activeSubTabRef.current) return;
+    setActiveSubTab(normalized);
+    const hash = formatRouteHash({
+      module: activeTabRef.current,
+      siteFilter: siteFilterRef.current,
+      tab: normalized,
+    });
+    if (window.location.hash !== hash) {
+      window.history.replaceState(null, '', hash);
+    }
+    syncedHash.current = hash;
+  }, [user?.role]);
+
   const handleCallsRouteQueryChange = useCallback((nextQuery: CallRouteQuery | null) => {
+    const prevQuery = callsRouteQueryRef.current;
+    const prevCallId = prevQuery?.callId ?? null;
+    const nextCallId = nextQuery?.callId ?? null;
+
+    if (activeTabRef.current === 'calls' && !prevCallId && nextCallId) {
+      // F07: push a history entry when opening the call drawer so Back closes it.
+      const nextHash = formatRouteHash({
+        module: 'calls',
+        siteFilter: siteFilterRef.current,
+        calls: nextQuery ?? undefined,
+      });
+      if (window.location.hash !== nextHash) {
+        window.history.pushState({ micasCallDrawer: true }, '', nextHash);
+        pushedCallDrawerRef.current = true;
+        syncedHash.current = nextHash;
+      }
+    } else if (activeTabRef.current === 'calls' && prevCallId && !nextCallId) {
+      if (pushedCallDrawerRef.current || (window.history.state as { micasCallDrawer?: boolean } | null)?.micasCallDrawer) {
+        pushedCallDrawerRef.current = false;
+        window.history.back();
+        return;
+      }
+    }
+
     setCallsRouteQuery(nextQuery);
   }, []);
 
@@ -505,7 +677,11 @@ export default function App() {
     setLocalColorMode(nextColorMode);
   }
 
-  async function handleSignOut() {
+  function handleSignOut() {
+    confirmLeave(() => void finishSignOut());
+  }
+
+  async function finishSignOut() {
     if (signOutState === 'pending') return;
     setSignOutState('pending');
     try {
@@ -563,7 +739,7 @@ export default function App() {
           {signOutState === 'pending' ? <p role="status">Signing out…</p> : (
             <>
               <p role="alert">MiCAS could not confirm sign-out. Your session may still be active. Reconnect and try again before leaving this device.</p>
-              <button type="button" autoFocus className="glass-btn-primary rounded-xl px-4 py-2" onClick={handleSignOut}>
+              <button type="button" autoFocus className="glass-btn-primary rounded-xl px-4 py-2" onClick={finishSignOut}>
                 Retry sign-out
               </button>
             </>
@@ -652,7 +828,8 @@ export default function App() {
                 const Icon = item.icon;
                 const badge = id === 'alerts' && openAlertsCount > 0 ? openAlertsCount : null;
                 return (
-                  <button type="button" key={id} title={item.label} aria-label={item.label}
+                  <button type="button" key={id} title={item.label}
+                    aria-label={badge !== null ? `${item.label}, ${badge} open` : item.label}
                     aria-current={activeTab === id ? 'page' : undefined}
                     onMouseEnter={() => preloadNavModule(id)}
                     onFocus={() => preloadNavModule(id)}
@@ -777,7 +954,7 @@ export default function App() {
                   {sites.map((site) => <option key={site.id} value={String(site.id)}>{site.name}</option>)}
                 </select>
               </div>
-              <button type="button" className="app-icon-button relative hidden sm:inline-grid"
+              <button type="button" className="app-icon-button relative inline-grid"
                 title="Open alerts" aria-label={`Open alerts (${openAlertsCount})`} onClick={() => navigateToModule('alerts')}>
                 <Bell size={17} aria-hidden="true" />
                 {openAlertsCount > 0 && <span aria-hidden="true" className="app-alert-dot" />}
@@ -788,8 +965,8 @@ export default function App() {
             </div>
           </header>
 
-          <main id="main" ref={mainContentRef} tabIndex={-1} className="app-content flex-1 focus:outline-none">
-            <div key={activeTab} className="ui-view-enter">
+          <main id="main" ref={mainContentRef} tabIndex={-1} className="app-content flex-1 flex flex-col focus:outline-none">
+            <div key={activeTab} className="ui-view-enter flex-1 flex flex-col min-h-0">
               <ViewErrorBoundary viewKey={activeTab}>
                 <Suspense fallback={<ViewSkeleton />}>
             {activeTab === 'dashboard' && (
@@ -802,8 +979,7 @@ export default function App() {
                 onAlertsChanged={refreshOpenAlerts}
                 onAlertCount={updateAlertBadge}
                 onOpenQuarantine={isDepartmentScopedRole(user.role) ? undefined : () => {
-                  navigateToModule('inspector');
-                  setOpenQuarantine(true);
+                  navigateToModule('inspector', undefined, siteFilter, 'quarantine');
                 }}
               />
             )}
@@ -832,6 +1008,8 @@ export default function App() {
               <AccountingTariffsView
                 mode="tariffs"
                 userRole={user.role}
+                routeTab={activeSubTab}
+                onRouteTabChange={handleModuleSubTabChange}
                 simulatorPreset={simulatorPreset}
                 onClearSimulatorPreset={() => setSimulatorPreset(null)}
               />
@@ -847,6 +1025,8 @@ export default function App() {
               <PbxOrganizationView
                 mode="organization"
                 userRole={user.role}
+                routeTab={activeSubTab}
+                onRouteTabChange={handleModuleSubTabChange}
                 onSitesChanged={loadSites}
                 onEnterpriseUpdated={(name) =>
                   setAuthStatus((prev) => (prev ? { ...prev, enterpriseName: name } : prev))
@@ -867,6 +1047,8 @@ export default function App() {
                 mode="alerts"
                 siteFilter={siteFilter}
                 userRole={user.role}
+                routeTab={activeSubTab}
+                onRouteTabChange={handleModuleSubTabChange}
                 onAlertsChanged={refreshOpenAlerts}
                 onNavigateCalls={(preset) => navigateToModule('calls', preset)}
               />
@@ -877,6 +1059,8 @@ export default function App() {
                 onAlertsChanged={refreshOpenAlerts}
                 key={openQuarantine ? 'quarantine' : 'live'}
                 initialQuarantine={openQuarantine}
+                routeTab={activeSubTab}
+                onRouteTabChange={handleModuleSubTabChange}
                 siteFilter={siteFilter}
                 onShowAllSites={() => setSiteFilter('all')}
               />
@@ -891,6 +1075,8 @@ export default function App() {
                   setPreferences({});
                 }}
                 userRole={user.role}
+                routeTab={activeSubTab}
+                onRouteTabChange={handleModuleSubTabChange}
                 onThemeChange={setWorkspaceTheme}
                 onDatabaseRestored={handleDatabaseRestored}
                 onOpenAuditLogs={() => navigateToModule('audit')}

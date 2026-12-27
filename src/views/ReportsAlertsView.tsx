@@ -13,7 +13,8 @@ import {
   HorizontalAttributionChart,
   SegmentedDonutBreakdown,
 } from '../components/charts/TelemetryCharts.tsx';
-import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { apiDownload, apiFetch, formatDuration, formatPhp } from '../lib/api.ts';
+import { formatServerTime } from '../lib/date.ts';
 import { destinationColor, getChartTheme, useDocumentTheme } from '../lib/chart-theme.ts';
 import { isDepartmentScopedRole } from '../lib/permissions.ts';
 import { ReportCallsTable, type ReportCall } from '../components/ReportCallsTable.tsx';
@@ -96,6 +97,8 @@ export interface ReportsAlertsViewProps {
   mode: 'reports' | 'alerts';
   siteFilter: string;
   userRole?: UserRole;
+  routeTab?: string;
+  onRouteTabChange?: (tab: string) => void;
   onAlertsChanged?: () => void;
   onNavigateCalls?: (preset: CallFilterPreset) => void;
 }
@@ -163,6 +166,8 @@ export function ReportsAlertsView({
   mode,
   siteFilter,
   userRole,
+  routeTab,
+  onRouteTabChange,
   onAlertsChanged,
   onNavigateCalls,
 }: ReportsAlertsViewProps) {
@@ -202,6 +207,7 @@ export function ReportsAlertsView({
   const [savedReports, setSavedReports] = useState<SavedReport[]>([]);
   const availableReports = savedReports.filter(report => !report.unavailable);
   const [savedName, setSavedName] = useState('');
+  const [savingReport, setSavingReport] = useState(false);
   const [activeSavedReport, setActiveSavedReport] = useState<number | null>(null);
   const [savedSite, setSavedSite] = useState<{ id?: number; global: string } | null>(null);
   const [chosenColumns, setChosenColumns] = useState<string[] | null>(null);
@@ -224,7 +230,24 @@ export function ReportsAlertsView({
   } | null>(null);
   const [selectedDrillCallId, setSelectedDrillCallId] = useState<number | null>(null);
   // Alerts state
-  const [alertTab, setAlertTab] = useState<'feed' | 'rules' | 'delivery'>('feed');
+  type AlertTabId = 'feed' | 'rules' | 'delivery';
+  const resolveAlertTab = (raw?: string): AlertTabId => {
+    if (raw === 'rules') return 'rules';
+    if (raw === 'delivery' && canViewDeliveries) return 'delivery';
+    return 'feed';
+  };
+  const [alertTab, setAlertTabState] = useState<AlertTabId>(() => resolveAlertTab(routeTab));
+  useEffect(() => {
+    if (mode !== 'alerts') return;
+    setAlertTabState(resolveAlertTab(routeTab));
+  }, [mode, routeTab, canViewDeliveries]);
+  const setAlertTab = (next: AlertTabId) => {
+    if (mode === 'alerts' && onRouteTabChange) {
+      onRouteTabChange(next);
+    } else {
+      setAlertTabState(next);
+    }
+  };
   const [alertFilter, setAlertFilter] = useState<'all' | 'open' | 'ack'>('all');
   const [alertPage, setAlertPage] = useState(1);
   const [loadingAlerts, setLoadingAlerts] = useState(true);
@@ -233,7 +256,11 @@ export function ReportsAlertsView({
   const [refreshAlerts, setRefreshAlerts] = useState(0);
   const [ruleDrafts, setRuleDrafts] = useState<Record<number, string>>({});
   const [savingRuleId, setSavingRuleId] = useState<number | null>(null);
+  const [ackingAlertId, setAckingAlertId] = useState<number | null>(null);
   const [ackingAll, setAckingAll] = useState(false);
+  const [confirmAckAll, setConfirmAckAll] = useState<{ count: number; throughId: number; scopeLabel: string } | null>(null);
+  const [confirmDeleteReport, setConfirmDeleteReport] = useState<{ id: number; name: string } | null>(null);
+  const [deletingReport, setDeletingReport] = useState(false);
   const [alerts, setAlerts] = useState<{
     rules: AlertRule[];
     events: AlertEvent[];
@@ -250,7 +277,20 @@ export function ReportsAlertsView({
   const catalogSectionRef = useRef<HTMLElement | null>(null);
   const catalogRequest = useRef(0);
   const drillRequestRef = useRef(0);
+  const drillAbortRef = useRef<AbortController | null>(null);
+  const copiedCsvTimerRef = useRef<number | null>(null);
   const [catalogHeight, setCatalogHeight] = useState<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedCsvTimerRef.current !== null) {
+        window.clearTimeout(copiedCsvTimerRef.current);
+      }
+      drillRequestRef.current++;
+      drillAbortRef.current?.abort();
+      drillAbortRef.current = null;
+    };
+  }, []);
 
   const numericSiteId = siteFilter !== 'all' ? Number(siteFilter) : undefined;
   const siteOverride = savedSite?.global === siteFilter ? savedSite : null;
@@ -383,7 +423,18 @@ export function ReportsAlertsView({
     };
   }, [mode, request, filters.search]);
 
+  function closeDrilldown() {
+    drillRequestRef.current++;
+    drillAbortRef.current?.abort();
+    drillAbortRef.current = null;
+    setDrillLoading(false);
+    setDrillFilter(null);
+  }
+
   async function openReconciliationDrilldown(filter: ReportDrillFilter, title: string, trunkLabel = '', page = 1) {
+    drillAbortRef.current?.abort();
+    const controller = new AbortController();
+    drillAbortRef.current = controller;
     const requestId = ++drillRequestRef.current;
     setDrillPage(page);
     setDrillFilter(filter);
@@ -401,6 +452,7 @@ export function ReportsAlertsView({
         totals: ReconciliationTotals;
       }>('/api/v1/reports/drilldown', {
         method: 'POST',
+        signal: controller.signal,
         body: JSON.stringify({
           ...filter,
           departmentId: filter.departmentUnassigned ? 'unassigned' : filter.departmentId,
@@ -408,12 +460,13 @@ export function ReportsAlertsView({
           limit: 25,
         }),
       });
-      if (requestId === drillRequestRef.current) setDrillData(res);
+      if (!controller.signal.aborted && requestId === drillRequestRef.current) setDrillData(res);
     } catch (err) {
-      if (requestId === drillRequestRef.current) {
+      if (!controller.signal.aborted && requestId === drillRequestRef.current) {
         setDrillError(err instanceof Error ? err.message : 'Failed to load reconciliation calls');
       }
     } finally {
+      if (drillAbortRef.current === controller) drillAbortRef.current = null;
       if (requestId === drillRequestRef.current) setDrillLoading(false);
     }
   }
@@ -470,6 +523,8 @@ export function ReportsAlertsView({
       setSavedSite(null);
       setActiveSavedReport(null);
       loadReports();
+    } else {
+      closeDrilldown();
     }
   }, [mode, siteFilter]);
 
@@ -506,7 +561,13 @@ export function ReportsAlertsView({
       const text = rows.map(row => row.map(escapeCsvCell).join(',')).join('\n');
       await navigator.clipboard.writeText(text);
       setCopiedCsv(true);
-      setTimeout(() => setCopiedCsv(false), 1800);
+      if (copiedCsvTimerRef.current !== null) {
+        window.clearTimeout(copiedCsvTimerRef.current);
+      }
+      copiedCsvTimerRef.current = window.setTimeout(() => {
+        copiedCsvTimerRef.current = null;
+        setCopiedCsv(false);
+      }, 1800);
     } catch {
       setErrorMsg('Clipboard access is unavailable. Use CSV download instead.');
     }
@@ -514,7 +575,8 @@ export function ReportsAlertsView({
 
   async function saveCurrentReport(event: FormEvent) {
     event.preventDefault();
-    if (!preview) return;
+    if (!preview || savingReport) return;
+    setSavingReport(true);
     setErrorMsg('');
     try {
       const saved = await apiFetch<{ id: number }>('/api/v1/reports/saved', {
@@ -528,6 +590,8 @@ export function ReportsAlertsView({
       await loadReports();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save report.');
+    } finally {
+      setSavingReport(false);
     }
   }
 
@@ -563,16 +627,24 @@ export function ReportsAlertsView({
   }
 
   async function removeSavedReport(id: number) {
+    setDeletingReport(true);
+    setErrorMsg('');
     try {
       await apiFetch('/api/v1/reports/saved/' + id, { method: 'DELETE' });
       setActiveSavedReport(active => active === id ? null : active);
+      setConfirmDeleteReport(null);
       await loadReports();
     } catch (err) {
+      setConfirmDeleteReport(null);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to remove saved report.');
+    } finally {
+      setDeletingReport(false);
     }
   }
 
   async function handleAckAlert(id: number) {
+    if (ackingAlertId !== null || ackingAll) return;
+    setAckingAlertId(id);
     setErrorMsg('');
     try {
       await apiFetch(`/api/v1/alerts/${id}/acknowledge`, { method: 'POST' });
@@ -580,19 +652,23 @@ export function ReportsAlertsView({
       onAlertsChanged?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to acknowledge alert');
+    } finally {
+      setAckingAlertId(null);
     }
   }
 
-  async function handleAckAllAlerts() {
-    if (!alerts.pagination?.throughId || loadingAlerts || ackingAll) return;
+  async function handleAckAllAlerts(throughId?: number) {
+    const targetThroughId = throughId ?? alerts.pagination?.throughId;
+    if (!targetThroughId || loadingAlerts || ackingAll) return;
     setAckingAll(true);
     setErrorMsg('');
     setNotice('');
     try {
       const res = await apiFetch<{ ok: boolean; updated: number }>('/api/v1/alerts/acknowledge-all', {
         method: 'POST',
-        body: JSON.stringify({ siteId: numericSiteId, throughId: alerts.pagination.throughId }),
+        body: JSON.stringify({ siteId: numericSiteId, throughId: targetThroughId }),
       });
+      setConfirmAckAll(null);
       setNotice(
         res.updated > 0
           ? `Acknowledged ${res.updated} open alert${res.updated === 1 ? '' : 's'}.`
@@ -601,6 +677,7 @@ export function ReportsAlertsView({
       loadAlerts();
       onAlertsChanged?.();
     } catch (err) {
+      setConfirmAckAll(null);
       setErrorMsg(err instanceof Error ? err.message : 'Failed to acknowledge open alerts');
     } finally {
       setAckingAll(false);
@@ -696,16 +773,23 @@ export function ReportsAlertsView({
               title="Refresh alerts"
               aria-label="Refresh alerts"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
             {alertTab === 'feed' && openCount > 0 && canAckAlerts && (
               <button
                 type="button"
-                disabled={ackingAll || loadingAlerts}
-                onClick={handleAckAllAlerts}
+                disabled={ackingAll || loadingAlerts || !alerts.pagination?.throughId}
+                onClick={() => {
+                  const throughId = alerts.pagination?.throughId;
+                  if (!throughId) return;
+                  const scopeLabel = numericSiteId === undefined
+                    ? 'all sites'
+                    : 'the selected site';
+                  setConfirmAckAll({ count: openCount, throughId, scopeLabel });
+                }}
                 className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-medium whitespace-nowrap"
               >
-                <Check className="w-3.5 h-3.5" />
+                <Check className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{ackingAll ? 'Acknowledging...' : `Acknowledge all open (${openCount})`}</span>
               </button>
             )}
@@ -724,7 +808,7 @@ export function ReportsAlertsView({
         </div>
 
         {notice && (
-          <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+          <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
             {notice}
           </div>
         )}
@@ -796,7 +880,7 @@ export function ReportsAlertsView({
                           </div>
                           <div className="text-slate-600 dark:text-slate-400 mt-0.5">{ev.details}</div>
                           <div className="text-slate-500 dark:text-slate-400 font-mono mt-0.5 tabular-nums">
-                            {formatTimestamp(ev.created_at)}
+                            {formatServerTime(ev.created_at)}
                           </div>
                         </div>
 
@@ -807,7 +891,7 @@ export function ReportsAlertsView({
                               onClick={() => onNavigateCalls({ callId: ev.logical_call_id! })}
                               className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
                             >
-                              <ExternalLink className="w-3 h-3" />
+                              <ExternalLink aria-hidden="true" className="w-3 h-3" />
                               <span>View call #{ev.logical_call_id}</span>
                             </button>
                           )}
@@ -818,11 +902,12 @@ export function ReportsAlertsView({
                           ) : canAckAlerts ? (
                             <button
                               type="button"
+                              disabled={ackingAlertId !== null || ackingAll}
                               onClick={() => handleAckAlert(ev.id)}
-                              className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
+                              className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-60"
                             >
-                              <Check className="w-3.5 h-3.5" />
-                              <span>Acknowledge</span>
+                              <Check aria-hidden="true" className="w-3.5 h-3.5" />
+                              <span>{ackingAlertId === ev.id ? 'Acknowledging...' : 'Acknowledge'}</span>
                             </button>
                           ) : (
                             <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
@@ -960,7 +1045,7 @@ export function ReportsAlertsView({
                           onClick={() => onNavigateCalls(getCallPresetForAlertRule(r))}
                           className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium whitespace-nowrap"
                         >
-                          <ExternalLink className="w-3 h-3" />
+                          <ExternalLink aria-hidden="true" className="w-3 h-3" />
                           <span>View calls</span>
                         </button>
                       )}
@@ -1115,6 +1200,50 @@ export function ReportsAlertsView({
             <DeliveryLogPanel canRetry={canManageSchedules} refreshKey={deliveryRefreshKey} />
           </div>
         )}
+
+
+        <Modal
+          open={confirmAckAll !== null}
+          onClose={() => { if (!ackingAll) setConfirmAckAll(null); }}
+          ariaLabelledBy="confirm-ack-all-title"
+          size="sm"
+          panelClassName="p-5 space-y-4"
+        >
+          <div>
+            <h2 id="confirm-ack-all-title" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Acknowledge open alerts?
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1.5 leading-relaxed">
+              This will acknowledge <strong>{confirmAckAll?.count ?? 0}</strong> open{' '}
+              {(confirmAckAll?.count ?? 0) === 1 ? 'alert' : 'alerts'} for{' '}
+              <strong>{confirmAckAll?.scopeLabel ?? 'all sites'}</strong>. New alerts that arrive after
+              opening this dialog will stay open. This action cannot be undone.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              autoFocus
+              disabled={ackingAll}
+              onClick={() => setConfirmAckAll(null)}
+              className="glass-btn-secondary px-3 py-1.5 rounded-[10px] text-xs font-medium"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={ackingAll}
+              onClick={() => {
+                if (confirmAckAll) void handleAckAllAlerts(confirmAckAll.throughId);
+              }}
+              className="glass-btn-primary px-3 py-1.5 rounded-[10px] text-xs font-medium disabled:opacity-60"
+            >
+              {ackingAll
+                ? 'Acknowledging...'
+                : `Acknowledge ${confirmAckAll?.count ?? 0} ${(confirmAckAll?.count ?? 0) === 1 ? 'alert' : 'alerts'}`}
+            </button>
+          </div>
+        </Modal>
       </div>
     );
   }
@@ -1173,7 +1302,7 @@ export function ReportsAlertsView({
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
             title="Refresh reports catalog and preview"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Refresh</span>
           </button>
           <button
@@ -1182,7 +1311,7 @@ export function ReportsAlertsView({
             onClick={() => handleExport('csv')}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
             <span>CSV</span>
           </button>
           <button
@@ -1191,7 +1320,7 @@ export function ReportsAlertsView({
             onClick={() => handleExport('xlsx')}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Excel (.xlsx)</span>
           </button>
           <button
@@ -1200,14 +1329,14 @@ export function ReportsAlertsView({
             onClick={() => handleExport('pdf')}
             className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
-            <FileText className="w-3.5 h-3.5" />
+            <FileText className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{exporting ? 'Exporting...' : 'Download PDF'}</span>
           </button>
         </div>
       </div>
 
       {notice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+        <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
           {notice}
         </div>
       )}
@@ -1264,7 +1393,7 @@ export function ReportsAlertsView({
             </div>
           </div>
 
-          <div className="p-2 flex-1 min-h-0 overflow-y-auto space-y-0.5">
+          <div tabIndex={0} role="region" aria-label="Report catalog" className="p-2 flex-1 min-h-0 overflow-y-auto space-y-0.5">
             {filteredCatalog.map((item) => {
               const selected = selectedReport === item.id;
               const tier = item.tierLabel || tierDisplay[item.priority] || item.priority;
@@ -1326,14 +1455,22 @@ export function ReportsAlertsView({
                   {activeSavedReport && (
                     <button type="button" aria-label="Remove saved report" title="Remove saved report"
                       className="glass-btn-secondary grid size-9 shrink-0 place-items-center"
-                      onClick={() => void removeSavedReport(activeSavedReport)}>
+                      onClick={() => {
+                        const target = savedReports.find((r) => r.id === activeSavedReport);
+                        setConfirmDeleteReport({
+                          id: activeSavedReport,
+                          name: target?.name ?? 'this saved report',
+                        });
+                      }}>
                       <Trash2 className="size-3.5" aria-hidden="true" />
                     </button>
                   )}
                 </div>
                 <input aria-label="Saved report name" placeholder="Report name" required maxLength={100}
                   className="glass-input min-w-0 p-2 h-9" value={savedName} onChange={(event) => setSavedName(event.target.value)} />
-                <button className="glass-btn-secondary px-3 h-9 font-medium disabled:opacity-50" type="submit" disabled={!preview}>Save current report</button>
+                <button className="glass-btn-secondary px-3 h-9 font-medium disabled:opacity-50" type="submit" disabled={!preview || savingReport}>
+                  {savingReport ? 'Saving…' : 'Save current report'}
+                </button>
               </form>
               <div className="flex flex-wrap items-center gap-2 @min-[1050px]:border-l @min-[1050px]:border-[var(--glass-line)] @min-[1050px]:pl-3">
                 {hasColumns && (
@@ -1377,7 +1514,7 @@ export function ReportsAlertsView({
                 <span className="break-all">Unable to read the settings for “{report.name}”. Recreate this report to use it.</span>
                 <button type="button" className="glass-btn-secondary px-2 py-1"
                   aria-label={`Remove unavailable report ${report.name}`}
-                  onClick={() => void removeSavedReport(report.id)}>Remove</button>
+                  onClick={() => setConfirmDeleteReport({ id: report.id, name: report.name })}>Remove</button>
               </div>
             ))}
             {trunkFilter && (
@@ -1611,7 +1748,7 @@ export function ReportsAlertsView({
                     }
                     className="text-[var(--dashboard-accent)] font-medium hover:underline inline-flex items-center gap-1 whitespace-nowrap"
                   >
-                    <ExternalLink className="w-3 h-3" />
+                    <ExternalLink aria-hidden="true" className="w-3 h-3" />
                     <span>Inspect matching calls ({preview.reconciliation.totals.calls.toLocaleString()})</span>
                   </button>
                 )}
@@ -1772,7 +1909,7 @@ export function ReportsAlertsView({
                           <span className="font-semibold text-slate-900 dark:text-slate-100">{dimTitle}</span>
                           <span className="text-[11px] text-slate-500 dark:text-slate-400">Click row to reconcile calls</span>
                         </div>
-                        <div className="overflow-x-auto max-h-[240px]">
+                        <div tabIndex={0} role="region" aria-label={`${dimTitle} breakdown table`} className="overflow-x-auto max-h-[240px]">
                           <table className="w-full text-xs">
                             <thead className="border-b border-[var(--glass-line)] text-slate-500 dark:text-slate-400">
                               <tr>
@@ -1862,7 +1999,7 @@ export function ReportsAlertsView({
                         Both views reconcile to the exact same call records
                       </span>
                     </div>
-                    <div className="overflow-x-auto max-h-[340px]">
+                    <div tabIndex={0} role="region" aria-label="Site trunk destination breakdown table" className="overflow-x-auto max-h-[340px]">
                       <table className="w-full text-xs">
                         <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)] sticky top-0 z-10">
                           <tr>
@@ -2008,7 +2145,7 @@ export function ReportsAlertsView({
               ) : (
                 /* Standard Summary Output Table */
                 <div className="border border-[var(--glass-line)] rounded-[12px] overflow-hidden">
-                  <div className="overflow-x-auto max-h-[380px]">
+                  <div tabIndex={0} role="region" aria-label="Report preview table" className="overflow-x-auto max-h-[380px]">
                     {preview ? (
                       <table className="w-full text-xs">
                         <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)] sticky top-0 z-10">
@@ -2018,6 +2155,10 @@ export function ReportsAlertsView({
                                 key={col}
                                 className={`px-3 py-2 font-medium whitespace-nowrap ${
                                   isNumericReportColumn(col) ? 'text-right' : 'text-left'
+                                } ${
+                                  idx === 0
+                                    ? 'sticky left-0 z-20 bg-[#f4f7fa]/95 dark:bg-[#102247]/95 border-r border-[var(--glass-line)] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]'
+                                    : ''
                                 }`}
                               >
                                 {col}
@@ -2045,7 +2186,11 @@ export function ReportsAlertsView({
                                       key={cIdx}
                                       className={`px-3 py-2 whitespace-nowrap ${
                                         right ? 'text-right font-mono tabular-nums' : 'text-left'
-                                      } ${cIdx === 0 ? 'font-medium text-slate-900 dark:text-slate-100' : ''}`}
+                                      } ${
+                                        cIdx === 0
+                                          ? 'sticky left-0 z-[1] font-medium text-slate-900 dark:text-slate-100 bg-white/95 dark:bg-[#0d1c3d]/95 border-r border-[var(--glass-line)] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]'
+                                          : ''
+                                      }`}
                                     >
                                       {String(cell)}
                                     </td>
@@ -2063,6 +2208,10 @@ export function ReportsAlertsView({
                                   key={cIdx}
                                   className={`px-3 py-2 whitespace-nowrap ${
                                     isNumericReportColumn(preview.columns[cIdx]) ? 'text-right font-mono tabular-nums' : 'text-left'
+                                  } ${
+                                    cIdx === 0
+                                      ? 'sticky left-0 z-[1] bg-[#f4f7fa]/95 dark:bg-[#102247]/95 border-r border-[var(--glass-line)] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]'
+                                      : ''
                                   }`}
                                 >
                                   {String(cell)}
@@ -2101,9 +2250,9 @@ export function ReportsAlertsView({
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
                   {copiedCsv ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <Check aria-hidden="true" className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                   ) : (
-                    <Copy className="w-3.5 h-3.5" />
+                    <Copy aria-hidden="true" className="w-3.5 h-3.5" />
                   )}
                   <span>{copiedCsv ? 'Copied CSV' : 'Copy CSV'}</span>
                 </button>
@@ -2113,7 +2262,7 @@ export function ReportsAlertsView({
                   onClick={() => handleExport('csv')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>Export CSV</span>
                 </button>
                 <button
@@ -2122,7 +2271,7 @@ export function ReportsAlertsView({
                   onClick={() => handleExport('xlsx')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <FileSpreadsheet aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>Export Excel</span>
                 </button>
                 <button
@@ -2131,7 +2280,7 @@ export function ReportsAlertsView({
                   onClick={() => handleExport('pdf')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
-                  <FileText className="w-3.5 h-3.5" />
+                  <FileText aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>Export PDF</span>
                 </button>
               </div>
@@ -2156,7 +2305,7 @@ export function ReportsAlertsView({
                 {jobs.length} files
               </span>
             </div>
-            <div className="divide-y divide-[var(--glass-line)] text-xs max-h-60 overflow-y-auto">
+            <div tabIndex={0} role="region" aria-label="Export archive" className="divide-y divide-[var(--glass-line)] text-xs max-h-60 overflow-y-auto">
               {jobs.length === 0 ? (
                 <div className="p-4 text-slate-500 dark:text-slate-400">
                   No exported report files yet. Use CSV, Excel, or PDF export above to generate one.
@@ -2169,7 +2318,7 @@ export function ReportsAlertsView({
                         {j.file_name}
                       </div>
                       <div className="text-slate-600 dark:text-slate-400 tabular-nums">
-                        {j.row_count} rows · {j.format.toUpperCase()} · {j.generated_by} · {formatTimestamp(j.created_at)}
+                        {j.row_count} rows · {j.format.toUpperCase()} · {j.generated_by} · {formatServerTime(j.created_at)}
                       </div>
                     </div>
                     <button
@@ -2194,7 +2343,7 @@ export function ReportsAlertsView({
       {/* Reconciliation Calls Drill-Down Modal */}
       <Modal
         open={Boolean(drillFilter)}
-        onClose={() => setDrillFilter(null)}
+        onClose={closeDrilldown}
         ariaLabelledBy="reconciliation-drilldown-title"
         size="6xl"
         panelClassName="max-h-[88dvh] flex flex-col overflow-y-auto [overflow-wrap:anywhere]"
@@ -2215,22 +2364,22 @@ export function ReportsAlertsView({
                 onClick={() => {
                   if (!drillFilter) return;
                   const preset = buildCallPresetFromDrillFilter(drillFilter, drillTitle);
-                  setDrillFilter(null);
+                  closeDrilldown();
                   onNavigateCalls(preset);
                 }}
                 className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-semibold whitespace-nowrap shrink-0"
               >
-                <ExternalLink className="w-3.5 h-3.5" />
+                <ExternalLink aria-hidden="true" className="w-3.5 h-3.5" />
                 <span>Open in Call Records</span>
               </button>
             )}
             <button
               type="button"
-              onClick={() => setDrillFilter(null)}
+              onClick={closeDrilldown}
               className="glass-btn-secondary p-1.5 rounded-[11px] shrink-0"
               aria-label="Close drill-down"
             >
-              <X className="w-4 h-4" />
+              <X aria-hidden="true" className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -2342,6 +2491,45 @@ export function ReportsAlertsView({
         initialTab="accounting"
         onClose={() => setSelectedDrillCallId(null)}
       />
+
+      <Modal
+        open={confirmDeleteReport !== null}
+        onClose={() => { if (!deletingReport) setConfirmDeleteReport(null); }}
+        ariaLabelledBy="confirm-delete-report-title"
+        size="sm"
+        panelClassName="p-5 space-y-4"
+      >
+        <div>
+          <h2 id="confirm-delete-report-title" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Remove saved report?
+          </h2>
+          <p className="text-xs text-slate-600 dark:text-slate-300 mt-1.5 leading-relaxed">
+            Remove <strong className="break-words">“{confirmDeleteReport?.name}”</strong> from your saved reports?
+            Existing call records and exports are not affected.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            autoFocus
+            disabled={deletingReport}
+            onClick={() => setConfirmDeleteReport(null)}
+            className="glass-btn-secondary px-3 py-1.5 rounded-[10px] text-xs font-medium"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={deletingReport}
+            onClick={() => {
+              if (confirmDeleteReport) void removeSavedReport(confirmDeleteReport.id);
+            }}
+            className="px-3 py-1.5 rounded-[10px] text-xs font-medium bg-red-600 text-white hover:bg-red-700 disabled:opacity-60"
+          >
+            {deletingReport ? 'Removing...' : 'Remove report'}
+          </button>
+        </div>
+      </Modal>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 // Round the decimal value supplied by the operator, without introducing
 // binary floating-point error at half-centavo boundaries.
 function roundedProduct(units: number, decimal: number, shift: number): number {
+  if (!Number.isFinite(units) || !Number.isFinite(decimal)) return units * decimal;
   const [mantissa, exponent = '0'] = Math.abs(decimal).toString().split('e');
   const [whole, fraction = ''] = mantissa.split('.');
   const power = Number(exponent) + shift - fraction.length;
@@ -8,7 +9,8 @@ function roundedProduct(units: number, decimal: number, shift: number): number {
   const divisor = 10n ** BigInt(Math.max(0, -power));
   const scaled = numerator * 10n ** BigInt(Math.max(0, power));
   const rounded = Number((scaled + divisor / 2n) / divisor);
-  return decimal < 0 ? -rounded : rounded;
+  const signed = decimal < 0 ? -rounded : rounded;
+  return signed === 0 ? 0 : signed;
 }
 
 export function phpToCentavos(amount: number): number {

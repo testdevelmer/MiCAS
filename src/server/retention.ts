@@ -146,7 +146,8 @@ export function listArchiveFiles(): Array<{ fileName: string; sizeBytes: number;
     .map((fileName) => {
       const fullPath = path.resolve(ARCHIVES_DIR, fileName);
       if (!fullPath.startsWith(ARCHIVES_DIR + path.sep)) return null;
-      const st = fs.statSync(fullPath);
+      const st = fs.lstatSync(fullPath, { throwIfNoEntry: false });
+      if (!st?.isFile()) return null;
       return {
         fileName,
         sizeBytes: st.size,
@@ -471,6 +472,9 @@ export function runDataRetention(options?: {
   policyOverride?: Partial<DataRetentionPolicy>;
   now?: number;
 }): DataRetentionRunResult {
+  if (isDatabaseRestoreInProgress()) {
+    throw new Error('Cannot run data retention while a database restore is in progress.');
+  }
   if (retentionRunInProgress) {
     throw new Error('A data retention and archival job is already running.');
   }
@@ -580,7 +584,7 @@ export function runDataRetention(options?: {
     for (const backupPath of eligible.backupsToPrune) {
       const resolved = path.resolve(backupPath);
       if (!resolved.startsWith(BACKUPS_DIR + path.sep)) continue;
-      if (fs.existsSync(resolved)) {
+      if (fs.lstatSync(resolved, { throwIfNoEntry: false })?.isFile()) {
         fs.rmSync(resolved, { force: true });
         backupsPruned++;
       }

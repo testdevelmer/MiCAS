@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { lstatSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -83,21 +84,33 @@ export function scheduleMailOutcome(deliveries: Array<{ status: string }>) {
   return { status: 'completed', error: null };
 }
 
+function isSendmailConfigured(): boolean {
+  const command = process.env.SMDR_REPORT_SENDMAIL;
+  const from = process.env.SMDR_REPORT_FROM;
+  return Boolean(command && from && reportRecipients(from)?.[0] === from.toLowerCase().trim());
+}
+
 async function submitReportMail(recipient: string, name: string, fileName: string, file: Buffer) {
   const command = process.env.SMDR_REPORT_SENDMAIL;
   const from = process.env.SMDR_REPORT_FROM;
-  if (!command || !from || reportRecipients(from)?.[0] !== from.toLowerCase().trim()) {
+  if (!command || !from || !isSendmailConfigured()) {
     return 'unconfigured';
   }
+  const safeFrom = from.trim();
+  const safeTo = recipient.trim();
+  if (/[\r\n]/.test(safeFrom) || /[\r\n]/.test(safeTo)) {
+    throw new Error('Invalid email header characters.');
+  }
+  const safeAttachName = path.basename(fileName).replace(/["\r\n]/g, '_');
   const boundary = randomUUID();
   const subject = Buffer.from(name).toString('base64');
   const attachment = file.toString('base64').match(/.{1,76}/g)?.join('\r\n') ?? '';
   const message = [
-    `From: ${from.trim()}`, `To: ${recipient}`, `Subject: =?UTF-8?B?${subject}?=`,
+    `From: ${safeFrom}`, `To: ${safeTo}`, `Subject: =?UTF-8?B?${subject}?=`,
     'MIME-Version: 1.0', `Content-Type: multipart/mixed; boundary="${boundary}"`, '',
     `--${boundary}`, 'Content-Type: text/plain; charset=UTF-8', '', 'Your scheduled MiCAS report is attached.',
     `--${boundary}`, 'Content-Type: application/octet-stream',
-    `Content-Disposition: attachment; filename="${fileName}"`, 'Content-Transfer-Encoding: base64', '',
+    `Content-Disposition: attachment; filename="${safeAttachName}"`, 'Content-Transfer-Encoding: base64', '',
     attachment, `--${boundary}--`, '',
   ].join('\r\n');
   await new Promise<void>((resolve, reject) => {
@@ -183,7 +196,7 @@ async function executeReportSchedule(scheduleId: number, manual: boolean, now: D
     db.prepare("UPDATE report_schedule_runs SET status = 'exported', job_id = ? WHERE id = ?").run(job.jobId, id);
     const reportsRoot = path.resolve(REPORTS_DIR);
     const safePath = path.resolve(reportsRoot, path.basename(job.fileName));
-    if (!safePath.startsWith(reportsRoot + path.sep)) {
+    if (!safePath.startsWith(reportsRoot + path.sep) || !lstatSync(safePath, { throwIfNoEntry: false })?.isFile()) {
       throw new Error('Invalid report export file path.');
     }
     const smtpActive = isSmtpEnabled();
@@ -201,7 +214,8 @@ async function executeReportSchedule(scheduleId: number, manual: boolean, now: D
         RecipientCount: recipients.length,
       },
     };
-    const sendmailFile = smtpActive ? null : await readFile(safePath);
+    const sendmailReady = !smtpActive && isSendmailConfigured();
+    const sendmailFile = sendmailReady ? await readFile(safePath) : null;
 
     for (const recipient of recipients) {
       if (smtpActive) {
@@ -215,15 +229,25 @@ async function executeReportSchedule(scheduleId: number, manual: boolean, now: D
           attachmentFilename: job.fileName,
         });
         const outcome = await processDeliveryById(deliveryId);
+        const deliveryStatus =
+          outcome?.status === 'sent'
+            ? 'submitted'
+            : outcome?.status === 'retrying'
+              ? 'retrying'
+              : !outcome || outcome.status === 'pending'
+                ? 'pending'
+                : 'failed';
         deliveries.push({
           recipient,
-          status: outcome?.status === 'sent' ? 'submitted' : outcome?.status === 'retrying' ? 'retrying' : 'failed',
+          status: deliveryStatus,
           at: new Date().toISOString(),
           ...(outcome?.last_error ? { error: outcome.last_error } : {}),
         });
       } else {
         try {
-          const status = await submitReportMail(recipient, schedule.name, job.fileName, sendmailFile!);
+          const status = sendmailFile
+            ? await submitReportMail(recipient, schedule.name, job.fileName, sendmailFile)
+            : 'unconfigured';
           deliveries.push({ recipient, status, at: new Date().toISOString() });
         } catch (error) {
           deliveries.push({ recipient, status: 'failed', at: new Date().toISOString(),
@@ -262,7 +286,7 @@ export function startReportScheduler() {
       const schedules = db.prepare(`SELECT s.id FROM report_schedules s
         JOIN report_schedule_settings c ON c.schedule_id = s.id WHERE s.enabled = 1 AND c.configured = 1`).all() as Array<{ id: number }>;
       for (const { id } of schedules) {
-        if (!timer) break;
+        if (!timer || isDatabaseRestoreInProgress()) break;
         await runReportSchedule(id);
       }
     } catch (error) {

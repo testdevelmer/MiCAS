@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { getDashboardTrend } from '../src/lib/dashboard-trends.ts';
+import {
+  computeDashboardComparisonBadges,
+  computePeriodDelta,
+  getDashboardTrend,
+  type PeriodComparisonPayload,
+} from '../src/lib/dashboard-trends.ts';
 
 describe('dashboard calendar trends', () => {
   const day = {
@@ -39,3 +44,62 @@ describe('dashboard calendar trends', () => {
     ]);
   });
 });
+
+describe('dashboard period comparison badges', () => {
+  const sampleComparison: PeriodComparisonPayload = {
+    current: {
+      startDate: '2026-12-18',
+      endDate: '2026-12-24',
+      totals: { calls: 120, carrierCost: 1000, internalCharges: 900, unanswered: 10 },
+    },
+    previous: {
+      startDate: '2026-12-11',
+      endDate: '2026-12-17',
+      totals: { calls: 100, carrierCost: 1000, internalCharges: 1200, unanswered: 0 },
+    },
+  };
+
+  it('reports 0% flat when both periods match and omits badge when previous period is zero', () => {
+    expect(computePeriodDelta(100, 100, '7d')).toEqual({
+      pct: 0,
+      direction: 'flat',
+      label: '0% vs previous 7 days',
+    });
+    expect(computePeriodDelta(10, 0, '7d')).toBeNull();
+    expect(computePeriodDelta(100, 100, 'all')).toBeNull();
+  });
+
+  it('computes all four KPI badges independently of chart granularity', () => {
+    const badges = computeDashboardComparisonBadges(sampleComparison, '7d');
+    expect(badges.calls).toEqual({
+      pct: 20,
+      direction: 'up',
+      label: '+20% vs previous 7 days',
+    });
+    expect(badges.carrierCost).toEqual({
+      pct: 0,
+      direction: 'flat',
+      label: '0% vs previous 7 days',
+    });
+    expect(badges.internalCharges).toEqual({
+      pct: -25,
+      direction: 'down',
+      label: '-25% vs previous 7 days',
+    });
+    expect(badges.unanswered).toBeNull();
+
+    expect(computeDashboardComparisonBadges(sampleComparison, 'all')).toEqual({
+      calls: null,
+      carrierCost: null,
+      internalCharges: null,
+      unanswered: null,
+    });
+    expect(computeDashboardComparisonBadges(null, '30d')).toEqual({
+      calls: null,
+      carrierCost: null,
+      internalCharges: null,
+      unanswered: null,
+    });
+  });
+});
+

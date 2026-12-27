@@ -1,6 +1,7 @@
 import { Pause, Play, Terminal, Zap } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { apiFetch, formatDuration, formatTimestamp } from '../lib/api.ts';
+import { parseServerUtcDate } from '../lib/date.ts';
 import type { SmdrLiveCapture, SmdrLiveController, SmdrLiveSnapshot } from '../types/smdr.ts';
 
 function getCollectorStatus(controller: SmdrLiveController): string {
@@ -9,12 +10,14 @@ function getCollectorStatus(controller: SmdrLiveController): string {
   return 'TCP connected';
 }
 
-function getCollectorGuidance(controller: SmdrLiveController): string {
+export function getCollectorGuidance(controller: SmdrLiveController): string {
   if (!controller.collection_enabled) return 'Enable collection for this controller in PBX Systems.';
   if (controller.status !== 'connected') return 'Check the controller address, SMDR TCP port, and network reachability.';
+  const lastRecordDate = parseServerUtcDate(controller.last_tcp_record_at);
+  const lastConnectedDate = parseServerUtcDate(controller.last_connected_at);
   if (
-    !controller.last_tcp_record_at ||
-    (controller.last_connected_at && Date.parse(controller.last_tcp_record_at) < Date.parse(controller.last_connected_at))
+    !lastRecordDate ||
+    (lastConnectedDate && lastRecordDate.getTime() < lastConnectedDate.getTime())
   ) {
     return 'Waiting for a record on this connection. Complete a test call, then check SMDR Real Time Reporting and the MiVB setting for that call type.';
   }
@@ -92,14 +95,19 @@ export function SmdrLiveVerification({
   burstSending: boolean;
   onEmitBurst: () => void;
 }) {
-  const [snapshot, setSnapshot] = useState<{ filterKey: string; data: SmdrLiveSnapshot } | null>(null);
-  const [selectedCapture, setSelectedCapture] = useState<SmdrLiveCapture | null>(null);
+  const [snapshot, setSnapshot] = useState<{ filterKey: string; siteFilter: string; data: SmdrLiveSnapshot } | null>(null);
+  const [selectedCapture, setSelectedCapture] = useState<{ filterKey: string; line: SmdrLiveCapture } | null>(null);
   const [pbxId, setPbxId] = useState('all');
   const [source, setSource] = useState('tcp');
   const [running, setRunning] = useState(true);
   const [error, setError] = useState('');
   const lastSnapshot = useRef('');
-  const filterKey = `${pbxId}:${source}`;
+  const filterKey = `${siteFilter}:${pbxId}:${source}`;
+
+  useEffect(() => {
+    setPbxId('all');
+    setSelectedCapture(null);
+  }, [siteFilter]);
 
   useEffect(() => {
     const query = new URLSearchParams({ limit: '35', pbxId, source });
@@ -109,20 +117,30 @@ export function SmdrLiveVerification({
 
     const request = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let consecutiveErrors = 0;
     async function poll() {
       try {
         const next = await apiFetch<SmdrLiveSnapshot>(`/api/v1/smdr/stream?${query}`, { signal: request.signal });
         if (request.signal.aborted) return;
+        consecutiveErrors = 0;
         lastSnapshot.current = requestKey;
-        setSnapshot({ filterKey, data: next });
-        setSelectedCapture((selected) => selected
-          ? next.lines.find((line) => line.id === selected.id) ?? selected
+        setSnapshot({ filterKey, siteFilter, data: next });
+        setSelectedCapture((selected) => selected && selected.filterKey === filterKey
+          ? { filterKey, line: next.lines.find((line) => line.id === selected.line.id) ?? selected.line }
           : null);
         setError('');
       } catch (err) {
-        if (!request.signal.aborted) setError(err instanceof Error ? err.message : 'Unable to load live captures.');
+        if (!request.signal.aborted) {
+          consecutiveErrors += 1;
+          setError(err instanceof Error ? err.message : 'Unable to load live captures.');
+        }
       } finally {
-        if (!request.signal.aborted && running) timer = setTimeout(poll, 2000);
+        if (!request.signal.aborted && running) {
+          const delayMs = consecutiveErrors === 0
+            ? 2000
+            : Math.min(15000, 2000 * (2 ** Math.min(consecutiveErrors, 3)));
+          timer = setTimeout(poll, delayMs);
+        }
       }
     }
 
@@ -133,10 +151,11 @@ export function SmdrLiveVerification({
     };
   }, [pbxId, source, running, refreshKey, filterKey, siteFilter]);
 
-  const controllers = snapshot?.data.controllers ?? [];
+  const controllers = snapshot?.siteFilter === siteFilter ? snapshot.data.controllers : [];
   const visibleControllers = pbxId === 'all' ? controllers : controllers.filter((c) => String(c.id) === pbxId);
   const lines = snapshot?.filterKey === filterKey ? snapshot.data.lines : null;
-  const capture = selectedCapture ?? lines?.at(-1);
+  const activeSelectedCapture = selectedCapture?.filterKey === filterKey ? selectedCapture.line : null;
+  const capture = activeSelectedCapture ?? lines?.at(-1);
   const emptyMessage = !lines
     ? (error ? null : 'Waiting for collector status and captures…')
     : controllers.length ? 'No captures match this controller and source.' : 'No PBX controllers in this site selection.';
@@ -224,7 +243,7 @@ export function SmdrLiveVerification({
             <div className="min-w-0">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold">Recent captures</h3>
-                {selectedCapture && (
+                {activeSelectedCapture && (
                   <button type="button" onClick={() => setSelectedCapture(null)}
                     className="glass-btn-secondary rounded-lg px-2 py-1 text-xs">
                     Follow latest
@@ -234,7 +253,7 @@ export function SmdrLiveVerification({
               <ul className="max-h-80 divide-y divide-[var(--glass-line)] overflow-y-auto rounded-xl border border-[var(--glass-line)]">
                 {lines?.slice().reverse().map((line) => (
                   <li key={line.id}>
-                    <button type="button" aria-pressed={line.id === capture.id} onClick={() => setSelectedCapture(line)}
+                    <button type="button" aria-pressed={line.id === capture.id} onClick={() => setSelectedCapture({ filterKey, line })}
                       className={`w-full px-3 py-2 text-left text-xs hover:bg-[var(--glass-hover)] ${line.id === capture.id ? 'bg-[var(--accent-soft)]' : ''}`}>
                       <span className="block truncate font-semibold">#{line.id} · {line.pbx_name}</span>
                       <span className="text-slate-600 dark:text-slate-400">

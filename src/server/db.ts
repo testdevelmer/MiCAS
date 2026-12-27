@@ -810,7 +810,7 @@ function migrateRawImportFields(db: Database.Database): void {
 
   const grouped = new Map<
     string,
-    { pbxId: number; sourceChecksum: string; lines: string[]; ids: number[]; needsUpdate: boolean }
+    { pbxId: number; sourceChecksum: string; lines: string[]; ids: number[]; fingerprints: Set<string | null>; needsUpdate: boolean }
   >();
   for (const row of legacyRows) {
     const key = `${row.pbx_id}:${row.source_checksum}:${row.received_at}:${row.iy}:${row.isd}:${row.ied}`;
@@ -821,12 +821,14 @@ function migrateRawImportFields(db: Database.Database): void {
         sourceChecksum: row.source_checksum,
         lines: [],
         ids: [],
+        fingerprints: new Set(),
         needsUpdate: false,
       };
       grouped.set(key, entry);
     }
     entry.lines.push(row.raw_text);
     entry.ids.push(row.id);
+    entry.fingerprints.add(row.content_fingerprint);
     if (!row.content_fingerprint) {
       entry.needsUpdate = true;
     }
@@ -838,7 +840,7 @@ function migrateRawImportFields(db: Database.Database): void {
       const nonEmpty = group.lines.filter((l) => l.length > 0);
       if (nonEmpty.length === 0) continue;
       const fingerprint = crypto.createHash('sha256').update(nonEmpty.join('\n'), 'utf8').digest('hex');
-      if (group.needsUpdate || legacyRows.some((r) => group.ids.includes(r.id) && r.content_fingerprint !== fingerprint)) {
+      if (group.needsUpdate || group.fingerprints.size > 1 || !group.fingerprints.has(fingerprint)) {
         for (const id of group.ids) {
           updateStmt.run(fingerprint, id);
         }
@@ -1099,6 +1101,10 @@ function migrateUiThemeDefaults(db: Database.Database): void {
     // Keep every existing preference except the retired surface styles, including on older backups.
     for (const [key, value] of defaults) insert.run(key, value);
     db.prepare("UPDATE system_settings SET value = 'glass', updated_at = datetime('now') WHERE key = 'ui_design_style' AND value <> 'glass'").run();
+    db.prepare("UPDATE system_settings SET value = 'purple', updated_at = datetime('now') WHERE key = 'ui_accent_hue' AND value = 'indigo'").run();
+    if (tableExists(db, 'user_appearance')) {
+      db.prepare("UPDATE user_appearance SET settings_json = json_set(settings_json, '$.accentHue', 'purple') WHERE json_extract(settings_json, '$.accentHue') = 'indigo'").run();
+    }
   })();
 }
 
@@ -1176,7 +1182,7 @@ function migrateAlertRuleDefaults(db: Database.Database): void {
       1,
       'warning',
       1,
-      'Outbound calls before 07:00, after 20:00, or on weekends.',
+      'Outbound calls before 07:00, from 20:00 onward, or on weekends.',
     ],
     [
       'Repeated destination',
@@ -1352,6 +1358,12 @@ function prepareRestoredDatabase(candidatePath: string, stagedPath: string) {
   }
 }
 
+export function removeSqliteSidecars(dbPath: string): void {
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    fs.rmSync(`${dbPath}${suffix}`, { force: true });
+  }
+}
+
 async function replaceDatabaseFromBackup(candidatePath: string) {
   validateBackupDatabaseFile(candidatePath);
   // Stage on the same filesystem so the final rename is atomic. No failed
@@ -1377,6 +1389,7 @@ async function replaceDatabaseFromBackup(candidatePath: string) {
     } catch (err) {
       if (db.open) db.close();
       if (installed) {
+        removeSqliteSidecars(DB_PATH);
         fs.copyFileSync(preRestorePath, stagedPath);
         fs.renameSync(stagedPath, DB_PATH);
       }

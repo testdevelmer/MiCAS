@@ -44,11 +44,11 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
   const res = await fetch(url, { credentials: 'same-origin', ...options, headers });
   checkSession(generation);
   if (!res.ok) {
-    const errBody = await res.json().catch(() => ({}));
+    const errBody = await res.json().catch(() => ({})) as { error?: unknown };
     checkSession(generation);
     handleUnauthorizedIfNeeded(res.status, url);
     const fallback = res.status === 413 ? 'Request too large. Send fewer records or choose a smaller file.' : `Request failed (${res.status})`;
-    throw new Error(errBody?.error || fallback);
+    throw new Error(typeof errBody?.error === 'string' && errBody.error.trim() ? errBody.error : fallback);
   }
   const result = await res.json() as T;
   checkSession(generation);
@@ -65,10 +65,10 @@ export async function apiDownload(url: string, fallbackName: string): Promise<vo
   const res = await fetch(url, { credentials: 'same-origin', headers });
   checkSession(generation);
   if (!res.ok) {
-    const errBody = await res.json().catch(() => ({}));
+    const errBody = await res.json().catch(() => ({})) as { error?: unknown };
     checkSession(generation);
     handleUnauthorizedIfNeeded(res.status, url);
-    throw new Error(errBody?.error || `Download failed (${res.status})`);
+    throw new Error(typeof errBody?.error === 'string' && errBody.error.trim() ? errBody.error : `Download failed (${res.status})`);
   }
   const blob = await res.blob();
   checkSession(generation);
@@ -79,20 +79,22 @@ export async function apiDownload(url: string, fallbackName: string): Promise<vo
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(objUrl);
+  window.setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
 }
 
 export function formatPhp(centavos: number): string {
-  return `₱${(centavos / 100).toLocaleString('en-PH', {
+  const safeCentavos = Number.isFinite(centavos) && centavos !== 0 ? centavos : 0;
+  return `₱${(safeCentavos / 100).toLocaleString('en-PH', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
 }
 
 export function formatDuration(sec: number): string {
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
+  const safeSec = Number.isFinite(sec) ? Math.max(0, Math.round(sec)) : 0;
+  const h = Math.floor(safeSec / 3600);
+  const m = Math.floor((safeSec % 3600) / 60);
+  const s = safeSec % 60;
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
