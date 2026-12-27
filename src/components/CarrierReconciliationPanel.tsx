@@ -14,9 +14,11 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import './carrier-reconciliation.css';
+import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 
 export interface CarrierInvoiceSummary {
+  revision?: string;
   billingPeriodId: number;
   invoiceCount: number;
   matchedCount: number;
@@ -60,6 +62,7 @@ interface CarrierInvoice {
 }
 
 interface ReconciliationItem {
+  reviewRevision: string;
   id: number;
   invoice_id: number;
   invoice_line_id: number | null;
@@ -122,6 +125,7 @@ interface CarrierReconciliationPanelProps {
   periodLabel: string;
   periodLocked: boolean;
   canEdit: boolean;
+  refreshKey: number;
   onSummaryChange?: (summary: CarrierInvoiceSummary | null) => void;
 }
 
@@ -171,6 +175,7 @@ export function CarrierReconciliationPanel({
   periodLabel,
   periodLocked,
   canEdit,
+  refreshKey,
   onSummaryChange,
 }: CarrierReconciliationPanelProps) {
   const canMutate = canEdit && !periodLocked;
@@ -179,7 +184,7 @@ export function CarrierReconciliationPanel({
   onSummaryChangeRef.current = onSummaryChange;
   const summaryRequest = useRef(0);
   const summaryAbort = useRef<AbortController | null>(null);
-  const previewRequest = useRef(0);
+  const previewAbort = useRef<AbortController | null>(null);
   const itemRequest = useRef(0);
   const itemAbort = useRef<AbortController | null>(null);
 
@@ -215,7 +220,8 @@ export function CarrierReconciliationPanel({
   const [submittingUpload, setSubmittingUpload] = useState(false);
 
   const [providerName, setProviderName] = useState('');
-  const [invoiceNumber, setInvoiceNumber] = useState('');
+  const [manualNumber, setManualNumber] = useState<string | null>(null);
+  const invoiceNumber = manualNumber ?? uploadFile?.name.replace(/\.[^.]+$/, '').replace(/_+/g, '-').slice(0, 40) ?? '';
   const [invoiceDate, setInvoiceDate] = useState('');
   const [timestampMode, setTimestampMode] = useState<'combined' | 'split'>('combined');
   const [startedAtColumn, setStartedAtColumn] = useState('');
@@ -256,6 +262,20 @@ export function CarrierReconciliationPanel({
   const [bulkStatus, setBulkStatus] = useState<ReconciliationItem['resolution_status']>('accepted');
   const [bulkNote, setBulkNote] = useState('');
   const [bulkSaving, setBulkSaving] = useState(false);
+  const [reviewError, setReviewError] = useState('');
+  const writing = savingItem || bulkSaving || rerunning || submittingUpload || deletingInvoiceId !== null;
+  const reviewing = editingItemId !== null || selectedIds.length > 0;
+  const busy = writing || loadingSummary;
+  const freezeQueue = busy || reviewing;
+  const hasDraft = Boolean(uploadFile || providerName || manualNumber || invoiceDate || reviewing);
+  useUnsavedChanges(canMutate && hasDraft, 'carrier-review');
+
+  useEffect(() => {
+    if (!selectedIds.length) {
+      setBulkNote('');
+      if (editingItemId === null) setReviewError('');
+    }
+  }, [selectedIds.length, editingItemId]);
 
   const selectedInvoice = invoices.find((inv) => inv.id === selectedInvoiceId) ?? invoices[0] ?? null;
 
@@ -290,8 +310,9 @@ export function CarrierReconciliationPanel({
   }, [periodId]);
 
   useEffect(() => {
-    onSummaryChangeRef.current?.(summary);
-  }, [summary]);
+    // Never let a pending mutation or unfinished draft authorize a period lock.
+    onSummaryChangeRef.current?.(busy || hasDraft ? null : summary);
+  }, [summary, busy, hasDraft]);
 
   const loadItems = useCallback(async () => {
     itemAbort.current?.abort();
@@ -326,6 +347,7 @@ export function CarrierReconciliationPanel({
 
   useEffect(() => {
     return () => {
+      previewAbort.current?.abort();
       summaryAbort.current?.abort();
       itemAbort.current?.abort();
     };
@@ -341,8 +363,11 @@ export function CarrierReconciliationPanel({
     setEditingItemId(null);
     setSelectedIds([]);
     setPage(1);
+  }, [periodId]);
+
+  useEffect(() => {
     void loadSummary();
-  }, [periodId, loadSummary]);
+  }, [refreshKey, loadSummary]);
 
   useEffect(() => {
     void loadItems();
@@ -350,6 +375,7 @@ export function CarrierReconciliationPanel({
 
   useEffect(() => {
     setBulkNote('');
+    setReviewError('');
     setEditingItemId(null);
   }, [selectedInvoiceId, reviewQuery, page]);
 
@@ -362,12 +388,12 @@ export function CarrierReconciliationPanel({
   }, [selectedInvoice]);
 
   function resetUploadForm() {
-    previewRequest.current++;
+    previewAbort.current?.abort();
     setPreviewLoading(false);
     setUploadFile(null);
     setCsvPreview(null);
     setProviderName('');
-    setInvoiceNumber('');
+    setManualNumber(null);
     setInvoiceDate('');
     setStartedAtColumn('');
     setDateColumn('');
@@ -387,10 +413,17 @@ export function CarrierReconciliationPanel({
   async function handleFileSelected(e: ChangeEvent<HTMLInputElement>) {
     if (submittingUpload) return;
     const file = e.target.files?.[0];
-    if (!file) return;
+    previewAbort.current?.abort();
+    if (!file) {
+      setUploadFile(null);
+      setCsvPreview(null);
+      setPreviewLoading(false);
+      return;
+    }
     setErrorMsg('');
     setNotice('');
-    const request = ++previewRequest.current;
+    const controller = new AbortController();
+    previewAbort.current = controller;
     setCsvPreview(null);
     if (file.size > IMPORT_LIMIT) {
       setUploadFile(null);
@@ -405,10 +438,10 @@ export function CarrierReconciliationPanel({
       const formData = new FormData();
       formData.append('file', file);
       const preview = await apiFetch<CsvPreviewResponse>('/api/v1/accounting/reconciliation/preview-csv', {
-        method: 'POST',
+        method: 'POST', signal: controller.signal,
         body: formData,
       });
-      if (request !== previewRequest.current) return;
+      if (controller.signal.aborted) return;
       setCsvPreview(preview);
       const m = preview.suggestedMapping;
       if (m.startedAtColumn) {
@@ -436,24 +469,20 @@ export function CarrierReconciliationPanel({
       setExternalRefColumn(m.externalRefColumn || '');
       setDurationUnit(m.durationUnit || 'auto');
       setDateOrder(m.dateOrder || 'auto');
-      if (!invoiceNumber) {
-        const stem = file.name.replace(/\.[^.]+$/, '').replace(/[_]+/g, '-').slice(0, 40);
-        setInvoiceNumber(stem);
-      }
     } catch (err) {
-      if (request !== previewRequest.current) return;
+      if (controller.signal.aborted) return;
       setCsvPreview(null);
       setUploadFile(null);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to read CSV headers.');
       if (fileInputRef.current) fileInputRef.current.value = '';
     } finally {
-      if (request === previewRequest.current) setPreviewLoading(false);
+      if (!controller.signal.aborted) setPreviewLoading(false);
     }
   }
 
   async function handleUploadSubmit(e: FormEvent) {
     e.preventDefault();
-    if (submittingUpload || previewLoading || !uploadFile || !csvPreview) return;
+    if (freezeQueue || previewLoading || !uploadFile || !csvPreview || fileInputRef.current?.files?.[0] !== uploadFile) return;
     setErrorMsg('');
     setNotice('');
     setSubmittingUpload(true);
@@ -520,7 +549,7 @@ export function CarrierReconciliationPanel({
 
   async function handleRerunMatching(e: FormEvent) {
     e.preventDefault();
-    if (!selectedInvoice || rerunning) return;
+    if (!selectedInvoice || freezeQueue) return;
     setErrorMsg('');
     setNotice('');
     setRerunning(true);
@@ -538,7 +567,7 @@ export function CarrierReconciliationPanel({
       );
       setSummary(res.summary);
       setShowRerun(false);
-      setNotice('Re-ran reconciliation with updated tolerances. Existing resolution notes were preserved for unchanged matches.');
+      setNotice('Re-ran reconciliation with updated tolerances. Notes were retained for unchanged pairs. Changed exceptions require review again.');
       await loadSummary();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to re-run reconciliation.');
@@ -548,7 +577,7 @@ export function CarrierReconciliationPanel({
   }
 
   async function handleDeleteInvoice(invoiceId: number) {
-    if (deletingInvoiceId !== null) return;
+    if (freezeQueue) return;
     setErrorMsg('');
     setNotice('');
     setDeletingInvoiceId(invoiceId);
@@ -569,21 +598,24 @@ export function CarrierReconciliationPanel({
   }
 
   function startEditItem(item: ReconciliationItem) {
+    setReviewError('');
     setEditingItemId(item.id);
     setEditStatus(item.resolution_status === 'open' ? 'resolved' : item.resolution_status);
     setEditNote(item.resolution_note || '');
   }
 
-  async function handleSaveItemResolution(itemId: number) {
-    if (savingItem) return;
+  async function handleSaveItemResolution(item: ReconciliationItem) {
+    if (busy) return;
+    setReviewError('');
     setErrorMsg('');
     setSavingItem(true);
     try {
       const res = await apiFetch<{ summary: CarrierInvoiceSummary }>(
-        `/api/v1/accounting/reconciliation/items/${itemId}`,
+        `/api/v1/accounting/reconciliation/items/${item.id}`,
         {
           method: 'PATCH',
           body: JSON.stringify({
+            expectedRevision: item.reviewRevision,
             resolutionStatus: editStatus,
             resolutionNote: editNote.trim(),
           }),
@@ -593,14 +625,15 @@ export function CarrierReconciliationPanel({
       setSummary(res.summary);
       await loadSummary();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save resolution.');
+      setReviewError(err instanceof Error ? err.message : 'Failed to save resolution.');
     } finally {
       setSavingItem(false);
     }
   }
 
   async function handleBulkResolve() {
-    if (!selectedInvoice || selectedIds.length === 0 || bulkSaving) return;
+    if (!selectedInvoice || selectedIds.length === 0 || busy) return;
+    setReviewError('');
     setErrorMsg('');
     setBulkSaving(true);
     try {
@@ -610,6 +643,8 @@ export function CarrierReconciliationPanel({
           method: 'POST',
           body: JSON.stringify({
             itemIds: selectedIds,
+            expectedRevisions: Object.fromEntries(items.filter(item => selectedIds.includes(item.id))
+              .map(item => [item.id, item.reviewRevision])),
             resolutionStatus: bulkStatus,
             resolutionNote: bulkNote.trim(),
           }),
@@ -621,13 +656,13 @@ export function CarrierReconciliationPanel({
       setNotice(`Updated ${res.updatedCount} reconciliation item(s) to ${bulkStatus}.`);
       await loadSummary();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Bulk update failed.');
+      setReviewError(err instanceof Error ? err.message : 'Bulk update failed.');
     } finally {
       setBulkSaving(false);
     }
   }
 
-  const exportDisabled = loadingItems || loadingSummary || exporting || !itemsTotal || rerunning || bulkSaving || savingItem;
+  const exportDisabled = loadingItems || busy || exporting || !itemsTotal || Boolean(reviewError);
 
   async function handleExportCsv() {
     if (!selectedInvoice || exportDisabled) return;
@@ -664,6 +699,8 @@ export function CarrierReconciliationPanel({
           {canMutate && (
             <button
               type="button"
+              disabled={freezeQueue}
+              aria-expanded={showUpload}
               onClick={() => {
                 setShowUpload((prev) => !prev);
                 setShowRerun(false);
@@ -705,9 +742,9 @@ export function CarrierReconciliationPanel({
       )}
 
       {/* Upload & Column Mapping Form */}
-      {showUpload && canMutate && (
-        <form onSubmit={handleUploadSubmit} className="m-4 glass-subsurface border border-[var(--glass-line)] rounded-[14px] p-4 space-y-4 text-xs">
-          <fieldset disabled={submittingUpload} className="min-w-0 space-y-4 disabled:opacity-75">
+      {canMutate && (
+        <form hidden={!showUpload} onSubmit={handleUploadSubmit} className="m-4 glass-subsurface border border-[var(--glass-line)] rounded-[14px] p-4 space-y-4 text-xs">
+          <fieldset disabled={freezeQueue} className="min-w-0 space-y-4 disabled:opacity-75">
           <div className="flex items-start justify-between gap-3">
             <div>
               <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
@@ -735,6 +772,7 @@ export function CarrierReconciliationPanel({
             <label className="flex flex-col gap-1 md:col-span-2">
               <span className="text-[11px] text-slate-600 dark:text-slate-400">CSV file (max 5 MiB)</span>
               <input
+                required
                 ref={fileInputRef}
                 type="file"
                 accept=".csv,text/csv"
@@ -748,6 +786,7 @@ export function CarrierReconciliationPanel({
                 type="text"
                 required
                 placeholder="e.g. Primary SIP Provider"
+                maxLength={120}
                 value={providerName}
                 onChange={(e) => setProviderName(e.target.value)}
                 className="glass-input px-2.5 py-1.5 rounded-[11px]"
@@ -759,15 +798,16 @@ export function CarrierReconciliationPanel({
                 type="text"
                 required
                 placeholder="e.g. INV-2026-1201"
+                maxLength={80}
                 value={invoiceNumber}
-                onChange={(e) => setInvoiceNumber(e.target.value)}
+                onChange={(e) => setManualNumber(e.target.value)}
                 className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono"
               />
             </label>
           </div>
 
           {previewLoading && (
-            <div className="text-slate-600 dark:text-slate-400 py-2">Analyzing CSV headers and preview rows...</div>
+            <div role="status" className="text-slate-600 dark:text-slate-400 py-2">Analyzing CSV headers and preview rows...</div>
           )}
 
           {csvPreview && (
@@ -1099,6 +1139,7 @@ export function CarrierReconciliationPanel({
             <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
               <span className="text-slate-600 dark:text-slate-400">Invoice batch</span>
               <select
+                disabled={freezeQueue}
                 aria-label="Invoice batch"
                 className="glass-input min-w-0 max-w-full px-3 py-1.5 rounded-[11px] font-medium"
                 value={selectedInvoice ? String(selectedInvoice.id) : ''}
@@ -1129,6 +1170,7 @@ export function CarrierReconciliationPanel({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  disabled={freezeQueue}
                   onClick={() => setShowRerun((s) => !s)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] font-medium"
                 >
@@ -1140,7 +1182,7 @@ export function CarrierReconciliationPanel({
                     <span className="text-red-700 dark:text-red-300 font-medium">Delete batch?</span>
                     <button
                       type="button"
-                      disabled={deletingInvoiceId !== null}
+                      disabled={freezeQueue}
                       onClick={() => handleDeleteInvoice(selectedInvoice.id)}
                       className="px-2.5 py-1 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-60"
                     >
@@ -1148,7 +1190,7 @@ export function CarrierReconciliationPanel({
                     </button>
                     <button
                       type="button"
-                      disabled={deletingInvoiceId !== null}
+                      disabled={freezeQueue}
                       onClick={() => setConfirmDeleteId(null)}
                       className="glass-btn-secondary px-2.5 py-1 rounded-[9px] disabled:opacity-60"
                     >
@@ -1158,6 +1200,7 @@ export function CarrierReconciliationPanel({
                 ) : (
                   <button
                     type="button"
+                    disabled={freezeQueue}
                     onClick={() => setConfirmDeleteId(selectedInvoice.id)}
                     className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] text-red-700 dark:text-red-300 font-medium"
                   >
@@ -1181,7 +1224,7 @@ export function CarrierReconciliationPanel({
                   min={0}
                   max={3600}
                   required
-                  disabled={rerunning}
+                  disabled={freezeQueue}
                   value={rerunTimeTol}
                   onChange={(e) => setRerunTimeTol(e.target.value)}
                   className="glass-input px-2.5 py-1.5 rounded-[10px] font-mono tabular-nums"
@@ -1194,7 +1237,7 @@ export function CarrierReconciliationPanel({
                   min={0}
                   max={600}
                   required
-                  disabled={rerunning}
+                  disabled={freezeQueue}
                   value={rerunDurTol}
                   onChange={(e) => setRerunDurTol(e.target.value)}
                   className="glass-input px-2.5 py-1.5 rounded-[10px] font-mono tabular-nums"
@@ -1208,7 +1251,7 @@ export function CarrierReconciliationPanel({
                   min={0}
                   max={10000}
                   required
-                  disabled={rerunning}
+                  disabled={freezeQueue}
                   value={rerunAmtTol}
                   onChange={(e) => setRerunAmtTol(e.target.value)}
                   className="glass-input px-2.5 py-1.5 rounded-[10px] font-mono tabular-nums"
@@ -1216,7 +1259,7 @@ export function CarrierReconciliationPanel({
               </label>
               <button
                 type="submit"
-                disabled={rerunning}
+                disabled={freezeQueue}
                 className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] font-semibold disabled:opacity-60"
               >
                 <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1224,7 +1267,7 @@ export function CarrierReconciliationPanel({
               </button>
               <button
                 type="button"
-                disabled={rerunning}
+                disabled={freezeQueue}
                 onClick={() => setShowRerun(false)}
                 className="glass-btn-secondary px-3 py-1.5 rounded-[10px] disabled:opacity-60"
               >
@@ -1299,6 +1342,7 @@ export function CarrierReconciliationPanel({
                     <button
                       key={opt.key}
                       type="button"
+                      disabled={freezeQueue}
                       aria-pressed={matchFilter === opt.key}
                       onClick={() => {
                         setMatchFilter(opt.key);
@@ -1313,6 +1357,7 @@ export function CarrierReconciliationPanel({
 
                 <div className="flex flex-wrap items-center gap-2">
                   <select
+                    disabled={freezeQueue}
                     aria-label="Resolution status filter"
                     value={resolutionFilter}
                     onChange={(e) => {
@@ -1332,6 +1377,7 @@ export function CarrierReconciliationPanel({
                     <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
                     <input
                       type="text"
+                      disabled={freezeQueue}
                       aria-label="Search reconciliation items"
                       maxLength={100}
                       value={searchTerm}
@@ -1353,7 +1399,7 @@ export function CarrierReconciliationPanel({
                       `${itemsTotal.toLocaleString()} ${itemsTotal === 1 ? 'result' : 'results'}`}
                   </span>
                   {(matchFilter !== 'all' || resolutionFilter !== 'all' || searchTerm) &&
-                    <button type="button" className="underline underline-offset-2" onClick={() => {
+                    <button type="button" disabled={freezeQueue} className="underline underline-offset-2" onClick={() => {
                       setMatchFilter('all');
                       setResolutionFilter('all');
                       setSearchTerm('');
@@ -1368,6 +1414,16 @@ export function CarrierReconciliationPanel({
               </div>
 
               {/* Bulk action bar */}
+              {reviewError && <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-red-700 dark:text-red-300">
+                {reviewError}
+                <button type="button" className="glass-btn-secondary px-3 py-2" disabled={busy} onClick={() => {
+                  setReviewError('');
+                  setEditingItemId(null);
+                  setSelectedIds([]);
+                  setBulkNote('');
+                  void loadSummary();
+                }}>Discard edits and refresh queue</button>
+              </div>}
               {canMutate && selectedIds.length > 0 && (
                 <div className="glass-subsurface border border-[var(--glass-line)] rounded-[12px] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="font-medium text-slate-800 dark:text-slate-200">
@@ -1376,7 +1432,7 @@ export function CarrierReconciliationPanel({
                   <div className="flex flex-wrap items-center gap-2">
                     <select
                       aria-label="Bulk resolution status"
-                      disabled={bulkSaving}
+                      disabled={busy}
                       value={bulkStatus}
                       onChange={(e) => setBulkStatus(e.target.value as ReconciliationItem['resolution_status'])}
                       className="glass-input px-2 py-1 rounded-[9px]"
@@ -1389,7 +1445,8 @@ export function CarrierReconciliationPanel({
                     <input
                       type="text"
                       maxLength={500}
-                      disabled={bulkSaving}
+                      disabled={busy}
+                      aria-label="Bulk resolution note"
                       value={bulkNote}
                       onChange={(e) => setBulkNote(e.target.value)}
                       placeholder="Optional note for selected rows"
@@ -1397,11 +1454,19 @@ export function CarrierReconciliationPanel({
                     />
                     <button
                       type="button"
-                      disabled={bulkSaving}
+                      disabled={busy}
                       onClick={handleBulkResolve}
                       className="glass-btn-primary px-3 py-1 rounded-[9px] font-semibold disabled:opacity-60"
                     >
                       {bulkSaving ? 'Saving…' : 'Apply'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      className="glass-btn-secondary px-3 py-1 rounded-[9px] disabled:opacity-60"
+                      onClick={() => setSelectedIds([])}
+                    >
+                      Clear selection
                     </button>
                   </div>
                 </div>
@@ -1416,7 +1481,7 @@ export function CarrierReconciliationPanel({
                         <th className="px-3 py-2.5 w-8">
                           <label className="inline-flex gap-2 items-center">
                             <input
-                              disabled={!items.length || bulkSaving}
+                              disabled={!items.length || busy || editingItemId !== null}
                               type="checkbox"
                               checked={allVisibleSelected}
                               onChange={(e) =>
@@ -1460,7 +1525,7 @@ export function CarrierReconciliationPanel({
                       </tr>
                     ) : (
                       items.map((item) => {
-                        const isEditing = editingItemId === item.id;
+                        const isEditing = canMutate && editingItemId === item.id;
                         const checked = selectedIds.includes(item.id);
                         return (
                           <tr key={item.id} className="review-row align-top hover:bg-[var(--glass-hover)]">
@@ -1468,7 +1533,7 @@ export function CarrierReconciliationPanel({
                               <td className="review-select px-3 py-2.5">
                                 <input
                                   type="checkbox"
-                                  disabled={bulkSaving}
+                                  disabled={busy || editingItemId !== null}
                                   checked={checked}
                                   onChange={(e) =>
                                     setSelectedIds((prev) =>
@@ -1563,6 +1628,7 @@ export function CarrierReconciliationPanel({
                                     type="text"
                                     maxLength={500}
                                     disabled={savingItem}
+                                    aria-label="Item resolution note"
                                     value={editNote}
                                     onChange={(e) => setEditNote(e.target.value)}
                                     placeholder="Add resolution or dispute note…"
@@ -1572,7 +1638,7 @@ export function CarrierReconciliationPanel({
                                     <button
                                       type="button"
                                       disabled={savingItem}
-                                      onClick={() => handleSaveItemResolution(item.id)}
+                                      onClick={() => handleSaveItemResolution(item)}
                                       className="glass-btn-primary inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] text-[11px] font-semibold"
                                     >
                                       <Check className="w-3 h-3" aria-hidden="true" />
@@ -1581,7 +1647,7 @@ export function CarrierReconciliationPanel({
                                     <button
                                       type="button"
                                       disabled={savingItem}
-                                      onClick={() => setEditingItemId(null)}
+                                      onClick={() => { setEditingItemId(null); setReviewError(''); }}
                                       className="glass-btn-secondary px-2.5 py-1 rounded-[8px] text-[11px] disabled:opacity-60"
                                     >
                                       Cancel
@@ -1604,7 +1670,7 @@ export function CarrierReconciliationPanel({
                                 {!isEditing && (
                                   <button
                                     type="button"
-                                    disabled={savingItem || bulkSaving || rerunning || deletingInvoiceId !== null}
+                                    disabled={freezeQueue}
                                     onClick={() => startEditItem(item)}
                                     className="glass-btn-secondary px-2.5 py-1 rounded-[8px] text-[11px] font-medium disabled:opacity-50"
                                   >
@@ -1630,7 +1696,7 @@ export function CarrierReconciliationPanel({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      disabled={loadingItems || page <= 1}
+                      disabled={freezeQueue || loadingItems || page <= 1}
                       onClick={() => setPage((p) => Math.max(1, p - 1))}
                       className="glass-btn-secondary px-2.5 py-1 rounded-[9px] disabled:opacity-50"
                     >
@@ -1641,7 +1707,7 @@ export function CarrierReconciliationPanel({
                     </span>
                     <button
                       type="button"
-                      disabled={loadingItems || page >= totalPages}
+                      disabled={freezeQueue || loadingItems || page >= totalPages}
                       onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                       className="glass-btn-secondary px-2.5 py-1 rounded-[9px] disabled:opacity-50"
                     >

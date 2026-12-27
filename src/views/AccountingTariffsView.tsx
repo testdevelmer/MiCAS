@@ -26,7 +26,7 @@ import { Modal } from '../components/ui/Modal.tsx';
 import { getChartTheme, rgbaFromHex, useDocumentTheme } from '../lib/chart-theme.ts';
 import { IDD_COUNTRIES } from '../lib/idd-countries.ts';
 import { isSafeRegexPattern } from '../lib/regex-safety.ts';
-import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
+import { useConfirmUnsavedChanges, useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 
 interface TariffPlan {
   id: number;
@@ -190,6 +190,7 @@ interface ChargebackRow {
 }
 
 interface ChargebackResponse {
+  revision: string;
   period: BillingPeriod | null;
   rows: ChargebackRow[];
   adjustments?: BillingAdjustment[];
@@ -640,7 +641,12 @@ export function AccountingTariffsView({
 
   // Accounting period, chargeback, statement, adjustments & markup preview state
   const [selectedPeriodId, setSelectedPeriodId] = useState<number | null>(null);
-  const [confirmLockId, setConfirmLockId] = useState<number | null>(null);
+  const [lockReview, setLockReview] = useState<{ chargeback: string; reconciliation: string } | null>(null);
+  const [locking, setLocking] = useState(false);
+  const { confirmLeave } = useConfirmUnsavedChanges();
+  const [chargebackRetry, setChargebackRetry] = useState(0);
+  const [reviewRefresh, setReviewRefresh] = useState(0);
+  const [chargebackError, setChargebackError] = useState('');
   const [showOpenMonthForm, setShowOpenMonthForm] = useState(false);
   const [chargebackResult, setChargeback] = useState<ChargebackResponse | null>(null);
   const [statementDeptId, setStatementDeptId] = useState<ChargebackRow['departmentId'] | null>(null);
@@ -756,20 +762,6 @@ export function AccountingTariffsView({
   useUnsavedChanges(mode === 'tariffs' && canManageTariffs && (tarDirty || otherDraftDirty), 'tariff-draft-editor');
 
 
-  async function loadChargeback(periodId: number, signal: { cancelled: boolean }) {
-    try {
-      const res = await apiFetch<ChargebackResponse>(`/api/v1/accounting/chargeback?periodId=${periodId}`);
-      if (!signal.cancelled) {
-        setChargeback(res);
-      }
-    } catch (err) {
-      if (!signal.cancelled) {
-        setChargeback(null);
-        setErrorMsg(err instanceof Error ? err.message : 'Unable to load chargebacks.');
-      }
-    }
-  }
-
   // Keep unfinished edits scoped to this plan while navigating the tariff editor.
   function switchPlan(res: TariffData, id: number | null) {
     if (selectedPlanId && res.plans.some(plan => plan.id === selectedPlanId)) {
@@ -836,13 +828,18 @@ export function AccountingTariffsView({
 
   useEffect(() => {
     setChargeback(null);
+    setChargebackError('');
+    setLockReview(null);
     if (mode !== 'accounting' || !data || !selectedPeriodId) return;
-    const signal = { cancelled: false };
-    loadChargeback(selectedPeriodId, signal);
-    return () => {
-      signal.cancelled = true;
-    };
-  }, [mode, selectedPeriodId, data]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    apiFetch<ChargebackResponse>(`/api/v1/accounting/chargeback?periodId=${selectedPeriodId}`, { signal })
+      .then(result => { if (!signal.aborted) setChargeback(result); })
+      .catch(err => {
+        if (!signal.aborted) setChargebackError(err instanceof Error ? err.message : 'Failed to load chargebacks.');
+      });
+    return () => controller.abort();
+  }, [mode, selectedPeriodId, data, reviewRefresh, chargebackRetry]);
 
   // Sync default markup percentage when data loads or call type changes
   useEffect(() => {
@@ -989,6 +986,16 @@ export function AccountingTariffsView({
     }
   }
 
+  function switchPeriod(id: number) {
+    if (id === selectedPeriodId) return;
+    confirmLeave(() => {
+      setSelectedPeriodId(id);
+      setLockReview(null);
+      setStatementDeptId(null);
+      setReconSummary(null);
+    });
+  }
+
   async function handleCreatePeriod(e: FormEvent) {
     e.preventDefault();
     setNotice('');
@@ -998,7 +1005,7 @@ export function AccountingTariffsView({
         method: 'POST',
         body: JSON.stringify({ periodCode: newPeriodCode.trim() }),
       });
-      setSelectedPeriodId(res.id);
+      switchPeriod(res.id);
       setShowOpenMonthForm(false);
       setNotice(`Opened new monthly billing period ${formatPeriodLabel(res.periodCode)}.`);
       await loadData();
@@ -1008,13 +1015,17 @@ export function AccountingTariffsView({
   }
 
   async function handleLockPeriod(periodId: number) {
+    if (!lockReview || !reviewCurrent || locking) return;
+    setLocking(true);
     setErrorMsg('');
+    setNotice('');
     try {
       const res = await apiFetch<{ locked: boolean; reconciliationSummary?: CarrierInvoiceSummary }>(
         `/api/v1/accounting/periods/${periodId}/lock`,
-        { method: 'POST' }
+        { method: 'POST', body: JSON.stringify({ expectedReview: lockReview }) }
       );
-      setConfirmLockId(null);
+      setData(prev => prev && ({ ...prev, periods: prev.periods.map(p =>
+        p.id === periodId ? { ...p, status: 'locked' } : p) }));
       const rs = res.reconciliationSummary;
       const warnText = rs?.unreconciledPeriod
         ? ' Note: locked without a carrier invoice reconciliation batch.'
@@ -1025,6 +1036,12 @@ export function AccountingTariffsView({
       await loadData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to lock billing period');
+      setReconSummary(null);
+      setReviewRefresh(v => v + 1);
+      await loadData();
+    } finally {
+      setLockReview(null);
+      setLocking(false);
     }
   }
 
@@ -1460,7 +1477,19 @@ export function AccountingTariffsView({
     previewResult.callType === markupCallType && markupPct.trim() && previewResult.newMarkupPct === Number(markupPct)
     ? previewResult : null;
   const shownMarkups = markupPreview?.activeMarkups ?? currentMarkups;
-  const periodLocked = currentPeriod?.status === 'locked';
+  const periodLocked = currentPeriod?.status === 'locked' || chargeback?.period?.status === 'locked';
+  const review = chargeback?.revision && reconSummary?.revision && reconSummary.billingPeriodId === currentPeriod?.id
+    ? { chargeback: chargeback.revision, reconciliation: reconSummary.revision } : null;
+  const reviewCurrent = review && lockReview && review.chargeback === lockReview.chargeback &&
+    review.reconciliation === lockReview.reconciliation;
+  const lockDisabled = !review || locking || savingAdjustment || applyingMarkup || rerating;
+  const chargebackState = chargeback ? 'No department chargeback activity recorded for this billing period.'
+    : chargebackError ? <div role="alert" className="flex flex-wrap items-center justify-center gap-2 text-red-700 dark:text-red-300">
+        {chargebackError}
+        <button type="button" className="glass-btn-secondary px-3 py-2" onClick={() => setChargebackRetry(v => v + 1)}>
+          Retry chargeback
+        </button>
+      </div> : <span role="status">Loading chargeback…</span>;
   const adjustment = (currentPeriod && adjustmentDrafts[currentPeriod.id]) ?? { departmentId: '', amount: '', reason: '' };
   const periodAdjustments = chargeback?.adjustments ?? data.adjustments.filter((a) => !currentPeriod || a.period_code === currentPeriod.period_code);
   const statementRow =
@@ -1478,7 +1507,7 @@ export function AccountingTariffsView({
   );
 
   return (
-    <div className="space-y-5" aria-busy={savingVersion} inert={savingVersion}>
+    <div className="space-y-5" aria-busy={savingVersion || locking} inert={savingVersion || locking}>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
@@ -1499,12 +1528,7 @@ export function AccountingTariffsView({
                   idPrefix="billing"
                   ariaLabel="Billing periods"
                   value={String(currentPeriod.id)}
-                  onChange={id => {
-                    setSelectedPeriodId(Number(id));
-                    setConfirmLockId(null);
-                    setStatementDeptId(null);
-                    if (Number(id) !== currentPeriod.id) setReconSummary(null);
-                  }}
+                  onChange={id => switchPeriod(Number(id))}
                   items={data.periods.map(p => ({
                     id: String(p.id),
                     label: formatPeriodLabel(p.period_code) + (p.status === 'locked' ? ' (locked)' : ' (open)'),
@@ -1667,12 +1691,10 @@ export function AccountingTariffsView({
                       </span>
                     ) : (
                       canManageTariffs &&
-                      (confirmLockId === currentPeriod.id ? (
+                      (reviewCurrent ? (
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-amber-700 dark:text-amber-300 font-medium">
-                            {reconSummary?.billingPeriodId !== currentPeriod.id
-                              ? `Carrier reconciliation status is unavailable. Lock ${formatPeriodLabel(currentPeriod.period_code)} anyway?`
-                              : reconSummary.unreconciledPeriod
+                            {reconSummary?.unreconciledPeriod
                               ? `No carrier invoice reconciled for ${formatPeriodLabel(currentPeriod.period_code)}. Lock anyway? Rates and adjustments become read-only.`
                               : reconSummary && (reconSummary.openDiscrepancyCount > 0 || reconSummary.disputedCount > 0)
                                 ? `${reconSummary.openDiscrepancyCount} open and ${reconSummary.disputedCount} disputed reconciliation item(s) remain. Lock ${formatPeriodLabel(currentPeriod.period_code)} anyway?`
@@ -1680,28 +1702,36 @@ export function AccountingTariffsView({
                           </span>
                           <button
                             type="button"
+                            disabled={lockDisabled}
                             onClick={() => handleLockPeriod(currentPeriod.id)}
                             className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
                           >
-                            Lock period
+                            {locking ? 'Locking…' : 'Lock period'}
                           </button>
                           <button
                             type="button"
-                            onClick={() => setConfirmLockId(null)}
+                            onClick={() => setLockReview(null)}
                             className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
                           >
                             Cancel
                           </button>
                         </div>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmLockId(currentPeriod.id)}
-                          className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
-                        >
-                          <Lock aria-hidden="true" className="w-3.5 h-3.5" />
-                          <span>Lock period</span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={lockDisabled}
+                            onClick={() => setLockReview(review)}
+                            className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-60"
+                          >
+                            <Lock aria-hidden="true" className="w-3.5 h-3.5" />
+                            <span>Lock period</span>
+                          </button>
+                          {!review && <span className="max-w-xs text-slate-600 dark:text-slate-400">
+                            {chargebackError ? 'Retry chargeback before locking.' : !chargeback
+                              ? 'Waiting for chargeback totals.' : 'Finish carrier review and load the latest summary before locking.'}
+                          </span>}
+                        </div>
                       ))
                     )}
                   </div>
@@ -1710,9 +1740,10 @@ export function AccountingTariffsView({
                 <div className="md:hidden divide-y divide-[var(--glass-line)] text-xs">
                   {!chargeback || chargeback.rows.length === 0 ? (
                     <div className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
-                      {chargeback ? 'No department chargeback activity recorded for this billing period.' : 'Chargeback data unavailable.'}
+                      {chargebackState}
                     </div>
-                  ) : (
+                  ) : null}
+                  {chargeback && (
                     <>
                       {chargeback.rows.map((row) => {
                         const isStmtOpen = statementDeptId === row.departmentId;
@@ -1848,7 +1879,7 @@ export function AccountingTariffsView({
                       {!chargeback || chargeback.rows.length === 0 ? (
                         <tr>
                           <td colSpan={10} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
-                            {chargeback ? 'No department chargeback activity recorded for this billing period.' : 'Chargeback data unavailable.'}
+                            {chargebackState}
                           </td>
                         </tr>
                       ) : (
@@ -2489,6 +2520,7 @@ export function AccountingTariffsView({
                   periodLabel={formatPeriodLabel(currentPeriod.period_code)}
                   periodLocked={periodLocked}
                   canEdit={canManageTariffs}
+                  refreshKey={reviewRefresh}
                   onSummaryChange={setReconSummary}
                 />
               )}
