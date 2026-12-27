@@ -441,7 +441,8 @@ function AppShell() {
         setMobileNavOpen(false);
       };
 
-      if (guarded !== activeTabRef.current) {
+      // Alerts is keyed by site, so changing sites also unmounts its editors.
+      if (guarded !== activeTabRef.current || (guarded === 'alerts' && parsed.siteFilter !== siteFilterRef.current)) {
         confirmLeave(applyRoute, {
           onCancel: () => {
             window.history.replaceState(null, '', currentCanonicalHash);
@@ -621,7 +622,7 @@ function AppShell() {
       setActiveSubTab(normalizedTab);
       setActiveTab(guarded);
     };
-    if (guarded !== activeTab) {
+    if (guarded !== activeTab || (guarded === 'alerts' && site !== siteFilter)) {
       confirmLeave(runNavigate);
     } else {
       runNavigate();
@@ -942,7 +943,12 @@ function AppShell() {
               <div className="app-site-filter">
                 <Building2 size={15} aria-hidden="true" />
                 <select value={siteFilter} onChange={(event) => {
-                  setSiteFilter(event.target.value);
+                  const site = event.target.value;
+                  if (activeTab === 'alerts') {
+                    confirmLeave(() => setSiteFilter(site));
+                    return;
+                  }
+                  setSiteFilter(site);
                   if (activeTab === 'calls' && callsRouteQuery?.siteId) {
                     const next = { ...callsRouteQuery, siteId: undefined, page: undefined };
                     setCallsRouteQuery(next);

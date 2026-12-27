@@ -1,3 +1,4 @@
+import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
 import { phpToCentavos } from '../lib/money.ts';
 import { fixedReportGrouping, isNumericReportColumn } from '../lib/report-columns.ts';
@@ -162,6 +163,10 @@ function getCallPresetForAlertRule(rule: AlertRule): CallFilterPreset {
   return {};
 }
 
+// Keep a useful label width in narrow tables and pin it only when the other
+// columns still have room to scroll alongside it.
+const firstColumn = '@min-[480px]:sticky left-0 min-w-32 max-w-[clamp(8rem,42cqw,24rem)] whitespace-normal! [overflow-wrap:break-word] border-r border-[var(--glass-line)] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]';
+
 export function ReportsAlertsView({
   mode,
   siteFilter,
@@ -190,6 +195,7 @@ export function ReportsAlertsView({
   const [reportSites, setReportSites] = useState<ReportSiteOption[]>([]);
   const [departments, setDepartments] = useState<ReportDepartmentOption[]>([]);
   const [jobs, setJobs] = useState<ReportJob[]>([]);
+  const [catalogError, setCatalogError] = useState('');
   const [schedules, setSchedules] = useState<ReportSchedule[]>([]);
   const [tierFilter, setTierFilter] = useState<'ALL' | 'P0' | 'P1' | 'P2'>('ALL');
   const [selectedReport, setSelectedReport] = useState('department_summary');
@@ -208,7 +214,7 @@ export function ReportsAlertsView({
   const availableReports = savedReports.filter(report => !report.unavailable);
   const [savedName, setSavedName] = useState('');
   const [savingReport, setSavingReport] = useState(false);
-  const [activeSavedReport, setActiveSavedReport] = useState<number | null>(null);
+  const [savedReportId, setSavedReportId] = useState<number | null>(null);
   const [savedSite, setSavedSite] = useState<{ id?: number; global: string } | null>(null);
   const [chosenColumns, setChosenColumns] = useState<string[] | null>(null);
   const [columnsOpen, setColumnsOpen] = useState(false);
@@ -272,6 +278,11 @@ export function ReportsAlertsView({
     departmentSpend: [],
   });
 
+  useUnsavedChanges(mode === 'alerts' && Object.entries(ruleDrafts).some(([id, value]) => {
+    const rule = alerts.rules.find(item => item.id === Number(id));
+    return !rule || value !== ruleToDisplayThreshold(rule);
+  }), 'alert-rule-drafts');
+
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const catalogSectionRef = useRef<HTMLElement | null>(null);
@@ -327,6 +338,26 @@ export function ReportsAlertsView({
     footer: rawPreview.footer ? indices.map((index) => rawPreview.footer![index]) : null,
   } : rawPreview;
   const currentReportSettings: ReportSettings = { ...filters, columns: selectColumns };
+
+  function savedSettings(report: SavedReport) {
+    const { groupBy, viewMode, destinationType, search } = report.filters;
+    return {
+      ...report.filters,
+      groupBy: groupBy ?? catalog.find(item => item.id === report.reportType)?.defaultGroup ?? 'dept',
+      viewMode: viewMode ?? 'standard',
+      destinationType: destinationType === 'INTERNAL' ? 'PRIVATE_NETWORK' : destinationType,
+      search: search?.trim() || undefined,
+    };
+  }
+
+  // Compare the controls, including stale columns that still need a reset.
+  // A modified preset can then be reopened directly from the picker.
+  const selectedPreset = availableReports.find(report => report.id === savedReportId && report.reportType === selectedReport);
+  const presetSettings = selectedPreset && savedSettings(selectedPreset);
+  const activeSavedReport = selectedPreset && presetSettings &&
+    (Object.keys(filters) as Array<keyof ReportSettings>).every(key => filters[key] === presetSettings[key]) &&
+    JSON.stringify(chosenColumns) === JSON.stringify(presetSettings.columns ?? null)
+    ? selectedPreset.id : null;
 
   useLayoutEffect(() => {
     if (mode !== 'reports') {
@@ -387,17 +418,25 @@ export function ReportsAlertsView({
         schedules?: ReportSchedule[];
       }>('/api/v1/reports/catalog');
       if (requestId !== catalogRequest.current) return;
+      setCatalogError('');
       setCatalog(res.catalog);
       setGroupOptions(res.groupOptions ?? []);
       setReportSites(res.sites ?? []);
       setDepartments(res.departments ?? []);
       setJobs(res.jobs);
       setSchedules(res.schedules ?? []);
+    } catch (err) {
+      if (requestId === catalogRequest.current) {
+        setCatalogError(err instanceof Error ? err.message : 'Unable to load report catalog.');
+      }
+      return;
+    }
+    try {
       const saved = await apiFetch<{ reports: SavedReport[] }>('/api/v1/reports/saved');
       if (requestId === catalogRequest.current) setSavedReports(saved.reports);
     } catch (err) {
       if (requestId !== catalogRequest.current) return;
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load report catalog');
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load saved reports.');
     }
   }
 
@@ -521,7 +560,7 @@ export function ReportsAlertsView({
     setErrorMsg('');
     if (mode === 'reports') {
       setSavedSite(null);
-      setActiveSavedReport(null);
+      setSavedReportId(null);
       loadReports();
     } else {
       closeDrilldown();
@@ -584,9 +623,9 @@ export function ReportsAlertsView({
           name: savedName.trim(), reportType: selectedReport, filters: currentReportSettings,
         }),
       });
-      setActiveSavedReport(saved.id);
-      setSavedName('');
-      setNotice('Report settings saved.');
+      setSavedReportId(current => current === savedReportId ? saved.id : current);
+      setSavedName(current => current === savedName ? '' : current);
+      setNotice(`Saved report “${savedName.trim()}”.`);
       await loadReports();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save report.');
@@ -596,22 +635,21 @@ export function ReportsAlertsView({
   }
 
   function applySavedReport(report: SavedReport) {
-    const filters = report.filters;
+    const filters = savedSettings(report);
     setTierFilter('ALL');
     setTrunkFilter(filters.trunkKey ?? '');
     const departmentId = filters.departmentId ? String(filters.departmentId) : '';
-    const group = filters.groupBy ?? catalog.find((item) => item.id === report.reportType)?.defaultGroup ?? 'dept';
-    setActiveSavedReport(report.id);
+    setSavedReportId(report.id);
     setSelectedReport(report.reportType);
-    setGroupBy(group);
+    setGroupBy(filters.groupBy);
     setSavedSite(filters.siteId === numericSiteId ? null : { id: filters.siteId, global: siteFilter });
     setStartDate(filters.startDate ?? '');
     setEndDate(filters.endDate ?? '');
     setDepartmentFilter(departmentId);
     setDirectionFilter(filters.direction ?? '');
-    setDestinationFilter(filters.destinationType === 'INTERNAL' ? 'PRIVATE_NETWORK' : filters.destinationType ?? '');
+    setDestinationFilter(filters.destinationType ?? '');
     setSearchFilter(filters.search ?? '');
-    setViewMode(filters.viewMode ?? 'standard');
+    setViewMode(filters.viewMode);
     setChosenColumns(filters.columns ?? null);
     refreshPreview();
   }
@@ -621,7 +659,7 @@ export function ReportsAlertsView({
     setSavedSite(null);
     setTrunkFilter('');
     setChosenColumns(null);
-    setActiveSavedReport(null);
+    setSavedReportId(null);
     setGroupBy(item.defaultGroup || groupBy);
     refreshPreview();
   }
@@ -631,7 +669,7 @@ export function ReportsAlertsView({
     setErrorMsg('');
     try {
       await apiFetch('/api/v1/reports/saved/' + id, { method: 'DELETE' });
-      setActiveSavedReport(active => active === id ? null : active);
+      setSavedReportId(active => active === id ? null : active);
       setConfirmDeleteReport(null);
       await loadReports();
     } catch (err) {
@@ -1267,7 +1305,10 @@ export function ReportsAlertsView({
     startDate || endDate || departmentFilter || directionFilter || destinationFilter || trunkFilter || searchFilter.trim()
   );
 
-  const previewRows = viewMode === 'standard' ? preview?.rows.length : preview?.reconciliation?.combined.length;
+  const previewRows = preview?.rows.length;
+  // Usage and cost rows are projected from combined in the same order. Keep
+  // their drill filters even when all identifying columns have been hidden.
+  const breakdown = viewMode === 'standard' ? undefined : preview?.reconciliation.combined;
   const topTrunks = [...(preview?.reconciliation?.byTrunk ?? [])]
     .sort((a, b) => viewMode === 'usage' ? b.calls - a.calls : b.totalWithTaxCentavos - a.totalWithTaxCentavos)
     .slice(0, 6);
@@ -1341,6 +1382,9 @@ export function ReportsAlertsView({
         </div>
       )}
 
+      {catalogError && <div role="alert" className="glass-notice px-4 py-2.5 text-xs rounded-[14px]">
+        Report catalog unavailable. {catalogError} Use Refresh to try again.
+      </div>}
       {errorMsg && (
         <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
           {errorMsg}
@@ -1447,7 +1491,7 @@ export function ReportsAlertsView({
                     onChange={(event) => {
                       const report = availableReports.find((item) => item.id === Number(event.target.value));
                       if (report) applySavedReport(report);
-                      else setActiveSavedReport(null);
+                      else setSavedReportId(null);
                     }}>
                     <option value="">Open saved report…</option>
                     {availableReports.map((report) => <option key={report.id} value={report.id}>{report.name}</option>)}
@@ -1766,7 +1810,7 @@ export function ReportsAlertsView({
               )}
 
               {/* Usage View vs Cost View Reconciliation Panels */}
-              {(viewMode === 'usage' || viewMode === 'cost') && preview?.reconciliation ? (
+              {breakdown && preview && (
                 <div className="space-y-4">
                   {/* Shared Reconciliation Totals Bar */}
                   <div className="glass-subsurface border border-[var(--glass-line)] rounded-[14px] p-4 grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-7 gap-3">
@@ -1988,197 +2032,61 @@ export function ReportsAlertsView({
                       </div>
                     ))}
                   </div>
-
-                  {/* Combined Site x Trunk x Destination Reconciliation Table */}
-                  <div className="border border-[var(--glass-line)] rounded-[12px] overflow-hidden">
-                    <div className="px-3.5 py-2 glass-subsurface border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-semibold text-slate-900 dark:text-slate-100">
-                        Site · Trunk · Destination Breakdown ({viewMode === 'usage' ? 'Usage View' : 'Cost View'})
-                      </span>
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Both views reconcile to the exact same call records
-                      </span>
-                    </div>
-                    <div tabIndex={0} role="region" aria-label="Site trunk destination breakdown table" className="overflow-x-auto max-h-[340px]">
-                      <table className="w-full text-xs">
-                        <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)] sticky top-0 z-10">
-                          <tr>
-                            <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Site</th>
-                            <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Trunk / Route</th>
-                            <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Destination</th>
-                            {viewMode === 'usage' ? (
-                              <>
-                                <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Calls</th>
-                                <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Answered</th>
-                                <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Talk time</th>
-                              </>
-                            ) : (
-                              <>
-                                <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Calls</th>
-                                <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Carrier cost</th>
-                                <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Internal charge</th>
-                                <th className="text-right px-3 py-2 font-medium whitespace-nowrap">VAT</th>
-                                <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Total incl. VAT</th>
-                              </>
-                            )}
-                            <th className="text-right px-3 py-2 font-medium whitespace-nowrap"></th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[var(--glass-line)]">
-                          {preview.reconciliation.combined.length === 0 ? (
-                            <tr>
-                              <td
-                                colSpan={viewMode === 'usage' ? 7 : 9}
-                                className="px-4 py-8 text-center text-slate-500 dark:text-slate-400"
-                              >
-                                No calls in scope for this report and filter combination.
-                              </td>
-                            </tr>
-                          ) : (
-                            preview.reconciliation.combined.slice(0, rowLimit).map((row, idx) => (
-                              <tr
-                                key={`combined-${idx}-${row.label}`}
-                                onClick={() =>
-                                  openReconciliationDrilldown(
-                                    row.drillFilter,
-                                    row.label,
-                                    row.trunkLabel || ''
-                                  )
-                                }
-                                className="hover:bg-[var(--glass-hover)] cursor-pointer"
-                              >
-                                <td className="px-3 py-2 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                                  {row.siteName || 'Unknown Site'}
-                                </td>
-                                <td className="px-3 py-2 text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                                  {row.trunkLabel || 'Internal / No Trunk'}
-                                </td>
-                                <td className="px-3 py-2 text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                                  {row.destinationLabel || row.destinationType || '-'}
-                                </td>
-                                {viewMode === 'usage' ? (
-                                  <>
-                                    <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                      {row.calls.toLocaleString()}
-                                    </td>
-                                    <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                      {row.answeredCalls.toLocaleString()}
-                                    </td>
-                                    <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                      {formatDuration(row.durationSec)}
-                                    </td>
-                                  </>
-                                ) : (
-                                  <>
-                                    <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                      {row.calls.toLocaleString()}
-                                    </td>
-                                    <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                      {formatPhp(row.baseCostCentavos)}
-                                    </td>
-                                    <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                      {formatPhp(row.subscriberChargeCentavos)}
-                                    </td>
-                                    <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                      {formatPhp(row.taxCentavos)}
-                                    </td>
-                                    <td className="px-3 py-2 text-right font-mono tabular-nums font-medium text-[var(--dashboard-accent)] whitespace-nowrap">
-                                      {formatPhp(row.totalWithTaxCentavos)}
-                                    </td>
-                                  </>
-                                )}
-                                <td className="px-3 py-2 text-right whitespace-nowrap">
-                                  <button type="button" className="text-[var(--dashboard-accent)] font-medium hover:underline"
-                                    aria-label={`Inspect calls for ${row.label}`}>
-                                    Calls
-                                  </button>
-                                </td>
-                              </tr>
-                            ))
-                          )}
-                        </tbody>
-                        {preview.reconciliation.combined.length > 0 && (
-                          <tfoot className="glass-subsurface border-t border-[var(--glass-line-2)] font-semibold text-slate-900 dark:text-slate-100">
-                            <tr>
-                              <td className="px-3 py-2 whitespace-nowrap">Total</td>
-                              <td className="px-3 py-2 whitespace-nowrap text-slate-500 dark:text-slate-400">All Trunks</td>
-                              <td className="px-3 py-2 whitespace-nowrap text-slate-500 dark:text-slate-400">All Destinations</td>
-                              {viewMode === 'usage' ? (
-                                <>
-                                  <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                    {preview.reconciliation.totals.calls.toLocaleString()}
-                                  </td>
-                                  <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                    {preview.reconciliation.totals.answeredCalls.toLocaleString()}
-                                  </td>
-                                  <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                    {formatDuration(preview.reconciliation.totals.durationSec)}
-                                  </td>
-                                </>
-                              ) : (
-                                <>
-                                  <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                    {preview.reconciliation.totals.calls.toLocaleString()}
-                                  </td>
-                                  <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                    {formatPhp(preview.reconciliation.totals.baseCostCentavos)}
-                                  </td>
-                                  <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                    {formatPhp(preview.reconciliation.totals.subscriberChargeCentavos)}
-                                  </td>
-                                  <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                    {formatPhp(preview.reconciliation.totals.taxCentavos)}
-                                  </td>
-                                  <td className="px-3 py-2 text-right font-mono tabular-nums text-[var(--dashboard-accent)] whitespace-nowrap">
-                                    {formatPhp(preview.reconciliation.totals.totalWithTaxCentavos)}
-                                  </td>
-                                </>
-                              )}
-                              <td className="px-3 py-2" />
-                            </tr>
-                          </tfoot>
-                        )}
-                      </table>
-                    </div>
-                  </div>
                 </div>
-              ) : (
-                /* Standard Summary Output Table */
-                <div className="border border-[var(--glass-line)] rounded-[12px] overflow-hidden">
-                  <div tabIndex={0} role="region" aria-label="Report preview table" className="overflow-x-auto max-h-[380px]">
-                    {preview ? (
-                      <table className="w-full text-xs">
-                        <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)] sticky top-0 z-10">
+              )}
+
+              <div className="border border-[var(--glass-line)] rounded-[12px] overflow-hidden">
+                {breakdown && (
+                  <div className="px-3.5 py-2 glass-subsurface border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      Site · Trunk · Destination Breakdown ({viewMode === 'usage' ? 'Usage View' : 'Cost View'})
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Both views reconcile to the exact same call records
+                    </span>
+                  </div>
+                )}
+                <div tabIndex={0} role="region" aria-label={breakdown ? 'Site trunk destination breakdown table' : 'Report preview table'}
+                  className="@container overflow-x-auto max-h-[380px]">
+                  {preview ? (
+                    <table className="w-full text-xs">
+                      <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)] sticky top-0 z-10">
+                        <tr>
+                          {preview.columns.map((col, idx) => (
+                            <th
+                              key={col}
+                              className={`px-3 py-2 font-medium whitespace-nowrap ${
+                                isNumericReportColumn(col) ? 'text-right' : 'text-left'
+                              } ${
+                                idx === 0
+                                  ? `${firstColumn} z-20 bg-[#f4f7fa]/95 dark:bg-[#102247]/95`
+                                  : ''
+                              }`}
+                            >
+                              {col}
+                            </th>
+                          ))}
+                          {breakdown && <th scope="col" className="px-3 py-2 text-right font-medium">Details</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--glass-line)]">
+                        {preview.rows.length === 0 ? (
                           <tr>
-                            {preview.columns.map((col, idx) => (
-                              <th
-                                key={col}
-                                className={`px-3 py-2 font-medium whitespace-nowrap ${
-                                  isNumericReportColumn(col) ? 'text-right' : 'text-left'
-                                } ${
-                                  idx === 0
-                                    ? 'sticky left-0 z-20 bg-[#f4f7fa]/95 dark:bg-[#102247]/95 border-r border-[var(--glass-line)] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]'
-                                    : ''
-                                }`}
-                              >
-                                {col}
-                              </th>
-                            ))}
+                            <td
+                              colSpan={preview.columns.length + (breakdown ? 1 : 0)}
+                              className="px-4 py-8 text-center text-slate-500 dark:text-slate-400"
+                            >
+                              No calls in scope for this report and filter combination.
+                            </td>
                           </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[var(--glass-line)]">
-                          {preview.rows.length === 0 ? (
-                            <tr>
-                              <td
-                                colSpan={preview.columns.length}
-                                className="px-4 py-8 text-center text-slate-500 dark:text-slate-400"
-                              >
-                                No calls in scope for this report and filter combination.
-                              </td>
-                            </tr>
-                          ) : (
-                            preview.rows.slice(0, rowLimit).map((row, rIdx) => (
-                              <tr key={rIdx} className="hover:bg-[var(--glass-hover)]">
+                        ) : (
+                          preview.rows.slice(0, rowLimit).map((row, rIdx) => {
+                            const detail = breakdown?.[rIdx];
+                            const inspect = detail ? () => openReconciliationDrilldown(
+                              detail.drillFilter, detail.label, detail.trunkLabel || ''
+                            ) : undefined;
+                            return (
+                              <tr key={rIdx} onClick={inspect} className={`hover:bg-[var(--glass-hover)] ${detail ? 'cursor-pointer' : ''}`}>
                                 {row.map((cell, cIdx) => {
                                   const right = isNumericReportColumn(preview.columns[cIdx]);
                                   return (
@@ -2188,7 +2096,7 @@ export function ReportsAlertsView({
                                         right ? 'text-right font-mono tabular-nums' : 'text-left'
                                       } ${
                                         cIdx === 0
-                                          ? 'sticky left-0 z-[1] font-medium text-slate-900 dark:text-slate-100 bg-white/95 dark:bg-[#0d1c3d]/95 border-r border-[var(--glass-line)] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]'
+                                          ? `${firstColumn} z-[1] font-medium text-slate-900 dark:text-slate-100 bg-white/95 dark:bg-[#0d1c3d]/95`
                                           : ''
                                       }`}
                                     >
@@ -2196,43 +2104,51 @@ export function ReportsAlertsView({
                                     </td>
                                   );
                                 })}
+                                {detail && (
+                                  <td className="px-3 py-2 text-right whitespace-nowrap">
+                                    <button type="button" className="text-[var(--dashboard-accent)] font-medium hover:underline"
+                                      aria-label={`Inspect calls for ${detail.label}`}>
+                                      Calls
+                                    </button>
+                                  </td>
+                                )}
                               </tr>
-                            ))
-                          )}
-                        </tbody>
-                        {preview.footer && preview.rows.length > 0 && (
-                          <tfoot className="glass-subsurface border-t border-[var(--glass-line-2)] font-semibold text-slate-900 dark:text-slate-100">
-                            <tr>
-                              {preview.footer.map((cell, cIdx) => (
-                                <td
-                                  key={cIdx}
-                                  className={`px-3 py-2 whitespace-nowrap ${
-                                    isNumericReportColumn(preview.columns[cIdx]) ? 'text-right font-mono tabular-nums' : 'text-left'
-                                  } ${
-                                    cIdx === 0
-                                      ? 'sticky left-0 z-[1] bg-[#f4f7fa]/95 dark:bg-[#102247]/95 border-r border-[var(--glass-line)] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]'
-                                      : ''
-                                  }`}
-                                >
-                                  {String(cell)}
-                                </td>
-                              ))}
-                            </tr>
-                          </tfoot>
+                            );
+                          })
                         )}
-                      </table>
-                    ) : (
-                      <div className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
-                        {previewError ? <span role="alert" className="text-red-800 dark:text-red-200">{previewError}</span>
-                          : <span role="status">Loading report…</span>}
-                        {invalidColumns && <button type="button" className="glass-btn-secondary p-2 ml-2"
-                          onClick={() => setChosenColumns(null)}>Reset columns</button>}
-                      </div>
-                    )}
-                  </div>
+                      </tbody>
+                      {preview.footer && preview.rows.length > 0 && (
+                        <tfoot className="glass-subsurface border-t border-[var(--glass-line-2)] font-semibold text-slate-900 dark:text-slate-100">
+                          <tr>
+                            {preview.footer.map((cell, cIdx) => (
+                              <td
+                                key={cIdx}
+                                className={`px-3 py-2 whitespace-nowrap ${
+                                  isNumericReportColumn(preview.columns[cIdx]) ? 'text-right font-mono tabular-nums' : 'text-left'
+                                } ${
+                                  cIdx === 0
+                                    ? `${firstColumn} z-[1] bg-[#f4f7fa]/95 dark:bg-[#102247]/95`
+                                    : ''
+                                }`}
+                              >
+                                {String(cell)}
+                              </td>
+                            ))}
+                            {breakdown && <td className="px-3 py-2 text-right">{!preview.columns.includes('Site') && 'Total'}</td>}
+                          </tr>
+                        </tfoot>
+                      )}
+                    </table>
+                  ) : (
+                    <div className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
+                      {previewError ? <span role="alert" className="text-red-800 dark:text-red-200">{previewError}</span>
+                        : <span role="status">Loading report…</span>}
+                      {invalidColumns && <button type="button" className="glass-btn-secondary p-2 ml-2"
+                        onClick={() => setChosenColumns(null)}>Reset columns</button>}
+                    </div>
+                  )}
                 </div>
-              )}
-
+              </div>
               {previewRows !== undefined && previewRows > rowLimit && (
                 <button type="button" className="glass-btn-secondary px-3 py-2 rounded-[11px]"
                   onClick={() => setRowLimit(limit => limit + 100)}>
@@ -2288,7 +2204,7 @@ export function ReportsAlertsView({
           </section>
 
           {canManageSchedules && (
-            <ReportSchedulesPanel schedules={schedules} sites={reportSites} departments={departments}
+            <ReportSchedulesPanel schedules={schedules} catalogError={catalogError} sites={reportSites} departments={departments}
               siteId={numericSiteId} reportType={selectedReport} reportName={currentDef?.name ?? selectedReport}
               current={preview ? currentReportSettings : undefined} saved={availableReports} reload={loadReports}
               refreshKey={deliveryRefreshKey} onDeliveryActivity={() => setDeliveryRefreshKey(k => k + 1)} />

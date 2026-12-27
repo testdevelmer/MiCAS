@@ -1,3 +1,4 @@
+import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 import { Plus, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiDownload, apiFetch, formatTimestamp } from '../lib/api.ts';
@@ -20,6 +21,7 @@ export interface ReportSchedule {
 
 interface Props {
   schedules: ReportSchedule[];
+  catalogError: string;
   sites: { id: number; name: string }[];
   departments: { id: number; name: string }[];
   siteId?: number;
@@ -138,18 +140,20 @@ function RunHistory({ id, refreshKey }: { id: number; refreshKey: number }) {
 }
 
 export function ReportSchedulesPanel({
-  schedules, sites, departments, siteId, reportType, reportName, current, saved, refreshKey, reload, onDeliveryActivity,
+  schedules, catalogError, sites, departments, siteId, reportType, reportName, current, saved, refreshKey, reload, onDeliveryActivity,
 }: Props) {
   const [adding, setAdding] = useState(false);
   const [preset, setPreset] = useState('monthly');
   const [name, setName] = useState(monthly);
   const [frequency, setFrequency] = useState('monthly');
   const [historyId, setHistoryId] = useState<number>();
-  const [editing, setEditing] = useState<number>();
+  const [editing, setEditing] = useState<{ id: number; recipients: string; draft: string }>();
+  const [newRecipients, setNewRecipients] = useState('');
+  useUnsavedChanges(Boolean(newRecipients.trim()) || editing?.draft !== editing?.recipients, 'schedule-recipients');
   const [busy, setBusy] = useState<number>();
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const waiting = busy !== undefined;
+  const waiting = busy !== undefined || Boolean(catalogError);
   const selected = saved.find(item => 'saved:' + item.id === preset);
   const settings = preset === 'current' ? current : preset.startsWith('saved:') ? selected?.filters :
     { siteId, groupBy: preset === 'weekly' ? 'call' : 'dept' };
@@ -163,25 +167,22 @@ export function ReportSchedulesPanel({
     return location + ' · ' + team;
   }
 
-  async function change(id: number, task: () => Promise<string>) {
+  async function change(id: number, task: () => Promise<string | { error: string }>) {
     if (waiting) return;
     setBusy(id);
     setError('');
     setMessage('');
-    let savedMessage = '';
     try {
-      savedMessage = await task();
-      setMessage(savedMessage);
+      const outcome = await task();
+      if (typeof outcome === 'string') setMessage(outcome);
+      else setError(outcome.error);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update schedule.');
-      setBusy(undefined);
-      return;
     }
+    // A conflict also needs a fresh recipient list. The parent keeps refresh
+    // failures separate so they cannot hide the result of the mutation.
     try {
       await reload();
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : 'Unable to refresh schedules.';
-      setError(`Saved, but failed to refresh the schedule list: ${reason}`);
     } finally {
       setBusy(undefined);
     }
@@ -198,6 +199,7 @@ export function ReportSchedulesPanel({
           activateExecution: true, format: fields.get('format'), recipients: fields.get('recipients'), enabled: true }),
       });
       setAdding(false);
+      setNewRecipients('');
       setPreset('monthly');
       setName(monthly);
       setFrequency('monthly');
@@ -207,7 +209,10 @@ export function ReportSchedulesPanel({
 
   function update(schedule: ReportSchedule, changes: { recipients?: string; enabled?: boolean; activateExecution?: boolean }) {
     void change(schedule.id, async () => {
-      await apiFetch(`/api/v1/reports/schedules/${schedule.id}`, { method: 'PUT', body: JSON.stringify(changes) });
+      const expectedRecipients = editing?.id === schedule.id ? editing.recipients : schedule.recipients;
+      await apiFetch(`/api/v1/reports/schedules/${schedule.id}`, {
+        method: 'PUT', body: JSON.stringify({ ...changes, expectedRecipients }),
+      });
       if (changes.recipients !== undefined) {
         setEditing(undefined);
         onDeliveryActivity();
@@ -219,10 +224,16 @@ export function ReportSchedulesPanel({
 
   function run(schedule: ReportSchedule) {
     void change(schedule.id, async () => {
-      await apiFetch(`/api/v1/reports/schedules/${schedule.id}/run`, { method: 'POST' });
+      const result = await apiFetch<Pick<ReportScheduleRun, 'status' | 'error'>>(
+        `/api/v1/reports/schedules/${schedule.id}/run`, {
+          method: 'POST', body: JSON.stringify({ expectedRecipients: schedule.recipients }),
+        });
       setHistoryId(schedule.id);
       onDeliveryActivity();
-      return `Run started for “${schedule.name}”.`;
+      if (result.status === 'failed' || result.status === 'interrupted') {
+        return { error: `“${schedule.name}” failed. ${result.error || 'Check the run history.'}` };
+      }
+      return `“${schedule.name}” · ${runLabels[result.status] ?? result.status}`;
     });
   }
 
@@ -233,12 +244,16 @@ export function ReportSchedulesPanel({
           <h2 className="text-sm font-semibold">Scheduled reports</h2>
           <p className="app-muted">Runs at 06:00 in the enterprise time zone for the previous completed period.</p>
         </div>
-        <button type="button" className={button} disabled={waiting} aria-expanded={adding} onClick={() => setAdding(!adding)}>
+        <button type="button" className={button} disabled={waiting} aria-expanded={adding} onClick={() => { setNewRecipients(''); setAdding(!adding); }}>
           {!adding && <Plus aria-hidden="true" className="inline size-3.5 mr-1" />}{adding ? 'Close' : 'Add schedule'}
         </button>
       </header>
       {message && <p className="px-4 pb-3" role="status">{message}</p>}
       {error && <p className={errorStyle + ' px-4 pb-3'} role="alert">{error}</p>}
+      {catalogError && <div role="alert" className={errorStyle + ' px-4 pb-3 flex flex-wrap items-center gap-2'}>
+        <span>Schedules may be out of date. {catalogError}</span>
+        <button type="button" className={button} onClick={() => void reload()}>Retry schedules</button>
+      </div>}
       {adding && <form aria-label="New schedule" onSubmit={create}>
         <fieldset disabled={waiting} className="glass-subsurface p-4 min-w-0 grid grid-cols-1 @min-[450px]:grid-cols-2 @min-[820px]:grid-cols-4 gap-3 items-end">
           <label className={label}>Report preset
@@ -274,7 +289,7 @@ export function ReportSchedulesPanel({
             </select>
           </label>
           <label className={label + ' @min-[450px]:col-span-2'}>Recipients
-            <input className={input} name="recipients" required maxLength={1000} placeholder="finance@example.com, ops@example.com" />
+            <input className={input} name="recipients" value={newRecipients} onChange={e => setNewRecipients(e.target.value)} required maxLength={1000} placeholder="finance@example.com, ops@example.com" />
           </label>
           <div className="flex flex-wrap gap-3 items-center justify-between @min-[450px]:col-span-2">
             <p className="flex-1 min-w-32">{settings ? scope(settings.siteId, settings.departmentId) :
@@ -285,7 +300,7 @@ export function ReportSchedulesPanel({
           </div>
         </fieldset>
       </form>}
-      {!schedules.length && <p className="px-4 pb-4 app-muted">No scheduled deliveries configured.</p>}
+      {!catalogError && !schedules.length && <p className="px-4 pb-4 app-muted">No scheduled deliveries configured.</p>}
       {schedules.map(s => (
         <article key={s.id} aria-label={s.name} className="space-y-3 border-t border-[var(--glass-line)] px-4 py-3">
           <div className="grid grid-cols-1 @min-[760px]:grid-cols-[minmax(0,1fr)_auto] gap-3 items-center">
@@ -309,27 +324,31 @@ export function ReportSchedulesPanel({
                 {historyId === s.id ? 'Close history' : 'History'}
               </button>
               <button type="button" className={button} disabled={waiting || editing !== undefined}
-                onClick={() => setEditing(s.id)}>Edit recipients</button>
+                onClick={() => setEditing({ id: s.id, recipients: s.recipients, draft: s.recipients })}>Edit recipients</button>
               {s.configured ? <>
-                <button type="button" className={button} disabled={waiting || editing === s.id}
+                <button type="button" className={button} disabled={waiting || editing?.id === s.id}
                   onClick={() => update(s, { enabled: !s.enabled })}>{s.enabled ? 'Pause' : 'Resume'}</button>
-                <button type="button" className={button} disabled={waiting || editing === s.id}
+                <button type="button" className={button} disabled={waiting || editing?.id === s.id}
                   onClick={() => run(s)}>Run now</button>
-              </> : <button type="button" className={button} disabled={waiting || editing === s.id}
+              </> : <button type="button" className={button} disabled={waiting || editing?.id === s.id}
                 onClick={() => update(s, { activateExecution: true, enabled: true })}>Enable runs</button>}
             </div>
           </div>
-          {editing === s.id && <form aria-label="Edit recipients" className="space-y-2" onSubmit={event => {
+          {editing?.id === s.id && <form aria-label="Edit recipients" className="space-y-2" onSubmit={event => {
             event.preventDefault();
-            update(s, { recipients: String(new FormData(event.currentTarget).get('recipients')) });
+            update(s, { recipients: editing.draft });
           }}>
             <label className={label}>Recipients
-              <input className={input} name="recipients" autoFocus defaultValue={s.recipients} required maxLength={1000} disabled={waiting} />
+              <input className={input} name="recipients" autoFocus value={editing.draft}
+                onChange={event => setEditing({ ...editing, draft: event.target.value })} required maxLength={1000} disabled={waiting} />
             </label>
             <p className="app-muted">Use commas to separate up to 20 addresses. Removing an address stops its queued reports.</p>
+            {editing.recipients !== s.recipients && <p className={errorStyle}>
+              The current list is shown above. Copy any draft changes, then cancel and reopen the editor.
+            </p>}
             <div className="flex gap-2 flex-wrap">
-              <button type="submit" className={primary} disabled={waiting}>Save recipients</button>
-              <button type="button" className={button} disabled={waiting} onClick={() => setEditing(undefined)}>Cancel</button>
+              <button type="submit" className={primary} disabled={waiting || editing.recipients !== s.recipients}>Save recipients</button>
+              <button type="button" className={button} disabled={busy !== undefined} onClick={() => setEditing(undefined)}>Cancel</button>
             </div>
           </form>}
           {historyId === s.id && <RunHistory id={s.id} refreshKey={refreshKey} />}
