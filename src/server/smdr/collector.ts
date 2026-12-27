@@ -779,11 +779,12 @@ function checkImportOverlaps(
   preparedUnits: Pick<PreparedImportUnit, 'preParsed' | 'forceQuarantine'>[],
   receivedAt: Date
 ) {
-  const dateFilterSet = new Set<string>();
+  // Occurrence keys require the same timestamp. Avoid loading every leg
+  // that happened on a day represented in the export.
+  const timestamps = new Set<string>();
   for (const unit of preparedUnits) {
     if (!unit.forceQuarantine && unit.preParsed?.ok) {
-      const d = (unit.preParsed.startedAtIso ?? receivedAt.toISOString()).slice(0, 10);
-      dateFilterSet.add(d);
+      timestamps.add(unit.preParsed.startedAtIso ?? receivedAt.toISOString());
     }
   }
 
@@ -816,8 +817,7 @@ function checkImportOverlaps(
   }
 
   const priorByKey = new Map<string, PriorImportLegMatch[]>();
-  if (dateFilterSet.size > 0) {
-    const dateParams = Array.from(dateFilterSet);
+  if (timestamps.size > 0) {
     const priorLegs = db
       .prepare(
         `SELECT cl.id as legId,
@@ -857,10 +857,10 @@ function checkImportOverlaps(
          )
          WHERE cl.pbx_id = ?
            AND (r.id IS NULL OR (r.source_type IN ('import', 'tcp') AND r.parse_status = 'parsed'))
-           AND substr(cl.started_at, 1, 10) IN (${dateParams.map(() => '?').join(',')})
+           AND trim(cl.started_at) IN (SELECT value FROM json_each(?))
          ORDER BY cl.id ASC`
       )
-      .all(pbxId, ...dateParams) as PriorImportLegMatch[];
+      .all(pbxId, JSON.stringify([...timestamps])) as PriorImportLegMatch[];
 
     for (const leg of priorLegs) {
       const key = buildOccurrenceKeyFromFields(leg);
@@ -1620,7 +1620,7 @@ export function reprocessQuarantinedRecords(
         if (!overlap) {
           const targetOccKey = buildOccurrenceKeyFromParsed(errRow.pbx_id, parsed, referenceDate);
           if (targetOccKey) {
-            const isoDay = (parsed.startedAtIso ?? referenceDate.toISOString()).slice(0, 10);
+            const startedAt = parsed.startedAtIso ?? referenceDate.toISOString();
             const candidateLegs = db
               .prepare(
                 `SELECT cl.id as legId,
@@ -1659,10 +1659,10 @@ export function reprocessQuarantinedRecords(
                  WHERE cl.pbx_id = ?
                    AND cl.raw_record_id != ?
                    AND (r.id IS NULL OR r.parse_status = 'parsed')
-                   AND substr(cl.started_at, 1, 10) = ?
+                   AND trim(cl.started_at) = ?
                  ORDER BY cl.id ASC`
               )
-              .all(errRow.pbx_id, errRow.raw_record_id, isoDay) as Array<{
+              .all(errRow.pbx_id, errRow.raw_record_id, startedAt) as Array<{
               legId: number;
               rawRecordId: number;
               logicalCallId: number | null;

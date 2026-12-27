@@ -131,6 +131,7 @@ const CALL_LEGS_SCHEMA = `(
     );`;
 
 const CALL_LEGS_INDEXES = `CREATE INDEX IF NOT EXISTS idx_call_legs_logical ON call_legs(logical_call_id);
+    CREATE INDEX IF NOT EXISTS idx_call_legs_occurrence ON call_legs(pbx_id, trim(started_at));
     CREATE INDEX IF NOT EXISTS idx_call_legs_callid ON call_legs(call_identifier);
     CREATE INDEX IF NOT EXISTS idx_call_legs_associated_callid ON call_legs(associated_call_id);`;
 
