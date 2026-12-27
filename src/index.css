@@ -772,3 +772,45 @@ select option {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Keep version actions and dates visible without horizontal scrolling. */
+@container (max-width: 859px) {
+  .tariff-history,
+  .tariff-history tbody {
+    display: block;
+  }
+  .tariff-history thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .tariff-history tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.5rem;
+    padding: 1rem;
+  }
+  .tariff-history td {
+    grid-column: 1 / -1;
+    padding: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .tariff-history td:first-child,
+  .tariff-history td:nth-child(5) {
+    grid-column: 1;
+  }
+  .tariff-history td:nth-child(3) {
+    grid-area: 1 / 2;
+    text-align: right;
+  }
+  .tariff-history td:last-child {
+    grid-area: 4 / 2;
+    align-self: center;
+  }
+  .tariff-history button {
+    min-height: 2.5rem;
+  }
+}

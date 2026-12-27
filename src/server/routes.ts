@@ -70,7 +70,7 @@ import {
   SMDR_PROFILES,
 } from './smdr/profiles.ts';
 import { calculateChargeFromRule, rateClassifiedCall, type RatingPatternRule } from './smdr/rating.ts';
-import { currentPublishedVersionIds, rateStoredCall, refreshActiveRateVersionForPlan, resolveEffectiveTariffForCall, saveRepricedCharge } from './smdr/tariffs.ts';
+import { currentPublishedVersionIds, rateStoredCall, refreshActiveRateVersionForPlan, resolveEffectiveTariffForCall, resolvePlanAndTrunkForControllerCall, saveRepricedCharge } from './smdr/tariffs.ts';
 import { emitSimulatedBurst, getSimulatorStatus } from './smdr/simulator.ts';
 import type { SmdrLiveCapture, SmdrLiveController } from '../types/smdr.ts';
 import { appearanceSchema, getUiThemeSettings, getUserAppearance, saveUiThemeSettings, saveUserAppearance } from './theme.ts';
@@ -3443,15 +3443,39 @@ apiRouter.get(
   }
 );
 
+// created_at only has second precision. Include the actual rules so a second
+// editor cannot unknowingly replace or publish prices they have never seen.
+function draftRevision(version: object, patterns: unknown[]) {
+  return crypto.createHash('sha256').update(JSON.stringify([version, patterns])).digest('hex');
+}
+
+function currentDraftRevision(id: number) {
+  const draft = db.prepare("SELECT * FROM rate_versions WHERE id = ? AND status = 'draft'").get(id);
+  if (!draft) return null;
+  const rules = db.prepare('SELECT * FROM digit_patterns WHERE rate_version_id = ? ORDER BY call_type, priority DESC, id ASC').all(id);
+  return draftRevision(draft, rules);
+}
+
+const draftConflict = 'This draft changed or was published elsewhere. Reload Tariff Plans and review the latest version.';
+
 // Carrier-Neutral Tariff Plans, Outbound Rules & Billing Periods
 apiRouter.get('/tariffs', requireAuth, (req, res) => {
   const scope = getDepartmentScope(req.user);
   const deptParams = scope.scoped ? [scope.departmentId] : [];
   const plans = db.prepare('SELECT * FROM tariff_plans ORDER BY is_default DESC, id ASC').all();
   const activeIds = new Set(currentPublishedVersionIds());
-  const versions = (db.prepare('SELECT * FROM rate_versions ORDER BY effective_from DESC, id DESC').all() as Array<{ id: number }>)
-    .map((v) => ({ ...v, is_active: Number(activeIds.has(v.id)) }));
-  const patterns = db.prepare('SELECT * FROM digit_patterns ORDER BY call_type, priority DESC, id ASC').all();
+  const patterns = db.prepare('SELECT * FROM digit_patterns ORDER BY call_type, priority DESC, id ASC').all() as Array<{ rate_version_id: number }>;
+  const byVersion = new Map<number, typeof patterns>();
+  for (const rule of patterns) {
+    const rules = byVersion.get(rule.rate_version_id) ?? [];
+    rules.push(rule);
+    byVersion.set(rule.rate_version_id, rules);
+  }
+  const versions = (db.prepare('SELECT * FROM rate_versions ORDER BY effective_from DESC, id DESC').all() as Array<{ id: number; status: string }>)
+    .map((v) => ({
+      ...v, is_active: Number(activeIds.has(v.id)),
+      draftRevision: v.status === 'draft' ? draftRevision(v, byVersion.get(v.id) ?? []) : undefined,
+    }));
   const periods = db.prepare('SELECT * FROM billing_periods ORDER BY period_code DESC').all();
   const adjustments = db
     .prepare(
@@ -3853,61 +3877,6 @@ const draftPatternInputSchema = z.object({
   enabled: z.boolean().default(true),
 });
 
-function resolveTrunkAndPlanForCall(
-  c: { id?: number; pbx_id: number; trunk_identifier?: string | null; trunk_group_id: number | null },
-  syncTrunkGroup = false
-): { isPrivateTieTrunk: boolean; effectiveTrunkGroupId: number | null; planId: number | null } {
-  let planId: number | null = null;
-  let effectiveTrunkGroupId = c.trunk_group_id;
-  let isPrivateTieTrunk = false;
-
-  if (c.trunk_identifier && c.trunk_identifier.trim()) {
-    const mappedTrunk = db
-      .prepare(
-        `SELECT tg.id as trunk_group_id, tg.trunk_type, tg.tariff_plan_id
-         FROM trunks t
-         JOIN trunk_groups tg ON tg.id = t.trunk_group_id
-         WHERE t.pbx_id = ? AND UPPER(TRIM(t.trunk_identifier)) = UPPER(TRIM(?))`
-      )
-      .get(c.pbx_id, c.trunk_identifier) as
-      | { trunk_group_id: number; trunk_type: string; tariff_plan_id: number | null }
-      | undefined;
-    effectiveTrunkGroupId = mappedTrunk?.trunk_group_id ?? null;
-    if (syncTrunkGroup && c.id !== undefined && effectiveTrunkGroupId !== c.trunk_group_id) {
-      db.prepare('UPDATE logical_calls SET trunk_group_id = ? WHERE id = ?').run(effectiveTrunkGroupId, c.id);
-    }
-    if (mappedTrunk) {
-      isPrivateTieTrunk = mappedTrunk.trunk_type === 'private';
-      planId = mappedTrunk.tariff_plan_id ?? null;
-    }
-  } else if (effectiveTrunkGroupId) {
-    const tg = db
-      .prepare('SELECT trunk_type, tariff_plan_id FROM trunk_groups WHERE id = ?')
-      .get(effectiveTrunkGroupId) as { trunk_type: string; tariff_plan_id: number | null } | undefined;
-    isPrivateTieTrunk = tg?.trunk_type === 'private';
-    planId = tg?.tariff_plan_id ?? null;
-  }
-
-  if (isPrivateTieTrunk) {
-    return { isPrivateTieTrunk: true, effectiveTrunkGroupId, planId: null };
-  }
-
-  if (!planId) {
-    const pbx = db
-      .prepare('SELECT default_tariff_plan_id FROM pbx_systems WHERE id = ?')
-      .get(c.pbx_id) as { default_tariff_plan_id: number | null } | undefined;
-    planId = pbx?.default_tariff_plan_id ?? null;
-  }
-  if (!planId) {
-    const defPlan = db.prepare('SELECT id FROM tariff_plans WHERE is_default = 1 LIMIT 1').get() as
-      | { id: number }
-      | undefined;
-    planId = defPlan?.id ?? null;
-  }
-
-  return { isPrivateTieTrunk: false, effectiveTrunkGroupId, planId };
-}
-
 function enforcePrivateTieTrunkFree(callId: number, durationSec = 0): boolean {
   const current = db
     .prepare('SELECT billing_status, base_cost_centavos, subscriber_charge_centavos, tax_centavos FROM logical_calls WHERE id = ?')
@@ -3997,6 +3966,8 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, (req, res) => {
     res.json({
       closedPeriod: true,
       lockedUntil: lockedPeriod.end_date,
+      privateCallsCredited: 0,
+      privateCreditCentavos: 0,
       changedCalls: 0,
       deltaSubtotalCentavos: 0,
       deltaTotalCentavos: 0,
@@ -4051,9 +4022,10 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, (req, res) => {
        LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
        WHERE COALESCE(bp.status, 'open') = 'open'
          AND substr(lc.started_at, 1, 10) >= ?
+         AND (? IS NULL OR substr(lc.started_at, 1, 10) <= ?)
          ${scope.scoped ? 'AND lc.department_id = ?' : ''}`
     )
-    .all(effectiveFrom, ...(scope.scoped ? [scope.departmentId] : [])) as Array<{
+    .all(effectiveFrom, effectiveTo, effectiveTo, ...(scope.scoped ? [scope.departmentId] : [])) as Array<{
     id: number;
     pbx_id: number;
     started_at: string;
@@ -4069,19 +4041,37 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, (req, res) => {
   }>;
 
   let changedCalls = 0;
+  let privateCallsCredited = 0;
+  let privateCreditCentavos = 0;
   let deltaSubtotalCentavos = 0;
   let deltaTotalCentavos = 0;
 
+  // Controller and trunk mappings are stable for the duration of this preview.
+  const mappings = new Map<string, ReturnType<typeof resolvePlanAndTrunkForControllerCall>>();
   for (const c of calls) {
     const callDate = c.started_at.slice(0, 10);
-    if (effectiveTo && callDate > effectiveTo) continue;
     const supersededByLater = laterPublishedVersions.some(
       (v) => callDate >= v.effective_from && (v.effective_to === null || callDate <= v.effective_to)
     );
-    if (supersededByLater) continue;
-
-    const ctx = resolveTrunkAndPlanForCall(c, false);
-    if (ctx.isPrivateTieTrunk || ctx.planId !== tariffPlanId) continue;
+    const key = JSON.stringify([c.pbx_id, c.trunk_identifier, c.trunk_group_id]);
+    let ctx = mappings.get(key);
+    if (!ctx) {
+      ctx = resolvePlanAndTrunkForControllerCall({
+        pbxId: c.pbx_id, trunkIdentifier: c.trunk_identifier, trunkGroupId: c.trunk_group_id,
+      });
+      mappings.set(key, ctx);
+    }
+    // Publication also clears old charges on newly private trunks, even
+    // where a later version wins. Keep these separate from rate changes.
+    if (ctx.isPrivateTieTrunk) {
+      const credit = c.subscriber_charge_centavos + c.tax_centavos;
+      if (credit > 0) {
+        privateCallsCredited++;
+        privateCreditCentavos += credit;
+      }
+      continue;
+    }
+    if (supersededByLater || ctx.tariffPlanId !== tariffPlanId) continue;
     const trace = rateClassifiedCall({
       direction: c.direction,
       destinationType: c.destination_type,
@@ -4103,6 +4093,8 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, (req, res) => {
   res.json({
     closedPeriod: false,
     lockedUntil: null,
+    privateCallsCredited,
+    privateCreditCentavos,
     changedCalls,
     deltaSubtotalCentavos,
     deltaTotalCentavos,
@@ -4175,6 +4167,7 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
     effectiveFrom: z.string().trim(),
     effectiveTo: z.string().trim().nullable().optional(),
     status: z.enum(['draft', 'published']).default('published'),
+    expectedDraftRevision: z.string().length(64).nullable().optional(),
     note: z.string().trim().max(240).default(''),
     patterns: z.array(draftPatternInputSchema).min(1).max(100),
   });
@@ -4229,15 +4222,24 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
   let replaced = false;
   let rerated = 0;
 
-  db.transaction(() => {
+  const saved = db.transaction(() => {
     // Only a draft can be edited in place. Published versions and their
     // pattern IDs are part of historical charge traces, even for the same day.
     const draft = status === 'draft' ? db.prepare(`
-      SELECT id, version_name FROM rate_versions
+      SELECT id, version_name FROM rate_versions AS draft
       WHERE tariff_plan_id = ? AND effective_from = ? AND status = 'draft'
+        AND NOT EXISTS (
+          SELECT 1 FROM rate_versions rv WHERE rv.tariff_plan_id = draft.tariff_plan_id
+            AND rv.effective_from = draft.effective_from AND rv.status = 'published' AND rv.id > draft.id
+        )
       ORDER BY id DESC LIMIT 1
     `).get(tariffPlanId, effectiveFrom) as { id: number; version_name: string } | undefined : undefined;
 
+    // Older API clients omit the precondition. An explicit null means create only.
+    const expected = parsed.data.expectedDraftRevision;
+    if (status === 'draft' && expected !== undefined && expected !== (draft ? currentDraftRevision(draft.id) : null)) {
+      return false;
+    }
     if (draft) {
       replaced = true;
       versionId = draft.id;
@@ -4294,7 +4296,12 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
       refreshActiveRateVersionForPlan(tariffPlanId, todayIso);
       rerated = reRateOpenCallsForVersion(tariffPlanId, versionId, effectiveFrom, effectiveTo);
     }
-  })();
+    return true;
+  }).immediate();
+  if (!saved) {
+    res.status(409).json({ error: draftConflict });
+    return;
+  }
 
   logAudit(
     req.user!.username,
@@ -4360,11 +4367,23 @@ apiRouter.post('/tariffs/versions/:id/publish', requireAuth, requireRole('Billin
 
   const todayIso = new Date().toISOString().slice(0, 10);
   let rerated = 0;
-  db.transaction(() => {
-    db.prepare("UPDATE rate_versions SET status = 'published' WHERE id = ?").run(versionId);
+  const publish = z.object({ expectedDraftRevision: z.string().length(64).optional() }).safeParse(req.body ?? {});
+  if (!publish.success) {
+    res.status(400).json({ error: 'Invalid draft revision.' });
+    return;
+  }
+  const published = db.transaction(() => {
+    const expected = publish.data.expectedDraftRevision;
+    if (expected !== undefined && expected !== currentDraftRevision(versionId)) return false;
+    if (!db.prepare("UPDATE rate_versions SET status = 'published' WHERE id = ? AND status = 'draft'").run(versionId).changes) return false;
     refreshActiveRateVersionForPlan(versionRow.tariff_plan_id, todayIso);
     rerated = reRateOpenCallsForVersion(versionRow.tariff_plan_id, versionId, versionRow.effective_from, versionRow.effective_to);
-  })();
+    return true;
+  }).immediate();
+  if (!published) {
+    res.status(409).json({ error: draftConflict });
+    return;
+  }
 
   logAudit(
     req.user!.username,
@@ -5937,6 +5956,19 @@ function markupTariff(c: MarkupCall, syncTrunkGroup: boolean) {
   }, { syncTrunkGroup });
 }
 
+function activeMarkupRules(callType: string) {
+  const activePatterns = db.prepare(`
+    SELECT dp.*, tp.local_calls_free
+    FROM digit_patterns dp
+    JOIN rate_versions rv ON rv.id = dp.rate_version_id AND rv.id IN (SELECT value FROM json_each(?))
+    JOIN tariff_plans tp ON tp.id = rv.tariff_plan_id
+    WHERE dp.call_type = ? AND dp.enabled = 1
+    ORDER BY tp.is_default DESC, dp.priority DESC, dp.id ASC
+  `).all(JSON.stringify(currentPublishedVersionIds()), callType) as Array<{ id: number; subscriber_markup_pct: number }>;
+  const rulesRevision = crypto.createHash('sha256').update(JSON.stringify(activePatterns)).digest('hex');
+  return { activePatterns, rulesRevision };
+}
+
 apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
   const schema = z.object({
     periodId: z.number().int().positive().optional(),
@@ -5965,14 +5997,7 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
 
   // Apply changes only active, published versions. Historical versions can
   // still be effective for individual calls and must keep their original markup.
-  const activePatterns = db.prepare(`
-    SELECT dp.id, dp.subscriber_markup_pct
-    FROM digit_patterns dp
-    JOIN rate_versions rv ON rv.id = dp.rate_version_id AND rv.id IN (SELECT value FROM json_each(?))
-    JOIN tariff_plans tp ON tp.id = rv.tariff_plan_id
-    WHERE dp.call_type = ? AND dp.enabled = 1
-    ORDER BY tp.is_default DESC, dp.priority DESC, dp.id ASC
-  `).all(JSON.stringify(currentPublishedVersionIds()), callType) as Array<{ id: number; subscriber_markup_pct: number }>;
+  const { activePatterns, rulesRevision } = activeMarkupRules(callType);
   const proposedIds = new Set(activePatterns.map((p) => p.id));
   const calls = markupCalls(callType, periodRow, getDepartmentScope(req.user));
   // Plan resolution depends on the controller, trunk and call date. Reuse it
@@ -6014,6 +6039,8 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
     callType,
     callCount: calls.length,
     currentMarkupPct: activePatterns[0]?.subscriber_markup_pct ?? 15,
+    rulesRevision,
+    activeMarkups: [...new Set(activePatterns.map(p => p.subscriber_markup_pct))].sort((a, b) => a - b),
     rulesToChange: activePatterns.filter((p) => p.subscriber_markup_pct !== newMarkupPct).length,
     newMarkupPct,
     currentSubtotalCentavos,
@@ -6030,6 +6057,7 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
 apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Administrator'), (req, res) => {
   const schema = z.object({
     periodId: z.number().int().positive().optional(),
+    expectedRulesRevision: z.string().length(64).optional(),
     callType: z.enum(['LOCAL', 'NDD', 'MOBILE', 'IDD']),
     newMarkupPct: z.number().min(0).max(300),
   });
@@ -6061,15 +6089,17 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
 
   let patternsUpdated = 0;
   let rerated = 0;
-  db.transaction(() => {
+  const applied = db.transaction(() => {
+    const { activePatterns, rulesRevision } = activeMarkupRules(callType);
+    if (parsed.data.expectedRulesRevision !== undefined && parsed.data.expectedRulesRevision !== rulesRevision) return false;
     const upd = db
       .prepare(
         `UPDATE digit_patterns
          SET subscriber_markup_pct = ?
          WHERE call_type = ? AND enabled = 1 AND subscriber_markup_pct != ?
-           AND rate_version_id IN (SELECT value FROM json_each(?))`
+           AND id IN (SELECT value FROM json_each(?))`
       )
-      .run(newMarkupPct, callType, newMarkupPct, JSON.stringify(currentPublishedVersionIds()));
+      .run(newMarkupPct, callType, newMarkupPct, JSON.stringify(activePatterns.map(p => p.id)));
     patternsUpdated = upd.changes;
 
     for (const c of calls) {
@@ -6085,7 +6115,12 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
       saveRepricedCharge(c.id, tariffCtx, trace);
       rerated++;
     }
-  })();
+    return true;
+  }).immediate();
+  if (!applied) {
+    res.status(409).json({ error: 'Active tariff rules changed. Refresh the preview and review the new prices before applying.' });
+    return;
+  }
 
   logAudit(
     req.user!.username,

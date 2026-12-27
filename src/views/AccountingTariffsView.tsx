@@ -36,10 +36,27 @@ interface RateVersion {
   effective_from: string;
   effective_to?: string | null;
   status?: 'draft' | 'published';
+  draftRevision?: string;
   is_active: number;
   note?: string;
   created_by?: string;
   created_at?: string;
+}
+
+interface VersionFields {
+  from: string;
+  to: string;
+  note: string;
+  revision?: string;
+}
+
+interface TariffImpact {
+  closedPeriod: boolean;
+  lockedUntil: string | null;
+  changedCalls: number;
+  deltaTotalCentavos: number;
+  privateCallsCredited: number;
+  privateCreditCentavos: number;
 }
 
 interface TariffPattern {
@@ -187,6 +204,8 @@ interface MarkupPreviewResponse {
   callType: 'LOCAL' | 'NDD' | 'MOBILE' | 'IDD';
   callCount: number;
   rulesToChange: number;
+  rulesRevision: string;
+  activeMarkups: number[];
   newMarkupPct: number;
   currentSubtotalCentavos: number;
   currentTaxCentavos: number;
@@ -338,27 +357,25 @@ function patternToDraft(p: TariffPattern): DraftTariffRule {
   };
 }
 
-function serializeDraftForCompare(rules: DraftTariffRule[]): string {
-  return JSON.stringify(
-    rules.map((r) => ({
-      rate_name: r.rate_name,
-      call_type: r.call_type,
-      pattern: r.pattern,
-      priority: r.priority,
-      initial_charge_centavos: r.initial_charge_centavos,
-      initial_interval_sec: r.initial_interval_sec,
-      subsequent_charge_centavos: r.subsequent_charge_centavos,
-      subsequent_interval_sec: r.subsequent_interval_sec,
-      connection_fee_centavos: r.connection_fee_centavos,
-      minimum_charge_centavos: r.minimum_charge_centavos,
-      min_duration_sec: r.min_duration_sec,
-      subscriber_markup_pct: r.subscriber_markup_pct,
-      fixed_fee_centavos: r.fixed_fee_centavos,
-      rounding_mode: r.rounding_mode,
-      tax_percent: r.tax_percent,
-      enabled: r.enabled,
-    }))
-  );
+function versionRule(p: DraftTariffRule) {
+  return {
+    rateName: p.rate_name,
+    callType: p.call_type,
+    pattern: p.pattern,
+    priority: p.priority,
+    initialChargeCentavos: p.initial_charge_centavos,
+    initialIntervalSec: p.initial_interval_sec,
+    subsequentChargeCentavos: p.subsequent_charge_centavos,
+    subsequentIntervalSec: p.subsequent_interval_sec,
+    connectionFeeCentavos: p.connection_fee_centavos,
+    minimumChargeCentavos: p.minimum_charge_centavos,
+    minDurationSec: p.min_duration_sec,
+    subscriberMarkupPct: p.subscriber_markup_pct,
+    fixedFeeCentavos: p.fixed_fee_centavos,
+    roundingMode: p.rounding_mode,
+    taxPercent: p.tax_percent,
+    enabled: p.enabled,
+  };
 }
 
 function freeReason(rule: DraftTariffRule | undefined, localFree: boolean) {
@@ -551,22 +568,21 @@ export function AccountingTariffsView({
   const [versionEffectiveTo, setVersionEffectiveTo] = useState('');
   const [versionNote, setVersionNote] = useState('');
   const [savingVersion, setSavingVersion] = useState(false);
+  const [initialFields, setInitialFields] = useState<VersionFields>({ from: versionEffectiveFrom, to: '', note: '' });
+  const editorHeading = useRef<HTMLHeadingElement>(null);
+  const [versionError, setVersionError] = useState('');
   const planDrafts = useRef(new Map<number, {
     patterns: DraftTariffRule[];
     key: string;
     versionId: number | null;
+    initial: VersionFields;
     from: string;
     to: string;
     note: string;
   }>());
   const [impactError, setImpactError] = useState('');
-  const [tarImpact, setTarImpact] = useState<{
-    closedPeriod: boolean;
-    lockedUntil: string | null;
-    changedCalls: number;
-    deltaSubtotalCentavos: number;
-    deltaTotalCentavos: number;
-  } | null>(null);
+  const [impactRetry, setImpactRetry] = useState(0);
+  const [tarImpact, setTarImpact] = useState<TariffImpact | null>(null);
 
   // Dialing classifier tab state
   const [clsHomeArea, setClsHomeArea] = useState('');
@@ -598,7 +614,9 @@ export function AccountingTariffsView({
 
   // Markup change preview state (for Call Accounting page)
   const [markupCallType, setMarkupCallType] = useState<'LOCAL' | 'NDD' | 'MOBILE' | 'IDD'>('MOBILE');
-  const [markupPct, setMarkupPct] = useState('20');
+  const [markupPct, setMarkupPct] = useState('');
+  const [markupError, setMarkupError] = useState('');
+  const [markupRetry, setMarkupRetry] = useState(0);
   const [previewResult, setMarkupPreview] = useState<MarkupPreviewResponse | null>(null);
   const [applyingMarkup, setApplyingMarkup] = useState(false);
 
@@ -651,6 +669,13 @@ export function AccountingTariffsView({
     setSimFreeBelow(String(rule.min_duration_sec));
   }
 
+  function restoreFields(fields: VersionFields) {
+    setVersionEffectiveFrom(fields.from);
+    setVersionEffectiveTo(fields.to);
+    setVersionNote(fields.note);
+    setVersionError('');
+  }
+
   function hydrateDraftFromVersion(res: TariffData, planId: number | null, versionId?: number) {
     const targetPlan = res.plans.find((p) => p.id === planId) ?? res.plans[0];
     if (!targetPlan) return;
@@ -660,6 +685,15 @@ export function AccountingTariffsView({
       (versionId ? planVersions.find((v) => v.id === versionId) : undefined) ??
       planVersions.find((v) => v.is_active) ??
       planVersions[0];
+    const useSavedFields = versionId !== undefined || chosenVer?.status === 'draft';
+    const initial = {
+      from: useSavedFields && chosenVer ? chosenVer.effective_from : new Date().toISOString().slice(0, 10),
+      to: useSavedFields ? chosenVer?.effective_to ?? '' : '',
+      note: useSavedFields ? chosenVer?.note ?? '' : '',
+      revision: chosenVer?.draftRevision,
+    };
+    setInitialFields(initial);
+    restoreFields(initial);
     if (!chosenVer) {
       setBaseVersionId(null);
       setDraftPatterns([]);
@@ -672,21 +706,18 @@ export function AccountingTariffsView({
     const first = pats[0]?.call_type === 'IDD'
       ? pats.find((p) => p.call_type === 'IDD' && p.pattern === '^00') ?? pats[0]
       : pats[0];
-    setSelectedDraftKey((prev) => (pats.some((p) => p.draftKey === prev) ? prev : first?.draftKey ?? ''));
+    // Re-saving assigns new pattern IDs. Keep the reviewed country or class selected.
+    const previous = versionId && draftPatterns.find(p => p.draftKey === selectedDraftKey);
+    const match = previous && pats.find(p => p.call_type === previous.call_type && p.pattern === previous.pattern && p.rate_name === previous.rate_name);
+    setSelectedDraftKey(match ? match.draftKey : first?.draftKey ?? '');
   }
 
-  function findActiveMarkupForCallType(res: TariffData, callType: 'LOCAL' | 'NDD' | 'MOBILE' | 'IDD'): number {
-    const defaultPlan = res.plans.find((p) => p.is_default) ?? res.plans[0];
-    const rv = defaultPlan
-      ? res.versions.find((v) => v.tariff_plan_id === defaultPlan.id && v.is_active) ??
-        res.versions.find((v) => v.tariff_plan_id === defaultPlan.id)
-      : res.versions.find((v) => v.is_active);
-    const candidates = res.patterns.filter(
-      (p) => p.call_type === callType && p.enabled && (!rv || p.rate_version_id === rv.id)
-    );
-    const match = candidates[0] ?? res.patterns.find((p) => p.call_type === callType);
-    return match ? match.subscriber_markup_pct : 15;
-  }
+  // One percentage is applied across all active plans and country profiles.
+  // A mixed set has no safe default. Require an explicit value in that case.
+  const activeVersions = new Set(data?.versions.filter(v => v.is_active && v.status !== 'draft').map(v => v.id));
+  const currentMarkups = [...new Set(data?.patterns.filter(p =>
+    p.enabled && p.call_type === markupCallType && activeVersions.has(p.rate_version_id)
+  ).map(p => p.subscriber_markup_pct))].sort((a, b) => a - b);
 
   async function loadChargeback(periodId: number, signal: { cancelled: boolean }) {
     try {
@@ -706,17 +737,16 @@ export function AccountingTariffsView({
   function switchPlan(res: TariffData, id: number | null) {
     if (selectedPlanId && res.plans.some(plan => plan.id === selectedPlanId)) {
       planDrafts.current.set(selectedPlanId, {
-        patterns: draftPatterns, key: selectedDraftKey, versionId: baseVersionId,
+        patterns: draftPatterns, key: selectedDraftKey, versionId: baseVersionId, initial: initialFields,
         from: versionEffectiveFrom, to: versionEffectiveTo, note: versionNote,
       });
     }
     const draft = id ? planDrafts.current.get(id) : undefined;
     setConfirmDeletePlan(false);
     setSelectedPlanId(id);
-    setVersionEffectiveFrom(draft?.from ?? new Date().toISOString().slice(0, 10));
-    setVersionEffectiveTo(draft?.to ?? '');
-    setVersionNote(draft?.note ?? '');
     if (draft && id) {
+      setInitialFields(draft.initial);
+      restoreFields(draft);
       planDrafts.current.delete(id);
       setDraftPatterns(draft.patterns);
       setSelectedDraftKey(draft.key);
@@ -727,7 +757,7 @@ export function AccountingTariffsView({
     }
   }
 
-  async function loadData(preferredPlanId?: number | null, reloadVersion = false) {
+  async function loadData(preferredPlanId?: number | null, reloadVersion?: number) {
     try {
       const [res, orgRes] = await Promise.all([
         apiFetch<TariffData>('/api/v1/tariffs'),
@@ -745,7 +775,7 @@ export function AccountingTariffsView({
       if (resolvedPlanId !== selectedPlanId) {
         switchPlan(res, resolvedPlanId);
       } else if (reloadVersion) {
-        hydrateDraftFromVersion(res, resolvedPlanId);
+        hydrateDraftFromVersion(res, resolvedPlanId, reloadVersion);
       }
 
       setClsHomeArea((prev) => prev || res.pbxDefaults?.home_area_code || '02');
@@ -777,15 +807,19 @@ export function AccountingTariffsView({
   // Sync default markup percentage when data loads or call type changes
   useEffect(() => {
     if (!data) return;
-    setMarkupPct(String(findActiveMarkupForCallType(data, markupCallType)));
+    setMarkupPct(currentMarkups.length === 1 ? String(currentMarkups[0]) : '');
   }, [data, markupCallType]);
 
   // Live backend preview for Markup Change Preview (Call Accounting)
   useEffect(() => {
     setMarkupPreview(null);
+    setMarkupError('');
     if (mode !== 'accounting' || !data || !selectedPeriodId || !markupPct.trim()) return;
     const pctNum = Number(markupPct);
-    if (!Number.isFinite(pctNum) || pctNum < 0 || pctNum > 300) return;
+    if (!Number.isFinite(pctNum) || pctNum < 0 || pctNum > 300) {
+      setMarkupError('Enter a markup from 0% to 300%.');
+      return;
+    }
     let cancelled = false;
     const timer = setTimeout(() => {
       apiFetch<MarkupPreviewResponse>('/api/v1/accounting/markup-preview', {
@@ -800,14 +834,14 @@ export function AccountingTariffsView({
           if (!cancelled) setMarkupPreview(res);
         })
         .catch((err) => {
-          if (!cancelled) setErrorMsg(err instanceof Error ? err.message : 'Unable to preview markup.');
+          if (!cancelled) setMarkupError(err instanceof Error ? err.message : 'Unable to preview markup.');
         });
     }, 150);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [mode, data, selectedPeriodId, markupCallType, markupPct]);
+  }, [mode, data, selectedPeriodId, markupCallType, markupPct, markupRetry]);
 
   // Live tariff version impact preview
   useEffect(() => {
@@ -828,36 +862,13 @@ export function AccountingTariffsView({
     }
     let cancelled = false;
     const timer = setTimeout(() => {
-      apiFetch<{
-        closedPeriod: boolean;
-        lockedUntil: string | null;
-        changedCalls: number;
-        deltaSubtotalCentavos: number;
-        deltaTotalCentavos: number;
-      }>('/api/v1/tariffs/impact-preview', {
+      apiFetch<TariffImpact>('/api/v1/tariffs/impact-preview', {
         method: 'POST',
         body: JSON.stringify({
           tariffPlanId: selectedPlanId,
           effectiveFrom: versionEffectiveFrom.trim(),
           effectiveTo: cleanTo || null,
-          patterns: draftPatterns.map((p) => ({
-            rateName: p.rate_name,
-            callType: p.call_type,
-            pattern: p.pattern,
-            priority: p.priority,
-            initialChargeCentavos: p.initial_charge_centavos,
-            initialIntervalSec: p.initial_interval_sec,
-            subsequentChargeCentavos: p.subsequent_charge_centavos,
-            subsequentIntervalSec: p.subsequent_interval_sec,
-            connectionFeeCentavos: p.connection_fee_centavos,
-            minimumChargeCentavos: p.minimum_charge_centavos,
-            minDurationSec: p.min_duration_sec,
-            subscriberMarkupPct: p.subscriber_markup_pct,
-            fixedFeeCentavos: p.fixed_fee_centavos,
-            roundingMode: p.rounding_mode,
-            taxPercent: p.tax_percent,
-            enabled: p.enabled,
-          })),
+          patterns: draftPatterns.map(versionRule),
         }),
       })
         .then((impact) => { if (!cancelled) setTarImpact(impact); })
@@ -869,7 +880,7 @@ export function AccountingTariffsView({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [mode, tariffTab, selectedPlanId, versionEffectiveFrom, versionEffectiveTo, draftPatterns, data?.plans]);
+  }, [mode, tariffTab, selectedPlanId, versionEffectiveFrom, versionEffectiveTo, draftPatterns, data?.plans, impactRetry]);
 
   // Cancel pending requests when the input, PBX or active tab changes.
   useEffect(() => {
@@ -1029,6 +1040,7 @@ export function AccountingTariffsView({
         method: 'POST',
         body: JSON.stringify({
           periodId: currentPeriod.id,
+          expectedRulesRevision: markupPreview.rulesRevision,
           callType: markupCallType,
           newMarkupPct: pctNum,
         }),
@@ -1038,7 +1050,8 @@ export function AccountingTariffsView({
       );
       await loadData();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to apply markup');
+      setMarkupPreview(null);
+      setMarkupError(err instanceof Error ? err.message : 'Failed to apply markup');
     } finally {
       setApplyingMarkup(false);
     }
@@ -1127,17 +1140,18 @@ export function AccountingTariffsView({
     const effFrom = versionEffectiveFrom.trim();
     const effTo = versionEffectiveTo.trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(effFrom)) {
-      setErrorMsg('Enter the effective-from date as YYYY-MM-DD.');
+      setVersionError('Enter the effective-from date as YYYY-MM-DD.');
       return;
     }
     if (effTo && !/^\d{4}-\d{2}-\d{2}$/.test(effTo)) {
-      setErrorMsg('Enter the effective-to date as YYYY-MM-DD.');
+      setVersionError('Enter the effective-to date as YYYY-MM-DD.');
       return;
     }
     if (effTo && effTo < effFrom) {
-      setErrorMsg('Effective-to date must be on or after effective-from date.');
+      setVersionError('Effective-to date must be on or after effective-from date.');
       return;
     }
+    setVersionError('');
     setSavingVersion(true);
     try {
       const res = await apiFetch<{
@@ -1154,55 +1168,39 @@ export function AccountingTariffsView({
           effectiveFrom: effFrom,
           effectiveTo: effTo || null,
           status: versionStatus,
+          expectedDraftRevision: versionStatus === 'draft' ? (editingDraft ? initialFields.revision : null) : undefined,
           note: versionNote.trim(),
-          patterns: draftPatterns.map((p) => ({
-            rateName: p.rate_name,
-            callType: p.call_type,
-            pattern: p.pattern,
-            priority: p.priority,
-            initialChargeCentavos: p.initial_charge_centavos,
-            initialIntervalSec: p.initial_interval_sec,
-            subsequentChargeCentavos: p.subsequent_charge_centavos,
-            subsequentIntervalSec: p.subsequent_interval_sec,
-            connectionFeeCentavos: p.connection_fee_centavos,
-            minimumChargeCentavos: p.minimum_charge_centavos,
-            minDurationSec: p.min_duration_sec,
-            subscriberMarkupPct: p.subscriber_markup_pct,
-            fixedFeeCentavos: p.fixed_fee_centavos,
-            roundingMode: p.rounding_mode,
-            taxPercent: p.tax_percent,
-            enabled: p.enabled,
-          })),
+          patterns: draftPatterns.map(versionRule),
         }),
       });
-      setVersionNote('');
       setNotice(
         versionStatus === 'draft'
           ? `${res.versionName} saved as draft (not active for call rating until published).`
           : `${res.versionName} ${res.replaced ? 'updated' : 'saved'}, effective ${effFrom}${effTo ? `..${effTo}` : ''}. ${res.rerated} open-period call(s) evaluated.`
       );
-      await loadData(selectedPlan.id, true);
+      await loadData(selectedPlan.id, res.versionId);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save tariff version');
+      setVersionError(err instanceof Error ? err.message : 'Failed to save tariff version');
     } finally {
       setSavingVersion(false);
     }
   }
 
   async function handlePublishDraftVersion(version: RateVersion) {
-    if (!selectedPlan) return;
+    if (!selectedPlan || !initialFields.revision || tarDirty || !editingDraft) return;
+    setVersionError('');
     setNotice('');
     setErrorMsg('');
     setSavingVersion(true);
     try {
       const res = await apiFetch<{ ok: boolean; versionId: number; rerated: number }>(
         `/api/v1/tariffs/versions/${version.id}/publish`,
-        { method: 'POST', body: JSON.stringify({}) }
+        { method: 'POST', body: JSON.stringify({ expectedDraftRevision: initialFields.revision }) }
       );
       setNotice(`Published ${version.version_name} (eff. ${version.effective_from}). ${res.rerated} open-period call(s) evaluated.`);
-      await loadData(selectedPlan.id, true);
+      await loadData(selectedPlan.id, res.versionId);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to publish draft version');
+      setVersionError(err instanceof Error ? err.message : 'Failed to publish draft version');
     } finally {
       setSavingVersion(false);
     }
@@ -1295,8 +1293,18 @@ export function AccountingTariffsView({
   const baseDraftRules = baseVersion
     ? data.patterns.filter((p) => p.rate_version_id === baseVersion.id).map(patternToDraft)
     : [];
-  const tarDirty = serializeDraftForCompare(draftPatterns) !== serializeDraftForCompare(baseDraftRules);
-  const isEditingHistoricalVersion = Boolean(baseVersion && activeVersion && baseVersion.id !== activeVersion.id);
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const tarDirty = JSON.stringify(draftPatterns.map(versionRule)) !== JSON.stringify(baseDraftRules.map(versionRule))
+    || versionEffectiveFrom !== initialFields.from || versionEffectiveTo !== initialFields.to || versionNote !== initialFields.note;
+  const supersededDraft = (v: RateVersion) => v.status === 'draft' && planVersions.some(other =>
+    other.status !== 'draft' && other.effective_from === v.effective_from && other.id > v.id);
+  const draftOnDate = planVersions.find(v => v.status === 'draft' && v.effective_from === versionEffectiveFrom.trim() && !supersededDraft(v));
+  const editingDraft = Boolean(draftOnDate && baseVersion?.id === draftOnDate.id && initialFields.revision);
+  const canCopyVersion = Boolean(baseVersion && (supersededDraft(baseVersion)
+    || (baseVersion.status !== 'draft' && !baseVersion.is_active && baseVersion.effective_from < todayIso)));
+  const staleDraft = Boolean(initialFields.revision && baseVersion?.draftRevision !== initialFields.revision);
+  const canPublish = tarImpact && !tarImpact.closedPeriod && !impactError && !savingVersion && !staleDraft
+    && (editingDraft ? !tarDirty : tarDirty || canCopyVersion);
 
   const selectedDraftRule =
     draftPatterns.find((r) => r.draftKey === selectedDraftKey) ?? draftPatterns[0] ?? null;
@@ -1331,7 +1339,6 @@ export function AccountingTariffsView({
 
   const currentPeriod = data.periods.find((p) => p.id === selectedPeriodId) ?? data.periods[0] ?? null;
   const openPeriod = data.periods.find((p) => p.status === 'open') ?? currentPeriod;
-  const todayIso = new Date().toISOString().slice(0, 10);
 
   const filteredAreas = (data.areaCodes ?? []).filter((a) => {
     const q = areaSearch.trim().toLowerCase();
@@ -1344,6 +1351,7 @@ export function AccountingTariffsView({
   const markupPreview = previewResult && previewResult.periodId === currentPeriod?.id &&
     previewResult.callType === markupCallType && markupPct.trim() && previewResult.newMarkupPct === Number(markupPct)
     ? previewResult : null;
+  const shownMarkups = markupPreview?.activeMarkups ?? currentMarkups;
   const periodLocked = currentPeriod?.status === 'locked';
   const adjustment = (currentPeriod && adjustmentDrafts[currentPeriod.id]) ?? { departmentId: '', amount: '', reason: '' };
   const periodAdjustments = chargeback?.adjustments ?? data.adjustments.filter((a) => !currentPeriod || a.period_code === currentPeriod.period_code);
@@ -1362,7 +1370,7 @@ export function AccountingTariffsView({
   );
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5" aria-busy={savingVersion} inert={savingVersion}>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
@@ -2121,7 +2129,7 @@ export function AccountingTariffsView({
                       Markup change preview
                     </h2>
                     <p className="text-xs text-slate-600 dark:text-slate-400">
-                      See the effect of a new markup on billed price before applying it
+                      Preview a single markup across all active plans and country profiles.
                     </p>
                   </div>
 
@@ -2131,6 +2139,7 @@ export function AccountingTariffsView({
                         <label className="flex flex-col gap-1">
                           <span className="text-[11px] text-slate-600 dark:text-slate-400">Call type</span>
                           <select
+                            disabled={applyingMarkup}
                             value={markupCallType}
                             onChange={(e) =>
                               setMarkupCallType(e.target.value as 'LOCAL' | 'NDD' | 'MOBILE' | 'IDD')
@@ -2147,15 +2156,36 @@ export function AccountingTariffsView({
                           <span className="text-[11px] text-slate-600 dark:text-slate-400">New markup (%)</span>
                           <input
                             type="number"
-                            step="0.5"
+                            step="0.01"
                             min={0}
                             max={300}
+                            placeholder="Enter percentage"
+                            disabled={applyingMarkup}
                             value={markupPct}
                             onChange={(e) => setMarkupPct(e.target.value)}
                             className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
                           />
                         </label>
                       </div>
+
+                      {shownMarkups.length > 1 ? (
+                        <p className="glass-notice rounded-xl p-3">
+                          Active markups range from {shownMarkups[0]}% to {shownMarkups.at(-1)}%.
+                          Enter a percentage to preview replacing them with one rate.
+                        </p>
+                      ) : shownMarkups.length === 0 && (
+                        <p>No active rules for this call type.</p>
+                      )}
+                      {markupError && (
+                        <div role="alert" className="flex items-center flex-wrap gap-2 text-red-700 dark:text-red-300">
+                          {markupError}
+                          {Number(markupPct) >= 0 && Number(markupPct) <= 300 && (
+                            <button type="button" className="glass-btn-secondary px-3 py-2" onClick={() => setMarkupRetry(n => n + 1)}>
+                              Refresh preview
+                            </button>
+                          )}
+                        </div>
+                      )}
 
                       <div className="glass-subsurface border rounded-[14px] p-4 flex flex-wrap items-center gap-6">
                         <div>
@@ -2215,7 +2245,7 @@ export function AccountingTariffsView({
                         >
                           {applyingMarkup
                             ? 'Applying markup...'
-                            : `Apply ${Number.isFinite(Number(markupPct)) ? Number(markupPct) : 0}% to ${CALL_TYPE_LABELS[markupCallType]}`}
+                            : markupPreview ? `Apply ${markupPreview.newMarkupPct}% to ${CALL_TYPE_LABELS[markupCallType]}` : 'Apply markup'}
                         </button>
                       </div>
                     )}
@@ -2430,7 +2460,7 @@ export function AccountingTariffsView({
                         <th className="text-right px-3 py-2.5 font-medium">Cost for 60s</th>
                         <th className="text-right px-3 py-2.5 font-medium">Markup</th>
                         <th className="text-right px-3 py-2.5 font-medium">Billed for 60s incl. VAT</th>
-                        <th className="text-right px-4 py-2.5 font-medium">Billed calls in range</th>
+                        <th className="text-right px-4 py-2.5 font-medium">Open rated calls · all plans</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--glass-line)]">
@@ -2500,11 +2530,11 @@ export function AccountingTariffsView({
                   <section className="glass-panel rounded-[18px] min-w-0 overflow-hidden @min-[860px]:grid @min-[860px]:row-span-2 @min-[860px]:grid-rows-subgrid">
                     <div className="px-4 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-start justify-between gap-3">
                       <div>
-                        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        <h2 ref={editorHeading} tabIndex={-1} className="scroll-mt-24 text-sm font-semibold text-slate-900 dark:text-slate-100">
                           Edit {CALL_TYPE_LABELS[selectedDraftRule.call_type] || selectedDraftRule.call_type} tariff
                         </h2>
                         <p className="text-xs text-slate-600 dark:text-slate-400">
-                          Save a version to keep your edits.
+                          {baseVersion ? `${baseVersion.version_name} · ${baseVersion.status === 'draft' ? 'Draft' : 'Published'}` : 'Save a version to keep your edits.'}
                         </p>
                       </div>
                       <button
@@ -2835,7 +2865,9 @@ export function AccountingTariffsView({
                             Save tariff changes
                           </h2>
                           <p className="text-xs text-slate-600 dark:text-slate-400">
-                            A saved tariff is a new version with an effective date. Earlier calls keep the price they were billed.
+                            {editingDraft
+                              ? `Editing ${baseVersion?.version_name}. Save edits to the draft before publishing.`
+                              : 'Publishing recalculates open calls within the effective dates.'}
                           </p>
                         </div>
                         <div className="text-xs flex flex-wrap items-center gap-2">
@@ -2844,7 +2876,7 @@ export function AccountingTariffsView({
                               tarDirty ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-400'
                             }`}
                           >
-                            {tarDirty ? 'Unsaved changes' : 'All changes saved'}
+                            {tarDirty ? 'Unsaved changes' : editingDraft ? 'Draft saved' : 'All changes saved'}
                           </span>
                           {activeVersion && (
                             <>
@@ -2901,6 +2933,7 @@ export function AccountingTariffsView({
                             <span className="text-[11px] text-slate-600 dark:text-slate-400">Note for the history</span>
                             <input
                               type="text"
+                              maxLength={240}
                               value={versionNote}
                               onChange={(e) => setVersionNote(e.target.value)}
                               placeholder="For example: provider price increase"
@@ -2913,55 +2946,68 @@ export function AccountingTariffsView({
                           {!/^\d{4}-\d{2}-\d{2}$/.test(versionEffectiveFrom.trim()) ? (
                             <span>Enter a date as YYYY-MM-DD to see its effect.</span>
                           ) : impactError ? (
-                            <span role="alert" className="text-red-700 dark:text-red-300">{impactError}</span>
+                            <div role="alert" className="flex items-center flex-wrap gap-2 text-red-700 dark:text-red-300">
+                              {impactError}
+                              <button type="button" className="glass-btn-secondary px-3 py-2" onClick={() => setImpactRetry(n => n + 1)}>
+                                Retry price check
+                              </button>
+                            </div>
                           ) : !tarImpact ? (
                             <span role="status">Checking price impact…</span>
                           ) : tarImpact.closedPeriod ? (
                             <span className="text-red-700 dark:text-red-400 font-medium">
                               Closed period · Billing periods through {tarImpact.lockedUntil} are final.
                             </span>
-                          ) : tarImpact && tarImpact.changedCalls > 0 ? (
-                            <span>
-                              <span className="font-medium text-amber-700 dark:text-amber-300">
-                                {tarImpact.changedCalls} call(s) change
-                              </span>{' '}
-                              · Billed price {tarImpact.deltaTotalCentavos >= 0 ? 'up' : 'down'} by{' '}
-                              <span className="font-mono tabular-nums">
-                                {formatPhp(Math.abs(tarImpact.deltaTotalCentavos))}
-                              </span>{' '}
-                              for open calls from {versionEffectiveFrom.trim()}
-                            </span>
                           ) : (
-                            <span>
-                              <span className="font-medium text-emerald-700 dark:text-emerald-400">No price changes</span> · Calls
-                              from {versionEffectiveFrom.trim()} already use these prices.
-                            </span>
+                            <div role="status" className="space-y-1">
+                              {tarImpact.changedCalls > 0 ? (
+                                <p>Tariff changes affect {tarImpact.changedCalls} open call(s) · {formatSignedPhp(tarImpact.deltaTotalCentavos)}</p>
+                              ) : (
+                                <p>No open calls change price under these rates.</p>
+                              )}
+                              {tarImpact.privateCallsCredited > 0 && (
+                                <p>Private trunk credits · {tarImpact.privateCallsCredited} call(s) · {formatSignedPhp(-tarImpact.privateCreditCentavos)}</p>
+                              )}
+                              <p className="font-semibold text-slate-900 dark:text-slate-100">
+                                Net change including VAT · {formatSignedPhp(tarImpact.deltaTotalCentavos - tarImpact.privateCreditCentavos)}
+                              </p>
+                            </div>
                           )}
                         </div>
+                        {versionError && <p role="alert" className="text-red-700 dark:text-red-300">{versionError}</p>}
+                        {staleDraft ? (
+                          <p role="alert">This draft changed elsewhere. Reload Tariff Plans to review the latest prices.</p>
+                        ) : draftOnDate && !editingDraft ? (
+                          <p>To update {draftOnDate.version_name}, open it from Version history. Saving a new version will supersede that draft.</p>
+                        ) : baseVersion?.status === 'draft' && !editingDraft && (
+                          <p>Saving creates a separate version. The original draft stays in history.</p>
+                        )}
 
                         {canManageTariffs && (
                           <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
-                              disabled={(!tarDirty && !isEditingHistoricalVersion) || savingVersion || Boolean(tarImpact?.closedPeriod)}
-                              onClick={() => handleSaveNewVersion('published')}
+                              disabled={!canPublish}
+                              onClick={() => editingDraft && baseVersion ? handlePublishDraftVersion(baseVersion) : handleSaveNewVersion('published')}
                               className="glass-btn-primary px-3.5 py-2 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-50"
                             >
-                              {savingVersion ? 'Saving version...' : 'Save as new version'}
+                              {savingVersion ? 'Saving…' : editingDraft ? 'Publish draft' : 'Save as new version'}
                             </button>
                             <button
                               type="button"
-                              disabled={(!tarDirty && !isEditingHistoricalVersion) || savingVersion}
+                              disabled={(!tarDirty && !canCopyVersion) || savingVersion || staleDraft || Boolean(draftOnDate && !editingDraft)}
                               onClick={() => handleSaveNewVersion('draft')}
                               className="glass-btn-secondary px-3 py-2 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                             >
-                              Save as draft
+                              {editingDraft ? 'Update draft' : 'Save as draft'}
                             </button>
                             <button
                               type="button"
                               onClick={() => {
                                 setDraftPatterns(baseDraftRules);
-                                setSelectedDraftKey(baseDraftRules[0]?.draftKey ?? '');
+                                restoreFields(initialFields);
+                                setSimRuleKey('');
+                                if (!baseDraftRules.some(p => p.draftKey === selectedDraftKey)) setSelectedDraftKey(baseDraftRules[0]?.draftKey ?? '');
                                 setNotice('Changes discarded.');
                               }}
                               className="glass-btn-secondary px-3 py-2 rounded-[11px] font-medium whitespace-nowrap"
@@ -2997,12 +3043,14 @@ export function AccountingTariffsView({
                 <div className="px-4 py-3.5 border-b border-[var(--glass-line)]">
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Version history</h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
-                    Every saved version stays on record. Load an old one into the editor to bring prices back.
+                    {tarDirty
+                      ? 'Save or discard your changes before loading another version.'
+                      : 'Open a draft in the editor to review its rates and price impact before publishing.'}
                   </p>
                 </div>
 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
+                  <table aria-label="Tariff version history" className="tariff-history w-full text-xs">
                     <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
                       <tr>
                         <th className="text-left px-4 py-2.5 font-medium">Version</th>
@@ -3021,7 +3069,7 @@ export function AccountingTariffsView({
                         const isScheduled = !isDraft && v.effective_from > todayIso;
                         const isExpired = !isDraft && !isScheduled && Boolean(v.effective_to && v.effective_to < todayIso);
                         const statusText = isDraft
-                          ? 'Draft'
+                          ? (supersededDraft(v) ? 'Superseded draft' : 'Draft')
                           : isScheduled
                             ? 'Scheduled'
                             : isExpired
@@ -3038,8 +3086,11 @@ export function AccountingTariffsView({
                               : 'text-slate-500 dark:text-slate-400';
                         const markupSummary = ['LOCAL', 'NDD', 'MOBILE', 'IDD']
                           .map((k) => {
-                            const match = vPatterns.find((p) => p.call_type === k);
-                            return match ? `${CALL_TYPE_LABELS[k]} ${match.subscriber_markup_pct}%` : null;
+                            const rates = vPatterns.filter(p => p.enabled && p.call_type === k).map(p => p.subscriber_markup_pct);
+                            if (!rates.length) return null;
+                            const low = Math.min(...rates);
+                            const high = Math.max(...rates);
+                            return CALL_TYPE_LABELS[k] + ' ' + (low === high ? low : low + '–' + high) + '%';
                           })
                           .filter(Boolean)
                           .join(', ');
@@ -3050,12 +3101,12 @@ export function AccountingTariffsView({
                             </td>
                             <td className="px-3 py-2.5 font-mono tabular-nums whitespace-nowrap">
                               {v.effective_from}
-                              {v.effective_to ? ` .. ${v.effective_to}` : ' .. open'}
+                              {v.effective_to ? ` – ${v.effective_to}` : ' · open'}
                             </td>
                             <td className={`px-3 py-2.5 font-medium whitespace-nowrap ${statusColor}`}>
                               {statusText}
                             </td>
-                            <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">
+                            <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300 [overflow-wrap:anywhere]">
                               {v.note || 'Initial effective tariff'}
                             </td>
                             <td className="px-3 py-2.5">
@@ -3064,32 +3115,22 @@ export function AccountingTariffsView({
                                 {formatShortDate(v.created_at)}
                               </div>
                             </td>
-                            <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">{markupSummary || '—'}</td>
+                            <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300 [overflow-wrap:anywhere]">{markupSummary || '—'}</td>
                             <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-2">
-                              {isDraft && canManageTariffs && (
-                                <button
-                                  type="button"
-                                  disabled={savingVersion}
-                                  onClick={() => handlePublishDraftVersion(v)}
-                                  className="glass-btn-primary px-2.5 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap disabled:opacity-50"
-                                >
-                                  Publish
-                                </button>
-                              )}
                               <button
                                 type="button"
+                                disabled={tarDirty || savingVersion}
                                 onClick={() => {
-                                  const loaded = vPatterns.map(patternToDraft);
-                                  setBaseVersionId(v.id);
-                                  setDraftPatterns(loaded);
-                                  setSelectedDraftKey(loaded[0]?.draftKey ?? '');
-                                  setVersionEffectiveFrom(v.effective_from);
-                                  setVersionEffectiveTo(v.effective_to ?? '');
-                                  setNotice(`${v.version_name} loaded into the editor. Save as new version to make these prices current.`);
+                                  hydrateDraftFromVersion(data, v.tariff_plan_id, v.id);
+                                  setNotice('');
+                                  requestAnimationFrame(() => {
+                                    editorHeading.current?.focus({ preventScroll: true });
+                                    editorHeading.current?.scrollIntoView({ block: 'start' });
+                                  });
                                 }}
-                                className="glass-btn-secondary px-2.5 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap"
+                                className="glass-btn-secondary px-2.5 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap disabled:opacity-50"
                               >
-                                Load into editor
+                                {isDraft && !supersededDraft(v) ? 'Review draft' : 'Load into editor'}
                               </button>
                             </td>
                           </tr>

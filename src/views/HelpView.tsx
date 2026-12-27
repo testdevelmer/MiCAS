@@ -280,7 +280,7 @@ const MODULE_GUIDE: Array<{
     keyActions: [
       'Create multiple Tariff Plans with custom VAT %, Local Calls Free/Billed policy, and effective-dated Rate Versions.',
       'Select IDD and choose Add country profile. Enter a country and calling code, edit the copied rates, then review the price preview and save a version. Other countries keep the default rate.',
-      'Preview how draft rate edits impact historical open-period calls before publishing a new version.',
+      'In Version history, select Review draft. Save any edits with Update draft, check the net change including VAT and private trunk credits, then choose Publish draft. A different start date creates a separate version.',
       'Test Philippine number classification (16-case verification suite) and simulate exact centavo charges in Costing Simulator.',
     ],
   },

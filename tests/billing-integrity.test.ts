@@ -133,6 +133,23 @@ it.each(['historical', 'new price', 'private trunk', 'missing tariff'])('preview
   expect(preview.projectedTaxCentavos).toBe(after.totals.taxCentavos);
 });
 
+it('rejects a bulk markup when a reviewed active rule has since changed', async () => {
+  call('stale markup');
+  const preview = await request('/accounting/markup-preview', proposal());
+  db.exec("UPDATE digit_patterns SET subscriber_markup_pct=45 WHERE call_type='MOBILE'");
+  const apply = await fetch(base + '/accounting/apply-markup', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + admin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...proposal(), expectedRulesRevision: preview.rulesRevision }),
+  });
+  expect(apply.status).toBe(409);
+  expect(db.prepare("SELECT DISTINCT subscriber_markup_pct FROM digit_patterns WHERE call_type='MOBILE'").pluck().all()).toEqual([45]);
+  expect(db.prepare('SELECT COUNT(*) FROM call_charges').pluck().get()).toBe(0);
+  const next = await request('/accounting/markup-preview', proposal());
+  expect(next.rulesRevision).not.toBe(preview.rulesRevision);
+  const result = await request('/accounting/apply-markup', { ...proposal(), expectedRulesRevision: next.rulesRevision });
+  expect(result.patternsUpdated).toBe(next.rulesToChange);
+});
+
 it.each(['departments', 'employees', 'cost-centers', 'trunk-groups'] as const)('prevents deletion of %s referenced by locked calls', async (kind) => {
   call('locked');
   const employee = db.prepare("INSERT INTO employees (employee_code,full_name,site_id) VALUES ('E','Owner',?)").run(site).lastInsertRowid;
@@ -203,6 +220,60 @@ async function saveVersion(payload: object) {
   expect(response.status).toBe(201);
   return response.json();
 }
+
+it('protects a reviewed draft from competing creates, edits and publication', async () => {
+  call('competing');
+  const draft = { ...proposedVersion('2026-02-01'), status: 'draft', expectedDraftRevision: null };
+  const saved = await saveVersion(draft);
+  const revision = async () => (await request('/tariffs')).versions.find((v: {id: number}) => v.id === saved.versionId).draftRevision;
+  const original = await revision();
+  const conflict = async (path: string, body: object) => {
+    const res = await fetch(base + '/tariffs/versions' + path, {
+      method: 'POST', headers: { Authorization: 'Bearer ' + admin, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    expect(res.status).toBe(409);
+  };
+  await conflict('', { ...draft, note: 'Another user' });
+  expect(original).toBeTruthy();
+  const edit = { ...draft, expectedDraftRevision: original };
+  const update = await saveVersion({ ...edit, patterns: [{ ...draft.patterns[0], initialChargeCentavos: 925 }] });
+  expect(update.versionId).toBe(saved.versionId);
+  const updated = await revision();
+  expect(updated).not.toBe(original);
+  await conflict('', edit);
+  await conflict('/' + saved.versionId + '/publish', { expectedDraftRevision: original });
+  expect(db.prepare('SELECT COUNT(*) FROM call_charges').pluck().get()).toBe(0);
+  await request('/tariffs/versions/' + saved.versionId + '/publish', { expectedDraftRevision: updated });
+  expect(db.prepare('SELECT subscriber_charge_centavos FROM logical_calls').pluck().get()).toBe(925);
+  await conflict('', { ...edit, expectedDraftRevision: updated });
+});
+
+it('saves a fresh publishable draft after an earlier draft was superseded on the same date', async () => {
+  const plan = proposedVersion('2026-02-01');
+  const prior = await saveVersion({ ...plan, status: 'draft' });
+  await saveVersion(plan);
+  const next = await saveVersion({ ...plan, status: 'draft', expectedDraftRevision: null });
+  expect(next.versionId).not.toBe(prior.versionId);
+  await request('/tariffs/versions/' + next.versionId + '/publish', {});
+});
+
+it('separates private trunk credits from tariff edits and reconciles their combined impact by department', async () => {
+  const version = proposedVersion('2026-02-01');
+  const group = db.prepare("INSERT INTO trunk_groups (pbx_id,group_code,name,trunk_type) VALUES (?,'P','Private','private')").run(pbx);
+  call('private');
+  call('outside department', null);
+  db.prepare('UPDATE logical_calls SET trunk_group_id = ?').run(group.lastInsertRowid);
+  call('public');
+  const scoped = await request('/tariffs/impact-preview', version, supervisor);
+  expect(scoped).toMatchObject({ changedCalls: 1, deltaTotalCentavos: -374, privateCallsCredited: 1, privateCreditCentavos: 874 });
+  const preview = await request('/tariffs/impact-preview', version);
+  expect(preview).toMatchObject({ changedCalls: 1, privateCallsCredited: 2, privateCreditCentavos: 1748 });
+  const before = (await request('/accounting/chargeback')).totals.totalDueCentavos;
+  await saveVersion(version);
+  const after = (await request('/accounting/chargeback')).totals.totalDueCentavos;
+  expect(after - before).toBe(preview.deltaTotalCentavos - preview.privateCreditCentavos);
+});
 
 it('keeps a same-date draft separate from published rules and existing charge links until publication', async () => {
   const callId = call('draft');
