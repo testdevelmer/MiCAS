@@ -56,8 +56,6 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
     requestRef.current = request;
     setLoading(true);
     setLoadError('');
-    setItems([]);
-    setTotal(0);
     try {
       const qs = new URLSearchParams({
         page: String(page),

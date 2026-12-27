@@ -17,8 +17,8 @@ export function isSafeRegexPattern(pattern: string): { ok: boolean; error?: stri
   }
   if (trimmed === '*') return { ok: true };
 
-  // Reject backreferences and lookarounds, which can trigger exponential backtracking
-  if (/\\[1-9]/.test(trimmed) || /\(\?(?:=|!|<=|<!)/.test(trimmed)) {
+  // Reject backreferences (numeric or named) and lookarounds, which can trigger exponential backtracking
+  if (/\\[1-9]|\\k</.test(trimmed) || /\(\?(?:=|!|<=|<!)/.test(trimmed)) {
     return { ok: false, error: 'Digit pattern contains unsupported regex constructs.' };
   }
 

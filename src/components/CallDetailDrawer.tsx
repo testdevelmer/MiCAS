@@ -619,15 +619,15 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                   <div className="glass-subsurface border rounded-[14px] p-4 space-y-2">
                     <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">Parser Diagnostics</div>
                     {(!warnings || diagnostics.length !== warnings.length) && <p role="status">Some saved diagnostics could not be read.</p>}
-                    {warnings?.length === 0 ? (
+                    {warnings && warnings.length === 0 ? (
                       <p className="text-slate-500 dark:text-slate-400">No warnings reported during fixed-width parsing.</p>
-                    ) : (
+                    ) : diagnostics.length > 0 ? (
                       <ul className="list-disc pl-4 space-y-1 text-slate-600 dark:text-slate-300">
                         {diagnostics.map((d, idx) => (
                           <li key={idx}>{d}</li>
                         ))}
                       </ul>
-                    )}
+                    ) : null}
                   </div>
                 </div>
               )}

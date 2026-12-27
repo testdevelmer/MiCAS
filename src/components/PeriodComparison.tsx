@@ -226,11 +226,11 @@ export function PeriodComparison({
                   </span>
                   <span className="inline-flex items-center gap-3">
                     <span className="inline-flex items-center gap-1">
-                      <i className="inline-block w-2 h-2 rounded-xs" style={{ background: chartTheme.accent }} />
+                      <i aria-hidden="true" className="inline-block w-2 h-2 rounded-xs" style={{ background: chartTheme.accent }} />
                       Current
                     </span>
                     <span className="inline-flex items-center gap-1">
-                      <i className="inline-block w-2 h-2 rounded-xs bg-slate-400/60" />
+                      <i aria-hidden="true" className="inline-block w-2 h-2 rounded-xs bg-slate-400/60" />
                       Previous
                     </span>
                   </span>

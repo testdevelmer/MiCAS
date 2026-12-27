@@ -140,6 +140,11 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
     if (savingSmtp) return;
     setNotice('');
     setErrorMsg('');
+    const portNum = Number(smtpPort.trim());
+    if (!smtpPort.trim() || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      setErrorMsg('Enter a valid SMTP port between 1 and 65535.');
+      return;
+    }
     setSavingSmtp(true);
     try {
       const res = await apiFetch<{ smtp: SmtpConfig }>('/api/v1/notifications/smtp', {
@@ -147,7 +152,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
         body: JSON.stringify({
           enabled: smtpEnabled,
           host: smtpHost.trim(),
-          port: Number(smtpPort),
+          port: portNum,
           security: smtpSecurity,
           username: smtpUsername.trim(),
           ...(smtpPassword && !smtpClearPassword ? { password: smtpPassword } : {}),
@@ -348,6 +353,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
         {/* Direct SMTP Settings */}
         <div className="@container min-w-0 glass-panel rounded-[18px] p-5 space-y-4 text-xs">
           <form id={smtpFormId} aria-label="SMTP settings" onSubmit={handleSaveSmtp} className="space-y-4">
+            <fieldset disabled={!canEdit || savingSmtp || testingSmtp} className="space-y-4 min-w-0">
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
               <div className="flex items-start gap-2">
                 <Mail className="w-4 h-4 text-[var(--dashboard-accent)] shrink-0 mt-0.5" aria-hidden="true" />
@@ -387,8 +393,10 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                 <span className="text-[11px] text-slate-600 dark:text-slate-400">Port</span>
                 <input
                   type="number"
+                  required
                   min={1}
                   max={65535}
+                  step={1}
                   disabled={!canEdit}
                   value={smtpPort}
                   onChange={(e) => setSmtpPort(e.target.value)}
@@ -495,6 +503,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                 {!smtp.secretsKeyConfigured && ' Set SMDR_SECRETS_KEY or SMDR_SMTP_PASSWORD in server env so stored secrets persist across restarts.'}
               </div>
             )}
+            </fieldset>
           </form>
 
           {canEdit && (
@@ -611,6 +620,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
 
           {showWebhookForm && canEdit && (
             <form aria-label="Webhook settings" onSubmit={handleSaveWebhook} className="glass-subsurface border border-[var(--glass-line)] rounded-[12px] p-3.5 space-y-3">
+              <fieldset disabled={savingWh} className="space-y-3 min-w-0">
               <div className="grid grid-cols-1 @min-[350px]:grid-cols-2 gap-2.5">
                 <label className="flex flex-col gap-1">
                   <span className="text-[11px] text-slate-600 dark:text-slate-400">Name</span>
@@ -711,13 +721,14 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
 
               {editingWebhookId && <p className="app-muted">Changing the URL stops outstanding deliveries. Removing an event stops its outstanding deliveries.</p>}
               <div className="flex flex-wrap items-center justify-end gap-2">
-                <button type="button" onClick={resetWebhookForm} className="glass-btn-secondary px-3 py-1 rounded-[9px]">
+                <button type="button" disabled={savingWh} onClick={resetWebhookForm} className="glass-btn-secondary px-3 py-1 rounded-[9px] disabled:opacity-60">
                   Cancel
                 </button>
-                <button type="submit" disabled={savingWh} className="glass-btn-primary px-3 py-1 rounded-[9px] font-semibold">
+                <button type="submit" disabled={savingWh} className="glass-btn-primary px-3 py-1 rounded-[9px] font-semibold disabled:opacity-60">
                   {savingWh ? 'Saving…' : editingWebhookId ? 'Save Changes' : 'Create Webhook'}
                 </button>
               </div>
+              </fieldset>
             </form>
           )}
 
