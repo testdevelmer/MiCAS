@@ -1017,6 +1017,24 @@ def check_ui(page, url, password):
     expect(discard_dialog).to_be_visible()
     discard_dialog.get_by_role("button", name="Discard changes").click()
     check_tabs("SMDR Inspector sections")
+    navigate("#/inspector?tab=quarantine")
+    expect(page.get_by_role("heading", name="Quarantined SMDR Records")).to_be_visible()
+    page.get_by_role("tab", name="Live Verification").click()
+    expect(page.get_by_role("region", name="Live verification")).to_be_visible()
+    page.get_by_role("tab", name="Import Capture").click()
+    draft_capture = page.get_by_label("Fixed-width SMDR records")
+    draft_capture.fill("  keep leading spaces")
+    navigate("#/inspector?tab=quarantine")
+    expect(page.get_by_role("heading", name="Quarantined SMDR Records")).to_be_visible()
+    page.get_by_role("tab", name="Import Capture").click()
+    expect(draft_capture).to_have_value("  keep leading spaces")
+    button("Dashboard").click()
+    button("Stay on page").click()
+    expect(draft_capture).to_have_value("  keep leading spaces")
+    button("Clear paste").click()
+    button("Discard changes").click()
+    expect(draft_capture).to_have_value("")
+    page.get_by_role("tab", name="Live Verification").click()
     sites = page.get_by_label("Global site filter")
     sites.select_option(label="Branch")
     live_pbx = page.get_by_label("PBX controller", exact=True)
@@ -1042,10 +1060,66 @@ def check_ui(page, url, password):
     expect(button("Reprocess")).to_have_count(0)
     button("Retry").click()
     expect(page.get_by_text("branch-fragment", exact=True)).to_be_visible()
+    # Refreshing the queue after a retry must invalidate its old audit.
+    button("Discrepancy Audit · All sites").click()
+    old_report = page.get_by_text("Billing and recovery audit · All sites · Read only")
+    expect(old_report).to_be_visible()
+    with page.expect_response("**/smdr/errors?*"):
+        button("Reprocess").click()
+    expect(old_report).to_have_count(0)
+
+    # Import two real fixed-width exports with two shared occurrences.
+    lines = subprocess.check_output([*NODE, "--input-type=module", "-e", """
+        import { encodeFixedWidthRecord } from './src/server/smdr/profiles.ts';
+        for (const id of ['TEST0001', 'TEST0002', 'TEST0003']) {
+          console.log(encodeFixedWidthRecord('mivb_level2_207', {
+            date: '12/14', start_time: '10:00:00A', duration: '0000:01:00', calling_party: '1234',
+            called_party: 'T001', completion_status: 'A', dialed_digits: '09175550199', call_identifier: id,
+          }));
+        }
+    """], cwd=ROOT, text=True).splitlines()
+    for count, held in [(2, 0), (3, 2)]:
+        response = page.request.post(endpoint, headers=headers, data={
+            "pbxId": upload.value.request.post_data_json["pbxId"], "importYear": 2025,
+            "content": "\n".join(lines[:count]),
+        })
+        assert response.ok and response.json()["quarantined"] == held, response.text()
+    button("Refresh").click()
+    repeats = button("Accept Repeat Call")
+    expect(repeats).to_have_count(2)
+    resize(320)
+    override = page.get_by_label("Reprocess historical year scope")
+    override.select_option("range")
+    assert override.locator("..").evaluate("el => el.scrollWidth <= el.clientWidth")
+    override.select_option("year")
+    page.get_by_label("Reprocess year").fill("2024")
+    page.get_by_label("Reprocess profile").select_option("mivb_standard_90")
+    repeats.first.click()
+    decision = page.get_by_role("dialog", name="Post a repeat call?")
+    expect(decision).to_contain_text("2025")
+    expect(decision.get_by_role("button", name="Cancel")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(repeats.first).to_be_focused()
+    repeats.first.click()
+    with page.expect_response("**/smdr/reprocess") as accepted:
+        button("Post repeat call").click()
+    payload = accepted.value.request.post_data_json
+    assert payload["acceptOverlapDuplicate"] and "importYear" not in payload and "overrideProfileCode" not in payload
+    assert accepted.value.json() == {"resolved": 1, "stillFailing": 0}
+    expect(repeats).to_have_count(1)
+    button("Dismiss Duplicate").click()
+    button("Confirm dismissal").click()
+    expect(page.get_by_text("Dismissed", exact=True)).to_be_visible()
+    expect(repeats).to_have_count(0)
+    resize(1440)
     button("Show all sites").click()
     expect(sites).to_have_value("all")
     page.get_by_role("tab", name="Raw vs Parsed").click()
     expect(page.get_by_label("Inspect raw capture using profile")).to_be_visible()
+    ruler = page.get_by_role("region", name="Raw capture with one-based byte ruler")
+    ruler.focus()
+    expect(ruler).to_be_focused()
+    assert ruler.locator("[aria-hidden=true] > div").last.inner_text().startswith("1234567890")
     resize(320)
     resize(1440)
     button("Organization").click()
