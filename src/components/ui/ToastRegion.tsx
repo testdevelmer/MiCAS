@@ -96,7 +96,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
 function ToastRegion({ toasts, onDismiss }: { toasts: ToastItem[]; onDismiss: (id: number) => void }) {
   return (
-    <div aria-live="polite" aria-atomic="false" className="ui-toast-region">
+    <div className="ui-toast-region">
       {toasts.map((toast) => {
         const Icon =
           toast.tone === 'success' ? CheckCircle2 : toast.tone === 'error' ? AlertCircle : Info;

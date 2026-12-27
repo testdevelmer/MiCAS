@@ -416,6 +416,11 @@ export function PhoneTouchscreen({
           onValidationError('Password must be at least 8 characters.');
           return;
         }
+        const parsedPort = Number(pbxSmdrPort.trim());
+        if (!pbxSmdrPort.trim() || !Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+          onValidationError('SMDR port must be an integer between 1 and 65535.');
+          return;
+        }
         await onSubmitBootstrap({
           username,
           fullName,
@@ -425,7 +430,7 @@ export function PhoneTouchscreen({
           pbxLocation,
           pbxHomeAreaCode,
           pbxIpAddress,
-          pbxSmdrPort: Number(pbxSmdrPort) || 1752,
+          pbxSmdrPort: parsedPort,
         });
       } else {
         persistRememberedUsername(username, rememberUsername);
@@ -714,7 +719,7 @@ export function PhoneTouchscreen({
                   noValidate={false}
                 >
                   {mode === 'bootstrap' && (
-                    <React.Fragment>
+                    <fieldset disabled={submitting} className="space-y-3.5 min-w-0">
                       <div className="glass-subsurface border rounded-xl p-3 space-y-2.5">
                         <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                           {'Company & MiVoice Business Endpoint'}
@@ -875,7 +880,7 @@ export function PhoneTouchscreen({
                           />
                         </div>
                       </div>
-                    </React.Fragment>
+                    </fieldset>
                   )}
                   <div>
                     <label
@@ -935,7 +940,10 @@ export function PhoneTouchscreen({
                           value={password}
                           disabled={submitting}
                           onFocus={() => onInputFocusChange(true)}
-                          onBlur={() => onInputFocusChange(false)}
+                          onBlur={() => {
+                            onInputFocusChange(false);
+                            setCapsLock(false);
+                          }}
                           onChange={(e) => {
                             bumpActivity();
                             onClearError();
@@ -1020,12 +1028,13 @@ export function PhoneTouchscreen({
                         <input
                           type="checkbox"
                           checked={rememberUsername}
+                          disabled={submitting}
                           onChange={(e) => {
                             const t = e.target.checked;
                             setRememberUsername(t);
                             persistRememberedUsername(username, t);
                           }}
-                          className="w-4 h-4 rounded border-slate-300 accent-[var(--accent-primary)] cursor-pointer"
+                          className="w-4 h-4 rounded border-slate-300 accent-[var(--accent-primary)] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                         />
                         <span>{'Remember username'}</span>
                       </label>
@@ -1060,7 +1069,6 @@ export function PhoneTouchscreen({
                   {error && (
                     <div
                       role="alert"
-                      aria-live="assertive"
                       className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-xs border ${isConnError ? 'bg-amber-500/15 border-amber-400/40 text-amber-800 dark:text-amber-200' : 'bg-red-500/15 border-red-400/40 text-red-700 dark:text-red-300'}`}
                     >
                       <div className="flex flex-col gap-0.5 min-w-0">
@@ -1085,8 +1093,9 @@ export function PhoneTouchscreen({
                       {isConnError && (
                         <button
                           type="button"
-                          onClick={() => void executeSubmit()}
-                          className="inline-flex items-center gap-1 shrink-0 font-semibold text-amber-900 dark:text-amber-200 hover:underline cursor-pointer"
+                          disabled={submitting}
+                          onClick={() => formRef.current?.requestSubmit()}
+                          className="inline-flex items-center gap-1 shrink-0 font-semibold text-amber-900 dark:text-amber-200 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <RefreshCw className="w-3 h-3" aria-hidden="true" />
                           <span>{'Retry'}</span>
@@ -1137,8 +1146,9 @@ export function PhoneTouchscreen({
                   {needsBootstrap && (
                     <button
                       type="button"
+                      disabled={submitting}
                       onClick={() => onModeChange(mode === 'bootstrap' ? 'login' : 'bootstrap')}
-                      className="w-full text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 pt-1 cursor-pointer transition-colors"
+                      className="w-full text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 pt-1 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {mode === 'bootstrap'
                         ? 'Already have an account? Sign in'
