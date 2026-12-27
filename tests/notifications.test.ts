@@ -16,6 +16,7 @@ import {
   buildWebhookBody,
   decryptSecret,
   encryptSecret,
+  enqueueEventNotifications, getSmtpSettingsPublic, listWebhooks,
   isPrivateOrBlockedIp,
   notifyCollectorEvent,
   processDeliveryById,
@@ -512,4 +513,68 @@ it('rechecks legacy queued report addresses before automatic and manual delivery
   expect(smtp).not.toHaveBeenCalled();
   expect(db.prepare('SELECT status,retired_at FROM notification_deliveries WHERE id=?').get(stale))
     .toMatchObject({status:'failed',retired_at:expect.any(String)});
+});
+
+const alertMail = {
+  enabled: true, host: 'mail.example.invalid', port: 587, security: 'starttls' as const, username: 'ops',
+  fromAddress: 'alerts@example.invalid', alertRecipients: 'old@example.invalid,keep@example.invalid',
+};
+const testAlert = { eventType: 'alert' as const, title: 'High cost', severity: 'warning' as const,
+  message: 'Test', occurredAt: '2026-01-01T00:00:00Z' };
+
+it.each(['alert', 'collector'] as const)('retires removed %s recipients permanently without affecting tests or retained addresses', async eventType => {
+  saveSmtpSettings(alertMail);
+  const [removed, kept] = enqueueEventNotifications({ ...testAlert, eventType });
+  const test = enqueueDelivery({ channel: 'smtp', eventType: 'test', target: 'old@example.invalid',
+    subject: 'Test', payload: { ...testAlert, eventType: 'test' } });
+  db.prepare("UPDATE notification_deliveries SET status='retrying' WHERE id=?").run(removed);
+  saveSmtpSettings({ ...alertMail, alertRecipients: 'KEEP@example.invalid' });
+  saveSmtpSettings(alertMail);
+  const smtp = vi.fn(async () => {});
+  setNotificationTransportsForTest({ smtp });
+  await processDueNotificationDeliveries();
+  await expect(retryDeliveryManually(removed)).rejects.toMatchObject({ status: 409 });
+  expect(await processDeliveryById(removed)).toMatchObject({ status: 'failed', retired_at: expect.any(String), attempts: 0 });
+  expect(smtp).toHaveBeenCalledTimes(2);
+  for (const id of [kept, test]) expect((await processDeliveryById(id))?.status).toBe('sent');
+});
+
+it('blocks legacy alert jobs for unlisted addresses on both retry paths', async () => {
+  saveSmtpSettings({ ...alertMail, alertRecipients: '' });
+  const smtp = vi.fn(async () => {});
+  setNotificationTransportsForTest({ smtp });
+  const legacy = () => enqueueDelivery({ channel: 'smtp', eventType: 'alert', target: 'old@example.invalid',
+    subject: 'Test', payload: testAlert });
+  await expect(retryDeliveryManually(legacy())).rejects.toMatchObject({ status: 409 });
+  expect(await processDeliveryById(legacy())).toMatchObject({ status: 'failed', retired_at: expect.any(String) });
+  expect(smtp).not.toHaveBeenCalled();
+});
+
+it('blocks unsigned or fallback webhook sends until an unreadable endpoint secret is repaired', async () => {
+  const id = db.prepare("INSERT INTO notification_webhooks(name,url,signing_secret_enc) VALUES ('Ops','https://example.invalid','unreadable')").run().lastInsertRowid;
+  const [delivery] = enqueueEventNotifications(testAlert);
+  const webhook = vi.fn(async () => ({status: 200, ok: true}));
+  setNotificationTransportsForTest({ webhook });
+  vi.stubEnv('SMDR_WEBHOOK_SECRET', 'global');
+  try {
+    expect(await processDeliveryById(delivery)).toMatchObject({status:'retrying', last_error: expect.stringContaining('signing secret')});
+    expect(listWebhooks()[0].secretSource).toBe('unavailable');
+    expect(webhook).not.toHaveBeenCalled();
+    db.prepare('UPDATE notification_webhooks SET signing_secret_enc=? WHERE id=?').run(encryptSecret('new'), id);
+    expect((await retryDeliveryManually(delivery))?.status).toBe('sent');
+    expect(webhook).toHaveBeenCalledTimes(1);
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it('does not try an empty SMTP password when the stored password cannot be read', async () => {
+  saveSmtpSettings({ ...alertMail, password: 'example' });
+  db.exec("UPDATE system_settings SET value='unreadable' WHERE key='notif_smtp_password_enc'");
+  const smtp = vi.fn(async () => {});
+  setNotificationTransportsForTest({ smtp });
+  const [delivery] = enqueueEventNotifications(testAlert);
+  expect(await processDeliveryById(delivery)).toMatchObject({status:'retrying', last_error: expect.stringContaining('password')});
+  expect(getSmtpSettingsPublic().passwordSource).toBe('unavailable');
+  expect(smtp).not.toHaveBeenCalled();
+  saveSmtpSettings({ ...alertMail, password: 'new' });
+  expect((await retryDeliveryManually(delivery))?.status).toBe('sent');
 });

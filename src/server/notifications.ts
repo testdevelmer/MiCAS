@@ -25,14 +25,14 @@ export interface SmtpSettingsPublic {
   fromAddress: string;
   alertRecipients: string;
   hasPassword: boolean;
-  passwordSource: 'env' | 'stored' | 'none';
+  passwordSource: 'env' | 'stored' | 'none' | 'unavailable';
   sendmailFallbackConfigured: boolean;
   secretsKeyConfigured: boolean;
 }
 
 interface SmtpSettingsInternal extends Omit<SmtpSettingsPublic, 'hasPassword' | 'passwordSource' | 'sendmailFallbackConfigured' | 'secretsKeyConfigured'> {
   password: string | null;
-  passwordSource: 'env' | 'stored' | 'none';
+  passwordSource: 'env' | 'stored' | 'none' | 'unavailable';
 }
 
 export interface WebhookPublic {
@@ -43,7 +43,7 @@ export interface WebhookPublic {
   events: NotificationEventType[];
   enabled: boolean;
   hasSecret: boolean;
-  secretSource: 'stored' | 'env' | 'none';
+  secretSource: 'stored' | 'env' | 'none' | 'unavailable';
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -204,7 +204,7 @@ function getSmtpSettingsInternal(): SmtpSettingsInternal {
   if (decrypted) {
     return { enabled, host, port, security, username, fromAddress, alertRecipients, password: decrypted, passwordSource: 'stored' };
   }
-  return { enabled, host, port, security, username, fromAddress, alertRecipients, password: null, passwordSource: 'none' };
+  return { enabled, host, port, security, username, fromAddress, alertRecipients, password: null, passwordSource: storedEnc ? 'unavailable' : 'none' };
 }
 
 export function getSmtpSettingsPublic(): SmtpSettingsPublic {
@@ -222,18 +222,21 @@ export function getSmtpSettingsPublic(): SmtpSettingsPublic {
     username: internal.username,
     fromAddress: internal.fromAddress,
     alertRecipients: internal.alertRecipients,
-    hasPassword: internal.passwordSource !== 'none',
+    hasPassword: Boolean(internal.password),
     passwordSource: internal.passwordSource,
     sendmailFallbackConfigured: sendmailConfigured,
     secretsKeyConfigured: hasConfiguredSecretsKey,
   };
 }
 
+const ALERT_RECIPIENT_REMOVED = 'Recipient removed from alert settings.';
+
 export function saveSmtpSettings(input: z.infer<typeof smtpSettingsSchema>): SmtpSettingsPublic {
   if (input.fromAddress && !isSingleEmailAddress(input.fromAddress)) {
     throw new Error('From address must be a single valid email address.');
   }
-  if (input.alertRecipients && parseEmailList(input.alertRecipients) === null) {
+  const recipients = parseEmailList(input.alertRecipients);
+  if (!recipients) {
     throw new Error('Alert recipients must be comma-separated valid email addresses (max 20).');
   }
   if (input.enabled && (!input.host || !input.fromAddress)) {
@@ -248,6 +251,13 @@ export function saveSmtpSettings(input: z.infer<typeof smtpSettingsSchema>): Smt
     setSetting('notif_smtp_username', input.username);
     setSetting('notif_smtp_from', input.fromAddress);
     setSetting('notif_alert_recipients', input.alertRecipients);
+    // Removing and later re-adding an address must not resurrect old events.
+    db.prepare(`UPDATE notification_deliveries SET status='failed', retired_at=datetime('now'),
+        last_error=?, updated_at=datetime('now')
+      WHERE channel='smtp' AND event_type IN ('alert','collector')
+        AND status != 'sent' AND retired_at IS NULL
+        AND lower(trim(target)) NOT IN (SELECT value FROM json_each(?))`)
+      .run(ALERT_RECIPIENT_REMOVED, JSON.stringify(recipients));
 
     if (input.clearPassword) {
       setSetting('notif_smtp_password_enc', '');
@@ -274,7 +284,8 @@ function mapWebhookRow(row: WebhookRow): WebhookPublic {
   }
   const hasStoredSecret = Boolean(decryptSecret(row.signing_secret_enc));
   const hasEnvSecret = Boolean(process.env.SMDR_WEBHOOK_SECRET?.trim());
-  const secretSource: WebhookPublic['secretSource'] = hasStoredSecret ? 'stored' : hasEnvSecret ? 'env' : 'none';
+  const secretSource: WebhookPublic['secretSource'] = hasStoredSecret ? 'stored'
+    : row.signing_secret_enc ? 'unavailable' : hasEnvSecret ? 'env' : 'none';
   return {
     id: row.id,
     name: row.name,
@@ -282,7 +293,7 @@ function mapWebhookRow(row: WebhookRow): WebhookPublic {
     format: row.format,
     events,
     enabled: Boolean(row.enabled),
-    hasSecret: secretSource !== 'none',
+    hasSecret: secretSource === 'env' || secretSource === 'stored',
     secretSource,
     createdBy: row.created_by,
     createdAt: row.created_at,
@@ -510,6 +521,9 @@ export function signWebhookBody(bodyText: string, secret: string): string {
 function getWebhookSigningSecret(row: WebhookRow): string | null {
   const stored = decryptSecret(row.signing_secret_enc);
   if (stored) return stored;
+  if (row.signing_secret_enc) {
+    throw new Error('Saved webhook signing secret is unavailable. Restore the server key or replace the secret.');
+  }
   const envSecret = process.env.SMDR_WEBHOOK_SECRET?.trim();
   return envSecret || null;
 }
@@ -618,6 +632,9 @@ async function sendViaSmtp(opts: {
   text: string;
   attachment?: { filename: string; content: Buffer };
 }): Promise<void> {
+  if (opts.settings.username && opts.settings.passwordSource === 'unavailable') {
+    throw new Error('Saved SMTP password is unavailable. Restore the server key or replace the password.');
+  }
   if (smtpTransportOverride) {
     await smtpTransportOverride(opts);
     return;
@@ -761,6 +778,7 @@ function postPinnedWebhook(
 }
 
 async function sendViaWebhook(row: WebhookRow, deliveryId: number, payload: NotificationPayload): Promise<number> {
+  const secret = getWebhookSigningSecret(row);
   const target = webhookTransportOverride ? null : await resolveValidatedWebhookTarget(row.url);
   const bodyObj = buildWebhookBody(row.format, payload);
   const bodyText = JSON.stringify(bodyObj);
@@ -770,7 +788,6 @@ async function sendViaWebhook(row: WebhookRow, deliveryId: number, payload: Noti
     'X-MiCAS-Event': payload.eventType,
     'X-MiCAS-Delivery-Id': String(deliveryId),
   };
-  const secret = getWebhookSigningSecret(row);
   if (secret) {
     headers['X-MiCAS-Signature'] = signWebhookBody(bodyText, secret);
   }
@@ -940,16 +957,25 @@ export function processDeliveryById(deliveryId: number): Promise<NotificationDel
 }
 
 // Existing queues and restored snapshots may predate recipient retirement.
-// Check the current schedule before a worker or manual retry can send a report.
-function isRetiredReportDelivery(row: NotificationDeliveryRow): boolean {
+// Recheck the appropriate recipient list for workers and manual retries.
+function isRetiredDelivery(row: NotificationDeliveryRow): boolean {
   if (row.retired_at) return true;
-  if (row.event_type !== 'report' || row.channel === 'webhook' || !row.source_id?.startsWith('schedule-run:')) return false;
-  const recipients = db.prepare(`SELECT s.recipients FROM report_schedule_runs r
-    JOIN report_schedules s ON s.id=r.schedule_id WHERE r.id=?`)
-    .pluck().get(row.source_id.slice('schedule-run:'.length)) as string | undefined;
+  let recipients: string | undefined;
+  let reason: string;
+  if (row.channel === 'smtp' && (row.event_type === 'alert' || row.event_type === 'collector')) {
+    recipients = getSetting('notif_alert_recipients');
+    reason = ALERT_RECIPIENT_REMOVED;
+  } else if (row.event_type === 'report' && row.channel !== 'webhook' && row.source_id?.startsWith('schedule-run:')) {
+    recipients = db.prepare(`SELECT s.recipients FROM report_schedule_runs r
+      JOIN report_schedules s ON s.id=r.schedule_id WHERE r.id=?`)
+      .pluck().get(row.source_id.slice('schedule-run:'.length)) as string | undefined;
+    reason = 'Recipient removed from report schedule.';
+  } else {
+    return false;
+  }
   if (recipients && parseEmailList(recipients)?.includes(row.target.trim().toLowerCase())) return false;
   db.prepare(`UPDATE notification_deliveries SET status='failed', retired_at=datetime('now'),
-    last_error='Recipient removed from report schedule.', updated_at=datetime('now') WHERE id=?`).run(row.id);
+    last_error=?, updated_at=datetime('now') WHERE id=?`).run(reason, row.id);
   return true;
 }
 
@@ -961,7 +987,7 @@ async function deliver(deliveryId: number): Promise<NotificationDeliveryRow | nu
     .prepare('SELECT * FROM notification_deliveries WHERE id = ?')
     .get(deliveryId) as NotificationDeliveryRow | undefined;
   if (!row || row.status === 'sent') return row ?? null;
-  if (isRetiredReportDelivery(row)) {
+  if (isRetiredDelivery(row)) {
     return db.prepare('SELECT * FROM notification_deliveries WHERE id=?').get(deliveryId) as NotificationDeliveryRow;
   }
 
@@ -1104,8 +1130,8 @@ export async function retryDeliveryManually(deliveryId: number): Promise<Notific
     throw Object.assign(new Error(existing.status === 'sent' ? 'This delivery was already sent.' : 'Delivery is already in progress.'), { status: 409 });
   }
 
-  if (isRetiredReportDelivery(existing)) {
-    throw Object.assign(new Error('This recipient was removed from the schedule.'), { status: 409 });
+  if (isRetiredDelivery(existing)) {
+    throw Object.assign(new Error(existing.event_type === 'report' ? 'This recipient was removed from the schedule.' : ALERT_RECIPIENT_REMOVED), { status: 409 });
   }
   if (existing.channel === 'webhook' && !existing.webhook_id) {
     throw Object.assign(new Error('The original webhook destination is no longer available.'), { status: 409 });
