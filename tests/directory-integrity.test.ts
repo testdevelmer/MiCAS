@@ -246,3 +246,60 @@ it('updates open call owners on each side of a scheduled transfer and leaves loc
   expect(db.prepare("SELECT employee_id FROM logical_calls WHERE called_party='5100' ORDER BY started_at").pluck().all())
     .toEqual([null, current, next]);
 });
+
+it('requires an explicit handoff instead of taking an occupied number during employee creation or a move', async () => {
+  const { current } = await scheduleTransfer();
+  const profile = { siteId, pbxId, departmentId: null, employeeCode: 'NEW', fullName: 'New Employee' };
+  const occupied = { ...profile, extensionNumber: '5100' };
+  expect((await send('/organization/employees', occupied)).status).toBe(409);
+  const { id } = await (await send('/organization/employees', { ...profile, extensionNumber: '5102' })).json();
+  expect((await send('/organization/employees/' + id, occupied, 'PUT')).status).toBe(409);
+  expect((await directory()).extensions.map((ext: {assigned_employee_id:number}) => ext.assigned_employee_id)).toEqual([current, id]);
+});
+
+it('rejects a stale employee move even if there is only one active desk left', async () => {
+  const { current } = await scheduleTransfer();
+  const path = '/organization/employees/' + current;
+  const profile = { siteId, pbxId, departmentId: null, employeeCode: 'NOW', fullName: 'Current Holder' };
+  const expectedAssignmentId = (await directory()).extensions[0].assignment_id;
+  expect((await send(path, { ...profile, expectedAssignmentId, extensionNumber: '5102' }, 'PUT')).status).toBe(200);
+  const stale = await send(path, { ...profile, expectedAssignmentId, extensionNumber: '', fullName: 'Stale Name' }, 'PUT');
+  expect(stale.status).toBe(409);
+  expect((await directory()).extensions[1]).toMatchObject({ assigned_employee: 'Current Holder', extension_number: '5102' });
+});
+
+it('keeps independent cost centers on profile edits and applies changed defaults to past desks only for open calls', async () => {
+  const { current } = await scheduleTransfer();
+  const center = (code: string) => Number(db.prepare('INSERT INTO cost_centers(code,name) VALUES (?,?)').run(code,code).lastInsertRowid);
+  const old = center('OLD'), updated = center('NEW'), manual = center('MANUAL'), project = center('PROJECT');
+  db.prepare('UPDATE employees SET cost_center_id=? WHERE id=?').run(old, current);
+  db.prepare("INSERT INTO account_codes(code,description,cost_center_id) VALUES ('AC01','Work',?)").run(project);
+  const insert = db.prepare(`INSERT INTO logical_calls(correlation_key,pbx_id,site_id,started_at,ended_at,direction,
+    destination_type,outcome,billing_status,calling_party,called_party,employee_id,cost_center_id,account_code)
+    VALUES (?,?,?,?,'2024-01-01','OUTBOUND','LOCAL','ANSWERED','RATED',?,'T001',?,?,?)`);
+  db.exec("INSERT INTO billing_periods(period_code,start_date,end_date,status) VALUES('2024-02','2024-02-01','2024-02-29','locked')");
+  insert.run('manual', pbxId, siteId, '2024-01-01', '5100', current, manual, '');
+  insert.run('other', pbxId, siteId, '2024-01-02', '5900', current, old, '');
+  insert.run('project', pbxId, siteId, '2024-01-03', '5100', current, project, ' ac01 ');
+  insert.run('locked', pbxId, siteId, '2024-02-01', '5100', current, old, '');
+  const profile = { siteId, departmentId: null, employeeCode: 'NOW', fullName: 'Renamed Holder' };
+  const path = '/organization/employees/' + current;
+  const costs = () => db.prepare('SELECT cost_center_id FROM logical_calls ORDER BY id').pluck().all();
+  expect((await send(path, profile, 'PUT')).status).toBe(200);
+  expect(costs()).toEqual([manual,old,project,old]);
+  expect((await send(path, { ...profile, costCenterId: updated }, 'PUT')).status).toBe(200);
+  expect(costs()).toEqual([manual,updated,project,old]);
+});
+
+it.each(['CREATE_EMPLOYEE', 'IMPORT_EMPLOYEES', 'CREATE_EXTENSION'])('rolls back %s when the audit entry fails', async action => {
+  db.exec(`CREATE TEMP TRIGGER fail_directory_audit BEFORE INSERT ON audit_logs WHEN NEW.action='${action}'
+    BEGIN SELECT RAISE(ABORT,'Audit unavailable'); END;`);
+  const result = action === 'CREATE_EXTENSION'
+    ? await send('/organization/extensions', { pbxId, extensionNumber: '7200' })
+    : action === 'IMPORT_EMPLOYEES'
+      ? await send('/organization/employees/import', { siteId, pbxId, rowsText: 'ET,Employee Test,,,7200' })
+      : await send('/organization/employees', { siteId, pbxId, departmentId: null, employeeCode: 'ET', fullName: 'Employee Test', extensionNumber: '7200' });
+  expect(result.status).toBe(500);
+  expect((await directory()).employees).toEqual([]);
+  expect((await directory()).extensions).toEqual([]);
+});

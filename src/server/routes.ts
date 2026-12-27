@@ -7318,6 +7318,15 @@ const employeeSchema = z.object({
   effectiveFrom: z.string().refine(isValidIsoDate).optional(),
 });
 
+// Employee forms can claim a free number. Transfers require a deliberate
+// effective date or the dedicated extension editor.
+function requireFreeExtension(extensionId: number) {
+  if (db.prepare(`SELECT 1 FROM extension_assignments ea
+      WHERE ea.extension_id = @extensionId AND ${activeAssignment}`).get({ extensionId, day: assignmentDay() })) {
+    throw Object.assign(new Error('Extension already assigned. Use Extensions & History to change the holder.'), { status: 409 });
+  }
+}
+
 // Both individual and bulk creation run inside their caller's transaction.
 function insertEmployee(d: z.infer<typeof employeeSchema>) {
   const newId = Number(
@@ -7337,6 +7346,7 @@ function insertEmployee(d: z.infer<typeof employeeSchema>) {
             .prepare("INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, ?, ?, 'station')")
             .run(d.pbxId, cleanExt, d.fullName.trim()).lastInsertRowid
         );
+    if (extRow && !d.effectiveFrom) requireFreeExtension(extId);
     const priorHolderNames = extRow ? getActiveExtensionHolderNames(extId) : [];
     const effFrom = d.effectiveFrom || resolveDefaultEffectiveFrom(extId, d.pbxId, cleanExt);
     setExtensionHolder(extId, newId, effFrom);
@@ -7451,8 +7461,11 @@ apiRouter.post('/organization/employees', requireAuth, requireRole('System Admin
     res.status(404).json({ error: 'Selected PBX controller not found.' });
     return;
   }
-  const empId = db.transaction(() => insertEmployee(d))();
-  logAudit(req.user!.username, 'CREATE_EMPLOYEE', 'employees', empId, `${d.fullName} (${d.employeeCode})`);
+  const empId = db.transaction(() => {
+    const id = insertEmployee(d);
+    logAudit(req.user!.username, 'CREATE_EMPLOYEE', 'employees', id, `${d.fullName} (${d.employeeCode})`);
+    return id;
+  }).immediate();
   res.status(201).json({ id: empId });
 });
 
@@ -7462,8 +7475,8 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
     res.status(400).json({ error: 'Invalid employee ID.' });
     return;
   }
-  const existing = db.prepare('SELECT id, employee_code, full_name FROM employees WHERE id = ?').get(id) as
-    | { id: number; employee_code: string; full_name: string }
+  const existing = db.prepare('SELECT id, employee_code, full_name, department_id, cost_center_id FROM employees WHERE id = ?').get(id) as
+    | { id: number; employee_code: string; full_name: string; department_id: number | null; cost_center_id: number | null }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Employee not found.' });
@@ -7477,6 +7490,7 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
     costCenterId: z.number().int().positive().nullable().optional(),
     siteId: z.number().int().positive(),
     pbxId: z.number().int().positive().nullable().optional(),
+    expectedAssignmentId: z.number().int().positive().nullable().optional(),
     extensionNumber: z.string().trim().max(16).optional().or(z.literal('')).or(z.null()),
     effectiveFrom: z.string().refine(isValidIsoDate).optional().or(z.literal('')),
   });
@@ -7520,50 +7534,44 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
 
   let syncedCalls = 0;
   db.transaction(() => {
-    const costCenterUpdate =
-      d.costCenterId !== undefined
-        ? d.costCenterId
-        : (db.prepare('SELECT cost_center_id FROM employees WHERE id = ?').get(id) as { cost_center_id: number | null } | undefined)
-            ?.cost_center_id ?? null;
+    const costCenterUpdate = d.costCenterId === undefined ? existing.cost_center_id : d.costCenterId;
 
     db.prepare(
       'UPDATE employees SET employee_code = ?, full_name = ?, email = ?, department_id = ?, cost_center_id = ?, site_id = ? WHERE id = ?'
     ).run(cleanCode, cleanName, d.email ? d.email.trim() : null, d.departmentId, costCenterUpdate, d.siteId, id);
 
-    // Sync department_id on open-period calls attributed to this employee
-    const deptSync = db
-      .prepare(
-        `UPDATE logical_calls
-         SET department_id = ?
-         WHERE employee_id = ?
-           AND id IN (
-             SELECT lc.id FROM logical_calls lc
-             LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
-             WHERE COALESCE(bp.status, 'open') = 'open'
-               AND NOT EXISTS (
-                 SELECT 1 FROM billing_periods bp_lock
-                 WHERE bp_lock.status = 'locked'
-                   AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
-                   AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
-               )
-           )`
-      )
-      .run(d.departmentId, id);
-    syncedCalls += deptSync.changes;
+    // A profile change follows the employee across past and present desks.
+    // Only inherited costs follow a changed default. Project mappings take priority.
+    if (existing.department_id !== d.departmentId || existing.cost_center_id !== costCenterUpdate) {
+      syncedCalls += db.prepare(`UPDATE logical_calls AS lc SET department_id = @department,
+          cost_center_id = CASE WHEN @previous IS NOT @center
+              AND (lc.cost_center_id IS NULL OR lc.cost_center_id IS @previous)
+            THEN COALESCE((SELECT ac.cost_center_id FROM account_codes ac
+              WHERE LOWER(TRIM(ac.code)) = LOWER(NULLIF(TRIM(lc.account_code), ''))
+              ORDER BY ac.id LIMIT 1), @center)
+            ELSE lc.cost_center_id END
+        WHERE lc.employee_id = @id AND ${callIsOpenSql}`)
+        .run({ id, department: d.departmentId, previous: existing.cost_center_id, center: costCenterUpdate }).changes;
+    }
 
     const currentAssigns = db
       .prepare(
-        `SELECT ea.extension_id, ext.pbx_id, ext.extension_number
+        `SELECT ea.id AS assignment_id, ea.extension_id, ext.pbx_id, ext.extension_number
          FROM extension_assignments ea
          JOIN extensions ext ON ext.id = ea.extension_id
          WHERE ea.employee_id = @id AND ${activeAssignment}`
       )
       .all({ id, day: assignmentDay() }) as Array<{
+      assignment_id: number;
       extension_id: number;
       pbx_id: number;
       extension_number: string;
     }>;
 
+    if (cleanExt !== undefined && d.expectedAssignmentId !== undefined &&
+        (currentAssigns.length > 1 || (currentAssigns[0]?.assignment_id ?? null) !== d.expectedAssignmentId)) {
+      throw Object.assign(new Error('This employee’s assignment changed. Refresh the directory and reopen the employee.'), { status: 409 });
+    }
     const current = currentAssigns.find(a => a.pbx_id === d.pbxId && a.extension_number.trim() === cleanExt);
     if (cleanExt !== undefined && !current && currentAssigns.length > 1) {
       throw Object.assign(new Error('This employee has multiple extensions. Edit the specific extension in Extensions & History.'), { status: 409 });
@@ -7571,12 +7579,13 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
     if (cleanExt === undefined || current) {
       for (const cur of currentAssigns) {
         if (cur === current && d.effectiveFrom) {
-          setExtensionHolder(cur.extension_id, id, d.effectiveFrom, true);
+          if (setExtensionHolder(cur.extension_id, id, d.effectiveFrom, true)) {
+            syncedCalls += syncOpenCallsForExtension(cur.pbx_id, cur.extension_number);
+          }
         }
         if (cleanName !== existing.full_name) {
           syncExtensionLabelForHolder(cur.extension_id, cleanName, [existing.full_name]);
         }
-        syncedCalls += syncOpenCallsForExtension(cur.pbx_id, cur.extension_number);
       }
     } else {
       // Moving an employee should not backdate the transfer to an unrelated
@@ -7592,6 +7601,7 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
         const targetExtId = extRow?.id ?? Number(db
           .prepare("INSERT INTO extensions (pbx_id, extension_number, label, extension_type) VALUES (?, ?, ?, 'station')")
           .run(d.pbxId, cleanExt, cleanName).lastInsertRowid);
+        if (extRow && !d.effectiveFrom) requireFreeExtension(targetExtId);
         const priorHolderNames = getActiveExtensionHolderNames(targetExtId);
         const effFrom = d.effectiveFrom || (currentAssigns.length ? transferDate : resolveDefaultEffectiveFrom(targetExtId, d.pbxId, cleanExt));
         setExtensionHolder(targetExtId, id, effFrom);
@@ -7616,9 +7626,8 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
            ) = ?`
       ).run(cleanName, existing.full_name.trim(), id);
     }
-  })();
-
-  logAudit(req.user!.username, 'UPDATE_EMPLOYEE', 'employees', id, `Updated employee ${cleanName} (${cleanCode})`);
+    logAudit(req.user!.username, 'UPDATE_EMPLOYEE', 'employees', id, `Updated employee ${cleanName} (${cleanCode})`);
+  }).immediate();
   res.json({ ok: true, syncedCalls });
 });
 
@@ -7653,14 +7662,14 @@ apiRouter.delete('/organization/employees/:id', requireAuth, requireRole('System
     for (const ext of affectedExtensions) {
       syncOpenCallsForExtension(ext.pbx_id, ext.extension_number);
     }
-  })();
-  logAudit(
-    req.user!.username,
-    'DELETE_EMPLOYEE',
-    'employees',
-    id,
-    `Deleted employee ${existing.full_name} (${existing.employee_code})`
-  );
+    logAudit(
+      req.user!.username,
+      'DELETE_EMPLOYEE',
+      'employees',
+      id,
+      `Deleted employee ${existing.full_name} (${existing.employee_code})`
+    );
+  }).immediate();
   res.json({ deleted: true });
 });
 
@@ -7955,9 +7964,9 @@ apiRouter.post('/organization/extensions', requireAuth, requireRole('System Admi
       setExtensionHolder(createdId, assignedEmp.id, effFrom);
       syncOpenCallsForExtension(d.pbxId, cleanExt, effFrom);
     }
+    logAudit(req.user!.username, 'CREATE_EXTENSION', 'extensions', createdId, `Added ext ${d.extensionNumber} on PBX #${d.pbxId}`);
     return createdId;
-  })();
-  logAudit(req.user!.username, 'CREATE_EXTENSION', 'extensions', extId, `Added ext ${d.extensionNumber} on PBX #${d.pbxId}`);
+  }).immediate();
   res.status(201).json({ id: extId });
 });
 
@@ -8038,9 +8047,8 @@ apiRouter.put('/organization/extensions/:id', requireAuth, requireRole('System A
     if (existing.pbx_id !== d.pbxId || existing.extension_number.trim() !== cleanExt) {
       syncedCalls += syncOpenCallsForExtension(d.pbxId, cleanExt);
     }
-  })();
-
-  logAudit(req.user!.username, 'UPDATE_EXTENSION', 'extensions', id, `Updated ext ${d.extensionNumber} on PBX #${d.pbxId}`);
+    logAudit(req.user!.username, 'UPDATE_EXTENSION', 'extensions', id, `Updated ext ${d.extensionNumber} on PBX #${d.pbxId}`);
+  }).immediate();
   res.json({ ok: true, syncedCalls });
 });
 
@@ -8061,14 +8069,14 @@ apiRouter.delete('/organization/extensions/:id', requireAuth, requireRole('Syste
   db.transaction(() => {
     db.prepare('DELETE FROM extensions WHERE id = ?').run(id);
     syncedCalls = syncOpenCallsForExtension(existing.pbx_id, existing.extension_number);
-  })();
-  logAudit(
-    req.user!.username,
-    'DELETE_EXTENSION',
-    'extensions',
-    id,
-    `Deleted extension ${existing.extension_number} from PBX #${existing.pbx_id}`
-  );
+    logAudit(
+      req.user!.username,
+      'DELETE_EXTENSION',
+      'extensions',
+      id,
+      `Deleted extension ${existing.extension_number} from PBX #${existing.pbx_id}`
+    );
+  }).immediate();
   res.json({ deleted: true, syncedCalls });
 });
 
@@ -8108,8 +8116,8 @@ apiRouter.post('/organization/extensions/:id/assign', requireAuth, requireRole('
     setExtensionHolder(id, emp.id, effFrom, Boolean(parsed.data.effectiveFrom));
     syncExtensionLabelForHolder(id, emp.full_name, priorHolderNames);
     syncedCalls = syncOpenCallsForExtension(ext.pbx_id, ext.extension_number);
-  })();
-  logAudit(req.user!.username, 'ASSIGN_EXTENSION', 'extensions', id, `Assigned ext ${ext.extension_number} to ${emp.full_name}`);
+    logAudit(req.user!.username, 'ASSIGN_EXTENSION', 'extensions', id, `Assigned ext ${ext.extension_number} to ${emp.full_name}`);
+  }).immediate();
   res.json({ assigned: true, syncedCalls });
 });
 
@@ -8132,8 +8140,8 @@ apiRouter.post('/organization/extensions/:id/unassign', requireAuth, requireRole
     const todayIso = assignmentDay();
     changes = setExtensionHolder(id, null, todayIso);
     syncedCalls = syncOpenCallsForExtension(ext.pbx_id, ext.extension_number);
-  })();
-  logAudit(req.user!.username, 'UNASSIGN_EXTENSION', 'extensions', id, `Closed ${changes} active assignment(s) for ext ${ext.extension_number}`);
+    logAudit(req.user!.username, 'UNASSIGN_EXTENSION', 'extensions', id, `Closed ${changes} active assignment(s) for ext ${ext.extension_number}`);
+  }).immediate();
   res.json({ unassigned: changes > 0, syncedCalls });
 });
 
@@ -8192,7 +8200,7 @@ apiRouter.post('/organization/employees/import', requireAuth, requireRole('Syste
   const rejected: string[] = [];
   const columnOrder = fields.map((key, index) => header ? headings.indexOf(key) : index);
 
-  db.transaction(() => {
+  const imported = db.transaction(() => {
     for (const { values, raw, line } of rows) {
       const skip = (reason: string) => {
         if (errors.length < 20) errors.push(`Line ${line}: ${reason}`);
@@ -8241,12 +8249,13 @@ apiRouter.post('/organization/employees/import', requireAuth, requireRole('Syste
       insertEmployee(employee.data);
       knownCodes.add(code);
     }
-  })();
-
+    const skipped = rejected.length;
+    const imported = rows.length - skipped;
+    logAudit(req.user!.username, 'IMPORT_EMPLOYEES', 'employees', null, `Bulk imported ${imported} employee(s), skipped ${skipped}`);
+    return imported;
+  }).immediate();
   const skipped = rejected.length;
-  const imported = rows.length - skipped;
   const retryText = skipped && header ? [header.raw, ...rejected].join('\n') : rejected.join('\n');
-  logAudit(req.user!.username, 'IMPORT_EMPLOYEES', 'employees', null, `Bulk imported ${imported} employee(s), skipped ${skipped}`);
   res.status(201).json({ imported, skipped, errors, retryText });
 });
 
