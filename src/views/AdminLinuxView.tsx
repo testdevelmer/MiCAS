@@ -1,3 +1,4 @@
+import { BACKUP_LIMIT, uploadLimitMessage } from '../lib/upload-limits.ts';
 import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
 import { WIZARD_STEPS, ACCEPTANCE_ITEMS, type CommissioningState } from '../lib/commissioning.ts';
 import {
@@ -195,6 +196,7 @@ export function AdminLinuxView({
   const [password, setPassword] = useState('');
 
   // Backup & Restore state
+  const [fileError, setFileError] = useState('');
   const [selectedBackupFile, setSelectedBackupFile] = useState<File | null>(null);
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -1269,7 +1271,7 @@ export function AdminLinuxView({
                     Restore Database from Backup
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                    Upload a downloaded <span className="font-mono">.db</span> backup file to restore call records,
+                    Upload a downloaded <span className="font-mono">.db</span> backup (up to 50 MiB) to restore call records,
                     tariffs, PBX setup, and settings. A safety checkpoint is saved automatically before replacement.
                   </p>
                 </div>
@@ -1281,18 +1283,22 @@ export function AdminLinuxView({
                 ) : (
                   <div className="space-y-3 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
-                      <label className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] cursor-pointer font-medium whitespace-nowrap">
+                      <label className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] cursor-pointer focus-within:ring-2 focus-within:ring-[var(--dashboard-accent)] font-medium whitespace-nowrap">
                         <Upload className="w-3.5 h-3.5" />
                         <span>Choose Backup File</span>
                         <input
                           ref={restoreInputRef}
                           type="file"
                           accept=".db,.sqlite,.sqlite3"
-                          className="hidden"
+                          className="sr-only"
+                          disabled={restoring}
                           onChange={(e) => {
                             const file = e.target.files?.[0] ?? null;
-                            setSelectedBackupFile(file);
                             setConfirmRestore(false);
+                            const oversized = file && file.size > BACKUP_LIMIT;
+                            setFileError(oversized ? uploadLimitMessage(BACKUP_LIMIT) : '');
+                            setSelectedBackupFile(oversized ? null : file);
+                            if (oversized) e.target.value = '';
                           }}
                         />
                       </label>
@@ -1303,6 +1309,7 @@ export function AdminLinuxView({
                       )}
                     </div>
 
+                    {fileError && <p role="alert" className="text-red-700 dark:text-red-300">{fileError}</p>}
                     {selectedBackupFile && !confirmRestore && (
                       <div className="flex items-center gap-2">
                         <button

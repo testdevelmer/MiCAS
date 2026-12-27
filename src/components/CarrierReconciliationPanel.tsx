@@ -1,3 +1,4 @@
+import { IMPORT_LIMIT, uploadLimitMessage } from '../lib/upload-limits.ts';
 import {
   AlertTriangle,
   Check,
@@ -371,6 +372,13 @@ export function CarrierReconciliationPanel({
     setNotice('');
     const request = ++previewRequest.current;
     setCsvPreview(null);
+    if (file.size > IMPORT_LIMIT) {
+      setUploadFile(null);
+      setPreviewLoading(false);
+      setErrorMsg(uploadLimitMessage(IMPORT_LIMIT));
+      e.target.value = '';
+      return;
+    }
     setUploadFile(file);
     setPreviewLoading(true);
     try {
@@ -699,7 +707,7 @@ export function CarrierReconciliationPanel({
 
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
             <label className="flex flex-col gap-1 md:col-span-2">
-              <span className="text-[11px] text-slate-600 dark:text-slate-400">CSV file (max 5 MB)</span>
+              <span className="text-[11px] text-slate-600 dark:text-slate-400">CSV file (max 5 MiB)</span>
               <input
                 ref={fileInputRef}
                 type="file"

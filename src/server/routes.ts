@@ -1,3 +1,4 @@
+import { BACKUP_LIMIT, IMPORT_LIMIT } from '../lib/upload-limits.ts';
 import { WIZARD_STEPS, ACCEPTANCE_ITEMS, type CommissioningState } from '../lib/commissioning.ts';
 import { activeAssignment, assignmentDay, directoryHolders, setExtensionHolder } from './extension-assignments.ts';
 import { fmtPhpCentavos } from '../lib/charge.ts';
@@ -104,12 +105,12 @@ import {
 
 const upload = multer({
   dest: IMPORTS_DIR,
-  limits: { fileSize: 5 * 1024 * 1024 },
+  limits: { fileSize: IMPORT_LIMIT },
 });
 
 const backupUpload = multer({
   dest: IMPORTS_DIR,
-  limits: { fileSize: 50 * 1024 * 1024 },
+  limits: { fileSize: BACKUP_LIMIT },
 });
 
 const timezoneSchema = z.string().trim().min(2).max(60).refine(zone => {

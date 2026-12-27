@@ -112,6 +112,18 @@ def check_ui(page, url, password):
     page.locator("[type=submit]").click()
     chart = page.get_by_role("img", name="Distribution of calls by direction")
     expect(chart).to_be_visible()
+    # Check real parser and multipart boundaries without importing any records.
+    endpoint = url + "/api/v1/smdr/import"
+    headers = {"X-Requested-With": "MiCAS"}
+    large_json = page.request.post(endpoint, headers=headers, data={"content": " " * (4 * 1024**2)})
+    assert large_json.status == 413 and "4 MiB" in large_json.json()["error"]
+    assert large_json.headers["cache-control"] == "no-store"
+    for extra, status, detail in [(0, 400, "Invalid PBX"), (1, 413, "5 MiB")]:
+        response = page.request.post(endpoint, headers=headers, multipart={
+            "pbxId": "0", "file": {"name": "boundary.log", "mimeType": "text/plain",
+                                  "buffer": b" " * (5 * 1024**2 + extra)}})
+        assert response.status == status and detail in response.json()["error"], response.text()[:180]
+
     direction = page.locator(".dash-direction")
     for width in (390, 320, 1440, 1920):
         resize(width)
@@ -370,6 +382,16 @@ def check_ui(page, url, password):
 
     # A changed retention selection must clear the old preview and confirmation.
     page.get_by_role("tab", name="Backups").click()
+    backup_input = page.get_by_label("Choose Backup File")
+    backup_input.focus()
+    expect(backup_input).to_be_focused()
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / "large.db"
+        with path.open("wb") as backup:
+            backup.truncate(50 * 1024**2 + 1)
+        backup_input.set_input_files(path)
+        expect(page.get_by_role("alert")).to_contain_text("50 MiB")
+        expect(backup_input).to_have_value("")
     with page.expect_response("**/admin/retention/preview") as preview:
         button("Run Archival & Purge Now").click()
     token = preview.value.json()["previewId"]

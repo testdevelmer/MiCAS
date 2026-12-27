@@ -47,7 +47,8 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
     const errBody = await res.json().catch(() => ({}));
     checkSession(generation);
     handleUnauthorizedIfNeeded(res.status, url);
-    throw new Error(errBody?.error || `Request failed (${res.status})`);
+    const fallback = res.status === 413 ? 'Request too large. Send fewer records or choose a smaller file.' : `Request failed (${res.status})`;
+    throw new Error(errBody?.error || fallback);
   }
   const result = await res.json() as T;
   checkSession(generation);

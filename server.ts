@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { BACKUP_LIMIT, IMPORT_LIMIT, JSON_LIMIT, uploadLimitMessage } from './src/lib/upload-limits.ts';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -80,11 +81,11 @@ async function bootstrapServer() {
     next();
   });
 
-  app.use(express.json({ limit: '4mb' }));
   app.use('/api', (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
+  app.use(express.json({ limit: JSON_LIMIT }));
   app.use('/api/v1', apiRouter);
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found' });
@@ -159,15 +160,24 @@ async function bootstrapServer() {
       }
       const errObj = err as { name?: string; code?: string; message?: string; status?: number };
       if (errObj?.name === 'MulterError') {
-        const message =
-          errObj.code === 'LIMIT_FILE_SIZE'
-            ? 'Uploaded file exceeds the allowed upload size limit.'
-            : errObj.message || 'File upload failed.';
-        res.status(400).json({ error: message });
+        if (errObj.code === 'LIMIT_FILE_SIZE') {
+          const max = req.route?.path === '/admin/backups/restore' ? BACKUP_LIMIT : IMPORT_LIMIT;
+          res.status(413).json({ error: uploadLimitMessage(max) });
+        } else {
+          res.status(errObj.code === 'LIMIT_FIELD_VALUE' ? 413 : 400).json({ error: errObj.message || 'File upload failed.' });
+        }
         return;
       }
-      const status = typeof errObj?.status === 'number' && errObj.status >= 400 ? errObj.status : 500;
-      console.error('Unhandled server error on', req.method, req.originalUrl, err);
+      if (errObj?.status === 413) {
+        res.status(413).json({ error: 'Request exceeds 4 MiB. Send fewer records or upload a smaller file.' });
+        return;
+      }
+      const status = typeof errObj?.status === 'number' && Number.isInteger(errObj.status)
+        && errObj.status >= 400 && errObj.status <= 599 ? errObj.status : 500;
+      // Do not include request bodies, query strings or raw errors containing user data.
+      if (status >= 500) console.error('Unhandled server error', {
+        method: req.method, route: req.route?.path, status, name: errObj?.name, code: errObj?.code,
+      });
       res.status(status).json({
         error: status >= 500 ? 'Internal server error' : errObj?.message || 'Request failed',
       });

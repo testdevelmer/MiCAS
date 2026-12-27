@@ -1,3 +1,4 @@
+import { IMPORT_LIMIT, uploadLimitMessage } from '../lib/upload-limits.ts';
 import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
 import { Check, Copy, RefreshCw, Upload } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -312,6 +313,10 @@ export function SmdrInspectorView({
     if (!canImport) return;
     setNotice('');
     setErrorMsg('');
+    if (file && file.size > IMPORT_LIMIT) {
+      setErrorMsg(uploadLimitMessage(IMPORT_LIMIT));
+      return;
+    }
     const scope = buildImportScope();
     if (!scope.ok) {
       setErrorMsg(scope.error);
@@ -970,7 +975,7 @@ export function SmdrInspectorView({
             <div>
               <h2 className="text-sm font-semibold">Import Historical SMDR Capture</h2>
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Choose the destination PBX and year before uploading a file or pasting lines. Keep leading spaces intact.
+                Choose the destination PBX and year before uploading a file (up to 5 MiB) or pasting lines. Keep leading spaces intact.
               </p>
             </div>
             <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2 text-xs">

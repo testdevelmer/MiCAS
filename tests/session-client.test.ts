@@ -39,3 +39,8 @@ it('handles session expiry during a password change without treating sign-in err
   await expect(apiFetch('/api/v1/auth/password')).rejects.toThrow();
   expect(expired).toHaveBeenCalledOnce();
 });
+
+it('explains a proxy upload limit even when the error response is HTML', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>Too large</html>', { status: 413 })));
+  await expect(apiFetch('/api/v1/smdr/import', { method: 'POST', body: new FormData() })).rejects.toThrow('smaller file');
+});
