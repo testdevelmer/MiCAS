@@ -255,6 +255,7 @@ export function ReportsAlertsView({
   const [refreshAlerts, setRefreshAlerts] = useState(0);
   const [ruleDrafts, setRuleDrafts] = useState<Record<number, string>>({});
   const [savingRuleId, setSavingRuleId] = useState<number | null>(null);
+  const [ackingAlertId, setAckingAlertId] = useState<number | null>(null);
   const [ackingAll, setAckingAll] = useState(false);
   const [confirmAckAll, setConfirmAckAll] = useState<{ count: number; throughId: number; scopeLabel: string } | null>(null);
   const [confirmDeleteReport, setConfirmDeleteReport] = useState<{ id: number; name: string } | null>(null);
@@ -275,6 +276,7 @@ export function ReportsAlertsView({
   const catalogSectionRef = useRef<HTMLElement | null>(null);
   const catalogRequest = useRef(0);
   const drillRequestRef = useRef(0);
+  const drillAbortRef = useRef<AbortController | null>(null);
   const copiedCsvTimerRef = useRef<number | null>(null);
   const [catalogHeight, setCatalogHeight] = useState<number | null>(null);
 
@@ -283,6 +285,9 @@ export function ReportsAlertsView({
       if (copiedCsvTimerRef.current !== null) {
         window.clearTimeout(copiedCsvTimerRef.current);
       }
+      drillRequestRef.current++;
+      drillAbortRef.current?.abort();
+      drillAbortRef.current = null;
     };
   }, []);
 
@@ -417,7 +422,18 @@ export function ReportsAlertsView({
     };
   }, [mode, request, filters.search]);
 
+  function closeDrilldown() {
+    drillRequestRef.current++;
+    drillAbortRef.current?.abort();
+    drillAbortRef.current = null;
+    setDrillLoading(false);
+    setDrillFilter(null);
+  }
+
   async function openReconciliationDrilldown(filter: ReportDrillFilter, title: string, trunkLabel = '', page = 1) {
+    drillAbortRef.current?.abort();
+    const controller = new AbortController();
+    drillAbortRef.current = controller;
     const requestId = ++drillRequestRef.current;
     setDrillPage(page);
     setDrillFilter(filter);
@@ -435,6 +451,7 @@ export function ReportsAlertsView({
         totals: ReconciliationTotals;
       }>('/api/v1/reports/drilldown', {
         method: 'POST',
+        signal: controller.signal,
         body: JSON.stringify({
           ...filter,
           departmentId: filter.departmentUnassigned ? 'unassigned' : filter.departmentId,
@@ -442,12 +459,13 @@ export function ReportsAlertsView({
           limit: 25,
         }),
       });
-      if (requestId === drillRequestRef.current) setDrillData(res);
+      if (!controller.signal.aborted && requestId === drillRequestRef.current) setDrillData(res);
     } catch (err) {
-      if (requestId === drillRequestRef.current) {
+      if (!controller.signal.aborted && requestId === drillRequestRef.current) {
         setDrillError(err instanceof Error ? err.message : 'Failed to load reconciliation calls');
       }
     } finally {
+      if (drillAbortRef.current === controller) drillAbortRef.current = null;
       if (requestId === drillRequestRef.current) setDrillLoading(false);
     }
   }
@@ -504,6 +522,8 @@ export function ReportsAlertsView({
       setSavedSite(null);
       setActiveSavedReport(null);
       loadReports();
+    } else {
+      closeDrilldown();
     }
   }, [mode, siteFilter]);
 
@@ -622,6 +642,8 @@ export function ReportsAlertsView({
   }
 
   async function handleAckAlert(id: number) {
+    if (ackingAlertId !== null || ackingAll) return;
+    setAckingAlertId(id);
     setErrorMsg('');
     try {
       await apiFetch(`/api/v1/alerts/${id}/acknowledge`, { method: 'POST' });
@@ -629,6 +651,8 @@ export function ReportsAlertsView({
       onAlertsChanged?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to acknowledge alert');
+    } finally {
+      setAckingAlertId(null);
     }
   }
 
@@ -803,7 +827,7 @@ export function ReportsAlertsView({
         </div>
 
         {notice && (
-          <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+          <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
             {notice}
           </div>
         )}
@@ -897,11 +921,12 @@ export function ReportsAlertsView({
                           ) : canAckAlerts ? (
                             <button
                               type="button"
+                              disabled={ackingAlertId !== null || ackingAll}
                               onClick={() => handleAckAlert(ev.id)}
-                              className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
+                              className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-60"
                             >
                               <Check aria-hidden="true" className="w-3.5 h-3.5" />
-                              <span>Acknowledge</span>
+                              <span>{ackingAlertId === ev.id ? 'Acknowledging...' : 'Acknowledge'}</span>
                             </button>
                           ) : (
                             <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
@@ -1325,7 +1350,7 @@ export function ReportsAlertsView({
       </div>
 
       {notice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+        <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
           {notice}
         </div>
       )}
@@ -2341,7 +2366,7 @@ export function ReportsAlertsView({
       {/* Reconciliation Calls Drill-Down Modal */}
       <Modal
         open={Boolean(drillFilter)}
-        onClose={() => setDrillFilter(null)}
+        onClose={closeDrilldown}
         ariaLabelledBy="reconciliation-drilldown-title"
         size="6xl"
         panelClassName="max-h-[88dvh] flex flex-col overflow-y-auto [overflow-wrap:anywhere]"
@@ -2362,7 +2387,7 @@ export function ReportsAlertsView({
                 onClick={() => {
                   if (!drillFilter) return;
                   const preset = buildCallPresetFromDrillFilter(drillFilter, drillTitle);
-                  setDrillFilter(null);
+                  closeDrilldown();
                   onNavigateCalls(preset);
                 }}
                 className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-semibold whitespace-nowrap shrink-0"
@@ -2373,7 +2398,7 @@ export function ReportsAlertsView({
             )}
             <button
               type="button"
-              onClick={() => setDrillFilter(null)}
+              onClick={closeDrilldown}
               className="glass-btn-secondary p-1.5 rounded-[11px] shrink-0"
               aria-label="Close drill-down"
             >

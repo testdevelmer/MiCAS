@@ -280,7 +280,8 @@ export function appendToDiskSpool(
       throw new Error('Refusing to append to non-regular spool file.');
     }
     if (st.size > 0 && st.size + entryBytes > maxBytes) {
-      rotateSpoolSegment(pbxId, new Date(Date.parse(ts) || Date.now()));
+      const parsedMs = Date.parse(ts);
+      rotateSpoolSegment(pbxId, new Date(Number.isFinite(parsedMs) ? parsedMs : Date.now()));
     }
   }
 

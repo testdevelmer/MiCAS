@@ -205,8 +205,10 @@ function countOpenAlerts(siteId: number | null, departmentScope: ReturnType<type
 }
 
 function isRegularFileInside(baseDir: string, filePath: string): boolean {
-  if (!filePath.startsWith(baseDir + path.sep)) return false;
-  const st = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedFile = path.resolve(filePath);
+  if (!resolvedFile.startsWith(resolvedBase + path.sep)) return false;
+  const st = fs.lstatSync(resolvedFile, { throwIfNoEntry: false });
   return Boolean(st?.isFile());
 }
 
@@ -9089,8 +9091,15 @@ apiRouter.get('/admin/backup/download', requireAuth, requireRole('System Adminis
 }));
 
 apiRouter.get('/admin/backups/:fileName', requireAuth, requireRole('System Administrator'), (req, res) => {
-  const cleanName = path.basename(String(req.params.fileName));
-  if (!isAllowedBackupFileName(cleanName)) {
+  const rawName = String(req.params.fileName);
+  const cleanName = path.basename(rawName);
+  if (
+    !cleanName ||
+    rawName !== cleanName ||
+    rawName.includes('\\') ||
+    rawName.includes('..') ||
+    !isAllowedBackupFileName(cleanName)
+  ) {
     res.status(400).json({ error: 'Invalid backup filename' });
     return;
   }

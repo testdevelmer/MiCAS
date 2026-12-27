@@ -201,12 +201,16 @@ export function SmdrInspectorView({
   const [burstSending, setBurstSending] = useState(false);
 
   const loadSequence = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
   const rawGridRef = useRef<HTMLDivElement | null>(null);
   const burstTimerRef = useRef<number | null>(null);
   const copiedRawTimerRef = useRef<number | null>(null);
   const auditAbortRef = useRef<AbortController | null>(null);
 
   async function loadData(page = pagination.page) {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     const sequence = ++loadSequence.current;
     setLoading(true);
     setErrorMsg('');
@@ -214,10 +218,10 @@ export function SmdrInspectorView({
     if (siteId) query.set('siteId', String(siteId));
     try {
       const [errRes, profRes] = await Promise.all([
-        apiFetch<{ errors: QuarantineError[]; rawRecords: RawRecord[]; pagination: QuarantinePage; controllers: ControllerOption[] }>(`/api/v1/smdr/errors?${query}`),
-        apiFetch<{ profiles: ProfileSpec[] }>('/api/v1/smdr/profiles'),
+        apiFetch<{ errors: QuarantineError[]; rawRecords: RawRecord[]; pagination: QuarantinePage; controllers: ControllerOption[] }>(`/api/v1/smdr/errors?${query}`, { signal: controller.signal }),
+        apiFetch<{ profiles: ProfileSpec[] }>('/api/v1/smdr/profiles', { signal: controller.signal }),
       ]);
-      if (sequence !== loadSequence.current) return;
+      if (controller.signal.aborted || sequence !== loadSequence.current) return;
       setErrors(errRes.errors);
       setPagination(errRes.pagination);
       setRawRecords(errRes.rawRecords);
@@ -234,7 +238,7 @@ export function SmdrInspectorView({
         return errRes.controllers.length === 1 && !pasteContent ? String(errRes.controllers[0].id) : '';
       });
     } catch (err) {
-      if (sequence === loadSequence.current) {
+      if (!controller.signal.aborted && sequence === loadSequence.current) {
         setFailedPage(page);
         setLoadedSite(null);
         setErrors([]);
@@ -243,6 +247,7 @@ export function SmdrInspectorView({
         setErrorMsg(err instanceof Error ? err.message : 'Unable to load SMDR inspector records');
       }
     } finally {
+      if (loadAbortRef.current === controller) loadAbortRef.current = null;
       if (sequence === loadSequence.current) setLoading(false);
     }
   }
@@ -257,13 +262,18 @@ export function SmdrInspectorView({
     setRawInspectProfile('');
     setHoverField(null);
     if (subTab !== 'stream') void loadData(1);
-    return () => { loadSequence.current++; };
+    return () => {
+      loadSequence.current++;
+      loadAbortRef.current?.abort();
+      loadAbortRef.current = null;
+    };
   }, [subTab, siteFilter]);
 
   useEffect(() => {
     return () => {
       if (burstTimerRef.current !== null) window.clearTimeout(burstTimerRef.current);
       if (copiedRawTimerRef.current !== null) window.clearTimeout(copiedRawTimerRef.current);
+      loadAbortRef.current?.abort();
       auditAbortRef.current?.abort();
     };
   }, []);
@@ -497,6 +507,7 @@ export function SmdrInspectorView({
   ).map((e) => e.id);
 
   async function handleCopyRaw(text: string) {
+    setErrorMsg('');
     try {
       await navigator.clipboard.writeText(text);
       setCopiedRaw(true);
@@ -506,7 +517,7 @@ export function SmdrInspectorView({
         setCopiedRaw(false);
       }, 1800);
     } catch {
-      setNotice('Copy to clipboard unavailable.');
+      setErrorMsg('Copy to clipboard unavailable.');
     }
   }
 
