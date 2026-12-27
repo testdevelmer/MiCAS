@@ -578,3 +578,26 @@ it('does not try an empty SMTP password when the stored password cannot be read'
   saveSmtpSettings({ ...alertMail, password: 'new' });
   expect((await retryDeliveryManually(delivery))?.status).toBe('sent');
 });
+
+it('rejects stale SMTP settings and rolls back recipient retirement if audit logging fails', async () => {
+  const initial = saveSmtpSettings(alertMail);
+  const [old, kept] = enqueueEventNotifications(testAlert);
+  const update = (alertRecipients: string, expectedRevision: string) => fetch(base + '/notifications/smtp', {
+    method: 'PUT', headers: scheduleHeaders(), body: JSON.stringify({ ...alertMail, alertRecipients, expectedRevision }),
+  });
+  const keep = 'keep@example.invalid';
+  const saved = await update(keep, initial.revision);
+  expect(saved.status).toBe(200);
+  const {smtp} = await saved.json();
+  expect(smtp.revision).not.toBe(initial.revision);
+  expect((await update(alertMail.alertRecipients, initial.revision)).status).toBe(409);
+  db.exec(`CREATE TEMP TRIGGER stop_smtp_audit BEFORE INSERT ON audit_logs WHEN NEW.action='UPDATE_SMTP_SETTINGS'
+    BEGIN SELECT RAISE(ABORT,'private storage error'); END;`);
+  const failed = await update('', smtp.revision);
+  expect(failed.status).toBe(500);
+  expect(await failed.text()).not.toContain('private storage error');
+  expect(getSmtpSettingsPublic()).toMatchObject({ alertRecipients: keep, revision: smtp.revision });
+  const status = db.prepare('SELECT status FROM notification_deliveries WHERE id=?').pluck();
+  expect(status.get(old)).toBe('failed');
+  expect(status.get(kept)).toBe('pending');
+});

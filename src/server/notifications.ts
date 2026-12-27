@@ -17,6 +17,7 @@ export type DeliveryStatus = 'pending' | 'retrying' | 'sent' | 'failed';
 export type DeliveryChannel = 'smtp' | 'sendmail' | 'webhook';
 
 export interface SmtpSettingsPublic {
+  revision: string;
   enabled: boolean;
   host: string;
   port: number;
@@ -30,7 +31,7 @@ export interface SmtpSettingsPublic {
   secretsKeyConfigured: boolean;
 }
 
-interface SmtpSettingsInternal extends Omit<SmtpSettingsPublic, 'hasPassword' | 'passwordSource' | 'sendmailFallbackConfigured' | 'secretsKeyConfigured'> {
+interface SmtpSettingsInternal extends Omit<SmtpSettingsPublic, 'revision' | 'hasPassword' | 'passwordSource' | 'sendmailFallbackConfigured' | 'secretsKeyConfigured'> {
   password: string | null;
   passwordSource: 'env' | 'stored' | 'none' | 'unavailable';
 }
@@ -161,7 +162,14 @@ function setSetting(key: string, value: string): void {
   ).run(key, value);
 }
 
+export class SmtpSettingsError extends Error {
+  constructor(message: string, readonly status = 400) {
+    super(message);
+  }
+}
+
 export const smtpSettingsSchema = z.object({
+  expectedRevision: z.string().max(36).optional(),
   enabled: z.boolean(),
   host: z.string().trim().max(255),
   port: z.number().int().min(1).max(65535),
@@ -215,6 +223,7 @@ export function getSmtpSettingsPublic(): SmtpSettingsPublic {
       isSingleEmailAddress(process.env.SMDR_REPORT_FROM)
   );
   return {
+    revision: getSetting('notif_smtp_revision'),
     enabled: internal.enabled,
     host: internal.host,
     port: internal.port,
@@ -233,17 +242,21 @@ const ALERT_RECIPIENT_REMOVED = 'Recipient removed from alert settings.';
 
 export function saveSmtpSettings(input: z.infer<typeof smtpSettingsSchema>): SmtpSettingsPublic {
   if (input.fromAddress && !isSingleEmailAddress(input.fromAddress)) {
-    throw new Error('From address must be a single valid email address.');
+    throw new SmtpSettingsError('From address must be a single valid email address.');
   }
   const recipients = parseEmailList(input.alertRecipients);
   if (!recipients) {
-    throw new Error('Alert recipients must be comma-separated valid email addresses (max 20).');
+    throw new SmtpSettingsError('Alert recipients must be comma-separated valid email addresses (max 20).');
   }
   if (input.enabled && (!input.host || !input.fromAddress)) {
-    throw new Error('SMTP host and From address are required when SMTP is enabled.');
+    throw new SmtpSettingsError('SMTP host and From address are required when SMTP is enabled.');
   }
 
-  db.transaction(() => {
+  return db.transaction(() => {
+    if (input.expectedRevision !== undefined && input.expectedRevision !== getSetting('notif_smtp_revision')) {
+      throw new SmtpSettingsError('SMTP settings changed. Reload the latest settings and review the recipients before saving.', 409);
+    }
+    setSetting('notif_smtp_revision', crypto.randomUUID());
     setSetting('notif_smtp_enabled', input.enabled ? '1' : '0');
     setSetting('notif_smtp_host', input.host);
     setSetting('notif_smtp_port', String(input.port));
@@ -267,9 +280,8 @@ export function saveSmtpSettings(input: z.infer<typeof smtpSettingsSchema>): Smt
       }
       setSetting('notif_smtp_password_enc', encryptSecret(input.password));
     }
-  })();
-
-  return getSmtpSettingsPublic();
+    return getSmtpSettingsPublic();
+  }).immediate();
 }
 
 function mapWebhookRow(row: WebhookRow): WebhookPublic {

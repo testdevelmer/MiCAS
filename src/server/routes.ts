@@ -102,6 +102,7 @@ import {
   sendTestSmtp,
   sendTestWebhook,
   smtpSettingsSchema,
+  SmtpSettingsError,
   updateWebhook,
   webhookInputSchema,
 } from './notifications.ts';
@@ -9971,17 +9972,21 @@ apiRouter.put(
       return;
     }
     try {
-      const smtp = saveSmtpSettings(parsed.data);
-      logAudit(
-        req.user!.username,
-        'UPDATE_SMTP_SETTINGS',
-        'system_settings',
-        'smtp',
-        `Updated SMTP configuration (enabled=${smtp.enabled}, host=${smtp.host || 'none'}, port=${smtp.port}, security=${smtp.security})`
-      );
+      const smtp = db.transaction(() => {
+        const smtp = saveSmtpSettings(parsed.data);
+        logAudit(
+          req.user!.username,
+          'UPDATE_SMTP_SETTINGS',
+          'system_settings',
+          'smtp',
+          `Updated SMTP configuration (enabled=${smtp.enabled}, host=${smtp.host || 'none'}, port=${smtp.port}, security=${smtp.security})`
+        );
+        return smtp;
+      }).immediate();
       res.json({ smtp });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save SMTP settings.' });
+      if (err instanceof SmtpSettingsError) res.status(err.status).json({ error: err.message });
+      else res.status(500).json({ error: 'Unable to save SMTP settings. No changes were applied.' });
     }
   }
 );
