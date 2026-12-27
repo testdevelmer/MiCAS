@@ -1074,6 +1074,7 @@ function AppShell() {
             {activeTab === 'audit' && <AuditLogsView currentUsername={user.username} />}
             {activeTab === 'admin' && (
               <AdminLinuxView
+                currentUserId={user.id}
                 uiTheme={workspaceTheme}
                 preferences={appearanceOriginal ?? preferences}
                 onPreviewDefaults={() => {

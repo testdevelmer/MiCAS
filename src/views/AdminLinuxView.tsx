@@ -19,6 +19,7 @@ import {
   Upload,
   UserPlus,
 } from 'lucide-react';
+import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiDownload, apiFetch, setAuthToken } from '../lib/api.ts';
 import { formatServerTime } from '../lib/date.ts';
@@ -149,7 +150,10 @@ const preferenceLabels: Record<keyof UserAppearance, string> = {
 
 type DefaultChanges = UserAppearance & { phoneSoundEnabled?: boolean };
 
+type Operator = AdminOverview['users'][number];
+
 interface AdminLinuxViewProps {
+  currentUserId: number;
   preferences: UserAppearance;
   onPreviewDefaults: () => void;
   uiTheme: UiThemeSettings;
@@ -162,6 +166,7 @@ interface AdminLinuxViewProps {
 }
 
 export function AdminLinuxView({
+  currentUserId,
   preferences, onPreviewDefaults,
   uiTheme,
   userRole,
@@ -249,7 +254,17 @@ export function AdminLinuxView({
   const [guidelineFilter, setGuidelineFilter] = useState<'all' | 'required' | 'disable' | 'optional'>('all');
   const [guidelineSearch, setGuidelineSearch] = useState('');
 
+  const overviewRequest = useRef(0);
+  const [retentionEdited, setRetentionEdited] = useState(false);
+  const retentionRevision = useRef(0);
+  const [departmentDrafts, setDepartmentDrafts] = useState<Record<number, { original: number | null; value: string }>>({});
+  const changingAccess = assigningDeptUserId !== null || togglingUserId !== null;
+  useUnsavedChanges(Boolean(username || fullName || email || password || departmentId ||
+    Object.keys(departmentDrafts).length || retentionEdited), 'admin-drafts');
+
   async function loadOverview() {
+    const request = ++overviewRequest.current;
+    const policyRevision = retentionRevision.current;
     const revision = themeRevision.current;
     try {
       const [res, ret] = await Promise.all([
@@ -260,28 +275,36 @@ export function AdminLinuxView({
           preview: DataRetentionPreview;
         }>('/api/v1/admin/retention').catch(() => null),
       ]);
+      if (request !== overviewRequest.current) return;
       setData(res);
-      setConfirmRetentionRun(false);
-      if (ret) {
-        setRetentionError('');
-        setRetentionPolicy(ret.policy);
-        setArchives(ret.archives ?? []);
-        setRetentionPreview(ret.preview);
-      } else {
-        setRetentionPreview(null);
-        setRetentionError('Retention preview unavailable. Retry Preview Impact before running a purge.');
-        if (res.retentionPolicy) setRetentionPolicy(res.retentionPolicy);
-        if (res.archives) setArchives(res.archives);
-      }
-      if (res.departments && res.departments.length > 0) {
-        setDepartmentId((prev) => prev || String(res.departments![0].id));
+      setDepartmentDrafts(drafts => {
+        const next = { ...drafts };
+        for (const operator of res.users) {
+          const draft = drafts[operator.id];
+          if (draft && draft.original !== (operator.department_id ?? null)) delete next[operator.id];
+        }
+        return next;
+      });
+      setArchives(ret?.archives ?? res.archives ?? []);
+      // Account and backup refreshes must not replace an in-progress retention policy.
+      if (!retentionEdited && policyRevision === retentionRevision.current) {
+        setConfirmRetentionRun(false);
+        if (ret) {
+          setRetentionError('');
+          setRetentionPolicy(ret.policy);
+          setRetentionPreview(ret.preview);
+        } else {
+          setRetentionPreview(null);
+          setRetentionError('Retention preview unavailable. Retry Preview Impact before running a purge.');
+          if (res.retentionPolicy) setRetentionPolicy(res.retentionPolicy);
+        }
       }
       if (res.uiTheme && revision === themeRevision.current && !themeSaving) {
         lastSavedTheme.current = normalizeUiTheme(res.uiTheme, uiTheme);
         onThemeChange(lastSavedTheme.current);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load administration panel');
+      if (request === overviewRequest.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to load administration panel');
     }
   }
 
@@ -299,7 +322,8 @@ export function AdminLinuxView({
   }
 
   useEffect(() => {
-    loadOverview();
+    void loadOverview();
+    return () => { overviewRequest.current++; };
   }, []);
 
   useEffect(() => {
@@ -434,40 +458,96 @@ export function AdminLinuxView({
     }
   }
 
-  async function assignDepartment(event: FormEvent<HTMLFormElement>, id: number) {
+  function departmentForm(operator: Operator) {
+    const { id, username, department_id } = operator;
+    const selected = departmentDrafts[id]?.value ?? String(department_id ?? '');
+    return (
+      <form onSubmit={event => assignDepartment(event, operator)} className="mt-1 flex items-center gap-2">
+        <select
+          required
+          name="department"
+          disabled={changingAccess}
+          value={selected}
+          onChange={event => {
+            const next = { ...departmentDrafts };
+            if (event.target.value === String(department_id ?? '')) delete next[id];
+            else next[id] = { value: event.target.value, original: department_id ?? null };
+            setDepartmentDrafts(next);
+          }}
+          aria-label={`Department for ${username}`}
+          className="glass-input rounded-lg px-2 py-1 flex-1 min-w-0 md:max-w-44"
+        >
+          <option value="">Assign department</option>
+          {data?.departments?.map(dept => <option key={dept.id} value={dept.id}>{dept.name}</option>)}
+        </select>
+        <button type="submit" disabled={changingAccess || !selected || selected === String(department_id ?? '')}
+          className="text-[var(--dashboard-accent)] hover:underline shrink-0 disabled:opacity-50">
+          {assigningDeptUserId === id ? 'Saving...' : 'Save'}
+        </button>
+      </form>
+    );
+  }
+
+  async function assignDepartment(event: FormEvent<HTMLFormElement>, operator: Operator) {
+    const { id } = operator;
     event.preventDefault();
-    if (assigningDeptUserId !== null) return;
-    const departmentId = Number(new FormData(event.currentTarget).get('department'));
+    if (changingAccess) return;
+    const draft = departmentDrafts[id];
+    if (!draft?.value) return;
+    const departmentId = Number(draft.value);
     setAssigningDeptUserId(id);
     setNotice('');
     setErrorMsg('');
     try {
       await apiFetch(`/api/v1/admin/users/${id}/department`, {
-        method: 'PATCH', body: JSON.stringify({ departmentId }),
+        method: 'PATCH', body: JSON.stringify({ departmentId, expectedDepartmentId: draft.original }),
+      });
+      setDepartmentDrafts(prev => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
       });
       setNotice('Department saved. Operators whose department changed must sign in again.');
-      await loadOverview();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to assign department.');
     } finally {
+      await loadOverview();
       setAssigningDeptUserId(null);
     }
   }
 
-  async function handleToggleUser(id: number, targetUsername: string) {
-    if (togglingUserId !== null) return;
+  function activationControl(operator: Operator) {
+    const { id, username, active } = operator;
+    if (id === currentUserId) return <span className="text-slate-600 dark:text-slate-400">Your account</span>;
+    return (
+      <button type="button" disabled={changingAccess}
+        onClick={() => {
+          if (active) setConfirmDeactivateUser({ id, username, fullName: operator.full_name });
+          else void setOperatorActive(id, username, true);
+        }}
+        className={`text-xs font-medium hover:underline disabled:opacity-50 ${active
+          ? 'text-red-700 dark:text-red-400' : 'text-emerald-700 dark:text-emerald-400'}`}
+      >
+        {togglingUserId === id ? 'Updating...' : active ? 'Deactivate' : 'Activate'}
+      </button>
+    );
+  }
+
+  async function setOperatorActive(id: number, targetUsername: string, active: boolean) {
+    if (changingAccess || id === currentUserId) return;
     setTogglingUserId(id);
     setNotice('');
     setErrorMsg('');
     try {
-      const res = await apiFetch<{ active: boolean }>(`/api/v1/admin/users/${id}/toggle`, { method: 'PATCH' });
+      const res = await apiFetch<{ active: boolean }>(`/api/v1/admin/users/${id}/toggle`, {
+        method: 'PATCH', body: JSON.stringify({ active }),
+      });
       setNotice(`Operator "${targetUsername}" is now ${res.active ? 'active' : 'inactive'}.`);
-      setConfirmDeactivateUser(null);
-      loadOverview();
     } catch (err) {
-      setConfirmDeactivateUser(null);
       setErrorMsg(err instanceof Error ? err.message : 'Failed to update operator status');
     } finally {
+      setConfirmDeactivateUser(null);
+      await loadOverview();
       setTogglingUserId(null);
     }
   }
@@ -557,6 +637,7 @@ export function AdminLinuxView({
           body: JSON.stringify(retentionPayload(retentionPolicy)),
         }
       );
+      setRetentionEdited(false);
       setRetentionPolicy(res.policy);
       setRetentionPreview(res.preview);
       setConfirmRetentionRun(false);
@@ -590,6 +671,7 @@ export function AdminLinuxView({
         method: 'POST',
         body: JSON.stringify({ ...retentionPayload(retentionPreview.policy), previewId: retentionPreview.previewId }),
       });
+      setRetentionEdited(false);
       setRetentionPolicy(res.policy);
       setArchives(res.archives ?? []);
       setRetentionPreview(res.preview);
@@ -735,28 +817,7 @@ export function AdminLinuxView({
                     </span>
                   </div>
                   {isDepartmentScopedRole(u.role) && (isSuperAdmin ? (
-                    <form
-                      key={u.department_id ?? 'unassigned'}
-                      onSubmit={(e) => assignDepartment(e, u.id)}
-                      className="flex items-center gap-2"
-                    >
-                      <select
-                        required
-                        name="department"
-                        disabled={assigningDeptUserId === u.id}
-                        defaultValue={u.department_id ?? ''}
-                        aria-label={`Department for ${u.username}`}
-                        className="glass-input rounded-lg px-2 py-1 flex-1 min-w-0"
-                      >
-                        <option value="">Assign department</option>
-                        {data.departments?.map((dept) => (
-                          <option key={dept.id} value={dept.id}>{dept.name}</option>
-                        ))}
-                      </select>
-                      <button type="submit" disabled={assigningDeptUserId === u.id} className="text-[var(--dashboard-accent)] hover:underline shrink-0 disabled:opacity-50">
-                        {assigningDeptUserId === u.id ? 'Saving...' : 'Save'}
-                      </button>
-                    </form>
+                    departmentForm(u)
                   ) : (
                     <div className="text-[11px] text-slate-600 dark:text-slate-400">
                       Department: {data.departments?.find((d) => d.id === u.department_id)?.name ?? 'Unassigned'}
@@ -766,24 +827,7 @@ export function AdminLinuxView({
                     <span className="font-mono tabular-nums">Last login: {formatServerTime(u.last_login_at)}</span>
                     {isSuperAdmin && (
                       <div className="inline-flex items-center gap-3">
-                        <button
-                          type="button"
-                          disabled={togglingUserId === u.id}
-                          onClick={() => {
-                            if (u.active) {
-                              setConfirmDeactivateUser({ id: u.id, username: u.username, fullName: u.full_name });
-                            } else {
-                              void handleToggleUser(u.id, u.username);
-                            }
-                          }}
-                          className={`text-xs font-medium hover:underline disabled:opacity-50 ${
-                            u.active
-                              ? 'text-red-700 dark:text-red-400'
-                              : 'text-emerald-700 dark:text-emerald-400'
-                          }`}
-                        >
-                          {togglingUserId === u.id ? 'Updating...' : u.active ? 'Deactivate' : 'Activate'}
-                        </button>
+                        {activationControl(u)}
                         <button
                           type="button"
                           onClick={() => {
@@ -826,19 +870,7 @@ export function AdminLinuxView({
                       <td className="px-4 py-2">
                         {u.role}
                         {isDepartmentScopedRole(u.role) && (isSuperAdmin ? (
-                          <form key={u.department_id ?? 'unassigned'} onSubmit={(e) => assignDepartment(e, u.id)}
-                            className="mt-1 flex items-center gap-2">
-                            <select required name="department" disabled={assigningDeptUserId === u.id} defaultValue={u.department_id ?? ''}
-                              aria-label={`Department for ${u.username}`} className="glass-input rounded-lg px-2 py-1 max-w-44">
-                              <option value="">Assign department</option>
-                              {data.departments?.map((dept) => (
-                                <option key={dept.id} value={dept.id}>{dept.name}</option>
-                              ))}
-                            </select>
-                            <button type="submit" disabled={assigningDeptUserId === u.id} className="text-[var(--dashboard-accent)] hover:underline disabled:opacity-50">
-                              {assigningDeptUserId === u.id ? 'Saving...' : 'Save'}
-                            </button>
-                          </form>
+                          departmentForm(u)
                         ) : (
                           <div>{data.departments?.find((d) => d.id === u.department_id)?.name ?? 'Unassigned'}</div>
                         ))}
@@ -861,24 +893,7 @@ export function AdminLinuxView({
                       {isSuperAdmin && (
                         <td className="px-4 py-2 text-right whitespace-nowrap">
                           <div className="inline-flex items-center justify-end gap-3">
-                            <button
-                              type="button"
-                              disabled={togglingUserId === u.id}
-                              onClick={() => {
-                                if (u.active) {
-                                  setConfirmDeactivateUser({ id: u.id, username: u.username, fullName: u.full_name });
-                                } else {
-                                  void handleToggleUser(u.id, u.username);
-                                }
-                              }}
-                              className={`text-xs font-medium hover:underline disabled:opacity-50 ${
-                                u.active
-                                  ? 'text-red-700 dark:text-red-400'
-                                  : 'text-emerald-700 dark:text-emerald-400'
-                              }`}
-                            >
-                              {togglingUserId === u.id ? 'Updating...' : u.active ? 'Deactivate' : 'Activate'}
-                            </button>
+                            {activationControl(u)}
                             <button
                               type="button"
                               onClick={() => {
@@ -1581,6 +1596,8 @@ export function AdminLinuxView({
             <form
               onSubmit={handleSaveRetentionPolicy}
               onChange={() => {
+                retentionRevision.current++;
+                setRetentionEdited(true);
                 setConfirmRetentionRun(false);
                 setRetentionError('');
                 setRetentionPreview(null);
@@ -2232,7 +2249,7 @@ export function AdminLinuxView({
             type="button"
             disabled={togglingUserId !== null}
             onClick={() => {
-              if (confirmDeactivateUser) void handleToggleUser(confirmDeactivateUser.id, confirmDeactivateUser.username);
+              if (confirmDeactivateUser) void setOperatorActive(confirmDeactivateUser.id, confirmDeactivateUser.username, false);
             }}
             className="px-3 py-1.5 rounded-[10px] text-xs font-medium bg-red-600 text-white hover:bg-red-700 disabled:opacity-60"
           >
