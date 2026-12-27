@@ -1527,7 +1527,7 @@ export function AccountingTariffsView({
                   onClick={() => setShowOpenMonthForm((s) => !s)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>Open Month</span>
                 </button>
               )}
@@ -1538,7 +1538,7 @@ export function AccountingTariffsView({
                   onClick={() => handleRerate(currentPeriod)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
+                  <RefreshCw aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>{rerating ? 'Re-rating…' : 'Re-rate Open Period'}</span>
                 </button>
               )}
@@ -1569,7 +1569,7 @@ export function AccountingTariffsView({
                   onClick={() => setShowNewPlanForm((s) => !s)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>New Plan</span>
                 </button>
               )}
@@ -1580,7 +1580,7 @@ export function AccountingTariffsView({
                   onClick={() => handleRerate(openPeriod)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
+                  <RefreshCw aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>{rerating ? 'Re-rating…' : `Re-rate ${formatPeriodLabel(openPeriod.period_code)} · All plans`}</span>
                 </button>
               )}
@@ -1671,7 +1671,7 @@ export function AccountingTariffsView({
                   <div className="flex items-center gap-2 text-xs">
                     {periodLocked ? (
                       <span className="inline-flex items-center gap-1.5 font-medium text-slate-600 dark:text-slate-300">
-                        <Lock className="w-3.5 h-3.5" />
+                        <Lock aria-hidden="true" className="w-3.5 h-3.5" />
                         <span>Locked</span>
                       </span>
                     ) : (
@@ -1708,7 +1708,7 @@ export function AccountingTariffsView({
                           onClick={() => setConfirmLockId(currentPeriod.id)}
                           className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
                         >
-                          <Lock className="w-3.5 h-3.5" />
+                          <Lock aria-hidden="true" className="w-3.5 h-3.5" />
                           <span>Lock period</span>
                         </button>
                       ))
@@ -1794,7 +1794,7 @@ export function AccountingTariffsView({
                                     }
                                     className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap"
                                   >
-                                    <ExternalLink className="w-3 h-3" />
+                                    <ExternalLink aria-hidden="true" className="w-3 h-3" />
                                     <span>Calls</span>
                                   </button>
                                 )}
@@ -1962,7 +1962,7 @@ export function AccountingTariffsView({
                                       title="Open exact matching calls with tariff version, matched rule, and calculation trace"
                                       className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[9px] text-xs font-medium whitespace-nowrap shrink-0"
                                     >
-                                      <ExternalLink className="w-3 h-3" />
+                                      <ExternalLink aria-hidden="true" className="w-3 h-3" />
                                       <span>Calls</span>
                                     </button>
                                   )}
@@ -2069,7 +2069,7 @@ export function AccountingTariffsView({
                           }
                           className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1 rounded-[9px] text-xs font-semibold whitespace-nowrap shrink-0"
                         >
-                          <ExternalLink className="w-3 h-3" />
+                          <ExternalLink aria-hidden="true" className="w-3 h-3" />
                           <span>View Exact Calls</span>
                         </button>
                       )}
@@ -2156,7 +2156,7 @@ export function AccountingTariffsView({
                                       <span className="inline-flex items-center gap-1.5">
                                         <span>{CALL_TYPE_LABELS[cat.callType] || cat.callType}</span>
                                         {canDrillCategory && (
-                                          <ExternalLink className="w-3 h-3 text-[var(--dashboard-accent)] opacity-75" />
+                                          <ExternalLink aria-hidden="true" className="w-3 h-3 text-[var(--dashboard-accent)] opacity-75" />
                                         )}
                                       </span>
                                     </td>
@@ -2561,7 +2561,7 @@ export function AccountingTariffsView({
                         aria-label="Delete tariff plan"
                         title="Delete tariff plan"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 aria-hidden="true" className="w-3.5 h-3.5" />
                       </button>
                     )}
                   </>
@@ -2583,7 +2583,7 @@ export function AccountingTariffsView({
                   className="p-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
                   aria-label="Close form"
                 >
-                  <X className="w-4 h-4" />
+                  <X aria-hidden="true" className="w-4 h-4" />
                 </button>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
@@ -2632,7 +2632,7 @@ export function AccountingTariffsView({
                   </label>
                 </div>
                 <button type="submit" className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[11px] font-semibold">
-                  <Check className="w-3.5 h-3.5" />
+                  <Check aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>Save Tariff Plan</span>
                 </button>
               </div>
@@ -2672,7 +2672,7 @@ export function AccountingTariffsView({
                         onClick={() => (showAddIddPanel ? setShowAddIddPanel(false) : openAddIddPanel())}
                         className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-medium whitespace-nowrap disabled:opacity-50"
                       >
-                        <Plus className="w-3.5 h-3.5" />
+                        <Plus aria-hidden="true" className="w-3.5 h-3.5" />
                         <span>Add country / IDD profile</span>
                       </button>
                     )}
@@ -2694,7 +2694,7 @@ export function AccountingTariffsView({
                         onClick={() => setShowAddIddPanel(false)}
                         className="p-1 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-[var(--glass-hover)]"
                       >
-                        <X className="w-3.5 h-3.5" />
+                        <X aria-hidden="true" className="w-3.5 h-3.5" />
                       </button>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[minmax(220px,2fr)_minmax(150px,1.2fr)_minmax(130px,1fr)_minmax(120px,0.9fr)_auto] gap-3 items-end text-xs">
@@ -2850,7 +2850,7 @@ export function AccountingTariffsView({
                                       }}
                                       className="p-1 rounded-lg text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10"
                                     >
-                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <Trash2 aria-hidden="true" className="w-3.5 h-3.5" />
                                     </button>
                                   )}
                                 </div>
@@ -2905,7 +2905,7 @@ export function AccountingTariffsView({
                           }}
                           className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[11px] text-xs font-medium whitespace-nowrap"
                         >
-                          <Play className="w-3 h-3" />
+                          <Play aria-hidden="true" className="w-3 h-3" />
                           <span>Try in simulator</span>
                         </button>
                         {canManageTariffs && (
@@ -2914,7 +2914,7 @@ export function AccountingTariffsView({
                             onClick={() => setShowSaveTariffModal(true)}
                             className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-semibold whitespace-nowrap"
                           >
-                            <Check className="w-3.5 h-3.5" />
+                            <Check aria-hidden="true" className="w-3.5 h-3.5" />
                             <span>Save tariff changes</span>
                           </button>
                         )}
@@ -3384,7 +3384,7 @@ export function AccountingTariffsView({
                     onClick={() => setShowSaveTariffModal(false)}
                     className="p-1.5 rounded-[10px] text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-[var(--glass-hover)]"
                   >
-                    <X className="w-4 h-4" />
+                    <X aria-hidden="true" className="w-4 h-4" />
                   </button>
                 </div>
 

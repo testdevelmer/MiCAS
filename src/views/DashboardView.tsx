@@ -885,11 +885,11 @@ export function DashboardView({
           </div>
           <button type="button" className="dash-action" aria-pressed={live} aria-label={live ? 'Pause live updates' : 'Resume live updates'}
             title={live ? 'Refreshes every 15 seconds' : 'Live updates paused'} onClick={() => setLive(!live)}>
-            {live ? <span className={`dash-live-dot ${error ? 'dash-live-error' : ''}`} /> : <Pause size={13} />}
+            {live ? <span className={`dash-live-dot ${error ? 'dash-live-error' : ''}`} /> : <Pause size={13} aria-hidden="true" />}
             {live ? 'Live' : 'Paused'}
           </button>
           <button type="button" className="dash-action dash-icon-action" disabled={loading}
-            aria-label="Refresh dashboard" title="Refresh dashboard" onClick={refresh}><RefreshCw size={15} /></button>
+            aria-label="Refresh dashboard" title="Refresh dashboard" onClick={refresh}><RefreshCw size={15} aria-hidden="true" /></button>
           <button type="button" className="dash-action" aria-pressed={comparePeriods}
             onClick={() => {
               if (!comparePeriods && dateWindow === 'all') selectWindow('7d');
@@ -945,7 +945,7 @@ export function DashboardView({
               detail="View call records"
               color={chartTheme.accent}
               dark={darkMode}
-              icon={<PhoneCall size={15} />}
+              icon={<PhoneCall size={15} aria-hidden="true" />}
               sparkPoints={sparkWindow.map((row) => ({ label: formatBucketLabel(row.label), value: row.calls }))}
               sparkRangeLabel={sparkRangeLabel}
               delta={comparisonBadges.calls}
@@ -957,7 +957,7 @@ export function DashboardView({
               detail={`${formatPhp(data.kpis.taxCentavos)} VAT recorded`}
               color={chartTheme.series[1]}
               dark={darkMode}
-              icon={<Wallet size={15} />}
+              icon={<Wallet size={15} aria-hidden="true" />}
               sparkPoints={sparkWindow.map((row) => ({ label: formatBucketLabel(row.label), value: row.charge }))}
               sparkRangeLabel={sparkRangeLabel}
               delta={comparisonBadges.internalCharges}
@@ -969,7 +969,7 @@ export function DashboardView({
               detail={`${formatPhp(billingMarginCentavos)} billing margin`}
               color={chartTheme.series[2]}
               dark={darkMode}
-              icon={<CircleDollarSign size={15} />}
+              icon={<CircleDollarSign size={15} aria-hidden="true" />}
               sparkPoints={sparkWindow.map((row) => ({ label: formatBucketLabel(row.label), value: row.baseCostCentavos }))}
               sparkRangeLabel={sparkRangeLabel}
               delta={comparisonBadges.carrierCost}
@@ -982,7 +982,7 @@ export function DashboardView({
               detail={data.kpis.totalCalls ? `${(100 * data.kpis.noAnswerCalls / data.kpis.totalCalls).toFixed(1)}% of calls` : 'No calls in range'}
               color={chartTheme.warn}
               dark={darkMode}
-              icon={<PhoneMissed size={15} />}
+              icon={<PhoneMissed size={15} aria-hidden="true" />}
               sparkPoints={sparkWindow.map((row) => ({ label: formatBucketLabel(row.label), value: row.noAnswerCalls }))}
               sparkRangeLabel={sparkRangeLabel}
               delta={comparisonBadges.unanswered}
@@ -1107,7 +1107,7 @@ export function DashboardView({
             <section className="dash-panel dash-departments">
               <PanelHeading title="Department spend" subtitle="Ranked attribution vs average">
                 <button type="button" className="dash-link" onClick={() => onNavigate('accounting')}>
-                  Accounting <ArrowUpRight size={13} />
+                  Accounting <ArrowUpRight size={13} aria-hidden="true" />
                 </button>
               </PanelHeading>
               {departmentBarItems.length === 0 ? (
@@ -1210,7 +1210,7 @@ export function DashboardView({
                     <button type="button" aria-pressed={gaugeMode === 'collectors'} onClick={() => setGaugeMode('collectors')}>PBX</button>
                   </div>
                   <button className="dash-link" onClick={() => onNavigate('pbx')} type="button">
-                    Systems <ArrowUpRight size={13} />
+                    Systems <ArrowUpRight size={13} aria-hidden="true" />
                   </button>
                 </div>
               </PanelHeading>
@@ -1333,7 +1333,7 @@ export function DashboardView({
             {/* Operational Tables Strip */}
             <section className="dash-panel dash-activity">
               <PanelHeading title="Recent call activity">
-                <button className="dash-link" onClick={() => calls()} type="button">Call records <ArrowUpRight size={13} /></button>
+                <button className="dash-link" onClick={() => calls()} type="button">Call records <ArrowUpRight size={13} aria-hidden="true" /></button>
               </PanelHeading>
               {data.recentCalls.length === 0 && <Empty>No calls in this period.</Empty>}
               <ul className="dash-event-list">
@@ -1341,7 +1341,7 @@ export function DashboardView({
                   <li key={call.id}>
                     <button type="button" onClick={() => setActiveCallId(call.id)}>
                       <span className="dash-event-icon">
-                        {call.direction === 'INBOUND' ? <ArrowDownLeft size={15} /> : call.direction === 'OUTBOUND' ? <ArrowUpRight size={15} /> : <ArrowRight size={15} />}
+                        {call.direction === 'INBOUND' ? <ArrowDownLeft size={15} aria-hidden="true" /> : call.direction === 'OUTBOUND' ? <ArrowUpRight size={15} aria-hidden="true" /> : <ArrowRight size={15} aria-hidden="true" />}
                       </span>
                       <span className="min-w-0">
                         <strong className="block truncate">{call.callingParty} → {call.calledParty}</strong>
@@ -1355,7 +1355,7 @@ export function DashboardView({
             </section>
 
             <section className="dash-panel dash-table-card">
-              <PanelHeading title="Top extensions"><button className="dash-link" onClick={() => calls()} type="button">Call records <ArrowUpRight size={13} /></button></PanelHeading>
+              <PanelHeading title="Top extensions"><button className="dash-link" onClick={() => calls()} type="button">Call records <ArrowUpRight size={13} aria-hidden="true" /></button></PanelHeading>
               {!data.topExtensions.length ? <Empty>No extension activity in this period.</Empty> : (
                 <div className="dash-table-wrap">
                   <table className="dash-table">
@@ -1390,7 +1390,7 @@ export function DashboardView({
 
             <section className="dash-panel dash-table-card">
               <PanelHeading title="Trunk group usage">
-                <button className="dash-link" onClick={() => onNavigate('organization')} type="button">Trunk mapping <ArrowUpRight size={13} /></button>
+                <button className="dash-link" onClick={() => onNavigate('organization')} type="button">Trunk mapping <ArrowUpRight size={13} aria-hidden="true" /></button>
               </PanelHeading>
               {!data.trunkGroups.length ? <Empty>No trunk groups in scope.</Empty> : (
                 <div className="dash-table-wrap">
@@ -1412,7 +1412,7 @@ export function DashboardView({
             <span><Clock3 size={14} aria-hidden="true" /> Average duration {formatDuration(avgDurationSec)}</span>
             {data.simulator.listening && ['Super Administrator', 'System Administrator'].includes(userRole ?? '') && (
               <div>
-                <button type="button" className="dash-action" disabled={simRunning} onClick={() => void simulate(false)}><Play size={13} /> Sample burst</button>
+                <button type="button" className="dash-action" disabled={simRunning} onClick={() => void simulate(false)}><Play size={13} aria-hidden="true" /> Sample burst</button>
                 <button type="button" className="dash-action" disabled={simRunning} onClick={() => void simulate(true)}>Test fragmentation</button>
               </div>
             )}

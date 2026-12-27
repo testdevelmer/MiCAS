@@ -1094,7 +1094,7 @@ export function CallRecordsView({
             onClick={handleClearScopeOnly}
             className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium whitespace-nowrap"
           >
-            <X className="w-3 h-3" />
+            <X aria-hidden="true" className="w-3 h-3" />
             <span>Clear scope</span>
           </button>
         </div>
@@ -1701,7 +1701,7 @@ export function CallRecordsView({
                 </label>
                 <button type="button" className="glass-btn-secondary inline-flex items-center gap-1 px-2 py-2"
                   aria-label={sortDir === 'desc' ? 'Sort ascending' : 'Sort descending'} onClick={() => handleSort(sortBy)}>
-                  {sortDir === 'desc' ? <ArrowDown size={15}/> : <ArrowUp size={15}/>}
+                  {sortDir === 'desc' ? <ArrowDown size={15} aria-hidden="true" /> : <ArrowUp size={15} aria-hidden="true" />}
                   {sortDir === 'desc' ? 'Desc' : 'Asc'}
                 </button>
               </div>
@@ -1929,7 +1929,7 @@ export function CallRecordsView({
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
               <div className="glass-panel p-4">
                 <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-                  <UserX className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <UserX aria-hidden="true" className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                   <span>Exception Calls</span>
                 </div>
                 <div className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
@@ -1982,7 +1982,7 @@ export function CallRecordsView({
             )}
 
             <div className="relative flex-1 min-w-[200px]">
-              <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" />
+              <Search aria-hidden="true" className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" />
               <input
                 type="text"
                 value={search}
@@ -1998,7 +1998,7 @@ export function CallRecordsView({
                   className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                   aria-label="Clear search"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X aria-hidden="true" className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
@@ -2263,7 +2263,7 @@ export function CallRecordsView({
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
                   aria-label="Previous exception page"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <ChevronLeft aria-hidden="true" className="w-3.5 h-3.5" />
                 </button>
                 <button
                   disabled={unknownPage >= unknownTotalPages}
@@ -2271,7 +2271,7 @@ export function CallRecordsView({
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
                   aria-label="Next exception page"
                 >
-                  <ChevronRight className="w-3.5 h-3.5" />
+                  <ChevronRight aria-hidden="true" className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
@@ -2299,7 +2299,7 @@ export function CallRecordsView({
             </div>
             <div className="glass-panel p-4">
               <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
-                <PhoneOff className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                <PhoneOff aria-hidden="true" className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                 <span>Zero-Usage Total</span>
               </div>
               <div className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
@@ -2315,7 +2315,7 @@ export function CallRecordsView({
             </div>
             <div className="glass-panel p-4">
               <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <AlertTriangle aria-hidden="true" className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                 <span>Collection Gap Silence</span>
               </div>
               <div className="text-2xl font-bold font-display tabular-nums text-amber-700 dark:text-amber-300 mt-1.5">
@@ -2408,7 +2408,7 @@ export function CallRecordsView({
             </div>
 
             <div className="relative flex-1 min-w-[200px]">
-              <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" />
+              <Search aria-hidden="true" className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2 pointer-events-none" />
               <input
                 type="text"
                 value={search}
@@ -2424,7 +2424,7 @@ export function CallRecordsView({
                   className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                   aria-label="Clear search"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X aria-hidden="true" className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
@@ -2567,7 +2567,7 @@ export function CallRecordsView({
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
                   aria-label="Previous zero usage page"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <ChevronLeft aria-hidden="true" className="w-3.5 h-3.5" />
                 </button>
                 <button
                   disabled={zeroPage >= zeroTotalPages}
@@ -2575,7 +2575,7 @@ export function CallRecordsView({
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
                   aria-label="Next zero usage page"
                 >
-                  <ChevronRight className="w-3.5 h-3.5" />
+                  <ChevronRight aria-hidden="true" className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>

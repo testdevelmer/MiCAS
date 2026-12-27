@@ -819,7 +819,7 @@ export function AdminLinuxView({
                           }}
                           className="inline-flex items-center gap-1 text-xs font-medium text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
                         >
-                          <KeyRound className="w-3 h-3" />
+                          <KeyRound aria-hidden="true" className="w-3 h-3" />
                           <span>Reset Password</span>
                         </button>
                       </div>
@@ -912,7 +912,7 @@ export function AdminLinuxView({
                               }}
                               className="inline-flex items-center gap-1 text-xs font-medium text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
                             >
-                              <KeyRound className="w-3 h-3" />
+                              <KeyRound aria-hidden="true" className="w-3 h-3" />
                               <span>Reset Password</span>
                             </button>
                           </div>
@@ -1076,7 +1076,7 @@ export function AdminLinuxView({
                   disabled={creatingUser}
                   className="glass-btn-primary inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                 >
-                  <UserPlus className="w-3.5 h-3.5" />
+                  <UserPlus aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>{creatingUser ? 'Creating...' : 'Create User'}</span>
                 </button>
               </form>
@@ -1173,7 +1173,7 @@ export function AdminLinuxView({
           <div className="glass-panel rounded-[18px] p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Activity className="w-4 h-4 text-[var(--dashboard-accent)]" />
+                <Activity aria-hidden="true" className="w-4 h-4 text-[var(--dashboard-accent)]" />
                 <div>
                   <h2 className="text-sm font-semibold">Live System Doctor &amp; Runtime Health</h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400">

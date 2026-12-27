@@ -2707,7 +2707,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       {ev.event_type === 'connected' ? (
                         <CheckCircle2 aria-hidden="true" className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
                       ) : (
-                        <XCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
+                        <XCircle aria-hidden="true" className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
                       )}
                       <div className="min-w-0">
                         <div className="font-medium tabular-nums">

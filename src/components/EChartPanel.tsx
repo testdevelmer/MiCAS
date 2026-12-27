@@ -140,14 +140,14 @@ export function EChartPanel({
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
-    if (prevActiveRef.current !== null) {
+    if (prevActiveRef.current !== null && prevActiveRef.current !== activeSliceIndex) {
       chart.dispatchAction({ type: 'downplay', seriesIndex: 0, dataIndex: prevActiveRef.current });
     }
     if (activeSliceIndex !== null && activeSliceIndex >= 0) {
       chart.dispatchAction({ type: 'highlight', seriesIndex: 0, dataIndex: activeSliceIndex });
     }
     prevActiveRef.current = activeSliceIndex;
-  }, [activeSliceIndex]);
+  }, [activeSliceIndex, dark, option]);
 
   return (
     <div

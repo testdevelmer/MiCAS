@@ -1103,7 +1103,7 @@ export function CarrierReconciliationPanel({
                   onClick={() => setShowRerun((s) => !s)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] font-medium"
                 >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <SlidersHorizontal aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>Adjust Tolerances</span>
                 </button>
                 {confirmDeleteId === selectedInvoice.id ? (
