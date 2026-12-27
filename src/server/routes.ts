@@ -3,7 +3,7 @@ import { WIZARD_STEPS, ACCEPTANCE_ITEMS, type CommissioningState } from '../lib/
 import { activeAssignment, assignmentDay, directoryHolders, setExtensionHolder } from './extension-assignments.ts';
 import { fmtPhpCentavos } from '../lib/charge.ts';
 import { likeLiteral, literalSearch } from './search.ts';
-import { alertDestinationSql, repeatedDestinationsSql } from './alert-rules.ts';
+import { alertDestinationSql, callRuleCountsSql, repeatedDestinationsSql } from './alert-rules.ts';
 import { accountCenterSql, accountCodeJoinSql, callAttributionSql, callIsOpenSql, callExtExpr, effectiveEmpIdSql, effectiveEmpNameSql, resolvedExtSql } from './call-attribution.ts';
 import { parseDelimitedRows } from './delimited.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
@@ -8764,49 +8764,14 @@ apiRouter.get('/alerts', requireAuth, (req, res) => {
     subscriberChargeCentavos: number;
   }>;
 
-  const rules = rawRules.map((rule) => {
-    let matchingCount = 0;
+  const countsQuery = callRuleCountsSql(rawRules, scopeWhere);
+  const counts = countsQuery
+    ? db.prepare(countsQuery.sql).get(...countsQuery.thresholds, ...scopeParams) as Record<string, number>
+    : {};
+  const rules = rawRules.map((rule, index) => {
+    let matchingCount = counts[`rule_${index}`] ?? 0;
     let sampleTarget: string | null = null;
-    if (rule.rule_type === 'high_cost_centavos') {
-      matchingCount = (
-        db
-          .prepare(`SELECT COUNT(*) as c FROM logical_calls lc WHERE ${scopeWhere} AND lc.subscriber_charge_centavos >= ?`)
-          .get(...scopeParams, rule.threshold_value) as { c: number }
-      ).c;
-    } else if (rule.rule_type === 'long_duration_sec') {
-      matchingCount = (
-        db
-          .prepare(`SELECT COUNT(*) as c FROM logical_calls lc WHERE ${scopeWhere} AND lc.total_duration_sec >= ?`)
-          .get(...scopeParams, rule.threshold_value) as { c: number }
-      ).c;
-    } else if (rule.rule_type === 'idd_call') {
-      matchingCount = (
-        db
-          .prepare(`SELECT COUNT(*) as c FROM logical_calls lc WHERE ${scopeWhere} AND lc.destination_type = 'IDD'`)
-          .get(...scopeParams) as { c: number }
-      ).c;
-    } else if (rule.rule_type === 'unrated_call') {
-      matchingCount = (
-        db
-          .prepare(`SELECT COUNT(*) as c FROM logical_calls lc WHERE ${scopeWhere} AND lc.direction = 'OUTBOUND' AND lc.outcome = 'ANSWERED' AND lc.billing_status = 'UNRATED'`)
-          .get(...scopeParams) as { c: number }
-      ).c;
-    } else if (rule.rule_type === 'after_hours') {
-      matchingCount = (
-        db
-          .prepare(
-            `SELECT COUNT(*) as c FROM logical_calls lc
-             WHERE ${scopeWhere}
-               AND lc.direction = 'OUTBOUND'
-               AND (
-                 CAST(strftime('%w', substr(lc.started_at, 1, 10)) AS INTEGER) IN (0, 6)
-                 OR CAST(substr(lc.started_at, 12, 2) AS INTEGER) < 7
-                 OR CAST(substr(lc.started_at, 12, 2) AS INTEGER) >= 20
-               )`
-          )
-          .get(...scopeParams) as { c: number }
-      ).c;
-    } else if (rule.rule_type === 'repeated_destination') {
+    if (rule.rule_type === 'repeated_destination') {
       const minRep = Math.max(2, rule.threshold_value);
       const repeated = db.prepare(`SELECT COUNT(*) AS count, MIN(target) AS sample
         FROM (${repeatedDestinationsSql(scopeWhere)})`).get(...scopeParams, minRep) as { count: number; sample: string | null };

@@ -862,3 +862,24 @@ it('isolates a failing PBX from healthy extensions on another controller at the 
   expect(result.summary.sitesWithGapsCount).toBeGreaterThan(0);
   expect(result.items).toMatchObject([{extensionNumber:'1001', hasCollectionGap:false}]);
 });
+
+it('keeps combined alert counters scoped and inclusive at time and charge boundaries', async () => {
+  db.exec(`UPDATE alert_rules SET threshold_value=780 WHERE rule_type='high_cost_centavos';
+    UPDATE alert_rules SET threshold_value=60 WHERE rule_type='long_duration_sec';`);
+  const outside = call('outside', null);
+  const start = call('opening');
+  const end = call('closing');
+  const weekend = call('weekend');
+  const update = db.prepare("UPDATE logical_calls SET started_at=?, destination_type='IDD', billing_status='UNRATED' WHERE id=?");
+  update.run('2026-02-10T06:59:59Z', outside);
+  update.run('2026-02-10T07:00:00Z', start);
+  update.run('2026-02-10T20:00:00Z', end);
+  update.run('2026-02-14T11:00:00Z', weekend);
+  db.prepare('UPDATE logical_calls SET total_duration_sec=59, subscriber_charge_centavos=779 WHERE id=?').run(start);
+  for (const [token, total] of [[supervisor, 3], [admin, 4]] as const) {
+    const { rules } = await request('/alerts?siteId=' + site, undefined, token);
+    const counts = Object.fromEntries(rules.map((r: { rule_type:string; matchingCount:number }) => [r.rule_type, r.matchingCount]));
+    expect(counts).toMatchObject({ high_cost_centavos: total - 1, long_duration_sec: total - 1,
+      idd_call: total, unrated_call: total, after_hours: total - 1 });
+  }
+});
