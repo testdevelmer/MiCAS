@@ -147,7 +147,7 @@ export function ChangePasswordModal({
 
         {successMsg ? (
           <div className="space-y-3 text-xs">
-            <div className="glass-notice rounded-[12px] p-3.5 flex items-start gap-2.5 text-slate-900 dark:text-slate-100">
+            <div role="status" className="glass-notice rounded-[12px] p-3.5 flex items-start gap-2.5 text-slate-900 dark:text-slate-100">
               <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0 mt-0.5" aria-hidden="true" />
               <div className="space-y-1">
                 <div className="font-semibold">Password Updated</div>

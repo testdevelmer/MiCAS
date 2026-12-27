@@ -110,7 +110,7 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
           <h2 id="map-entry" className="font-semibold text-base">{isExt ? 'Assign' : 'Map'} {kind} {identifier}</h2>
           <p className="text-muted mt-1">Organization · {target.kind === 'account code' ? 'All sites' : target.pbxName}</p>
         </div>
-        {!directory && !error && <p>Loading directory…</p>}
+        {!directory && !error && <p role="status">Loading directory…</p>}
         {directory && (
           <fieldset disabled={busy} className="space-y-3 min-w-0">
             <label className={field}>

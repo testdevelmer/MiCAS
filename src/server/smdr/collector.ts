@@ -6,6 +6,7 @@ import { SMDR_PROFILES } from './profiles.ts';
 import { findBillingPeriodById, findBillingPeriodInfo, processAndCorrelateParsedLeg } from './correlator.ts';
 import { resolveEffectiveTariffForCall } from './tariffs.ts';
 import { notifyCollectorEvent } from '../notifications.ts';
+import { parseServerUtcDate } from '../../lib/date.ts';
 import {
   cleanTelnetAndLineEndings,
   isSmdrCallRecordHeader,
@@ -749,7 +750,7 @@ function hasEquivalentHistoricalDuplicate(params: {
           token = r.leg_started_at.slice(0, 10);
         }
       } else {
-        const refMs = Date.parse(r.received_at);
+        const refMs = parseServerUtcDate(r.received_at)?.getTime() ?? NaN;
         const refDate = Number.isFinite(refMs) ? new Date(refMs) : new Date();
         const parsed = parseSmdrRecord(r.raw_text, params.configuredProfile, refDate, {
           mode: 'historical',
@@ -1545,7 +1546,9 @@ export function reprocessQuarantinedRecords(
     };
 
     const profileToUse = overrideProfileCode || errRow.parser_profile;
-    const refMs = options?.referenceDate ? options.referenceDate.getTime() : Date.parse(errRow.received_at);
+    const refMs = options?.referenceDate
+      ? options.referenceDate.getTime()
+      : (parseServerUtcDate(errRow.received_at)?.getTime() ?? NaN);
     const referenceDate = Number.isFinite(refMs) ? new Date(refMs) : new Date();
     const parseOptions: SmdrParseOptions = {
       mode: errRow.source_type === 'import' ? 'historical' : 'live',
@@ -2797,7 +2800,7 @@ export function inspectBillingAndRecoveryDiscrepancies(): BillingAndRecoveryDisc
   );
 
   for (const ov of overlapReviewRows) {
-    const refMs = Date.parse(ov.receivedAt);
+    const refMs = parseServerUtcDate(ov.receivedAt)?.getTime() ?? NaN;
     const refDate = Number.isFinite(refMs) ? new Date(refMs) : new Date();
     const ovParseOptions: SmdrParseOptions = {
       mode: 'historical',

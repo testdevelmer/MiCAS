@@ -215,7 +215,7 @@ export function PeriodComparison({
         {!hasBothDates && <p>Select both report dates to compare with the preceding period of equal length.</p>}
         {invertedRange && <p role="alert" className="text-red-700 dark:text-red-300">Start date must be on or before end date to compare periods.</p>}
         {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
-        {validRange && !comparison && !error && <p>Loading comparison…</p>}
+        {validRange && !comparison && !error && <p role="status">Loading comparison…</p>}
         {comparison && (
           <>
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
@@ -312,7 +312,7 @@ export function PeriodComparison({
                   </div>
                 </div>
                 {drillError && <p role="alert" className="text-red-700 dark:text-red-300">{drillError}</p>}
-                {!drilldown && !drillError && <p>Loading records…</p>}
+                {!drilldown && !drillError && <p role="status">Loading records…</p>}
                 {drilldown?.items.length === 0 && <p>No contributing calls in this period.</p>}
                 {!!drilldown?.items.length && (
                   <ul className="max-h-64 divide-y divide-[var(--glass-line)] overflow-auto">

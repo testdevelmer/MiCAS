@@ -310,6 +310,7 @@ export function CallRecordsView({
   useEffect(() => {
     return () => {
       loadSeqRef.current++;
+      loadAbortRef.current?.abort();
       exportAbortRef.current?.abort();
     };
   }, []);
@@ -387,6 +388,7 @@ export function CallRecordsView({
   ]);
 
   const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
   function buildCallsQueryParams(targetPage: number, targetLimit: number): URLSearchParams {
     if (startDate && endDate && startDate > endDate) throw new Error('Start date must be on or before end date.');
@@ -451,6 +453,9 @@ export function CallRecordsView({
 
   async function loadCalls(targetPage = page, targetLimit = pageSize) {
     const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoading(true);
     setErrorMsg('');
     try {
@@ -462,8 +467,8 @@ export function CallRecordsView({
         page: number;
         directionCounts?: { ALL: number; OUTBOUND: number; INBOUND: number; INTERNAL: number };
         directionSummary?: CallDirectionSummary;
-      }>(`/api/v1/calls?${qs}`);
-      if (seq !== loadSeqRef.current) return;
+      }>(`/api/v1/calls?${qs}`, { signal: controller.signal });
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
       setCalls(res.items);
       setTotal(res.total);
       setPage(res.page);
@@ -483,7 +488,7 @@ export function CallRecordsView({
       }
       setSummaryLoaded(true);
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
       setCalls([]);
       setTotal(0);
       setSummaryLoaded(false);
@@ -491,7 +496,7 @@ export function CallRecordsView({
       setDirectionCounts({ ALL: 0, INBOUND: 0, OUTBOUND: 0, INTERNAL: 0 });
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load call records');
     } finally {
-      if (seq === loadSeqRef.current) {
+      if (seq === loadSeqRef.current && !controller.signal.aborted) {
         setLoading(false);
       }
     }
@@ -499,6 +504,9 @@ export function CallRecordsView({
 
   async function loadExceptions(targetPage = unknownPage) {
     const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoading(true);
     setErrorMsg('');
     try {
@@ -519,8 +527,10 @@ export function CallRecordsView({
       if (debouncedSearch.trim()) qs.set('search', debouncedSearch.trim());
 
       if (!isExtensionView) {
-        const res = await apiFetch<{ items: UnknownIdentifier[]; total: number; page: number }>(`/api/v1/calls/exceptions?${qs}`);
-        if (seq !== loadSeqRef.current) return;
+        const res = await apiFetch<{ items: UnknownIdentifier[]; total: number; page: number }>(`/api/v1/calls/exceptions?${qs}`, {
+          signal: controller.signal,
+        });
+        if (seq !== loadSeqRef.current || controller.signal.aborted) return;
         setIdentifierResult({ view: viewMode, items: res.items });
         setUnknownTotal(res.total);
         setUnknownPage(res.page);
@@ -537,15 +547,15 @@ export function CallRecordsView({
         items: UnknownExtensionCallRow[];
         total: number;
         page: number;
-      }>(`/api/v1/calls/exceptions?${qs}`);
-      if (seq !== loadSeqRef.current) return;
+      }>(`/api/v1/calls/exceptions?${qs}`, { signal: controller.signal });
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
       setUnknownSummary(res.summary);
       setUnknownByExtension(res.summaryByExtension ?? []);
       setUnknownCalls(res.items);
       setUnknownTotal(res.total);
       setUnknownPage(res.page);
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
       setUnknownCalls([]);
       setIdentifierResult(undefined);
       setUnknownByExtension([]);
@@ -553,12 +563,15 @@ export function CallRecordsView({
       setUnknownTotal(0);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load unknown identifiers');
     } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
+      if (seq === loadSeqRef.current && !controller.signal.aborted) setLoading(false);
     }
   }
 
   async function loadZeroUsage(targetPage = zeroPage) {
     const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoading(true);
     setErrorMsg('');
     try {
@@ -595,8 +608,8 @@ export function CallRecordsView({
         items: ZeroUsageExtensionRow[];
         total: number;
         page: number;
-      }>(`/api/v1/calls/exceptions?${qs}`);
-      if (seq !== loadSeqRef.current) return;
+      }>(`/api/v1/calls/exceptions?${qs}`, { signal: controller.signal });
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
       setZeroPeriod({ start: res.periodStart, end: res.periodEnd });
       setZeroSummary(res.summary);
       setZeroSiteGaps(res.siteGaps ?? []);
@@ -604,7 +617,7 @@ export function CallRecordsView({
       setZeroTotal(res.total);
       setZeroPage(res.page);
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
       setZeroRows([]);
       setZeroSiteGaps([]);
       setZeroSummary(EMPTY_ZERO_SUMMARY);
@@ -612,7 +625,7 @@ export function CallRecordsView({
       setZeroTotal(0);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load zero usage inventory');
     } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
+      if (seq === loadSeqRef.current && !controller.signal.aborted) setLoading(false);
     }
   }
 
@@ -782,7 +795,7 @@ export function CallRecordsView({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function handleDownloadCsv() {
@@ -1171,7 +1184,7 @@ export function CallRecordsView({
           <span>{errorMsg}</span>
           <button
             type="button"
-            onClick={() => void (viewMode === 'calls' ? loadCalls(page, pageSize) : loadExceptions(unknownPage))}
+            onClick={() => void (viewMode === 'calls' ? loadCalls(page, pageSize) : viewMode === 'zero_usage' ? loadZeroUsage(zeroPage) : loadExceptions(unknownPage))}
             className="glass-btn-secondary px-3 py-1 rounded-[9px] text-xs font-medium shrink-0"
           >
             Retry

@@ -1,6 +1,7 @@
 import { Pause, Play, Terminal, Zap } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { apiFetch, formatDuration, formatTimestamp } from '../lib/api.ts';
+import { parseServerUtcDate } from '../lib/date.ts';
 import type { SmdrLiveCapture, SmdrLiveController, SmdrLiveSnapshot } from '../types/smdr.ts';
 
 function getCollectorStatus(controller: SmdrLiveController): string {
@@ -9,12 +10,14 @@ function getCollectorStatus(controller: SmdrLiveController): string {
   return 'TCP connected';
 }
 
-function getCollectorGuidance(controller: SmdrLiveController): string {
+export function getCollectorGuidance(controller: SmdrLiveController): string {
   if (!controller.collection_enabled) return 'Enable collection for this controller in PBX Systems.';
   if (controller.status !== 'connected') return 'Check the controller address, SMDR TCP port, and network reachability.';
+  const lastRecordDate = parseServerUtcDate(controller.last_tcp_record_at);
+  const lastConnectedDate = parseServerUtcDate(controller.last_connected_at);
   if (
-    !controller.last_tcp_record_at ||
-    (controller.last_connected_at && Date.parse(controller.last_tcp_record_at) < Date.parse(controller.last_connected_at))
+    !lastRecordDate ||
+    (lastConnectedDate && lastRecordDate.getTime() < lastConnectedDate.getTime())
   ) {
     return 'Waiting for a record on this connection. Complete a test call, then check SMDR Real Time Reporting and the MiVB setting for that call type.';
   }

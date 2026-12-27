@@ -295,6 +295,7 @@ export function DashboardView({
     if (simRunning) return;
     setSimRunning(true);
     setNotice('');
+    setError('');
     try {
       const result = await apiFetch<{ sentCount: number; activeSockets: number }>('/api/v1/simulator/burst', {
         method: 'POST', body: JSON.stringify({ fragmented }),
@@ -305,7 +306,7 @@ export function DashboardView({
       clearTimeout(simRefreshTimer.current);
       simRefreshTimer.current = setTimeout(() => { refresh(); void onAlertsChanged?.(); }, 400);
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'The sample burst failed.');
+      setError(err instanceof Error ? err.message : 'The sample burst failed.');
     } finally {
       setSimRunning(false);
     }
