@@ -1,3 +1,4 @@
+import { callExtExpr } from './call-attribution.ts';
 import { alertDestinationSql } from './alert-rules.ts';
 import crypto from 'crypto';
 import Database from 'better-sqlite3';
@@ -731,6 +732,8 @@ function initializeSchema(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_trunks_normalized ON trunks(pbx_id, UPPER(TRIM(trunk_identifier)));
     CREATE INDEX IF NOT EXISTS idx_outbound_target ON logical_calls(pbx_id, ${alertDestinationSql})
       WHERE direction = 'OUTBOUND';
+    CREATE INDEX IF NOT EXISTS idx_calls_directory ON logical_calls(pbx_id, ${callExtExpr.replaceAll('lc.', '')}, substr(started_at, 1, 10));
+    CREATE INDEX IF NOT EXISTS idx_extensions_directory ON extensions(pbx_id, TRIM(extension_number));
     CREATE INDEX IF NOT EXISTS idx_department_spend ON logical_calls(department_id, subscriber_charge_centavos);
   `);
   migrateUserSecurityFields(db);

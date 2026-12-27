@@ -303,3 +303,20 @@ it.each(['CREATE_EMPLOYEE', 'IMPORT_EMPLOYEES', 'CREATE_EXTENSION'])('rolls back
   expect((await directory()).employees).toEqual([]);
   expect((await directory()).extensions).toEqual([]);
 });
+
+it('matches trimmed desk and account aliases and skips calls locked by period id during a desk change', async () => {
+  const { ext, current, next } = await scheduleTransfer();
+  const center = db.prepare("INSERT INTO cost_centers(code,name) VALUES ('AC','Account')").run().lastInsertRowid;
+  db.prepare("INSERT INTO account_codes(code,description,cost_center_id) VALUES ('AC1','Account',?)").run(center);
+  const locked = db.prepare("INSERT INTO billing_periods(period_code,start_date,end_date,status) VALUES ('LOCK','2020-01-01','2020-01-31','locked')").run().lastInsertRowid;
+  const insert = db.prepare(`INSERT INTO logical_calls(correlation_key,pbx_id,site_id,started_at,ended_at,direction,
+    destination_type,outcome,billing_status,calling_party,called_party,extension_number,employee_id,account_code,billing_period_id)
+    VALUES (?,?,?, '2024-02-01','2024-02-01','OUTBOUND','LOCAL','ANSWERED','RATED','5100','T001',?,?,' ac1 ',?)`);
+  insert.run('open', pbxId, siteId, ' 5100 ', current, null);
+  insert.run('other', pbxId, siteId, '5101', current, null);
+  insert.run('locked', pbxId, siteId, '', current, locked);
+  const response = await send('/organization/extensions/' + ext + '/assign', { employeeId: next, effectiveFrom: '2024-01-01' });
+  expect(await response.json()).toMatchObject({ syncedCalls: 1 });
+  expect(db.prepare('SELECT employee_id,cost_center_id FROM logical_calls ORDER BY id').raw().all())
+    .toEqual([[next, center], [current, null], [current, null]]);
+});

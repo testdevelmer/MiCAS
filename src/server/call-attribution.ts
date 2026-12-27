@@ -43,3 +43,25 @@ export const accountCodeJoinSql = `LEFT JOIN account_codes ac ON ac.id = (
 )`;
 export const accountCenterSql =
   'SELECT cost_center_id FROM account_codes WHERE LOWER(TRIM(code)) = LOWER(TRIM(?)) ORDER BY id LIMIT 1';
+
+// Match the holder on the call date, including the last day of a bounded
+// assignment. A desk label edit must not replace a call's independent center.
+export const syncExtensionCallsSql = `
+  UPDATE logical_calls AS target
+  SET employee_id = owner.id, department_id = owner.department_id,
+      cost_center_id = CASE
+        WHEN lc.employee_id IS owner.id AND lc.cost_center_id IS NOT NULL THEN lc.cost_center_id
+        ELSE COALESCE(ac.cost_center_id, owner.cost_center_id) END
+  FROM logical_calls lc
+  LEFT JOIN employees owner ON owner.id = (
+    SELECT ea.employee_id FROM extensions ext
+    JOIN extension_assignments ea ON ea.extension_id = ext.id
+    WHERE ext.pbx_id = @pbxId AND TRIM(ext.extension_number) = @number
+      AND ea.effective_from <= substr(lc.started_at, 1, 10)
+      AND (ea.effective_to IS NULL OR ea.effective_to >= substr(lc.started_at, 1, 10))
+    ORDER BY ea.effective_from DESC, ea.id DESC LIMIT 1
+  )
+  ${accountCodeJoinSql}
+  WHERE target.id = lc.id AND lc.pbx_id = @pbxId AND ${callExtExpr} = @number
+    AND substr(lc.started_at, 1, 10) BETWEEN @start AND @end
+    AND ${callIsOpenSql}`;

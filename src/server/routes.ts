@@ -4,7 +4,7 @@ import { activeAssignment, assignmentDay, directoryHolders, setExtensionHolder }
 import { fmtPhpCentavos } from '../lib/charge.ts';
 import { likeLiteral, literalSearch } from './search.ts';
 import { alertDestinationSql, callRuleCountsSql, repeatedDestinationsSql } from './alert-rules.ts';
-import { accountCenterSql, accountCodeJoinSql, callAttributionSql, callIsOpenSql, callExtExpr, effectiveEmpIdSql, effectiveEmpNameSql, resolvedExtSql } from './call-attribution.ts';
+import { accountCenterSql, accountCodeJoinSql, callAttributionSql, callIsOpenSql, callExtExpr, effectiveEmpIdSql, effectiveEmpNameSql, resolvedExtSql, syncExtensionCallsSql } from './call-attribution.ts';
 import { parseDelimitedRows } from './delimited.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
 import { phpToCentavos } from '../lib/money.ts';
@@ -7254,57 +7254,7 @@ function syncExtensionLabelForHolder(extensionId: number, newEmployeeName: strin
 function syncOpenCallsForExtension(pbxId: number, extensionNumber: string, from = '0001-01-01', to = '9999-12-31'): number {
   const cleanExt = extensionNumber.trim();
   if (!cleanExt) return 0;
-  const openCalls = db
-    .prepare(
-      `SELECT lc.id, substr(lc.started_at, 1, 10) as call_date, lc.account_code
-       FROM logical_calls lc
-       LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
-       WHERE lc.pbx_id = ? AND substr(lc.started_at, 1, 10) BETWEEN ? AND ?
-         AND TRIM(COALESCE(NULLIF(TRIM(lc.extension_number), ''), CASE WHEN lc.direction = 'INBOUND' THEN lc.called_party ELSE lc.calling_party END, '')) = ?
-         AND COALESCE(bp.status, 'open') = 'open'
-         AND NOT EXISTS (
-           SELECT 1 FROM billing_periods bp_lock
-           WHERE bp_lock.status = 'locked'
-             AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
-             AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
-         )`
-    )
-    .all(pbxId, from, to, cleanExt) as Array<{ id: number; call_date: string; account_code: string | null }>;
-
-  let updated = 0;
-  const ownerLookup = db.prepare(
-    `SELECT emp.id as employee_id, emp.department_id, emp.cost_center_id
-     FROM extensions ext
-     JOIN extension_assignments ea ON ea.extension_id = ext.id
-     JOIN employees emp ON emp.id = ea.employee_id
-     WHERE ext.pbx_id = ? AND TRIM(ext.extension_number) = ?
-       AND ea.effective_from <= ?
-       AND (ea.effective_to IS NULL OR ea.effective_to >= ?)
-     ORDER BY ea.effective_from DESC, ea.id DESC LIMIT 1`
-  );
-  const acLookup = db.prepare(accountCenterSql);
-  const updateCall = db.prepare(
-    'UPDATE logical_calls SET employee_id = ?, department_id = ?, cost_center_id = ? WHERE id = ?'
-  );
-
-  for (const call of openCalls) {
-    const owner = ownerLookup.get(pbxId, cleanExt, call.call_date, call.call_date) as
-      | { employee_id: number; department_id: number | null; cost_center_id: number | null }
-      | undefined;
-    let acCostCenterId: number | null = null;
-    if (call.account_code && call.account_code.trim()) {
-      const acRow = acLookup.get(call.account_code) as { cost_center_id: number | null } | undefined;
-      acCostCenterId = acRow?.cost_center_id ?? null;
-    }
-    const info = updateCall.run(
-      owner?.employee_id ?? null,
-      owner?.department_id ?? null,
-      acCostCenterId ?? owner?.cost_center_id ?? null,
-      call.id
-    );
-    updated += info.changes;
-  }
-  return updated;
+  return db.prepare(syncExtensionCallsSql).run({ pbxId, number: cleanExt, start: from, end: to }).changes;
 }
 
 const employeeSchema = z.object({
@@ -8043,8 +7993,11 @@ apiRouter.put('/organization/extensions/:id', requireAuth, requireRole('System A
       setExtensionHolder(id, d.employeeId, effFrom, Boolean(d.effectiveFrom));
     }
 
-    syncedCalls += syncOpenCallsForExtension(existing.pbx_id, existing.extension_number);
-    if (existing.pbx_id !== d.pbxId || existing.extension_number.trim() !== cleanExt) {
+    const moved = existing.pbx_id !== d.pbxId || existing.extension_number.trim() !== cleanExt;
+    if (moved || d.employeeId !== undefined) {
+      syncedCalls += syncOpenCallsForExtension(existing.pbx_id, existing.extension_number);
+    }
+    if (moved) {
       syncedCalls += syncOpenCallsForExtension(d.pbxId, cleanExt);
     }
     logAudit(req.user!.username, 'UPDATE_EXTENSION', 'extensions', id, `Updated ext ${d.extensionNumber} on PBX #${d.pbxId}`);
