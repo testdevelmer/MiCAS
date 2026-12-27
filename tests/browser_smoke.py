@@ -747,7 +747,15 @@ def check_ui(page, url, password):
     expect(scope).to_have_count(0)
     assert "reportType" not in query()
 
+    page.route("**/accounting/chargeback?*", lambda route: route.fulfill(
+        status=503, json={"error": "Chargeback offline"}), times=1)
     button("Call Accounting").click()
+    expect(button("Retry chargeback")).to_be_visible()
+    expect(button("Lock period")).to_be_disabled()
+    with page.expect_response("**/accounting/chargeback?*") as loaded:
+        button("Retry chargeback").click()
+    period_id = loaded.value.json()["period"]["id"]
+    expect(button("Lock period")).to_be_enabled()
     bulk = page.get_by_role("heading", name="Markup change preview").locator("xpath=ancestor::section[1]")
     expect(bulk).to_contain_text("Active markups range from 18% to 20%")
     pct = bulk.get_by_label("New markup (%)")
@@ -811,12 +819,26 @@ def check_ui(page, url, password):
     panel = page.get_by_role("region", name="Carrier invoice reconciliation")
     resize(320)
     button("Upload Carrier CSV").click()
-    panel.locator("input[type=file]").set_input_files({
-        "name": "December-2026-SIP-provider-invoice-long-label.csv", "mimeType": "text/csv",
-        "buffer": (b"Timestamp,Called,Duration,Amount,Ref\n"
-                   b"2026-12-01 10:00,09175550111,20,3.00,TEST_1\n"
-                   b"2026-12-02 11:00,09175550222,20,4.00,TESTX1\n"),
-    })
+    previews = []
+    page.route("**/reconciliation/preview-csv", lambda route: previews.append(route), times=1)
+    with page.expect_request("**/reconciliation/preview-csv"):
+        panel.locator("input[type=file]").set_input_files({
+            "name": "December-2026-SIP-provider-invoice-long-label.csv", "mimeType": "text/csv",
+            "buffer": (b"Timestamp,Called,Duration,Amount,Ref\n"
+                       b"2026-12-01 10:00,09175550111,20,3.00,TEST_1\n"
+                       b"2026-12-02 11:00,09175550222,20,4.00,TESTX1\n"),
+        })
+    number = panel.get_by_label("Invoice number", exact=True)
+    number.fill("Manual invoice number")
+    previews[0].continue_()
+    expect(button("Run Reconciliation")).to_be_visible()
+    expect(number).to_have_value("Manual invoice number")
+    button("Upload Carrier CSV").click()
+    page.get_by_role("tab", name="October 2026 (open)").click()
+    button("Stay on page").click()
+    button("Upload Carrier CSV").click()
+    assert panel.locator("input[type=file]").evaluate("el => el.files[0].name").startswith("December")
+    expect(number).to_have_value("Manual invoice number")
     panel.get_by_placeholder("e.g. Primary SIP Provider").fill("Telephone and SIP Provider")
     button("Run Reconciliation").click()
     search_items = panel.get_by_label("Search reconciliation items")
@@ -826,6 +848,18 @@ def check_ui(page, url, password):
     queue = panel.get_by_role("table", name="Invoice review queue")
     for element in [panel, queue.locator("..")]:
         assert element.evaluate("el => el.scrollWidth <= el.clientWidth")
+    queue.get_by_role("button", name="Review").click()
+    # Simulate a second reviewer editing after the queue loaded.
+    item_id = queue.get_by_role("checkbox", name=re.compile("^Select reconciliation item")).get_attribute("aria-label").split()[-1]
+    note = queue.get_by_label("Item resolution note")
+    note.fill("Draft note")
+    assert page.request.patch(url + "/api/v1/accounting/reconciliation/items/" + item_id, headers=headers,
+                              data={"resolutionStatus": "open", "resolutionNote": "Other reviewer"}).ok
+    queue.get_by_role("button", name="Save").click()
+    expect(panel.get_by_role("alert")).to_contain_text("queue changed")
+    expect(note).to_have_value("Draft note")
+    button("Discard edits and refresh queue").click()
+    expect(queue).to_contain_text("Other reviewer")
     queue.get_by_role("button", name="Review").click()
     queue.get_by_label("Item resolution status").select_option("disputed")
     queue.get_by_role("button", name="Save").click()
@@ -847,7 +881,24 @@ def check_ui(page, url, password):
     expect(export_results).to_be_disabled()
     panel.get_by_role("button", name="Clear filters").click()
     expect(panel.get_by_text("Ref: TESTX1")).to_be_visible()
+    panel.get_by_role("checkbox", name="Select all visible rows").check()
+    expect(panel.get_by_label("Bulk resolution note")).to_be_visible()
+    expect(search_items).to_be_disabled()
+    assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
+    button("Clear selection").click()
+    expect(search_items).to_be_enabled()
     resize(1440)
+
+    # A new adjustment invalidates a pending review. It must not lock the period.
+    button("Lock period").click()
+    expect(page.get_by_text("disputed reconciliation item(s) remain", exact=False)).to_be_visible()
+    assert page.request.post(url + "/api/v1/accounting/adjustments", headers=headers, data={
+        "billingPeriodId": period_id, "amountPhp": -0.37, "reason": "Concurrent adjustment"}).ok
+    with page.expect_response(f"**/accounting/periods/{period_id}/lock") as conflict:
+        button("Lock period").click()
+    assert conflict.value.status == 409
+    expect(page.get_by_text("Billing or reconciliation changed", exact=False)).to_be_visible()
+    expect(button("Lock period")).to_be_enabled()
 
     button("Audit Logs").click()
     events_table = page.get_by_role("table", name="Audit events")
