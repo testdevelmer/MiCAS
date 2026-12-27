@@ -1,7 +1,10 @@
+let sessionGeneration = 0;
 let memoryToken: string | null = null;
 let unauthorizedHandler: (() => void) | null = null;
 
 export function setAuthToken(token: string | null): void {
+  // A cookie-only session and a signed-out workspace both have a null token.
+  sessionGeneration++;
   memoryToken = token;
 }
 
@@ -13,14 +16,20 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
 }
 
+function checkSession(generation: number) {
+  if (generation !== sessionGeneration) throw new DOMException('Session changed', 'AbortError');
+}
+
 function handleUnauthorizedIfNeeded(status: number, url: string): void {
-  if (status === 401 && !url.includes('/api/v1/auth/')) {
-    memoryToken = null;
+  const path = url.split('?')[0];
+  if (status === 401 && !['/api/v1/auth/login', '/api/v1/auth/bootstrap', '/api/v1/auth/me'].includes(path)) {
+    setAuthToken(null);
     unauthorizedHandler?.();
   }
 }
 
 export async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
+  const generation = sessionGeneration;
   const headers = new Headers(options.headers);
   if (memoryToken) {
     headers.set('Authorization', `Bearer ${memoryToken}`);
@@ -33,27 +42,35 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
   }
 
   const res = await fetch(url, { credentials: 'same-origin', ...options, headers });
+  checkSession(generation);
   if (!res.ok) {
-    handleUnauthorizedIfNeeded(res.status, url);
     const errBody = await res.json().catch(() => ({}));
-    throw new Error(errBody.error || `Request failed (${res.status})`);
+    checkSession(generation);
+    handleUnauthorizedIfNeeded(res.status, url);
+    throw new Error(errBody?.error || `Request failed (${res.status})`);
   }
-  return res.json() as Promise<T>;
+  const result = await res.json() as T;
+  checkSession(generation);
+  return result;
 }
 
 export async function apiDownload(url: string, fallbackName: string): Promise<void> {
+  const generation = sessionGeneration;
   const headers = new Headers();
   if (memoryToken) {
     headers.set('Authorization', `Bearer ${memoryToken}`);
   }
   headers.set('X-Requested-With', 'MiCAS');
   const res = await fetch(url, { credentials: 'same-origin', headers });
+  checkSession(generation);
   if (!res.ok) {
-    handleUnauthorizedIfNeeded(res.status, url);
     const errBody = await res.json().catch(() => ({}));
-    throw new Error(errBody.error || `Download failed (${res.status})`);
+    checkSession(generation);
+    handleUnauthorizedIfNeeded(res.status, url);
+    throw new Error(errBody?.error || `Download failed (${res.status})`);
   }
   const blob = await res.blob();
+  checkSession(generation);
   const objUrl = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = objUrl;

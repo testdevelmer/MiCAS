@@ -985,6 +985,19 @@ def check_ui(page, url, password):
     expect(mapping).to_be_hidden()
     expect(row).to_have_count(0)
     resize(375)
+    resize(1440)
+    page.route("**/auth/logout", lambda route: route.abort(), times=1)
+    button("Sign out").click()
+    expect(page.get_by_role("alert")).to_contain_text("could not confirm sign-out")
+    expect(button("Call Records")).to_have_count(0)
+    page.reload()
+    expect(button("Retry sign-out")).to_be_focused()
+    with page.expect_response(lambda r: r.url.endswith("/auth/logout")) as logout:
+        button("Retry sign-out").click()
+    assert logout.value.ok
+    expect(page.get_by_placeholder("Enter username")).to_be_visible()
+    page.reload()
+    expect(page.get_by_placeholder("Enter username")).to_be_visible()
     assert not errors, errors
 
 

@@ -30,7 +30,7 @@ import {
   signToken,
   verifyCookieCsrf,
   verifyPassword,
-  verifyToken,
+  revokeSession,
   type UserRole,
 } from './auth.ts';
 import { ARCHIVES_DIR, BACKUPS_DIR, createDatabaseBackup, db, DB_PATH, runDatabaseTask, hasActiveDatabaseTasks, IMPORTS_DIR, REPORTS_DIR, restoreDatabaseFromBackupFile, isDatabaseRestoreInProgress, SPOOL_DIR, validateBackupDatabaseFile } from './db.ts';
@@ -599,12 +599,7 @@ apiRouter.post('/auth/logout', (req, res) => {
   }
 
   const activeToken = bearerToken || cookieToken;
-  if (activeToken) {
-    const user = verifyToken(activeToken);
-    if (user) {
-      logAudit(user.username, 'LOGOUT', 'session', user.id, 'User signed out');
-    }
-  }
+  if (activeToken) revokeSession(activeToken);
 
   clearSessionCookie(req, res);
   res.json({ ok: true });

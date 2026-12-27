@@ -139,6 +139,16 @@ const NAV_GROUPS: Array<{ label: string; items: NavModuleId[] }> = [
   { label: 'Manage', items: ['pbx', 'organization', 'audit', 'admin', 'help'] },
 ];
 
+const PENDING_SIGN_OUT = 'micas_pending_sign_out';
+
+function pendingSignOut() {
+  try {
+    return window.sessionStorage.getItem(PENDING_SIGN_OUT) === '1';
+  } catch {
+    return false;
+  }
+}
+
 const ACTIVE_TAB_STORAGE_KEY = 'smdr_active_tab';
 const SITE_FILTER_STORAGE_KEY = 'smdr_site_filter';
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'micas_sidebar_collapsed';
@@ -208,6 +218,7 @@ export default function App() {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [sessionRestoring, setSessionRestoring] = useState(true);
   const [sessionNotice, setSessionNotice] = useState('');
+  const [signOutState, setSignOutState] = useState<'idle' | 'pending' | 'failed'>(() => pendingSignOut() ? 'failed' : 'idle');
   const [activeTab, setActiveTab] = useState<NavModuleId>(() => readStoredTab());
   const [callsRouteQuery, setCallsRouteQuery] = useState<CallRouteQuery | null>(() => readInitialCallsRoute());
   const [callFilterPreset, setCallFilterPreset] = useState<CallFilterPreset | null>(callsRouteQuery);
@@ -374,7 +385,7 @@ export default function App() {
     let cancelled = false;
     Promise.all([
       refreshAuthStatus(),
-      apiFetch<{ user: SessionUser }>('/api/v1/auth/me')
+      pendingSignOut() ? Promise.resolve() : apiFetch<{ user: SessionUser }>('/api/v1/auth/me')
         .then((res) => {
           if (!cancelled && res?.user) {
             setPreferences(res.user.appearance ?? {});
@@ -494,14 +505,25 @@ export default function App() {
     setLocalColorMode(nextColorMode);
   }
 
-  function handleSignOut() {
-    // Send logout before clearing the in-memory bearer token.
-    void apiFetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => {
-      // Clear local state regardless of server logout failure
-    });
+  async function handleSignOut() {
+    if (signOutState === 'pending') return;
+    setSignOutState('pending');
+    try {
+      window.sessionStorage.setItem(PENDING_SIGN_OUT, '1');
+    } catch { /* A blocked store still allows sign-out in this page. */ }
 
+    try {
+      await apiFetch('/api/v1/auth/logout', { method: 'POST', signal: AbortSignal.timeout(15000) });
+    } catch {
+      setSignOutState('failed');
+      return;
+    }
+
+    try {
+      window.sessionStorage.removeItem(PENDING_SIGN_OUT);
+    } catch { /* Storage is optional. */ }
     clearWorkspace('');
-
+    setSignOutState('idle');
     const reduced = readPrefersReducedMotion();
     const exitMode: AuthTransitionMode = reduced ? 'exiting-reduced' : 'exiting';
     setTransitionMode(exitMode);
@@ -532,6 +554,23 @@ export default function App() {
     scheduleTransitionEnd(reduced ? 180 : 1220, () => {
       mainContentRef.current?.focus({ preventScroll: true });
     });
+  }
+
+  if (signOutState !== 'idle') {
+    return (
+      <div className="min-h-screen glass-canvas flex items-center justify-center p-6">
+        <div className="glass-panel rounded-[18px] p-5 max-w-sm text-sm text-slate-900 dark:text-slate-100 space-y-3">
+          {signOutState === 'pending' ? <p role="status">Signing out…</p> : (
+            <>
+              <p role="alert">MiCAS could not confirm sign-out. Your session may still be active. Reconnect and try again before leaving this device.</p>
+              <button type="button" autoFocus className="glass-btn-primary rounded-xl px-4 py-2" onClick={handleSignOut}>
+                Retry sign-out
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    );
   }
 
   if (!authStatus || sessionRestoring) {

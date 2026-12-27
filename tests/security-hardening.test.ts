@@ -2857,6 +2857,19 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
       expect(clearedCookie).toContain('smdr_session=;');
       expect(clearedCookie).toContain('Max-Age=0');
 
+      const me = async (headers: Record<string, string>) => (await fetch(baseUrl + '/auth/me', { headers })).status;
+      const session = await loginRes.json();
+      const other = await httpsLoginRes.json();
+      expect(await me({ Cookie: cookiePair })).toBe(401);
+      expect(await me({ Authorization: 'Bearer ' + session.token })).toBe(401);
+      expect(await me({ Authorization: 'Bearer ' + other.token })).toBe(200);
+      const repeat = await fetch(baseUrl + '/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + session.token } });
+      expect(repeat.status).toBe(200);
+      expect(db.prepare("SELECT COUNT(*) FROM audit_logs WHERE username=? AND action='LOGOUT'").pluck().get(username)).toBe(1);
+      const second = await fetch(baseUrl + '/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + other.token } });
+      expect(second.status).toBe(200);
+      expect(await me({ Cookie: httpsSetCookie.split(';')[0] })).toBe(401);
+
       const logoutAudit = db
         .prepare("SELECT id FROM audit_logs WHERE username = ? AND action = 'LOGOUT' ORDER BY id DESC LIMIT 1")
         .get(username) as { id: number } | undefined;

@@ -166,7 +166,8 @@ export function signToken(user: SessionUser): string {
       // This per-database identifier rotates on restore and first-run reset.
       scope: databaseScope,
       tv: tokenVersion,
-      exp: Date.now() + 1000 * 60 * 60 * 12,
+      sid: crypto.randomUUID(),
+      exp: Date.now() + 1000 * SESSION_MAX_AGE_SEC,
     })
   ).toString('base64url');
   const sig = crypto
@@ -176,7 +177,7 @@ export function signToken(user: SessionUser): string {
   return `${payload}.${sig}`;
 }
 
-export function verifyToken(token: string): SessionUser | null {
+function verifiedSession(token: string): { user: SessionUser; expiresAt: number; digest: string } | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payloadB64, sigB64] = parts;
@@ -188,41 +189,59 @@ export function verifyToken(token: string): SessionUser | null {
   const b = Buffer.from(expectedSig);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
 
+  let parsed: { sub: number; scope: string; tv: number; exp: number };
   try {
-    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-    if (!parsed || !databaseScope || parsed.scope !== databaseScope || typeof parsed.sub !== 'number' || parsed.exp < Date.now()) {
-      return null;
-    }
-    const row = db
-      .prepare('SELECT id, username, full_name, email, role, department_id, token_version, active FROM users WHERE id = ?')
-      .get(parsed.sub) as
-      | {
-          id: number;
-          username: string;
-          full_name: string;
-          email: string;
-          role: UserRole;
-          department_id: number | null;
-          token_version: number;
-          active: number;
-        }
-      | undefined;
-    if (!row || !row.active) return null;
-    if (parsed.tv !== row.token_version) {
-      return null;
-    }
-    return {
-      id: row.id,
-      username: row.username,
-      fullName: row.full_name,
-      email: row.email,
-      role: row.role,
-      departmentId: row.department_id,
-      tokenVersion: row.token_version,
-    };
+    parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
   } catch {
     return null;
   }
+  if (!parsed || !databaseScope || parsed.scope !== databaseScope || !Number.isSafeInteger(parsed.sub)
+      || !Number.isSafeInteger(parsed.exp) || parsed.exp <= Date.now()) return null;
+  const digest = crypto.createHash('sha256').update(token).digest('hex');
+  const row = db
+    .prepare(`SELECT id, username, full_name, email, role, department_id, token_version, active
+      FROM users WHERE id = ? AND NOT EXISTS (SELECT 1 FROM revoked_sessions WHERE token_digest = ?)`)
+    .get(parsed.sub, digest) as
+    | {
+        id: number;
+        username: string;
+        full_name: string;
+        email: string;
+        role: UserRole;
+        department_id: number | null;
+        token_version: number;
+        active: number;
+      }
+    | undefined;
+  if (!row || !row.active) return null;
+  if (parsed.tv !== row.token_version) {
+    return null;
+  }
+  const user = {
+    id: row.id,
+    username: row.username,
+    fullName: row.full_name,
+    email: row.email,
+    role: row.role,
+    departmentId: row.department_id,
+    tokenVersion: row.token_version,
+  };
+  return { user, expiresAt: parsed.exp, digest };
+}
+
+export function verifyToken(token: string): SessionUser | null {
+  return verifiedSession(token)?.user ?? null;
+}
+
+// Signing out one browser must not revoke another browser or store session credentials.
+export function revokeSession(token: string): void {
+  db.transaction(() => {
+    const session = verifiedSession(token);
+    if (!session) return;
+    db.prepare('DELETE FROM revoked_sessions WHERE expires_at_ms <= ?').run(Date.now());
+    db.prepare('INSERT INTO revoked_sessions (token_digest, expires_at_ms) VALUES (?, ?)').run(session.digest, session.expiresAt);
+    logAudit(session.user.username, 'LOGOUT', 'session', session.user.id, 'User signed out');
+  }).immediate();
 }
 
 export function hasAdminUser(): boolean {

@@ -574,6 +574,12 @@ function initializeSchema(db: Database.Database): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS revoked_sessions (
+      token_digest TEXT PRIMARY KEY,
+      expires_at_ms INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_revoked_sessions_expiry ON revoked_sessions(expires_at_ms);
+
     CREATE TABLE IF NOT EXISTS user_appearance (
       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       settings_json TEXT NOT NULL
