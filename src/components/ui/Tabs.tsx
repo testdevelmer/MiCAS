@@ -13,6 +13,10 @@ export function getTabPanelId(prefix: string, id: string): string {
   return `${prefix}-panel-${id}`;
 }
 
+export function tabPanelProps(prefix: string, id: string) {
+  return { role: 'tabpanel', id: getTabPanelId(prefix, id), 'aria-labelledby': getTabId(prefix, id) };
+}
+
 interface TabsProps<T extends string> {
   idPrefix: string;
   ariaLabel: string;
@@ -33,6 +37,7 @@ export function Tabs<T extends string>({
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   function handleKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const currentIndex = items.findIndex((item) => item.id === value);
     if (currentIndex === -1 || items.length === 0) return;
 
@@ -74,7 +79,7 @@ export function Tabs<T extends string>({
             type="button"
             role="tab"
             aria-selected={active}
-            aria-controls={getTabPanelId(idPrefix, item.id)}
+            aria-controls={active ? getTabPanelId(idPrefix, item.id) : undefined}
             tabIndex={active ? 0 : -1}
             onClick={() => onChange(item.id)}
             className="glass-seg-btn text-slate-700 dark:text-slate-300"

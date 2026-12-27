@@ -1,3 +1,4 @@
+import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
 import { Check, Copy, RefreshCw, Upload } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { SmdrLiveVerification } from '../components/SmdrLiveVerification.tsx';
@@ -448,55 +449,19 @@ export function SmdrInspectorView({
         </div>
 
         <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
-          <div className="glass-seg" role="tablist" aria-label="SMDR Inspector sections">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subTab === 'stream'}
-              onClick={() => setSubTab('stream')}
-              className="glass-seg-btn text-slate-700 dark:text-slate-300"
-            >
-              Live Verification
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subTab === 'raw'}
-              onClick={() => setSubTab('raw')}
-              className="glass-seg-btn text-slate-700 dark:text-slate-300"
-            >
-              Raw vs Parsed
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subTab === 'quarantine'}
-              onClick={() => setSubTab('quarantine')}
-              className="glass-seg-btn text-slate-700 dark:text-slate-300"
-            >
-              Quarantine{unresolvedCount > 0 ? ` (${unresolvedCount})` : ''}
-            </button>
-            {canManageSmdr && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={subTab === 'import'}
-                onClick={() => setSubTab('import')}
-                className="glass-seg-btn text-slate-700 dark:text-slate-300"
-              >
-                Import Capture
-              </button>
-            )}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subTab === 'map'}
-              onClick={() => setSubTab('map')}
-              className="glass-seg-btn text-slate-700 dark:text-slate-300"
-            >
-              Field Offset Map
-            </button>
-          </div>
+          <Tabs<typeof subTab>
+            idPrefix="inspector"
+            ariaLabel="SMDR Inspector sections"
+            value={subTab}
+            onChange={setSubTab}
+            items={[
+              { id: 'stream', label: 'Live Verification' },
+              { id: 'raw', label: 'Raw vs Parsed' },
+              { id: 'quarantine', label: 'Quarantine' + (unresolvedCount > 0 ? ` (${unresolvedCount})` : '') },
+              ...(canManageSmdr ? [{ id: 'import' as const, label: 'Import Capture' }] : []),
+              { id: 'map', label: 'Field Offset Map' },
+            ]}
+          />
 
           <button
             type="button"
@@ -528,6 +493,7 @@ export function SmdrInspectorView({
           )}
         </div>
       )}
+      <div {...tabPanelProps('inspector', subTab)} className="space-y-5">
       {subTab !== 'stream' && !dataReady && (loading || failedPage === null) && (
         <p role="status" className="glass-panel rounded-[18px] p-5 text-xs">Loading inspector data…</p>
       )}
@@ -1168,6 +1134,7 @@ export function SmdrInspectorView({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

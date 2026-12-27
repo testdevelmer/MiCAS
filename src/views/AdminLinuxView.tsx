@@ -1,3 +1,4 @@
+import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
 import { WIZARD_STEPS, ACCEPTANCE_ITEMS, type CommissioningState } from '../lib/commissioning.ts';
 import {
   Activity,
@@ -558,7 +559,14 @@ export function AdminLinuxView({
   }
 
   useEffect(() => {
-    if (subTab !== 'commissioning' || commissioning || checklistError) return;
+    if (subTab !== 'commissioning') {
+      if (!savingChecklist) {
+        setCommissioning(null);
+        setChecklistError('');
+      }
+      return;
+    }
+    if (commissioning || checklistError || savingChecklist) return;
     const controller = new AbortController();
     apiFetch<CommissioningState>('/api/v1/admin/commissioning', { signal: controller.signal })
       .then(state => { if (!controller.signal.aborted) setCommissioning(state); })
@@ -566,7 +574,7 @@ export function AdminLinuxView({
         if (!controller.signal.aborted) setChecklistError(err instanceof Error ? err.message : 'Unable to load checklist.');
       });
     return () => controller.abort();
-  }, [subTab, commissioning, checklistError]);
+  }, [subTab, commissioning, checklistError, savingChecklist]);
 
   async function toggleCommissioning(section: 'wizard' | 'acceptance', key: string) {
     if (isAuditor || !commissioning || savingChecklist || checklistError) return;
@@ -617,27 +625,18 @@ export function AdminLinuxView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="glass-seg" role="tablist" aria-label="Administration sections">
-            {(
-              [
-                ['users', 'Users & Access'],
-                ['system', 'System & Appearance'],
-                ['backups', 'Backups'],
-                ['commissioning', 'Commissioning'],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={subTab === id}
-                onClick={() => setSubTab(id)}
-                className="glass-seg-btn text-slate-700 dark:text-slate-300"
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <Tabs<typeof subTab>
+            idPrefix="admin"
+            ariaLabel="Administration sections"
+            value={subTab}
+            onChange={setSubTab}
+            items={[
+              { id: 'users', label: 'Users & Access' },
+              { id: 'system', label: 'System & Appearance' },
+              { id: 'backups', label: 'Backups' },
+              { id: 'commissioning', label: 'Commissioning' },
+            ]}
+          />
 
           {!isAuditor && (
             <button
@@ -664,7 +663,7 @@ export function AdminLinuxView({
       )}
 
       {subTab === 'users' && (
-        <div className="space-y-5 ui-view-enter">
+        <div {...tabPanelProps('admin', subTab)} className="space-y-5 ui-view-enter">
           <div className="glass-panel rounded-[18px] overflow-hidden">
             <div className="px-4 py-3 border-b border-[var(--glass-line)] text-sm font-semibold">
               Operator Accounts &amp; Roles
@@ -948,7 +947,7 @@ export function AdminLinuxView({
       )}
 
       {subTab === 'system' && (
-        <div className="space-y-5 ui-view-enter">
+        <div {...tabPanelProps('admin', subTab)} className="space-y-5 ui-view-enter">
           {/* Services Overview (from runtime services) */}
           <div className="glass-panel rounded-[18px] overflow-hidden">
             <div className="px-5 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
@@ -1156,7 +1155,7 @@ export function AdminLinuxView({
       )}
 
       {subTab === 'backups' && (
-        <div className="space-y-5 ui-view-enter">
+        <div {...tabPanelProps('admin', subTab)} className="space-y-5 ui-view-enter">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Backups Table + Download */}
             <div className="lg:col-span-7 glass-panel rounded-[18px] overflow-hidden flex flex-col">
@@ -1805,7 +1804,7 @@ export function AdminLinuxView({
         const optionalCount = MIVB_SMDR_GOLDEN_RULES.filter((r) => r.requiredVal === '').length;
 
         return (
-          <div className="space-y-5 ui-view-enter">
+          <div {...tabPanelProps('admin', subTab)} className="space-y-5 ui-view-enter">
             {checklistError ? (
               <div role="alert" className="glass-panel rounded-[18px] p-4 text-sm flex flex-wrap gap-3 items-center">
                 <span>{checklistError}</span>

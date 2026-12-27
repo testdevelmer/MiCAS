@@ -1,3 +1,4 @@
+import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
 import { ExtensionHistory } from '../components/ExtensionHistory.tsx';
 import { isDepartmentScopedRole } from '../lib/permissions.ts';
 import {
@@ -2546,30 +2547,21 @@ export function PbxOrganizationView({ mode, userRole, onSitesChanged, onEnterpri
         </div>
       ) : (
         <div className="space-y-5">
-          <div className="glass-seg" role="tablist" aria-label="Organization workspace tabs">
-            {(
-              [
-                ['structure', 'Structure & Sites'],
-                ['employees', 'Employees & Import'],
-                ['extensions', 'Extensions & History'],
-                ['numbering', 'PH Numbering & Classifier'],
-                ['trunks', 'Trunks & Account Codes'],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={orgTab === id}
-                onClick={() => setOrgTab(id)}
-                className="glass-seg-btn text-slate-700 dark:text-slate-300"
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <Tabs<typeof orgTab>
+            idPrefix="organization"
+            ariaLabel="Organization workspace tabs"
+            value={orgTab}
+            onChange={setOrgTab}
+            items={[
+              { id: 'structure', label: 'Structure & Sites' },
+              { id: 'employees', label: 'Employees & Import' },
+              { id: 'extensions', label: 'Extensions & History' },
+              { id: 'numbering', label: 'PH Numbering & Classifier' },
+              { id: 'trunks', label: 'Trunks & Account Codes' },
+            ]}
+          />
 
-          <div key={orgTab} className="ui-view-enter">
+          <div {...tabPanelProps('organization', orgTab)} key={orgTab} className="ui-view-enter">
             {orgTab === 'structure' && (
             <div className="space-y-5">
               {/* Enterprise Profile Configuration */}

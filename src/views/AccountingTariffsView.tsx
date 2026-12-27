@@ -1,3 +1,4 @@
+import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
 import { calculateChargeFromRule } from '../lib/charge.ts';
 import { phpToCentavos } from '../lib/money.ts';
 import {
@@ -1386,25 +1387,23 @@ export function AccountingTariffsView({
         <div className="flex flex-wrap items-center gap-2">
           {mode === 'accounting' ? (
             <>
-              <div className="glass-seg" role="tablist" aria-label="Billing periods">
-                {data.periods.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={currentPeriod?.id === p.id}
-                    onClick={() => {
-                      setSelectedPeriodId(p.id);
-                      setConfirmLockId(null);
-                      setStatementDeptId(null);
-                      if (p.id !== currentPeriod?.id) setReconSummary(null);
-                    }}
-                    className="glass-seg-btn text-slate-700 dark:text-slate-300"
-                  >
-                    {formatPeriodLabel(p.period_code)} ({p.status === 'locked' ? 'locked' : 'open'})
-                  </button>
-                ))}
-              </div>
+              {currentPeriod && (
+                <Tabs
+                  idPrefix="billing"
+                  ariaLabel="Billing periods"
+                  value={String(currentPeriod.id)}
+                  onChange={id => {
+                    setSelectedPeriodId(Number(id));
+                    setConfirmLockId(null);
+                    setStatementDeptId(null);
+                    if (Number(id) !== currentPeriod.id) setReconSummary(null);
+                  }}
+                  items={data.periods.map(p => ({
+                    id: String(p.id),
+                    label: formatPeriodLabel(p.period_code) + (p.status === 'locked' ? ' (locked)' : ' (open)'),
+                  }))}
+                />
+              )}
               {canManageTariffs && (
                 <button
                   type="button"
@@ -1486,7 +1485,7 @@ export function AccountingTariffsView({
       )}
 
       {mode === 'accounting' ? (
-        <div className="space-y-5">
+        <div {...(currentPeriod && tabPanelProps('billing', String(currentPeriod.id)))} className="space-y-5">
           {/* Optional Open New Billing Period Form */}
           {showOpenMonthForm && canManageTariffs && (
             <form
@@ -2271,26 +2270,17 @@ export function AccountingTariffsView({
         <div className="space-y-5">
           {/* Sub-tab bar + Plan settings toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="glass-seg" role="tablist" aria-label="Tariffs sections">
-              {(
-                [
-                  ['rates', 'Rates and markup'],
-                  ['cls', 'Dialing classifier'],
-                  ['sim', 'Costing simulator'],
-                ] as Array<[TariffSubTab, string]>
-              ).map(([tabId, label]) => (
-                <button
-                  key={tabId}
-                  type="button"
-                  role="tab"
-                  aria-selected={tariffTab === tabId}
-                  onClick={() => { setConfirmDeletePlan(false); setTariffTab(tabId); }}
-                  className="glass-seg-btn text-slate-700 dark:text-slate-300"
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <Tabs<typeof tariffTab>
+              idPrefix="tariffs"
+              ariaLabel="Tariffs sections"
+              value={tariffTab}
+              onChange={id => { setConfirmDeletePlan(false); setTariffTab(id); }}
+              items={[
+                { id: 'rates', label: 'Rates and markup' },
+                { id: 'cls', label: 'Dialing classifier' },
+                { id: 'sim', label: 'Costing simulator' },
+              ]}
+            />
 
             {selectedPlan && tariffTab === 'rates' && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -2426,7 +2416,7 @@ export function AccountingTariffsView({
 
           {/* Sub-Tab 1: Rates and markup */}
           {tariffTab === 'rates' && (
-            <div className="@container space-y-5">
+            <div {...tabPanelProps('tariffs', tariffTab)} className="@container space-y-5">
               {/* Overview Table: Tariff by call classification */}
               <section className="glass-panel rounded-[18px] overflow-hidden">
                 <div className="px-4 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
@@ -3150,7 +3140,7 @@ export function AccountingTariffsView({
 
           {/* Sub-Tab 2: Dialing classifier */}
           {tariffTab === 'cls' && (
-            <div className="space-y-5">
+            <div {...tabPanelProps('tariffs', tariffTab)} className="space-y-5">
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
                 {/* Left: Try a number */}
                 <section className="glass-panel rounded-[18px] overflow-hidden flex flex-col">
@@ -3389,7 +3379,7 @@ export function AccountingTariffsView({
 
           {/* Sub-Tab 3: Costing simulator */}
           {tariffTab === 'sim' && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
+            <div {...tabPanelProps('tariffs', tariffTab)} className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
               <section className="glass-panel rounded-[18px] overflow-hidden flex flex-col">
                 <div className="px-4 py-3.5 border-b border-[var(--glass-line)]">
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Inputs</h2>

@@ -85,6 +85,25 @@ def check_ui(page, url, password):
             requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))""")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
 
+    def check_tabs(name):
+        group = page.get_by_role("tablist", name=name)
+        tabs = group.get_by_role("tab")
+        selected = group.locator('[aria-selected=true]')
+        expect(selected).to_have_count(1)
+        original = selected.get_attribute("id")
+        selected.focus()
+        for key, index in (("End", -1), ("ArrowRight", 0), ("ArrowLeft", -1), ("Home", 0)):
+            page.keyboard.press(key)
+            active = tabs.nth(index)
+            expect(active).to_be_focused()
+            expect(active).to_have_attribute("aria-selected", "true")
+            expect(group.locator('[tabindex="0"]')).to_have_count(1)
+            panel = page.locator("#" + active.get_attribute("aria-controls"))
+            expect(panel).to_be_visible()
+            expect(panel).to_have_attribute("aria-labelledby", active.get_attribute("id"))
+        if selected.get_attribute("id") != original:
+            page.locator("#" + original).click()
+
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     page.goto(url)
@@ -322,6 +341,7 @@ def check_ui(page, url, password):
     expect(admin).to_be_visible()
     expect(toggle).to_have_attribute("title", "Switch to light mode")
 
+    check_tabs("Administration sections")
     # Never present a failed read as an empty, editable checklist.
     page.route("**/admin/commissioning", lambda route: route.fulfill(
         status=503, json={"error": "Checklist offline"}), times=1)
@@ -762,6 +782,7 @@ def check_ui(page, url, password):
     resize(1440)
 
     button("SMDR Inspector").click()
+    check_tabs("SMDR Inspector sections")
     sites = page.get_by_label("Global site filter")
     sites.select_option(label="Branch")
     live_pbx = page.get_by_label("PBX controller", exact=True)

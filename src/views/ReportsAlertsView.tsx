@@ -1,3 +1,4 @@
+import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
 import { phpToCentavos } from '../lib/money.ts';
 import { fixedReportGrouping, isNumericReportColumn } from '../lib/report-columns.ts';
 import { ReportSummaryCharts } from '../components/charts/ReportSummaryCharts.tsx';
@@ -708,37 +709,17 @@ export function ReportsAlertsView({
                 <span>{ackingAll ? 'Acknowledging...' : `Acknowledge all open (${openCount})`}</span>
               </button>
             )}
-            <div className="glass-seg" role="tablist" aria-label="Alerts workspace view">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={alertTab === 'feed'}
-                onClick={() => setAlertTab('feed')}
-                className="glass-seg-btn text-slate-700 dark:text-slate-300"
-              >
-                Alert Feed
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={alertTab === 'rules'}
-                onClick={() => setAlertTab('rules')}
-                className="glass-seg-btn text-slate-700 dark:text-slate-300"
-              >
-                Call Accounting Rules
-              </button>
-              {canViewDeliveries && (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={alertTab === 'delivery'}
-                  onClick={() => setAlertTab('delivery')}
-                  className="glass-seg-btn text-slate-700 dark:text-slate-300"
-                >
-                  Delivery Log &amp; Retries
-                </button>
-              )}
-            </div>
+            <Tabs<typeof alertTab>
+              idPrefix="alerts"
+              ariaLabel="Alerts workspace view"
+              value={alertTab}
+              onChange={setAlertTab}
+              items={[
+                { id: 'feed', label: 'Alert Feed' },
+                { id: 'rules', label: 'Call Accounting Rules' },
+                ...(canViewDeliveries ? [{ id: 'delivery' as const, label: 'Delivery Log & Retries' }] : []),
+              ]}
+            />
           </div>
         </div>
 
@@ -755,7 +736,7 @@ export function ReportsAlertsView({
         )}
 
         {/* Keep unfinished SMTP and webhook edits when switching tabs. */}
-        <div hidden={alertTab !== 'feed'} className="@container">
+        <div {...tabPanelProps('alerts', 'feed')} hidden={alertTab !== 'feed'} className="@container">
           <div className={canViewDeliveries ? 'grid items-start gap-5 @min-[900px]:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]' : ''}>
             <div ref={alertFeedRef} tabIndex={-1} aria-busy={loadingAlerts} className="min-w-0 break-words space-y-4 ui-view-enter scroll-mt-24">
               <div className="glass-panel rounded-[18px] overflow-hidden">
@@ -876,7 +857,7 @@ export function ReportsAlertsView({
           </div>
         </div>
         {alertTab === 'rules' && (
-          <div key="rules" className="space-y-5 ui-view-enter">
+          <div {...tabPanelProps('alerts', 'rules')} key="rules" className="space-y-5 ui-view-enter">
             {/* Call Accounting Rules Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {gridRules.map((r) => {
@@ -1129,7 +1110,11 @@ export function ReportsAlertsView({
           </div>
         )}
 
-        {canViewDeliveries && alertTab === 'delivery' && <DeliveryLogPanel canRetry={canManageSchedules} refreshKey={deliveryRefreshKey} />}
+        {canViewDeliveries && alertTab === 'delivery' && (
+          <div {...tabPanelProps('alerts', 'delivery')}>
+            <DeliveryLogPanel canRetry={canManageSchedules} refreshKey={deliveryRefreshKey} />
+          </div>
+        )}
       </div>
     );
   }
@@ -1424,30 +1409,21 @@ export function ReportsAlertsView({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <div className="glass-seg" role="tablist" aria-label="Report reconciliation view">
-                  {(
-                    [
-                      ['standard', 'Summary'],
-                      ['usage', 'Usage View'],
-                      ['cost', 'Cost View'],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      role="tab"
-                      aria-selected={viewMode === id}
-                      onClick={() => {
-                        if (viewMode === id) return;
-                        setViewMode(id);
-                        setChosenColumns(null);
-                      }}
-                      className="glass-seg-btn text-slate-700 dark:text-slate-300"
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+                <Tabs<typeof viewMode>
+                  idPrefix="reconciliation"
+                  ariaLabel="Report reconciliation view"
+                  value={viewMode}
+                  onChange={id => {
+                    if (viewMode === id) return;
+                    setViewMode(id);
+                    setChosenColumns(null);
+                  }}
+                  items={[
+                    { id: 'standard', label: 'Summary' },
+                    { id: 'usage', label: 'Usage View' },
+                    { id: 'cost', label: 'Cost View' },
+                  ]}
+                />
                 <button
                   type="button"
                   disabled={runningReport}
@@ -1459,7 +1435,7 @@ export function ReportsAlertsView({
               </div>
             </div>
 
-            <div className="p-5 space-y-4 text-xs">
+            <div {...tabPanelProps('reconciliation', viewMode)} className="p-5 space-y-4 text-xs">
               {/* Filter & Grouping Toolbar */}
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3 items-end">
                 <label className="flex flex-col gap-1">
