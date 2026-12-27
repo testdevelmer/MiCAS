@@ -1352,6 +1352,12 @@ function prepareRestoredDatabase(candidatePath: string, stagedPath: string) {
   }
 }
 
+export function removeSqliteSidecars(dbPath: string): void {
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    fs.rmSync(`${dbPath}${suffix}`, { force: true });
+  }
+}
+
 async function replaceDatabaseFromBackup(candidatePath: string) {
   validateBackupDatabaseFile(candidatePath);
   // Stage on the same filesystem so the final rename is atomic. No failed
@@ -1377,6 +1383,7 @@ async function replaceDatabaseFromBackup(candidatePath: string) {
     } catch (err) {
       if (db.open) db.close();
       if (installed) {
+        removeSqliteSidecars(DB_PATH);
         fs.copyFileSync(preRestorePath, stagedPath);
         fs.renameSync(stagedPath, DB_PATH);
       }

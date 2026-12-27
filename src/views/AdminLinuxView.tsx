@@ -238,6 +238,7 @@ export function AdminLinuxView({
   const [restoring, setRestoring] = useState(false);
   const [creatingBackup, setCreatingBackup] = useState(false);
   const [creatingUser, setCreatingUser] = useState(false);
+  const [assigningDeptUserId, setAssigningDeptUserId] = useState<number | null>(null);
   const [togglingUserId, setTogglingUserId] = useState<number | null>(null);
   const [confirmDeactivateUser, setConfirmDeactivateUser] = useState<{ id: number; username: string; fullName: string } | null>(null);
   const [downloadingFreshBackup, setDownloadingFreshBackup] = useState(false);
@@ -462,7 +463,9 @@ export function AdminLinuxView({
 
   async function assignDepartment(event: FormEvent<HTMLFormElement>, id: number) {
     event.preventDefault();
+    if (assigningDeptUserId !== null) return;
     const departmentId = Number(new FormData(event.currentTarget).get('department'));
+    setAssigningDeptUserId(id);
     setNotice('');
     setErrorMsg('');
     try {
@@ -473,6 +476,8 @@ export function AdminLinuxView({
       await loadOverview();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to assign department.');
+    } finally {
+      setAssigningDeptUserId(null);
     }
   }
 
@@ -722,7 +727,7 @@ export function AdminLinuxView({
       </div>
 
       {notice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+        <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
           {notice}
         </div>
       )}
@@ -767,6 +772,7 @@ export function AdminLinuxView({
                       <select
                         required
                         name="department"
+                        disabled={assigningDeptUserId === u.id}
                         defaultValue={u.department_id ?? ''}
                         aria-label={`Department for ${u.username}`}
                         className="glass-input rounded-lg px-2 py-1 flex-1 min-w-0"
@@ -776,8 +782,8 @@ export function AdminLinuxView({
                           <option key={dept.id} value={dept.id}>{dept.name}</option>
                         ))}
                       </select>
-                      <button type="submit" className="text-[var(--dashboard-accent)] hover:underline shrink-0">
-                        Save
+                      <button type="submit" disabled={assigningDeptUserId === u.id} className="text-[var(--dashboard-accent)] hover:underline shrink-0 disabled:opacity-50">
+                        {assigningDeptUserId === u.id ? 'Saving...' : 'Save'}
                       </button>
                     </form>
                   ) : (
@@ -851,14 +857,16 @@ export function AdminLinuxView({
                         {isDepartmentScopedRole(u.role) && (isSuperAdmin ? (
                           <form key={u.department_id ?? 'unassigned'} onSubmit={(e) => assignDepartment(e, u.id)}
                             className="mt-1 flex items-center gap-2">
-                            <select required name="department" defaultValue={u.department_id ?? ''}
+                            <select required name="department" disabled={assigningDeptUserId === u.id} defaultValue={u.department_id ?? ''}
                               aria-label={`Department for ${u.username}`} className="glass-input rounded-lg px-2 py-1 max-w-44">
                               <option value="">Assign department</option>
                               {data.departments?.map((dept) => (
                                 <option key={dept.id} value={dept.id}>{dept.name}</option>
                               ))}
                             </select>
-                            <button type="submit" className="text-[var(--dashboard-accent)] hover:underline">Save</button>
+                            <button type="submit" disabled={assigningDeptUserId === u.id} className="text-[var(--dashboard-accent)] hover:underline disabled:opacity-50">
+                              {assigningDeptUserId === u.id ? 'Saving...' : 'Save'}
+                            </button>
                           </form>
                         ) : (
                           <div>{data.departments?.find((d) => d.id === u.department_id)?.name ?? 'Unassigned'}</div>
@@ -944,6 +952,7 @@ export function AdminLinuxView({
                     <input
                       type={showResetPassword ? 'text' : 'password'}
                       required
+                      disabled={resetSaving}
                       minLength={8}
                       maxLength={128}
                       autoComplete="new-password"
@@ -954,9 +963,10 @@ export function AdminLinuxView({
                     />
                     <button
                       type="button"
+                      disabled={resetSaving}
                       onClick={() => setShowResetPassword((v) => !v)}
                       aria-label={showResetPassword ? 'Hide reset password' : 'Show reset password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 disabled:opacity-50"
                     >
                       {showResetPassword ? <EyeOff aria-hidden="true" className="w-3.5 h-3.5" /> : <Eye aria-hidden="true" className="w-3.5 h-3.5" />}
                     </button>
@@ -964,6 +974,7 @@ export function AdminLinuxView({
                   <input
                     type={showResetPassword ? 'text' : 'password'}
                     required
+                    disabled={resetSaving}
                     minLength={8}
                     maxLength={128}
                     autoComplete="new-password"
@@ -1005,6 +1016,7 @@ export function AdminLinuxView({
                 <input
                   type="text"
                   required
+                  disabled={creatingUser}
                   aria-label="Username"
                   placeholder="Username"
                   value={username}
@@ -1014,6 +1026,7 @@ export function AdminLinuxView({
                 <input
                   type="text"
                   required
+                  disabled={creatingUser}
                   aria-label="Full name"
                   placeholder="Full Name"
                   value={fullName}
@@ -1023,6 +1036,7 @@ export function AdminLinuxView({
                 <input
                   type="email"
                   required
+                  disabled={creatingUser}
                   aria-label="Email"
                   placeholder="Email"
                   value={email}
@@ -1031,6 +1045,7 @@ export function AdminLinuxView({
                 />
                 <select
                   aria-label="New user role"
+                  disabled={creatingUser}
                   value={role}
                   onChange={(e) => { setRole(e.target.value as UserRole); setDepartmentId(''); }}
                   className="glass-input px-2.5 py-1.5 rounded-[11px]"
@@ -1047,6 +1062,7 @@ export function AdminLinuxView({
                 {isDepartmentScopedRole(role) && (
                   <select
                     required
+                    disabled={creatingUser}
                     value={departmentId}
                     onChange={(e) => setDepartmentId(e.target.value)}
                     aria-label="Assigned Department"
@@ -1063,6 +1079,7 @@ export function AdminLinuxView({
                 <input
                   type="password"
                   required
+                  disabled={creatingUser}
                   minLength={8}
                   autoComplete="new-password"
                   aria-label="New user password"
@@ -1451,12 +1468,13 @@ export function AdminLinuxView({
                 ) : (
                   <div className="space-y-3 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
-                      <label className="glass-btn-secondary relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] focus-within:ring-2 focus-within:ring-[var(--dashboard-accent)] cursor-pointer font-medium whitespace-nowrap">
+                      <label className={`glass-btn-secondary relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] focus-within:ring-2 focus-within:ring-[var(--dashboard-accent)] font-medium whitespace-nowrap ${restoring ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
                         <Upload aria-hidden="true" className="w-3.5 h-3.5" />
                         <span>Choose Backup File</span>
                         <input
                           ref={restoreInputRef}
                           type="file"
+                          disabled={restoring}
                           accept=".db,.sqlite,.sqlite3"
                           className="sr-only"
                           onChange={(e) => {
@@ -1530,10 +1548,11 @@ export function AdminLinuxView({
                 <h2 className="text-sm font-semibold">Storage Sizing Estimator</h2>
                 <div>
                   <div className="flex justify-between text-xs mb-1">
-                    <span>SMDR Records / Day</span>
+                    <label htmlFor="estimator-daily-records">SMDR Records / Day</label>
                     <span className="font-mono tabular-nums font-semibold">{dailyRecords.toLocaleString()}</span>
                   </div>
                   <input
+                    id="estimator-daily-records"
                     type="range"
                     min={1000}
                     max={200000}
@@ -1545,8 +1564,9 @@ export function AdminLinuxView({
                 </div>
                 <div className="grid grid-cols-2 gap-3 text-xs">
                   <div>
-                    <label className="block text-slate-600 dark:text-slate-400 mb-1">Retention</label>
+                    <label htmlFor="estimator-retention-months" className="block text-slate-600 dark:text-slate-400 mb-1">Retention</label>
                     <select
+                      id="estimator-retention-months"
                       value={retentionMonths}
                       onChange={(e) => setRetentionMonths(Number(e.target.value))}
                       className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
@@ -1558,8 +1578,9 @@ export function AdminLinuxView({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-slate-600 dark:text-slate-400 mb-1">Footprint / Record</label>
+                    <label htmlFor="estimator-footprint-kb" className="block text-slate-600 dark:text-slate-400 mb-1">Footprint / Record</label>
                     <select
+                      id="estimator-footprint-kb"
                       value={kbPerRecord}
                       onChange={(e) => setKbPerRecord(Number(e.target.value))}
                       className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"

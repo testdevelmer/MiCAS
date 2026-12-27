@@ -1590,7 +1590,7 @@ export function AccountingTariffsView({
       </div>
 
       {notice && (
-        <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+        <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
           {notice}
         </div>
       )}
@@ -1619,6 +1619,7 @@ export function AccountingTariffsView({
                 <input
                   type="text"
                   required
+                  aria-label="Billing period code (YYYY-MM)"
                   pattern="\d{4}-(0[1-9]|1[0-2])"
                   title="Format: YYYY-MM (e.g. 2027-01)"
                   placeholder="YYYY-MM"

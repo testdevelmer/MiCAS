@@ -1206,9 +1206,22 @@ async function createReportExport(params: {
       const stream = fs.createWriteStream(fullPath);
       const theme = getUiThemeSettings();
       const accentHex = ACCENT_HEX_MAP[theme.accentHue]?.primary ?? '#881337';
-      stream.on('finish', () => resolve());
-      stream.on('error', reject);
-      doc.on('error', reject);
+      let settled = false;
+      const fail = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        doc.unpipe(stream);
+        stream.destroy();
+        doc.destroy();
+        reject(err);
+      };
+      stream.on('finish', () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      });
+      stream.on('error', fail);
+      doc.on('error', fail);
       doc.pipe(stream);
 
       const pdfSafeText = (val: unknown): string => String(val ?? '').replace(/₱/g, 'PHP ');
