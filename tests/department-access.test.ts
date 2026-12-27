@@ -432,3 +432,25 @@ it('validates PBX hosts and withholds invalid legacy diagnostic commands', async
     db.exec('ROLLBACK TO address; RELEASE address');
   }
 });
+
+it('limits coverage to seven days ending at the department’s latest call, including boundary hours', async () => {
+  db.exec('SAVEPOINT coverage');
+  try {
+    db.prepare("UPDATE logical_calls SET started_at='2026-04-12T23:59:59.999Z' WHERE id=?").run(ownCall);
+    db.prepare("UPDATE logical_calls SET started_at='2026-05-10T00:00:00Z' WHERE id=?").run(otherCall);
+    const pbxId = db.prepare('SELECT pbx_id FROM logical_calls WHERE id=?').pluck().get(ownCall) as number;
+    const event = db.prepare("INSERT INTO pbx_connection_events (pbx_id,event_type,message,occurred_at) VALUES (?, 'disconnect', 'Gap', ?)");
+    event.run(pbxId, '2026-04-06 00:00:00');
+    event.run(pbxId, '2026-04-12 23:59:59');
+    event.run(pbxId, '2026-04-13 00:00:00');
+    const days = (await supervisor.json('/pbx')).coverage[pbxId];
+    expect(days).toHaveLength(7);
+    expect(days[0].date).toBe('2026-04-06');
+    expect(days[0].hours[0]).toMatchObject({ state: 'gap', count: 0 });
+    expect(days[6].date).toBe('2026-04-12');
+    expect(days[6].hours[23]).toMatchObject({ state: 'ok', count: 1 });
+    expect((await admin.json('/pbx')).coverage[pbxId][6].date).toBe('2026-05-10');
+  } finally {
+    db.exec('ROLLBACK TO coverage; RELEASE coverage');
+  }
+});

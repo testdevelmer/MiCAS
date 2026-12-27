@@ -2570,35 +2570,8 @@ apiRouter.get('/pbx', requireAuth, (req, res) => {
     )
     .all();
 
-  const callBuckets = db
-    .prepare(
-      `SELECT pbx_id, substr(started_at, 1, 10) as day, CAST(substr(started_at, 12, 2) AS INTEGER) as hr, COUNT(*) as cnt
-       FROM logical_calls
-       ${scope.scoped ? 'WHERE department_id = ?' : ''}
-       GROUP BY pbx_id, day, hr`
-    )
-    .all(...deptParams) as Array<{ pbx_id: number; day: string; hr: number; cnt: number }>;
-
-  const errorEventsByHour = db
-    .prepare(
-      `SELECT pbx_id, substr(occurred_at, 1, 10) as day, CAST(substr(occurred_at, 12, 2) AS INTEGER) as hr, COUNT(*) as cnt
-       FROM pbx_connection_events
-       WHERE LOWER(event_type) LIKE '%error%' OR LOWER(event_type) LIKE '%disconnect%' OR LOWER(event_type) LIKE '%fail%'
-       GROUP BY pbx_id, day, hr`
-    )
-    .all() as Array<{ pbx_id: number; day: string; hr: number; cnt: number }>;
-
-  const callMap = new Map<string, number>();
-  for (const row of callBuckets) {
-    callMap.set(`${row.pbx_id}|${row.day}|${row.hr}`, row.cnt);
-  }
-  const errMap = new Map<string, number>();
-  for (const row of errorEventsByHour) {
-    errMap.set(`${row.pbx_id}|${row.day}|${row.hr}`, row.cnt);
-  }
-
   const latestDayRow = db
-    .prepare(`SELECT MAX(substr(started_at, 1, 10)) as latest FROM logical_calls ${scope.scoped ? 'WHERE department_id = ?' : ''}`)
+    .prepare(`SELECT substr(MAX(started_at), 1, 10) as latest FROM logical_calls ${scope.scoped ? 'WHERE department_id = ?' : ''}`)
     .get(...deptParams) as { latest: string | null } | undefined;
   const anchorDate = latestDayRow?.latest && isValidIsoDate(latestDayRow.latest)
     ? new Date(`${latestDayRow.latest}T00:00:00Z`)
@@ -2607,6 +2580,36 @@ apiRouter.get('/pbx', requireAuth, (req, res) => {
   for (let i = 6; i >= 0; i--) {
     const d = new Date(anchorDate.getTime() - i * 86400_000);
     days.push(d.toISOString().slice(0, 10));
+  }
+
+  // Both ISO call timestamps and SQLite event timestamps start with the calendar day.
+  const endExclusive = new Date(anchorDate.getTime() + 86400_000).toISOString().slice(0, 10);
+  const callBuckets = db
+    .prepare(
+      `SELECT pbx_id, substr(started_at, 1, 10) as day, CAST(substr(started_at, 12, 2) AS INTEGER) as hr, COUNT(*) as cnt
+       FROM logical_calls
+       WHERE started_at >= ? AND started_at < ? ${scope.scoped ? 'AND department_id = ?' : ''}
+       GROUP BY pbx_id, day, hr`
+    )
+    .all(days[0], endExclusive, ...deptParams) as Array<{ pbx_id: number; day: string; hr: number; cnt: number }>;
+
+  const errorEventsByHour = db
+    .prepare(
+      `SELECT pbx_id, substr(occurred_at, 1, 10) as day, CAST(substr(occurred_at, 12, 2) AS INTEGER) as hr, COUNT(*) as cnt
+       FROM pbx_connection_events
+       WHERE occurred_at >= ? AND occurred_at < ?
+         AND (LOWER(event_type) LIKE '%error%' OR LOWER(event_type) LIKE '%disconnect%' OR LOWER(event_type) LIKE '%fail%')
+       GROUP BY pbx_id, day, hr`
+    )
+    .all(days[0], endExclusive) as Array<{ pbx_id: number; day: string; hr: number; cnt: number }>;
+
+  const callMap = new Map<string, number>();
+  for (const row of callBuckets) {
+    callMap.set(`${row.pbx_id}|${row.day}|${row.hr}`, row.cnt);
+  }
+  const errMap = new Map<string, number>();
+  for (const row of errorEventsByHour) {
+    errMap.set(`${row.pbx_id}|${row.day}|${row.hr}`, row.cnt);
   }
 
   const coverage: Record<number, Array<{ date: string; hours: Array<{ hour: number; state: 'ok' | 'gap' | 'none'; count: number }> }>> = {};

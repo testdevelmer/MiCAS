@@ -194,6 +194,8 @@ function initializeSchema(db: Database.Database): void {
       occurred_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE INDEX IF NOT EXISTS idx_pbx_events_occurred ON pbx_connection_events(occurred_at);
+
     CREATE TABLE IF NOT EXISTS parser_profiles (
       code TEXT PRIMARY KEY,
       name TEXT NOT NULL,
