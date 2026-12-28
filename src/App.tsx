@@ -929,7 +929,7 @@ function AppShell() {
                 aria-label="Open navigation menu" aria-expanded={mobileNavOpen}>
                 <Menu size={19} aria-hidden="true" />
               </button>
-              <div className="min-w-0">
+              <div className="min-w-0 max-[390px]:sr-only">
                 <p className="truncate text-[11px] font-medium app-muted">{authStatus.enterpriseName || 'MiCAS'}</p>
                 <p className="truncate text-sm font-semibold tracking-tight">{activeNav.label}</p>
               </div>

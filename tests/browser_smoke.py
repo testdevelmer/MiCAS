@@ -139,6 +139,16 @@ def check_ui(page, url, password):
     resize(1440)
     topbar = page.locator(".app-topbar")
     rail = page.locator(".app-rail")
+    header_labels = topbar.get_by_text("Sample Enterprise", exact=True).locator("..")
+    assert header_labels.bounding_box()["width"] > 60
+    for width in (320, 360, 375):
+        resize(width)
+        assert header_labels.bounding_box()["width"] <= 1
+        assert topbar.evaluate("""bar => [...bar.querySelectorAll("button, select")].every(el => {
+            const box = el.getBoundingClientRect()
+            return !box.width || (box.left >= bar.getBoundingClientRect().left && box.right <= bar.getBoundingClientRect().right)
+        })""")
+    resize(1440)
     inset = rail.bounding_box()["y"]
     assert topbar.bounding_box()["y"] == inset
     page.evaluate("window.scrollTo(0, 520)")
@@ -187,8 +197,8 @@ def check_ui(page, url, password):
         button("Create Webhook").click()
     expect(button("Add Webhook")).to_be_disabled()
     pending = pending_webhooks[0]
-    endpoint = {**pending.request.post_data_json, "id": 99, "secretSource": "none", "revision": "a" * 64}
-    pending.fulfill(status=201, json={"webhook": endpoint})
+    webhook_fixture = {**pending.request.post_data_json, "id": 99, "secretSource": "none", "revision": "a" * 64}
+    pending.fulfill(status=201, json={"webhook": webhook_fixture})
     name = page.get_by_text(long_name, exact=True)
     expect(name).to_be_visible()
     for width in [320, 768, 1440]:
@@ -206,13 +216,13 @@ def check_ui(page, url, password):
         status=409, json={"error": "Webhook changed."}), times=1)
     with page.expect_request("**/notifications/webhooks/99") as edit:
         form.get_by_role("button", name="Save Changes").click()
-    assert edit.value.post_data_json["expectedRevision"] == endpoint["revision"]
+    assert edit.value.post_data_json["expectedRevision"] == webhook_fixture["revision"]
     feedback = page.get_by_text("Webhook changed.", exact=True)
     expect(feedback).to_be_in_viewport()
     expect(feedback.locator("..")).to_be_focused()
     expect(wh_name).to_have_value("My draft")
     page.route("**/notifications/settings", lambda route: route.fulfill(json={
-        "webhooks": [{**endpoint, "name": "Changed by admin", "revision": "b" * 64}]}), times=1)
+        "webhooks": [{**webhook_fixture, "name": "Changed by admin", "revision": "b" * 64}]}), times=1)
     button("Discard webhook edits and reload").click()
     expect(wh_name).to_have_value("Changed by admin")
     expect(host).to_have_value("draft.example.invalid")
@@ -752,7 +762,11 @@ def check_ui(page, url, password):
     expect(columns).to_be_visible()
     controls = [toolbar.get_by_label("Open saved report"), toolbar.get_by_label("Saved report name"),
                 button("Save current report"), columns, button("Compare with previous period")]
-    assert len({round(control.bounding_box()["y"]) for control in controls}) == 1
+    # Read all positions in the same frame while the viewport settles after resizing.
+    page.wait_for_function("""items => {
+        const tops = items.map(el => el.getBoundingClientRect().top)
+        return items.every(el => el.isConnected && el.offsetWidth) && Math.max(...tops) - Math.min(...tops) < 1
+    }""", arg=[control.element_handle() for control in controls], timeout=5000)
     columns.click()
     options = toolbar.get_by_role("group", name="Report columns")
     expect(options).to_be_visible()
