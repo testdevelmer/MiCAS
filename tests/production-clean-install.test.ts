@@ -141,6 +141,21 @@ describe('Brand-New Production Install Clean Seeding', () => {
       })).status).toBe(401);
       expect(countOf('users')).toBe(0);
 
+      // An unavailable audit log must leave commissioning retryable.
+      db.exec(`CREATE TEMP TRIGGER reject_setup_audit BEFORE INSERT ON audit_logs
+        BEGIN SELECT RAISE(ABORT, 'simulated audit failure'); END`);
+      try {
+        const failed = await postJson('/auth/bootstrap', setup);
+        expect(failed.status).toBe(500);
+        expect(failed.headers.has('set-cookie')).toBe(false);
+        expect(countOf('users')).toBe(0);
+        expect(db.prepare('SELECT name, commissioned FROM enterprises').get()).toEqual({ name: '', commissioned: 0 });
+        expect(db.prepare('SELECT name FROM sites').get()).toEqual({ name: '' });
+        expect(db.prepare('SELECT name, ip_address, smdr_port FROM pbx_systems LIMIT 1').get()).toEqual(initialPbx);
+      } finally {
+        db.exec('DROP TRIGGER reject_setup_audit');
+      }
+
       const bootRes = await postJson('/auth/bootstrap', setup);
       expect(bootRes.status).toBe(201);
       const bootJson = (await bootRes.json()) as { token: string; user: { role: string } };

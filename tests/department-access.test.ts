@@ -7,7 +7,7 @@ const dir = vi.hoisted(() => {
   process.env.SMDR_DATA_DIR = `/tmp/micas-department-${process.pid}-${Date.now()}`;
   return process.env.SMDR_DATA_DIR;
 });
-import { signToken, type UserRole } from '../src/server/auth.ts';
+import { hashPassword, signToken, type UserRole } from '../src/server/auth.ts';
 import { db, initSchema, REPORT_JOB_DEPARTMENT_SQL } from '../src/server/db.ts';
 import { apiRouter } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
@@ -69,6 +69,56 @@ afterAll(async () => {
   if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
   db.close();
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+it('rolls back account changes and issues no session if the audit write fails', async () => {
+  db.exec('SAVEPOINT account_failure');
+  try {
+    const currentPassword = 'TestOriginal123';
+    const newPassword = 'TestChanged456';
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(currentPassword), admin.id);
+    const accounts = () => db.prepare('SELECT * FROM users ORDER BY id').all();
+    const before = accounts();
+    db.exec(`CREATE TEMP TRIGGER reject_account_audit BEFORE INSERT ON audit_logs
+      BEGIN SELECT RAISE(ABORT, 'simulated audit failure'); END`);
+    const attempts = [
+      () => admin.request('/auth/login', { username: 'Super Administrator', password: currentPassword }),
+      () => admin.request('/auth/password', { currentPassword, newPassword }, 'PUT'),
+      () => admin.request('/admin/users/' + admin.id + '/reset-password', { newPassword }),
+      () => admin.request('/admin/users', {
+        username: 'fixture', email: 'test@example.org', fullName: 'Test User', role: 'Auditor', password: newPassword,
+      }),
+    ];
+    for (const attempt of attempts) {
+      const response = await attempt();
+      expect(response.status, response.url).toBe(500);
+      expect(response.headers.has('set-cookie')).toBe(false);
+      expect(accounts()).toEqual(before);
+      expect((await admin.request('/auth/me')).status).toBe(200);
+    }
+  } finally {
+    db.exec('ROLLBACK TO account_failure; RELEASE account_failure');
+  }
+});
+
+it('rejects an obsolete password reset after another change and keeps the winning credentials', async () => {
+  db.exec('SAVEPOINT reset_conflict');
+  try {
+    const overview = await admin.json('/admin/overview');
+    const target = overview.users.find((u: { id: number }) => u.id === supervisor.id);
+    expect(target).not.toHaveProperty('token_version');
+    expect(target.accessRevision).toMatch(/^[a-f0-9]{64}$/);
+    const endpoint = '/admin/users/' + supervisor.id + '/reset-password';
+    const reset = (newPassword: string) => admin.request(endpoint, { newPassword, expectedRevision: target.accessRevision });
+    expect((await reset('TestChanged123')).status).toBe(200);
+    expect((await supervisor.request('/auth/me')).status).toBe(401);
+    expect((await reset('TestChanged456')).status).toBe(409);
+    expect((await admin.request('/auth/login', { username: target.username, password: 'TestChanged123' })).status).toBe(200);
+    expect(db.prepare("SELECT id FROM audit_logs WHERE action = 'RESET_USER_PASSWORD' AND entity_id = ?")
+      .all(String(supervisor.id))).toHaveLength(1);
+  } finally {
+    db.exec('ROLLBACK TO reset_conflict; RELEASE reset_conflict');
+  }
 });
 
 it('limits calls, chargebacks, directory, PBX coverage and tariff adjustments to the assigned department', async () => {

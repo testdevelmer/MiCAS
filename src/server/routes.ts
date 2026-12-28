@@ -458,6 +458,14 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
           shouldReconnectPbx = true;
         }
       }
+      const detailParts = [
+        'First-run Super Administrator claimed.',
+        enterpriseName ? `Company=${enterpriseName.trim()}` : null,
+        pbxLocation ? `Location=${pbxLocation.trim()}` : null,
+        pbxHomeAreaCode ? `Area=${pbxHomeAreaCode}` : null,
+        pbxIpAddress ? `MiVB_IP=${pbxIpAddress.trim()}${pbxSmdrPort ? `:${pbxSmdrPort}` : ''}` : null,
+      ].filter(Boolean);
+      logAudit(username.trim(), 'ADMIN_BOOTSTRAP', 'user', createdUserId, detailParts.join(' '));
     })();
   } catch (err) {
     if (err instanceof BootstrapAlreadyConfiguredError) {
@@ -483,14 +491,6 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
     role: 'Super Administrator' as UserRole,
     departmentId: null,
   };
-  const detailParts = [
-    'First-run Super Administrator claimed.',
-    enterpriseName ? `Company=${enterpriseName.trim()}` : null,
-    pbxLocation ? `Location=${pbxLocation.trim()}` : null,
-    pbxHomeAreaCode ? `Area=${pbxHomeAreaCode}` : null,
-    pbxIpAddress ? `MiVB_IP=${pbxIpAddress.trim()}${pbxSmdrPort ? `:${pbxSmdrPort}` : ''}` : null,
-  ].filter(Boolean);
-  logAudit(user.username, 'ADMIN_BOOTSTRAP', 'user', user.id, detailParts.join(' '));
   const token = signToken(user);
   setSessionCookie(req, res, token);
   res.status(201).json({ token, user, enterpriseName: resolvedEnterpriseName });
@@ -527,96 +527,52 @@ apiRouter.post('/auth/login', (req, res) => {
       crypto.createHash('sha256').update(password).digest(),
       crypto.createHash('sha256').update(adminPasscode).digest()
     );
-  if (username.trim().toLowerCase() === 'admin' && passcodeMatches) {
-    let adminRow = db
-      .prepare("SELECT id, username, full_name, email, role, department_id, active FROM users WHERE username = 'admin'")
-      .get() as
-      | {
-          id: number;
-          username: string;
-          full_name: string;
-          email: string;
-          role: UserRole;
-          department_id: number | null;
-          active: number;
-        }
-      | undefined;
-    if (adminRow && !adminRow.active) {
-      verifyPassword(password, DUMMY_PASSWORD_HASH);
-      recordLoginFailure(clientIp, username);
-      res.status(401).json({ error: 'Invalid credentials or inactive account.' });
-      return;
-    }
-    clearLoginFailures(clientIp, username);
-    if (!adminRow) {
-      const ins = db
-        .prepare(
-          "INSERT INTO users (username, full_name, email, role, password_hash, active) VALUES ('admin', 'System Administrator', 'admin@localhost', 'Super Administrator', ?, 1)"
-        )
-        .run(hashPassword(password));
-      adminRow = {
-        id: Number(ins.lastInsertRowid),
-        username: 'admin',
-        full_name: 'System Administrator',
-        email: 'admin@localhost',
-        role: 'Super Administrator',
-        department_id: null,
-        active: 1,
-      };
-    }
-    const sessionUser = {
-      id: adminRow.id,
-      username: adminRow.username,
-      fullName: adminRow.full_name,
-      email: adminRow.email,
-      role: adminRow.role,
-      departmentId: adminRow.department_id,
-    };
-    db.prepare("UPDATE users SET last_login_at = datetime('now') WHERE id = ?").run(adminRow.id);
-    logAudit(sessionUser.username, 'LOGIN', 'session', adminRow.id, 'Authenticated via ADMIN_PASSCODE');
-    const token = signToken(sessionUser);
-    setSessionCookie(req, res, token);
-    res.json({ token, user: { ...sessionUser, appearance: getUserAppearance(sessionUser.id) } });
-    return;
-  }
+  const usePasscode = username.trim().toLowerCase() === 'admin' && passcodeMatches;
+  const loginName = usePasscode ? 'admin' : username.trim();
+  const row = db.prepare('SELECT id, password_hash, active, token_version FROM users WHERE username = ?')
+    .get(loginName) as { id: number; password_hash: string; active: number; token_version: number } | undefined;
 
-  const row = db
-    .prepare('SELECT id, username, full_name, email, role, department_id, password_hash, active FROM users WHERE username = ?')
-    .get(username.trim()) as
-    | {
-        id: number;
-        username: string;
-        full_name: string;
-        email: string;
-        role: UserRole;
-        department_id: number | null;
-        password_hash: string;
-        active: number;
-      }
-    | undefined;
-
-  const candidateHash = row && row.active ? row.password_hash : DUMMY_PASSWORD_HASH;
-  const passwordValid = verifyPassword(password, candidateHash);
-  if (!row || !row.active || !passwordValid) {
+  const passwordValid = usePasscode
+    ? !row || Boolean(row.active)
+    : verifyPassword(password, row?.active ? row.password_hash : DUMMY_PASSWORD_HASH) && row?.active;
+  if (!passwordValid) {
+    if (usePasscode) verifyPassword(password, DUMMY_PASSWORD_HASH);
     recordLoginFailure(clientIp, username);
     res.status(401).json({ error: 'Invalid credentials or inactive account.' });
     return;
   }
 
+  // Keep slow password work outside the write lock. Bind the session to the
+  // version we verified, even if another process changes the account meanwhile.
+  const initialHash = !row && usePasscode ? hashPassword(password) : null;
+  const account = db.transaction(() => {
+    if (initialHash) {
+      db.prepare(
+        "INSERT INTO users (username, full_name, email, role, password_hash, active) VALUES ('admin', 'System Administrator', 'admin@localhost', 'Super Administrator', ?, 1)"
+      ).run(initialHash);
+    }
+    const current = db.prepare(`SELECT id, username, full_name AS fullName, email, role,
+      department_id AS departmentId, token_version AS tokenVersion FROM users WHERE username = ? AND active = 1`)
+      .get(loginName) as {
+        id: number; username: string; fullName: string; email: string; role: UserRole;
+        departmentId: number | null; tokenVersion: number;
+      } | undefined;
+    if (!current || (row && (row.id !== current.id || row.token_version !== current.tokenVersion))) return null;
+    db.prepare("UPDATE users SET last_login_at = datetime('now') WHERE id = ?").run(current.id);
+    logAudit(current.username, 'LOGIN', 'session', current.id,
+      usePasscode ? 'Authenticated via ADMIN_PASSCODE' : 'User authenticated');
+    return current;
+  }).immediate();
+  if (!account) {
+    res.status(409).json({ error: 'Account changed during sign-in. Please try again.' });
+    return;
+  }
   clearLoginFailures(clientIp, username);
-  db.prepare("UPDATE users SET last_login_at = datetime('now') WHERE id = ?").run(row.id);
-  const sessionUser = {
-    id: row.id,
-    username: row.username,
-    fullName: row.full_name,
-    email: row.email,
-    role: row.role,
-    departmentId: row.department_id,
-  };
-  logAudit(sessionUser.username, 'LOGIN', 'session', row.id, 'User authenticated');
-  const token = signToken(sessionUser);
+  const { tokenVersion, ...sessionUser } = account;
+  const token = signToken(account);
+  const appearance = getUserAppearance(account.id);
   setSessionCookie(req, res, token);
-  res.json({ token, user: { ...sessionUser, appearance: getUserAppearance(sessionUser.id) } });
+  res.json({ token, user: { ...sessionUser, appearance } });
 });
 
 apiRouter.post('/auth/logout', (req, res) => {
@@ -649,6 +605,28 @@ apiRouter.put('/me/appearance', requireAuth, (req, res) => {
   saveUserAppearance(req.user!.id, parsed.data);
   res.json({ appearance: parsed.data, uiTheme: getUiThemeSettings() });
 });
+
+type AccountVersion = { id: number; username: string; token_version: number };
+
+function accessRevision(account: AccountVersion) {
+  return snapshotRevision([account.id, account.username, account.token_version]);
+}
+
+const accountConflict = 'Account changed. Close this form and review the latest account before trying again.';
+
+function savePassword(target: AccountVersion, password: string, actor: string, action: 'CHANGE_OWN_PASSWORD' | 'RESET_USER_PASSWORD') {
+  const hash = hashPassword(password);
+  return db.transaction(() => {
+    const result = db.prepare(`UPDATE users SET password_hash = ?, token_version = token_version + 1,
+      password_changed_at = datetime('now') WHERE id = ? AND token_version = ?`)
+      .run(hash, target.id, target.token_version);
+    if (!result.changes) return false;
+    logAudit(actor, action, 'users', target.id, action === 'CHANGE_OWN_PASSWORD'
+      ? 'User changed their own account password'
+      : `Reset password and revoked prior sessions for operator ${target.username}`);
+    return true;
+  }).immediate();
+}
 
 apiRouter.put('/auth/password', requireAuth, (req, res) => {
   const schema = z.object({
@@ -695,11 +673,10 @@ apiRouter.put('/auth/password', requireAuth, (req, res) => {
     return;
   }
 
-  const nextTokenVersion = row.token_version + 1;
-  const nextHash = hashPassword(newPassword);
-  db.prepare(
-    "UPDATE users SET password_hash = ?, token_version = ?, password_changed_at = datetime('now') WHERE id = ?"
-  ).run(nextHash, nextTokenVersion, row.id);
+  if (!savePassword(row, newPassword, row.username, 'CHANGE_OWN_PASSWORD')) {
+    res.status(409).json({ error: 'Account changed. Sign in again before changing your password.' });
+    return;
+  }
 
   const refreshedUser = {
     id: row.id,
@@ -708,12 +685,11 @@ apiRouter.put('/auth/password', requireAuth, (req, res) => {
     email: row.email,
     role: row.role,
     departmentId: row.department_id,
-    tokenVersion: nextTokenVersion,
+    tokenVersion: row.token_version + 1,
   };
   const newToken = signToken(refreshedUser);
   setSessionCookie(req, res, newToken);
 
-  logAudit(row.username, 'CHANGE_OWN_PASSWORD', 'users', row.id, 'User changed their own account password');
   res.json({
     ok: true,
     token: newToken,
@@ -8919,11 +8895,12 @@ apiRouter.post(
 
 // Administration, Users, Backups & Native Linux Deployment Console
 apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator', 'Auditor'), (_req, res) => {
-  const users = db
-    .prepare(
-      'SELECT id, username, full_name, email, role, department_id, active, last_login_at, password_changed_at, created_at FROM users ORDER BY id'
-    )
-    .all();
+  const accounts = db.prepare(`SELECT id, username, full_name, email, role, department_id, active,
+    last_login_at, password_changed_at, created_at, token_version FROM users ORDER BY id`).all() as AccountVersion[];
+  const users = accounts.map(({ token_version, ...user }) => ({
+    ...user,
+    accessRevision: accessRevision({ ...user, token_version }),
+  }));
   const departments = db.prepare('SELECT id, name, division FROM departments ORDER BY name').all();
   const auditLogs = db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 80').all();
   const retentionPolicy = getDataRetentionPolicy();
@@ -9079,13 +9056,16 @@ apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), 
       return;
     }
   }
-  const info = db
-    .prepare(
+  const hash = hashPassword(d.password);
+  const id = db.transaction(() => {
+    const info = db.prepare(
       'INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, ?, ?, ?, ?, ?, 1)'
-    )
-    .run(d.username, d.fullName, d.email, d.role, d.departmentId ?? null, hashPassword(d.password));
-  logAudit(req.user!.username, 'CREATE_USER', 'users', Number(info.lastInsertRowid), `Created ${d.username} with role ${d.role}`);
-  res.status(201).json({ id: Number(info.lastInsertRowid) });
+    ).run(d.username, d.fullName, d.email, d.role, d.departmentId ?? null, hash);
+    const id = Number(info.lastInsertRowid);
+    logAudit(req.user!.username, 'CREATE_USER', 'users', id, `Created ${d.username} with role ${d.role}`);
+    return id;
+  })();
+  res.status(201).json({ id });
 });
 
 apiRouter.patch('/admin/users/:id/department', requireAuth, requireRole('Super Administrator'), (req, res) => {
@@ -9183,6 +9163,7 @@ apiRouter.post('/admin/users/:id/reset-password', requireAuth, requireRole('Supe
     return;
   }
   const schema = z.object({
+    expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     newPassword: z.string().min(8, 'New password must be at least 8 characters.').max(128),
   });
   const parsed = schema.safeParse(req.body);
@@ -9209,10 +9190,11 @@ apiRouter.post('/admin/users/:id/reset-password', requireAuth, requireRole('Supe
     return;
   }
 
-  const nextTokenVersion = target.token_version + 1;
-  db.prepare(
-    "UPDATE users SET password_hash = ?, token_version = ?, password_changed_at = datetime('now') WHERE id = ?"
-  ).run(hashPassword(parsed.data.newPassword), nextTokenVersion, id);
+  if ((parsed.data.expectedRevision && parsed.data.expectedRevision !== accessRevision(target)) ||
+      !savePassword(target, parsed.data.newPassword, req.user!.username, 'RESET_USER_PASSWORD')) {
+    res.status(409).json({ error: accountConflict });
+    return;
+  }
 
   let selfToken: string | undefined;
   if (req.user && req.user.id === target.id) {
@@ -9223,18 +9205,11 @@ apiRouter.post('/admin/users/:id/reset-password', requireAuth, requireRole('Supe
       email: target.email,
       role: target.role,
       departmentId: target.department_id,
-      tokenVersion: nextTokenVersion,
+      tokenVersion: target.token_version + 1,
     });
     setSessionCookie(req, res, selfToken);
   }
 
-  logAudit(
-    req.user!.username,
-    'RESET_USER_PASSWORD',
-    'users',
-    id,
-    `Reset password and revoked prior sessions for operator ${target.username}`
-  );
   res.json({ ok: true, username: target.username, token: selfToken });
 });
 
