@@ -883,3 +883,27 @@ it('keeps combined alert counters scoped and inclusive at time and charge bounda
       idd_call: total, unrated_call: total, after_hours: total - 1 });
   }
 });
+
+it('leaves billing, pricing and open calls unchanged when audit records cannot be written', async () => {
+  call('audit billing');
+  const draft = await saveVersion({ ...proposedVersion('2026-02-01'), status: 'draft' });
+  const snapshot = () => ['billing_adjustments', 'billing_periods', 'tariff_plans', 'rate_versions',
+    'digit_patterns', 'logical_calls', 'call_charges'].map(table => db.prepare(`SELECT * FROM ${table} ORDER BY id`).all());
+  const original = snapshot();
+  db.exec(`CREATE TEMP TRIGGER no_billing_audit BEFORE INSERT ON audit_logs
+    BEGIN SELECT RAISE(ABORT, 'Audit unavailable'); END`);
+  const operations: [string, object][] = [
+    ['/accounting/adjustments', { billingPeriodId: period, departmentId: dept, amountPhp: -5, reason: 'Credit' }],
+    ['/accounting/periods', { periodCode: '2026-06' }],
+    ['/tariffs/plans', { name: 'Separate plan', isDefault: true }],
+    ['/tariffs/versions', { ...proposedVersion('2026-02-10'), status: 'published' }],
+    [`/tariffs/versions/${draft.versionId}/publish`, {}],
+    ['/rating/rerate', { periodId: period }],
+    ['/accounting/apply-markup', proposal()],
+    [`/accounting/periods/${period}/lock`, {}],
+  ];
+  for (const [url, body] of operations) {
+    await rejected(url, body, 500);
+    expect(snapshot(), url).toEqual(original);
+  }
+});

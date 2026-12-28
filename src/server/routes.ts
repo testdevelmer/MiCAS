@@ -2520,19 +2520,19 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
       saveRepricedCharge(c.id, tariffCtx, trace);
       rerated++;
     }
+    if (useCurrentActiveTariff) {
+      logAudit(
+        req.user!.username,
+        'RERATE_CALLS_OVERRIDE',
+        'logical_calls',
+        null,
+        `Re-rated ${rerated} open-period call(s) (${scopeLabel}) using current active tariff override (${overrideAppliedCount} rated under override). Reason: ${overrideReason}`
+      );
+    } else {
+      logAudit(req.user!.username, 'RERATE_CALLS', 'logical_calls', null, `Re-rated ${rerated} open-period call records (${scopeLabel}).`);
+    }
   })();
 
-  if (useCurrentActiveTariff) {
-    logAudit(
-      req.user!.username,
-      'RERATE_CALLS_OVERRIDE',
-      'logical_calls',
-      null,
-      `Re-rated ${rerated} open-period call(s) (${scopeLabel}) using current active tariff override (${overrideAppliedCount} rated under override). Reason: ${overrideReason}`
-    );
-  } else {
-    logAudit(req.user!.username, 'RERATE_CALLS', 'logical_calls', null, `Re-rated ${rerated} open-period call records (${scopeLabel}).`);
-  }
   res.json({ rerated, overrideAppliedCount });
 });
 
@@ -3684,9 +3684,9 @@ apiRouter.post('/tariffs/plans', requireAuth, requireRole('Billing Administrator
       ins.run(rvId, 'International IDD Standard', 'IDD', '^00', 35, 2000, 60, 2000, 60, 20, d.taxPercent);
     }
     refreshActiveRateVersionForPlan(id);
+    logAudit(req.user!.username, 'CREATE_TARIFF_PLAN', 'tariff_plans', id, `Created tariff plan ${d.name}`);
     return id;
   })();
-  logAudit(req.user!.username, 'CREATE_TARIFF_PLAN', 'tariff_plans', planId, `Created tariff plan ${d.name}`);
   res.status(201).json({ id: planId });
 });
 
@@ -3740,8 +3740,8 @@ apiRouter.put('/tariffs/plans/:id', requireAuth, requireRole('Billing Administra
       d.isDefault !== undefined ? (d.isDefault ? 1 : 0) : existing.is_default,
       id
     );
+    logAudit(req.user!.username, 'UPDATE_TARIFF_PLAN', 'tariff_plans', id, `Updated tariff plan #${id}`);
   })();
-  logAudit(req.user!.username, 'UPDATE_TARIFF_PLAN', 'tariff_plans', id, `Updated tariff plan #${id}`);
   res.json({ ok: true });
 });
 
@@ -3777,13 +3777,13 @@ apiRouter.delete('/tariffs/plans/:id', requireAuth, requireRole('Billing Adminis
     db.prepare('UPDATE pbx_systems SET default_tariff_plan_id = NULL WHERE default_tariff_plan_id = ?').run(id);
     db.prepare('UPDATE trunk_groups SET tariff_plan_id = NULL WHERE tariff_plan_id = ?').run(id);
     db.prepare('DELETE FROM tariff_plans WHERE id = ?').run(id);
+    logAudit(req.user!.username, 'DELETE_TARIFF_PLAN', 'tariff_plans', id, `Deleted tariff plan ${plan.name}`);
     return true;
   })();
   if (!deleted) {
     res.status(409).json({ error: 'Recorded call charges use this plan. Keep it for billing history and assign a different plan for future calls.' });
     return;
   }
-  logAudit(req.user!.username, 'DELETE_TARIFF_PLAN', 'tariff_plans', id, `Deleted tariff plan ${plan.name}`);
   res.json({ deleted: true });
 });
 
@@ -3823,35 +3823,38 @@ apiRouter.post('/tariffs/patterns', requireAuth, requireRole('Billing Administra
     res.status(400).json({ error: regexCheck.error || 'Invalid digit pattern' });
     return;
   }
-  const info = db
-    .prepare(
-      `INSERT INTO digit_patterns (
-        rate_version_id, rate_name, call_type, pattern, priority,
-        initial_charge_centavos, initial_interval_sec, subsequent_charge_centavos, subsequent_interval_sec,
-        connection_fee_centavos, minimum_charge_centavos, min_duration_sec, subscriber_markup_pct, fixed_fee_centavos, rounding_mode, tax_percent, enabled
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      d.rateVersionId,
-      d.rateName.trim(),
-      d.callType,
-      cleanPattern,
-      d.priority,
-      phpToCentavos(d.initialChargePhp),
-      d.initialIntervalSec,
-      phpToCentavos(d.subsequentChargePhp),
-      d.subsequentIntervalSec,
-      phpToCentavos(d.connectionFeePhp),
-      phpToCentavos(d.minimumChargePhp),
-      d.minDurationSec,
-      d.subscriberMarkupPct,
-      phpToCentavos(d.fixedFeePhp),
-      d.roundingMode,
-      d.taxPercent,
-      d.enabled ? 1 : 0
-    );
-  logAudit(req.user!.username, 'CREATE_TARIFF_PATTERN', 'digit_patterns', Number(info.lastInsertRowid), `Created tariff ${d.rateName} (${d.callType})`);
-  res.status(201).json({ id: Number(info.lastInsertRowid) });
+  const id = db.transaction(() => {
+    const info = db
+      .prepare(
+        `INSERT INTO digit_patterns (
+          rate_version_id, rate_name, call_type, pattern, priority,
+          initial_charge_centavos, initial_interval_sec, subsequent_charge_centavos, subsequent_interval_sec,
+          connection_fee_centavos, minimum_charge_centavos, min_duration_sec, subscriber_markup_pct, fixed_fee_centavos, rounding_mode, tax_percent, enabled
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        d.rateVersionId,
+        d.rateName.trim(),
+        d.callType,
+        cleanPattern,
+        d.priority,
+        phpToCentavos(d.initialChargePhp),
+        d.initialIntervalSec,
+        phpToCentavos(d.subsequentChargePhp),
+        d.subsequentIntervalSec,
+        phpToCentavos(d.connectionFeePhp),
+        phpToCentavos(d.minimumChargePhp),
+        d.minDurationSec,
+        d.subscriberMarkupPct,
+        phpToCentavos(d.fixedFeePhp),
+        d.roundingMode,
+        d.taxPercent,
+        d.enabled ? 1 : 0
+      );
+    logAudit(req.user!.username, 'CREATE_TARIFF_PATTERN', 'digit_patterns', Number(info.lastInsertRowid), `Created tariff ${d.rateName} (${d.callType})`);
+    return Number(info.lastInsertRowid);
+  })();
+  res.status(201).json({ id });
 });
 
 apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Administrator'), (req, res) => {
@@ -3916,34 +3919,36 @@ apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Adminis
       return;
     }
   }
-  db.prepare(
-    `UPDATE digit_patterns
-     SET rate_name = ?, call_type = ?, pattern = ?, priority = ?,
-         initial_charge_centavos = ?, initial_interval_sec = ?,
-         subsequent_charge_centavos = ?, subsequent_interval_sec = ?,
-         connection_fee_centavos = ?, minimum_charge_centavos = ?, min_duration_sec = ?,
-         subscriber_markup_pct = ?, fixed_fee_centavos = ?, rounding_mode = ?, tax_percent = ?, enabled = ?
-     WHERE id = ?`
-  ).run(
-    d.rateName?.trim() ?? existing.rate_name,
-    d.callType ?? existing.call_type,
-    d.pattern?.trim() ?? existing.pattern,
-    d.priority ?? existing.priority,
-    d.initialChargePhp !== undefined ? phpToCentavos(d.initialChargePhp) : existing.initial_charge_centavos,
-    d.initialIntervalSec ?? existing.initial_interval_sec,
-    d.subsequentChargePhp !== undefined ? phpToCentavos(d.subsequentChargePhp) : existing.subsequent_charge_centavos,
-    d.subsequentIntervalSec ?? existing.subsequent_interval_sec,
-    d.connectionFeePhp !== undefined ? phpToCentavos(d.connectionFeePhp) : existing.connection_fee_centavos,
-    d.minimumChargePhp !== undefined ? phpToCentavos(d.minimumChargePhp) : (existing.minimum_charge_centavos ?? 0),
-    d.minDurationSec ?? existing.min_duration_sec,
-    d.subscriberMarkupPct ?? existing.subscriber_markup_pct,
-    d.fixedFeePhp !== undefined ? phpToCentavos(d.fixedFeePhp) : (existing.fixed_fee_centavos ?? 0),
-    d.roundingMode ?? existing.rounding_mode,
-    d.taxPercent ?? existing.tax_percent,
-    d.enabled !== undefined ? (d.enabled ? 1 : 0) : existing.enabled,
-    id
-  );
-  logAudit(req.user!.username, 'UPDATE_TARIFF_PATTERN', 'digit_patterns', id, `Updated rule ${d.rateName ?? existing.rate_name}`);
+  db.transaction(() => {
+    db.prepare(
+      `UPDATE digit_patterns
+       SET rate_name = ?, call_type = ?, pattern = ?, priority = ?,
+           initial_charge_centavos = ?, initial_interval_sec = ?,
+           subsequent_charge_centavos = ?, subsequent_interval_sec = ?,
+           connection_fee_centavos = ?, minimum_charge_centavos = ?, min_duration_sec = ?,
+           subscriber_markup_pct = ?, fixed_fee_centavos = ?, rounding_mode = ?, tax_percent = ?, enabled = ?
+       WHERE id = ?`
+    ).run(
+      d.rateName?.trim() ?? existing.rate_name,
+      d.callType ?? existing.call_type,
+      d.pattern?.trim() ?? existing.pattern,
+      d.priority ?? existing.priority,
+      d.initialChargePhp !== undefined ? phpToCentavos(d.initialChargePhp) : existing.initial_charge_centavos,
+      d.initialIntervalSec ?? existing.initial_interval_sec,
+      d.subsequentChargePhp !== undefined ? phpToCentavos(d.subsequentChargePhp) : existing.subsequent_charge_centavos,
+      d.subsequentIntervalSec ?? existing.subsequent_interval_sec,
+      d.connectionFeePhp !== undefined ? phpToCentavos(d.connectionFeePhp) : existing.connection_fee_centavos,
+      d.minimumChargePhp !== undefined ? phpToCentavos(d.minimumChargePhp) : (existing.minimum_charge_centavos ?? 0),
+      d.minDurationSec ?? existing.min_duration_sec,
+      d.subscriberMarkupPct ?? existing.subscriber_markup_pct,
+      d.fixedFeePhp !== undefined ? phpToCentavos(d.fixedFeePhp) : (existing.fixed_fee_centavos ?? 0),
+      d.roundingMode ?? existing.rounding_mode,
+      d.taxPercent ?? existing.tax_percent,
+      d.enabled !== undefined ? (d.enabled ? 1 : 0) : existing.enabled,
+      id
+    );
+    logAudit(req.user!.username, 'UPDATE_TARIFF_PATTERN', 'digit_patterns', id, `Updated rule ${d.rateName ?? existing.rate_name}`);
+  })();
   res.json({ ok: true });
 });
 
@@ -3960,8 +3965,8 @@ apiRouter.delete('/tariffs/patterns/:id', requireAuth, requireRole('Billing Admi
   db.transaction(() => {
     db.prepare('UPDATE call_charges SET digit_pattern_id = NULL WHERE digit_pattern_id = ?').run(id);
     db.prepare('DELETE FROM digit_patterns WHERE id = ?').run(id);
+    logAudit(req.user!.username, 'DELETE_TARIFF_PATTERN', 'digit_patterns', id, `Deleted tariff rule #${id}`);
   })();
-  logAudit(req.user!.username, 'DELETE_TARIFF_PATTERN', 'digit_patterns', id, `Deleted tariff rule #${id}`);
   res.json({ deleted: true });
 });
 
@@ -4403,20 +4408,19 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
       refreshActiveRateVersionForPlan(tariffPlanId, todayIso);
       rerated = reRateOpenCallsForVersion(tariffPlanId, versionId, effectiveFrom, effectiveTo);
     }
+    logAudit(
+      req.user!.username,
+      'SAVE_TARIFF_VERSION',
+      'rate_versions',
+      versionId,
+      `${replaced ? 'Updated' : 'Saved'} ${versionName} (${status}) for ${plan.name} (effective ${effectiveFrom}${effectiveTo ? `..${effectiveTo}` : ''}${note ? `: ${note}` : ''}); re-rated ${rerated} open call(s).`
+    );
     return true;
   }).immediate();
   if (!saved) {
     res.status(409).json({ error: draftConflict });
     return;
   }
-
-  logAudit(
-    req.user!.username,
-    'SAVE_TARIFF_VERSION',
-    'rate_versions',
-    versionId,
-    `${replaced ? 'Updated' : 'Saved'} ${versionName} (${status}) for ${plan.name} (effective ${effectiveFrom}${effectiveTo ? `..${effectiveTo}` : ''}${note ? `: ${note}` : ''}); re-rated ${rerated} open call(s).`
-  );
   res.status(201).json({ ok: true, versionId, versionName, status, effectiveTo, replaced, rerated });
 });
 
@@ -4485,6 +4489,13 @@ apiRouter.post('/tariffs/versions/:id/publish', requireAuth, requireRole('Billin
     if (!db.prepare("UPDATE rate_versions SET status = 'published' WHERE id = ? AND status = 'draft'").run(versionId).changes) return false;
     refreshActiveRateVersionForPlan(versionRow.tariff_plan_id, todayIso);
     rerated = reRateOpenCallsForVersion(versionRow.tariff_plan_id, versionId, versionRow.effective_from, versionRow.effective_to);
+    logAudit(
+      req.user!.username,
+      'PUBLISH_TARIFF_VERSION',
+      'rate_versions',
+      versionId,
+      `Published ${versionRow.version_name} for ${versionRow.plan_name} (effective ${versionRow.effective_from}${versionRow.effective_to ? `..${versionRow.effective_to}` : ''}); re-rated ${rerated} open call(s).`
+    );
     return true;
   }).immediate();
   if (!published) {
@@ -4492,13 +4503,6 @@ apiRouter.post('/tariffs/versions/:id/publish', requireAuth, requireRole('Billin
     return;
   }
 
-  logAudit(
-    req.user!.username,
-    'PUBLISH_TARIFF_VERSION',
-    'rate_versions',
-    versionId,
-    `Published ${versionRow.version_name} for ${versionRow.plan_name} (effective ${versionRow.effective_from}${versionRow.effective_to ? `..${versionRow.effective_to}` : ''}); re-rated ${rerated} open call(s).`
-  );
   res.json({ ok: true, versionId, rerated });
 });
 
@@ -4546,8 +4550,8 @@ apiRouter.post('/accounting/periods', requireAuth, requireRole('Billing Administ
          AND substr(started_at, 1, 10) >= ?
          AND substr(started_at, 1, 10) <= ?`
     ).run(id, startDate, endDate);
+    logAudit(req.user!.username, 'CREATE_BILLING_PERIOD', 'billing_periods', id, `Opened billing period ${periodCode} (${startDate} to ${endDate})`);
   })();
-  logAudit(req.user!.username, 'CREATE_BILLING_PERIOD', 'billing_periods', id, `Opened billing period ${periodCode} (${startDate} to ${endDate})`);
   res.status(201).json({ id, periodCode, startDate, endDate, status: 'open' });
 });
 
@@ -4602,24 +4606,24 @@ apiRouter.post('/accounting/periods/:id/lock', requireAuth, requireRole('Billing
          AND substr(started_at, 1, 10) >= ?
          AND substr(started_at, 1, 10) <= ?`
     ).run(id, period.start_date, period.end_date);
+    const reconNote = summary.unreconciledPeriod
+      ? ' (no carrier invoice reconciled)'
+      : summary.openDiscrepancyCount > 0 || summary.disputedCount > 0
+        ? ` (warning: ${summary.openDiscrepancyCount} open, ${summary.disputedCount} disputed reconciliation item(s))`
+        : ' (carrier reconciliation clean)';
+    logAudit(
+      req.user!.username,
+      'LOCK_BILLING_PERIOD',
+      'billing_periods',
+      id,
+      `Finalized and locked billing period ${period.period_code}${reconNote}`
+    );
     return summary;
   }).immediate();
   if (!reconciliationSummary) {
     res.status(409).json({ error: 'Billing or reconciliation changed. Review the latest totals and warnings before locking.' });
     return;
   }
-  const reconNote = reconciliationSummary.unreconciledPeriod
-    ? ' (no carrier invoice reconciled)'
-    : reconciliationSummary.openDiscrepancyCount > 0 || reconciliationSummary.disputedCount > 0
-      ? ` (warning: ${reconciliationSummary.openDiscrepancyCount} open, ${reconciliationSummary.disputedCount} disputed reconciliation item(s))`
-      : ' (carrier reconciliation clean)';
-  logAudit(
-    req.user!.username,
-    'LOCK_BILLING_PERIOD',
-    'billing_periods',
-    id,
-    `Finalized and locked billing period ${period.period_code}${reconNote}`
-  );
   res.json({ locked: true, reconciliationSummary });
 });
 
@@ -5414,19 +5418,22 @@ apiRouter.post('/accounting/adjustments', requireAuth, requireRole('Billing Admi
       return;
     }
   }
-  const info = db
-    .prepare(
-      'INSERT INTO billing_adjustments (billing_period_id, department_id, amount_centavos, reason, created_by) VALUES (?, ?, ?, ?, ?)'
-    )
-    .run(
-      parsed.data.billingPeriodId,
-      parsed.data.departmentId ?? null,
-      centavos,
-      parsed.data.reason,
-      req.user!.username
-    );
-  logAudit(req.user!.username, 'CREATE_ADJUSTMENT', 'billing_adjustments', Number(info.lastInsertRowid), parsed.data.reason);
-  res.status(201).json({ id: Number(info.lastInsertRowid) });
+  const id = db.transaction(() => {
+    const info = db
+      .prepare(
+        'INSERT INTO billing_adjustments (billing_period_id, department_id, amount_centavos, reason, created_by) VALUES (?, ?, ?, ?, ?)'
+      )
+      .run(
+        parsed.data.billingPeriodId,
+        parsed.data.departmentId ?? null,
+        centavos,
+        parsed.data.reason,
+        req.user!.username
+      );
+    logAudit(req.user!.username, 'CREATE_ADJUSTMENT', 'billing_adjustments', Number(info.lastInsertRowid), parsed.data.reason);
+    return Number(info.lastInsertRowid);
+  })();
+  res.status(201).json({ id });
 });
 
 apiRouter.get('/accounting/chargeback', requireAuth, (req, res) => {
@@ -6283,6 +6290,13 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
       saveRepricedCharge(c.id, tariffCtx, trace);
       rerated++;
     }
+    logAudit(
+      req.user!.username,
+      'APPLY_MARKUP',
+      'digit_patterns',
+      null,
+      `Set ${callType} markup to ${newMarkupPct}% (${patternsUpdated} rule(s) updated, ${rerated} open-period call(s) re-rated).`
+    );
     return true;
   }).immediate();
   if (!applied) {
@@ -6290,13 +6304,6 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
     return;
   }
 
-  logAudit(
-    req.user!.username,
-    'APPLY_MARKUP',
-    'digit_patterns',
-    null,
-    `Set ${callType} markup to ${newMarkupPct}% (${patternsUpdated} rule(s) updated, ${rerated} open-period call(s) re-rated).`
-  );
   res.json({ ok: true, callType, newMarkupPct, patternsUpdated, rerated });
 });
 
