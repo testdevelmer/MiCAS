@@ -6,6 +6,7 @@ import { SPOOL_DIR, spoolScope } from '../db.ts';
 export const DEFAULT_MAX_SPOOL_SEGMENT_BYTES = 5 * 1024 * 1024; // 5 MiB
 
 export interface SpoolImportMeta {
+  requestedBy?: string;
   hasImportContext?: boolean;
   sourceFile?: string | null;
   sourceChecksum?: string | null;

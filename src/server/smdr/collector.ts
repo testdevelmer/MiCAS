@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import net from 'net';
 import { z } from 'zod';
+import { logAudit } from '../auth.ts';
 import { db, spoolScope } from '../db.ts';
 import { SMDR_PROFILES } from './profiles.ts';
 import { findBillingPeriodById, findBillingPeriodInfo, processAndCorrelateParsedLeg } from './correlator.ts';
@@ -88,6 +89,7 @@ export interface IngestSourceMeta {
 }
 
 export interface HistoricalImportOptions {
+  requestedBy?: string;
   importYear?: number | null;
   startDate?: string | null;
   endDate?: string | null;
@@ -906,7 +908,14 @@ export function importHistoricalSmdrContent(
   fileName: string,
   content: string,
   options?: HistoricalImportOptions
-): { imported: number; quarantined: number; skippedDuplicateFile: boolean } {
+): { imported: number; quarantined: number; skippedDuplicateFile: boolean; acknowledgementPending?: boolean } {
+  function auditImport(imported: number, quarantined: number, duplicate = false) {
+    if (!options?.requestedBy) return;
+    logAudit(options.requestedBy, 'IMPORT_SMDR', 'pbx_system', pbxId, duplicate
+      ? `Skipped duplicate import ${fileName}`
+      : `Imported ${fileName}: ${imported} parsed, ${quarantined} quarantined`);
+  }
+
   const checksum = crypto.createHash('sha256').update(content).digest('hex');
   const rawSplit = content.replace(/^\uFEFF/, '').split(/\r\n|[\r\n]/);
   const cleanedLines = rawSplit.map((line) => cleanTelnetAndLineEndings(line));
@@ -932,7 +941,8 @@ export function importHistoricalSmdrContent(
     throw new Error(`PBX controller #${pbxId} not found`);
   }
 
-  const preparedUnits = prepareImportUnits(cleanedLines, pbxPrecheck.parser_profile, receivedAt, parseOptions);
+  const preparedUnits = cleanedLines.some(line => line.trim())
+    ? prepareImportUnits(cleanedLines, pbxPrecheck.parser_profile, receivedAt, parseOptions) : [];
   if (preparedUnits.length === 0) {
     return { imported: 0, quarantined: 0, skippedDuplicateFile: false };
   }
@@ -952,6 +962,7 @@ export function importHistoricalSmdrContent(
       preparedUnits,
     })
   ) {
+    auditImport(0, 0, true);
     return { imported: 0, quarantined: 0, skippedDuplicateFile: true };
   }
 
@@ -967,6 +978,7 @@ export function importHistoricalSmdrContent(
       ts: receivedIso,
       meta: {
         hasImportContext: true,
+        requestedBy: options?.requestedBy,
         sourceFile: fileName,
         sourceChecksum: checksum,
         contentFingerprint,
@@ -1005,6 +1017,7 @@ export function importHistoricalSmdrContent(
         preparedUnits,
       })
     ) {
+      auditImport(0, 0, true);
       return {
         summary: { imported: 0, quarantined: 0, skippedDuplicateFile: true },
         deferredSpoolCommits: spooledEntryIds,
@@ -1043,6 +1056,7 @@ export function importHistoricalSmdrContent(
       else quarantined++;
     }
 
+    auditImport(imported, quarantined);
     return {
       summary: { imported, quarantined, skippedDuplicateFile: false },
       deferredSpoolCommits,
@@ -1050,7 +1064,14 @@ export function importHistoricalSmdrContent(
   }).immediate();
 
   if (txOut.deferredSpoolCommits.length > 0) {
-    markSpoolEntriesCommitted(pbxId, txOut.deferredSpoolCommits);
+    try {
+      markSpoolEntriesCommitted(pbxId, txOut.deferredSpoolCommits);
+    } catch {
+      // The database and audit have committed. Replay can finish the acknowledgment
+      // using the stable spool IDs without generating another billed leg.
+      console.error(`[SMDR] PBX #${pbxId} import committed with pending spool acknowledgments.`);
+      return { ...txOut.summary, acknowledgementPending: true };
+    }
   }
 
   return txOut.summary;
@@ -1080,7 +1101,7 @@ function completeImportBatch(entries: UncommittedSpoolEntry[]): boolean {
   for (const { meta } of entries) {
     const index = meta?.batchIndex;
     if (!meta || typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= entries.length ||
-        meta.batchTotal !== entries.length || meta.contentFingerprint !== first.contentFingerprint ||
+        meta.requestedBy !== first.requestedBy || meta.batchTotal !== entries.length || meta.contentFingerprint !== first.contentFingerprint ||
         meta.resolvedDatesSignature !== first.resolvedDatesSignature || meta.sourceChecksum !== first.sourceChecksum ||
         meta.importYear !== first.importYear || meta.importStartDate !== first.importStartDate ||
         meta.importEndDate !== first.importEndDate || meta.hasImportContext !== first.hasImportContext) return false;
@@ -1258,19 +1279,21 @@ function replayEntries(entries: UncommittedSpoolEntry[]): SpoolReplayResult {
     }
 
     if (alreadyCommittedEntries.length > 0) {
-      markSpoolEntriesCommitted(
-        unit.pbxId,
-        alreadyCommittedEntries.map((x) => x.entry.entryId)
-      );
-      for (const item of alreadyCommittedEntries) {
-        acknowledged++;
-        results.push({
-          pbxId: item.entry.pbxId,
-          entryId: item.entry.entryId,
-          fileName: item.entry.fileName,
-          status: 'acknowledged',
-          parseStatus: item.parseStatus,
-        });
+      let ackError: string | undefined;
+      try {
+        markSpoolEntriesCommitted(unit.pbxId, alreadyCommittedEntries.map(item => item.entry.entryId));
+      } catch {
+        ackError = 'Record already stored. Unable to write its spool acknowledgment.';
+      }
+      for (const { entry, parseStatus } of alreadyCommittedEntries) {
+        const { pbxId, entryId, fileName } = entry;
+        if (ackError) {
+          failed++;
+          results.push({ pbxId, entryId, fileName, status: 'failed', error: ackError });
+        } else {
+          acknowledged++;
+          results.push({ pbxId, entryId, fileName, status: 'acknowledged', parseStatus });
+        }
       }
     }
 
@@ -1290,6 +1313,16 @@ function replayEntries(entries: UncommittedSpoolEntry[]): SpoolReplayResult {
           alreadyCommitted?: boolean;
         }> = [];
 
+        const auditRecovery = () => {
+          const stored = outcomes.filter(item => !item.alreadyCommitted);
+          if (!stored.length) return;
+          const held = stored.filter(item => item.parseStatus === 'quarantined').length;
+          const operator = typeof firstMeta?.requestedBy === 'string' ? firstMeta.requestedBy.slice(0, 60) : '';
+          logAudit('SMDR recovery', 'RECOVER_SMDR_IMPORT', 'pbx_system', unit.pbxId,
+            `Recovered batch ${unit.batchId}: ${stored.length - held} parsed, ${held} quarantined` +
+            (operator ? ` (requested by ${operator})` : ''));
+        };
+
         if (!isBatchComplete) {
           const incompleteMsg = `Historical import batch '${unit.batchId}' is incomplete or inconsistent (${batchEntries.length}/${expectedTotal ?? '?'} records available in spool); held in quarantine for review.`;
           for (const entry of uncommittedInDb) {
@@ -1304,6 +1337,7 @@ function replayEntries(entries: UncommittedSpoolEntry[]): SpoolReplayResult {
             });
             outcomes.push({ entry, parseStatus: res.parseStatus, alreadyCommitted: res.alreadyCommitted });
           }
+          auditRecovery();
           return outcomes;
         }
 
@@ -1340,10 +1374,15 @@ function replayEntries(entries: UncommittedSpoolEntry[]): SpoolReplayResult {
           });
           outcomes.push({ entry, parseStatus: res.parseStatus, alreadyCommitted: res.alreadyCommitted });
         }
+        auditRecovery();
         return outcomes;
       }).immediate();
 
-      markSpoolEntriesCommitted(unit.pbxId, deferredSpoolCommits);
+      try {
+        markSpoolEntriesCommitted(unit.pbxId, deferredSpoolCommits);
+      } catch {
+        throw new Error('Batch stored. Unable to write spool acknowledgments. Check storage before replaying.');
+      }
 
       for (const o of batchOutcomes) {
         if (o.alreadyCommitted) {

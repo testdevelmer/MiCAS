@@ -1341,6 +1341,16 @@ def check_ui(page, url, password):
     target = page.get_by_label("Import destination PBX")
     expect(target.locator("option:checked")).to_contain_text("Test controller")
     capture = page.get_by_label("Fixed-width SMDR records")
+    mode = page.get_by_label("Historical year context mode")
+    page.get_by_text("Historical Year Context (MM/DD Resolution)", exact=True).click()
+    expect(mode).to_be_focused()
+    # A trailing Telnet control byte is stripped by the parser. Preserve the draft on rejection.
+    capture.fill(chr(255))
+    with page.expect_response("**/smdr/import") as empty_capture:
+        button("Parse & Import Lines").click()
+    assert empty_capture.value.status == 400
+    expect(page.get_by_role("alert")).to_contain_text("No SMDR records")
+    expect(capture).to_have_value(chr(255))
     capture.fill("branch-fragment")
     with page.expect_response("**/smdr/import") as upload:
         button("Parse & Import Lines").click()

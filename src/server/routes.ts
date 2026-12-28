@@ -3403,11 +3403,15 @@ apiRouter.post('/smdr/import', requireAuth, requireRole('System Administrator'),
     }
 
     const summary = importHistoricalSmdrContent(pbxId, fileName, content, {
+      requestedBy: req.user!.username,
       importYear: scope.importYear,
       startDate: scope.startDate,
       endDate: scope.endDate,
     });
-    logAudit(req.user!.username, 'IMPORT_SMDR', 'pbx_system', pbxId, `Imported ${fileName}: ${summary.imported} parsed, ${summary.quarantined} quarantined`);
+    if (!summary.skippedDuplicateFile && !summary.imported && !summary.quarantined) {
+      res.status(400).json({ error: 'No SMDR records found after removing transport controls. Check the source file or pasted text.' });
+      return;
+    }
     res.json(summary);
   } finally {
     if (resolvedUpload && fs.existsSync(resolvedUpload)) {

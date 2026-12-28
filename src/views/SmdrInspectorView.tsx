@@ -5,7 +5,7 @@ import { Modal } from '../components/ui/Modal.tsx';
 import { useConfirmUnsavedChanges, useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 import { SmdrLiveVerification } from '../components/SmdrLiveVerification.tsx';
 import { getTabId, getTabPanelId, Tabs } from '../components/ui/Tabs.tsx';
-import { apiFetch } from '../lib/api.ts';
+import { ApiError, apiFetch } from '../lib/api.ts';
 import { formatServerTime, localYear } from '../lib/date.ts';
 import type { UserRole } from '../types/smdr.ts';
 
@@ -359,7 +359,7 @@ export function SmdrInspectorView({
   function buildImportScope(): { ok: true; payload: { importYear?: number; startDate?: string; endDate?: string } } | { ok: false; error: string } {
     if (importScopeMode === 'year') {
       const y = Number(importYear);
-      if (!Number.isInteger(y) || y < 2000 || y > 2100) {
+      if (!/^\d{4}$/.test(importYear) || y < 2000 || y > 2100) {
         return { ok: false, error: 'Enter a valid 4-digit import year (2000–2100).' };
       }
       return { ok: true, payload: { importYear: y } };
@@ -422,20 +422,25 @@ export function SmdrInspectorView({
     clearAudit();
     setBusy(true);
     try {
-      const res = await apiFetch<{ imported: number; quarantined: number; skippedDuplicateFile: boolean }>(
+      const res = await apiFetch<{ imported: number; quarantined: number; skippedDuplicateFile: boolean; acknowledgementPending?: boolean }>(
         '/api/v1/smdr/import', {
           method: 'POST',
           body: file ? fields : JSON.stringify({ ...target, content: pasteContent }),
         }
       );
-      setNotice(res.skippedDuplicateFile
+      const result = res.skippedDuplicateFile
         ? 'Duplicate import skipped. These records and dates were already processed.'
-        : `${file?.name ?? 'Import complete'} · ${res.imported} parsed, ${res.quarantined} quarantined.`);
+        : `${file?.name ?? 'Import complete'} · ${res.imported} parsed, ${res.quarantined} quarantined.`;
+      setNotice(res.acknowledgementPending
+        ? result + ' Disk acknowledgment pending. Check spool storage and recovery status before uploading again.'
+        : result);
       if (!file) setPasteContent('');
       setRevision(n => n + 1);
       onAlertsChanged?.();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'SMDR import failed');
+      setErrorMsg(err instanceof ApiError && err.status < 500
+        ? err.message
+        : 'Import could not be confirmed. Check the quarantine and recovery audit before retrying.');
     } finally {
       setBusy(false);
     }
@@ -1135,10 +1140,11 @@ export function SmdrInspectorView({
 
           <div className="glass-subsurface border rounded-[14px] p-3.5 flex flex-wrap items-end gap-3 text-xs">
             <div className="min-w-0 max-w-full">
-              <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+              <label htmlFor="import-mode" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                 Historical Year Context (MM/DD Resolution)
               </label>
               <select
+                id="import-mode"
                 aria-label="Historical year context mode"
                 value={importScopeMode}
                 onChange={(e) => setImportScopeMode(e.target.value as 'auto' | 'year' | 'range')}
@@ -1151,13 +1157,14 @@ export function SmdrInspectorView({
             </div>
             {importScopeMode === 'year' && (
               <div>
-                <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                <label htmlFor="import-year" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                   Import Year
                 </label>
                 <input
                   type="number"
                   min={2000}
                   max={2100}
+                  id="import-year"
                   aria-label="Historical import year"
                   value={importYear}
                   onChange={(e) => setImportYear(e.target.value)}
@@ -1168,24 +1175,28 @@ export function SmdrInspectorView({
             {importScopeMode === 'range' && (
               <>
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                  <label htmlFor="import-start" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                     Start Date
                   </label>
                   <input
                     type="date"
+                    id="import-start"
                     aria-label="Historical start date"
+                    max={importEndDate || undefined}
                     value={importStartDate}
                     onChange={(e) => setImportStartDate(e.target.value)}
                     className="glass-input max-w-full min-w-0 px-2.5 py-1.5 rounded-[11px] font-mono"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                  <label htmlFor="import-end" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
                     End Date
                   </label>
                   <input
                     type="date"
+                    id="import-end"
                     aria-label="Historical end date"
+                    min={importStartDate || undefined}
                     value={importEndDate}
                     onChange={(e) => setImportEndDate(e.target.value)}
                     className="glass-input max-w-full min-w-0 px-2.5 py-1.5 rounded-[11px] font-mono"

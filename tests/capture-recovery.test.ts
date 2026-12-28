@@ -48,6 +48,47 @@ afterAll(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+it('rolls back a failed import audit, then audits the recovered batch exactly once', () => {
+  db.exec(`CREATE TEMP TRIGGER reject_import_audit BEFORE INSERT ON audit_logs
+    WHEN NEW.action IN ('IMPORT_SMDR','RECOVER_SMDR_IMPORT')
+    BEGIN SELECT RAISE(ABORT, 'audit offline'); END`);
+  try {
+    expect(() => importHistoricalSmdrContent(1, 'audit.log', batch, { ...options, requestedBy: 'fixture-admin' }))
+      .toThrow('audit offline');
+    expect(pending()).toHaveLength(2);
+    expect(recoverStartupCaptures().failed).toBe(2);
+    for (const table of ['raw_smdr_records', 'call_legs', 'logical_calls', 'call_charges']) {
+      expect(db.prepare(`SELECT COUNT(*) FROM ${table}`).pluck().get()).toBe(0);
+    }
+  } finally {
+    db.exec('DROP TRIGGER reject_import_audit');
+  }
+  expect(recoverStartupCaptures()).toMatchObject({ recovered: 2, failed: 0 });
+  expect(recoverStartupCaptures().entries).toHaveLength(0);
+  expect(db.prepare("SELECT details FROM audit_logs WHERE action='RECOVER_SMDR_IMPORT' AND details LIKE '%fixture-admin%'")
+    .all()).toHaveLength(1);
+  expect(db.prepare('SELECT COUNT(*) FROM call_legs').pluck().get()).toBe(2);
+});
+
+it('reports a committed import with pending acknowledgments and recovers without duplicating calls', () => {
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  fs.mkdirSync(ackPath);
+  try {
+    const result = importHistoricalSmdrContent(1, 'pending.log', batch, { ...options, requestedBy: 'capture-admin' });
+    expect(result).toMatchObject({ imported: 2, acknowledgementPending: true });
+    expect(pending()).toHaveLength(2);
+    expect(db.prepare("SELECT username FROM audit_logs WHERE action='IMPORT_SMDR' ORDER BY id DESC")
+      .pluck().get()).toBe('capture-admin');
+    expect(recoverStartupCaptures()).toMatchObject({ failed: 2, acknowledged: 0 });
+  } finally {
+    fs.rmdirSync(ackPath);
+    logged.mockRestore();
+  }
+  expect(recoverStartupCaptures()).toMatchObject({ failed: 0, recovered: 0, acknowledged: 2 });
+  expect(db.prepare('SELECT COUNT(*) FROM call_legs').pluck().get()).toBe(2);
+  expect(pending()).toHaveLength(0);
+});
+
 it('keeps every row recoverable if the second row fails again during replay', () => {
   db.exec(abortSecond);
   expect(() => importHistoricalSmdrContent(1, 'batch.log', batch, options)).toThrow('interrupted');
