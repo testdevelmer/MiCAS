@@ -1,3 +1,4 @@
+import { snapshotRevision } from './revision.ts';
 import { BACKUP_LIMIT, IMPORT_LIMIT } from '../lib/upload-limits.ts';
 import { WIZARD_STEPS, ACCEPTANCE_ITEMS, type CommissioningState } from '../lib/commissioning.ts';
 import { activeAssignment, assignmentDay, directoryHolders, setExtensionHolder } from './extension-assignments.ts';
@@ -105,6 +106,8 @@ import {
   SmtpSettingsError,
   updateWebhook,
   webhookInputSchema,
+  WebhookRequestError,
+  webhookReviewSchema,
 } from './notifications.ts';
 
 const upload = multer({
@@ -4557,11 +4560,6 @@ apiRouter.post('/accounting/periods', requireAuth, requireRole('Billing Administ
   })();
   res.status(201).json({ id, periodCode, startDate, endDate, status: 'open' });
 });
-
-// Use the same projections for display and optimistic checks at commit time.
-function snapshotRevision(value: unknown) {
-  return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
-}
 
 const expectedReviewSchema = z.object({
   expectedReview: z.object({ chargeback: z.string().length(64), reconciliation: z.string().length(64) }).optional(),
@@ -9962,6 +9960,11 @@ apiRouter.post(
   })
 );
 
+function webhookError(res: Response, err: unknown) {
+  if (err instanceof WebhookRequestError) res.status(err.status).json({ error: err.message });
+  else res.status(500).json({ error: 'Unable to complete the webhook operation. Reload and check its status.' });
+}
+
 apiRouter.post(
   '/notifications/webhooks',
   requireAuth,
@@ -9974,16 +9977,9 @@ apiRouter.post(
     }
     try {
       const webhook = await runDatabaseTask(() => createWebhook(parsed.data, req.user!.username));
-      logAudit(
-        req.user!.username,
-        'CREATE_NOTIFICATION_WEBHOOK',
-        'notification_webhooks',
-        webhook.id,
-        `Created ${webhook.format} webhook "${webhook.name}" for [${webhook.events.join(', ')}]`
-      );
       res.status(201).json({ webhook });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create webhook.' });
+      webhookError(res, err);
     }
   })
 );
@@ -10004,21 +10000,14 @@ apiRouter.put(
       return;
     }
     try {
-      const webhook = await runDatabaseTask(() => updateWebhook(id, parsed.data));
+      const webhook = await runDatabaseTask(() => updateWebhook(id, parsed.data, req.user!.username));
       if (!webhook) {
         res.status(404).json({ error: 'Webhook not found.' });
         return;
       }
-      logAudit(
-        req.user!.username,
-        'UPDATE_NOTIFICATION_WEBHOOK',
-        'notification_webhooks',
-        webhook.id,
-        `Updated ${webhook.format} webhook "${webhook.name}" (enabled=${webhook.enabled})`
-      );
       res.json({ webhook });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update webhook.' });
+      webhookError(res, err);
     }
   })
 );
@@ -10033,13 +10022,17 @@ apiRouter.delete(
       res.status(400).json({ error: 'Invalid webhook ID.' });
       return;
     }
-    const deleted = deleteWebhook(id);
-    if (!deleted) {
-      res.status(404).json({ error: 'Webhook not found.' });
-      return;
+    const review = webhookReviewSchema.safeParse(req.body ?? {});
+    if (!review.success) return void res.status(400).json({ error: 'Invalid webhook revision.' });
+    try {
+      if (!deleteWebhook(id, req.user!.username, review.data.expectedRevision)) {
+        res.status(404).json({ error: 'Webhook not found.' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (err) {
+      webhookError(res, err);
     }
-    logAudit(req.user!.username, 'DELETE_NOTIFICATION_WEBHOOK', 'notification_webhooks', id, `Deleted webhook #${id}`);
-    res.json({ deleted: true });
   }
 );
 
@@ -10053,23 +10046,17 @@ apiRouter.post(
       res.status(400).json({ error: 'Invalid webhook ID.' });
       return;
     }
+    const review = webhookReviewSchema.safeParse(req.body ?? {});
+    if (!review.success) return void res.status(400).json({ error: 'Invalid webhook revision.' });
     try {
-      const delivery = await sendTestWebhook(id);
-      logAudit(
-        req.user!.username,
-        'TEST_WEBHOOK_DELIVERY',
-        'notification_deliveries',
-        delivery.id,
-        `Test webhook #${id}: ${delivery.status}${delivery.last_error ? ` (${delivery.last_error})` : ''}`
-      );
+      const delivery = await sendTestWebhook(id, review.data.expectedRevision, req.user!.username);
       const { payload_json: _payload, ...summary } = delivery;
       res.status(delivery.status === 'sent' ? 200 : 502).json({
         delivery: summary,
         ...(delivery.status !== 'sent' ? { error: delivery.last_error || 'Webhook test delivery failed.' } : {}),
       });
     } catch (err) {
-      const status = (err as { status?: number })?.status === 404 ? 404 : 400;
-      res.status(status).json({ error: err instanceof Error ? err.message : 'Webhook test failed.' });
+      webhookError(res, err);
     }
   })
 );

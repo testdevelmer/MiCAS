@@ -601,3 +601,52 @@ it('rejects stale SMTP settings and rolls back recipient retirement if audit log
   expect(status.get(old)).toBe('failed');
   expect(status.get(kept)).toBe('pending');
 });
+
+it('checks the webhook an operator reviewed before editing, deleting or sending a test', async () => {
+  process.env.SMDR_ALLOW_PRIVATE_WEBHOOKS = 'true';
+  const send = vi.fn(async () => ({ status: 200, ok: true }));
+  setNotificationTransportsForTest({ webhook: send });
+  const data = { name: 'Ops', url: 'https://example.invalid/old', events: ['collector'], format: 'json' };
+  const call = (suffix: string, method: string, body: object) => fetch(base + '/notifications/webhooks' + suffix,
+    { method, headers: scheduleHeaders(), body: JSON.stringify(body) });
+  const { webhook: original } = await (await call('', 'POST', data)).json();
+  expect(original.revision).toMatch(/^[a-f0-9]{64}$/);
+  expect(listWebhooks()[0].revision).toBeUndefined();
+  const path = '/' + original.id;
+  const stale = { expectedRevision: original.revision };
+  const { webhook: current } = await (await call(path, 'PUT',
+    { ...data, ...stale, signingSecret: 'replacement' })).json();
+  expect(current.revision).not.toBe(original.revision);
+  const queued = notifyCollectorEvent(pbxId, 'disconnected', 'offline')[0];
+  expect((await call(path, 'PUT', { ...data, ...stale, url: 'https://example.invalid/new' })).status).toBe(409);
+  expect((await call(path, 'DELETE', stale)).status).toBe(409);
+  expect((await call(path + '/test', 'POST', stale)).status).toBe(409);
+  expect(send).not.toHaveBeenCalled();
+  expect(db.prepare('SELECT webhook_id, status FROM notification_deliveries WHERE id=?').get(queued))
+    .toEqual({ webhook_id: original.id, status: 'pending' });
+  const reviewed = { expectedRevision: current.revision };
+  expect((await call(path + '/test', 'POST', reviewed)).status).toBe(200);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect((await call(path, 'DELETE', reviewed)).status).toBe(200);
+});
+
+it('rolls back webhook edits, queue retirement and test sends when auditing fails', async () => {
+  process.env.SMDR_ALLOW_PRIVATE_WEBHOOKS = 'true';
+  const send = vi.fn(async () => ({ status: 200, ok: true }));
+  setNotificationTransportsForTest({ webhook: send });
+  const id = db.prepare("INSERT INTO notification_webhooks(name,url) VALUES ('Ops','https://example.invalid/old')").run().lastInsertRowid;
+  notifyCollectorEvent(pbxId, 'disconnected', 'offline');
+  const snapshot = () => [listWebhooks(true), db.prepare('SELECT * FROM notification_deliveries').all()];
+  const before = snapshot();
+  db.exec(`CREATE TEMP TRIGGER reject_webhook_audit BEFORE INSERT ON audit_logs
+    BEGIN SELECT RAISE(ABORT, 'Internal audit issue'); END`);
+  const path = '/' + id;
+  for (const [suffix, method] of [['', 'POST'], [path, 'PUT'], [path, 'DELETE'], [path + '/test', 'POST']]) {
+    const response = await fetch(base + '/notifications/webhooks' + suffix, { method, headers: scheduleHeaders(),
+      body: JSON.stringify({ name: 'Other', url: 'https://example.invalid/new', events: ['report'], format: 'json' }) });
+    expect(response.status).toBe(500);
+    expect(await response.text()).not.toContain('Internal audit issue');
+    expect(snapshot()).toEqual(before);
+  }
+  expect(send).not.toHaveBeenCalled();
+});

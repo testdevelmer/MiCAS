@@ -1,3 +1,5 @@
+import { logAudit } from './auth.ts';
+import { snapshotRevision } from './revision.ts';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
@@ -37,6 +39,7 @@ interface SmtpSettingsInternal extends Omit<SmtpSettingsPublic, 'revision' | 'ha
 }
 
 export interface WebhookPublic {
+  revision?: string;
   id: number;
   name: string;
   url: string;
@@ -181,7 +184,14 @@ export const smtpSettingsSchema = z.object({
   alertRecipients: z.string().trim().max(1000),
 });
 
-export const webhookInputSchema = z.object({
+export class WebhookRequestError extends Error {
+  constructor(message: string, readonly status = 400) {
+    super(message);
+  }
+}
+
+export const webhookReviewSchema = z.object({ expectedRevision: z.string().length(64).optional() });
+export const webhookInputSchema = webhookReviewSchema.extend({
   name: z.string().trim().min(1, 'Webhook name is required.').max(100),
   url: z.string().trim().min(1, 'Webhook URL is required.').max(1000),
   format: z.enum(['json', 'slack', 'teams']),
@@ -284,7 +294,19 @@ export function saveSmtpSettings(input: z.infer<typeof smtpSettingsSchema>): Smt
   }).immediate();
 }
 
-function mapWebhookRow(row: WebhookRow): WebhookPublic {
+// Include the encrypted secret so a rotation invalidates open editors even within one second.
+function webhookRevision(row: WebhookRow) {
+  return snapshotRevision([row.id, row.name, row.url, row.format, row.events_json, row.enabled,
+    row.signing_secret_enc, row.updated_at]);
+}
+
+function checkWebhookRevision(row: WebhookRow, expected?: string) {
+  if (expected !== undefined && expected !== webhookRevision(row)) {
+    throw new WebhookRequestError('Webhook changed. Reload and review the latest destination before continuing.', 409);
+  }
+}
+
+function mapWebhookRow(row: WebhookRow, editable = true): WebhookPublic {
   let events: NotificationEventType[] = ['alert', 'collector', 'report'];
   try {
     const parsed = JSON.parse(row.events_json);
@@ -301,7 +323,8 @@ function mapWebhookRow(row: WebhookRow): WebhookPublic {
   return {
     id: row.id,
     name: row.name,
-    url: row.url,
+    url: editable ? row.url : maskUrlTarget(row.url),
+    revision: editable ? webhookRevision(row) : undefined,
     format: row.format,
     events,
     enabled: Boolean(row.enabled),
@@ -315,11 +338,7 @@ function mapWebhookRow(row: WebhookRow): WebhookPublic {
 
 export function listWebhooks(includeEndpoint = false): WebhookPublic[] {
   const rows = db.prepare('SELECT * FROM notification_webhooks ORDER BY id DESC').all() as WebhookRow[];
-  return rows.map(row => {
-    const webhook = mapWebhookRow(row);
-    if (!includeEndpoint) webhook.url = maskUrlTarget(row.url);
-    return webhook;
-  });
+  return rows.map(row => mapWebhookRow(row, includeEndpoint));
 }
 
 function isPrivateOrBlockedIpv4(ip: string): boolean {
@@ -409,13 +428,13 @@ async function resolveValidatedWebhookTarget(rawUrl: string): Promise<ValidatedW
   try {
     parsed = new URL(rawUrl.trim());
   } catch {
-    throw new Error('Webhook URL must be a valid http:// or https:// URL.');
+    throw new WebhookRequestError('Webhook URL must be a valid http:// or https:// URL.');
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error('Webhook URL must use https:// or http://.');
+    throw new WebhookRequestError('Webhook URL must use https:// or http://.');
   }
   if (parsed.username || parsed.password) {
-    throw new Error('Webhook URL must not embed credentials.');
+    throw new WebhookRequestError('Webhook URL must not embed credentials.');
   }
 
   const allowPrivate = process.env.SMDR_ALLOW_PRIVATE_WEBHOOKS === 'true';
@@ -429,13 +448,13 @@ async function resolveValidatedWebhookTarget(rawUrl: string): Promise<ValidatedW
     host.endsWith('.internal') ||
     host === 'metadata.google.internal'
   ) {
-    throw new Error('Webhook URL cannot target loopback or internal hostnames.');
+    throw new WebhookRequestError('Webhook URL cannot target loopback or internal hostnames.');
   }
 
   const literalVersion = net.isIP(host);
   if (literalVersion) {
     if (isPrivateOrBlockedIp(host)) {
-      throw new Error('Webhook URL cannot target private, loopback, or link-local IP addresses.');
+      throw new WebhookRequestError('Webhook URL cannot target private, loopback, or link-local IP addresses.');
     }
     return {
       url: parsed,
@@ -447,10 +466,10 @@ async function resolveValidatedWebhookTarget(rawUrl: string): Promise<ValidatedW
   try {
     resolved = await dns.lookup(host, { all: true });
   } catch {
-    throw new Error(`Could not resolve webhook hostname "${host}".`);
+    throw new WebhookRequestError(`Could not resolve webhook hostname "${host}".`);
   }
   if (resolved.length === 0 || resolved.some((entry) => isPrivateOrBlockedIp(entry.address))) {
-    throw new Error('Webhook URL resolves to a blocked private, loopback, or link-local address.');
+    throw new WebhookRequestError('Webhook URL resolves to a blocked private, loopback, or link-local address.');
   }
   const primary = resolved[0];
   const family: 4 | 6 = primary.family === 6 || net.isIP(primary.address) === 6 ? 6 : 4;
@@ -549,22 +568,26 @@ export async function createWebhook(
   if (enc && process.env.NODE_ENV === 'production' && !hasConfiguredSecretsKey) {
     console.warn('[MiCAS] Storing webhook secret without SMDR_SECRETS_KEY; set SMDR_SECRETS_KEY or SMDR_WEBHOOK_SECRET for persistence across restarts.');
   }
-  const info = db
-    .prepare(
-      `INSERT INTO notification_webhooks (name, url, format, events_json, signing_secret_enc, enabled, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      input.name,
-      input.url,
-      input.format,
-      JSON.stringify(input.events),
-      enc,
-      input.enabled ? 1 : 0,
-      createdBy
-    );
-  const row = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(Number(info.lastInsertRowid)) as WebhookRow;
-  return mapWebhookRow(row);
+  return db.transaction(() => {
+    const info = db
+      .prepare(
+        `INSERT INTO notification_webhooks (name, url, format, events_json, signing_secret_enc, enabled, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        input.name,
+        input.url,
+        input.format,
+        JSON.stringify(input.events),
+        enc,
+        input.enabled ? 1 : 0,
+        createdBy
+      );
+    const row = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(Number(info.lastInsertRowid)) as WebhookRow;
+    logAudit(createdBy, 'CREATE_NOTIFICATION_WEBHOOK', 'notification_webhooks', row.id,
+      `Created ${row.format} webhook "${row.name}" for [${input.events.join(', ')}]`);
+    return mapWebhookRow(row);
+  })();
 }
 
 // A queued event belongs to the original address and subscription. Detach
@@ -579,12 +602,14 @@ function retireWebhookDeliveries(id: number, reason: string, keepEvents: string[
 
 export async function updateWebhook(
   id: number,
-  input: z.infer<typeof webhookInputSchema>
+  input: z.infer<typeof webhookInputSchema>,
+  username: string
 ): Promise<WebhookPublic | null> {
   await validateWebhookUrl(input.url);
   return db.transaction(() => {
     const existing = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(id) as WebhookRow | undefined;
     if (!existing) return null;
+    checkWebhookRevision(existing, input.expectedRevision);
     const nextSecretEnc = input.clearSecret ? null : input.signingSecret
       ? encryptSecret(input.signingSecret) : existing.signing_secret_enc;
     if (!input.clearSecret && input.signingSecret && process.env.NODE_ENV === 'production' && !hasConfiguredSecretsKey) {
@@ -600,13 +625,19 @@ export async function updateWebhook(
        SET name = ?, url = ?, format = ?, events_json = ?, signing_secret_enc = ?, enabled = ?, updated_at = datetime('now')
        WHERE id = ? RETURNING *`
     ).get(input.name, input.url, input.format, JSON.stringify(input.events), nextSecretEnc, input.enabled ? 1 : 0, id) as WebhookRow;
+    logAudit(username, 'UPDATE_NOTIFICATION_WEBHOOK', 'notification_webhooks', row.id,
+      `Updated ${row.format} webhook "${row.name}" (enabled=${Boolean(row.enabled)})`);
     return mapWebhookRow(row);
   })();
 }
 
-export function deleteWebhook(id: number): boolean {
+export function deleteWebhook(id: number, username: string, expectedRevision?: string): boolean {
   return db.transaction(() => {
+    const existing = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(id) as WebhookRow | undefined;
+    if (!existing) return false;
+    checkWebhookRevision(existing, expectedRevision);
     retireWebhookDeliveries(id, 'Delivery stopped because the webhook was removed.');
+    logAudit(username, 'DELETE_NOTIFICATION_WEBHOOK', 'notification_webhooks', id, `Deleted webhook #${id}`);
     return db.prepare('DELETE FROM notification_webhooks WHERE id = ?').run(id).changes > 0;
   })();
 }
@@ -1185,25 +1216,31 @@ export async function sendTestSmtp(recipient: string): Promise<NotificationDeliv
   return (await processDeliveryById(id)) as NotificationDeliveryRow;
 }
 
-export async function sendTestWebhook(webhookId: number): Promise<NotificationDeliveryRow> {
+export async function sendTestWebhook(webhookId: number, expectedRevision?: string, username?: string): Promise<NotificationDeliveryRow> {
   const wh = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(webhookId) as WebhookRow | undefined;
-  if (!wh) throw Object.assign(new Error('Webhook endpoint not found.'), { status: 404 });
-  const id = enqueueDelivery({
-    channel: 'webhook',
-    webhookId: wh.id,
-    eventType: 'test',
-    target: `${wh.name} (${maskUrlTarget(wh.url)})`,
-    subject: 'MiCAS Webhook Delivery Test',
-    payload: {
+  if (!wh) throw new WebhookRequestError('Webhook endpoint not found.', 404);
+  checkWebhookRevision(wh, expectedRevision);
+  const id = db.transaction(() => {
+    const deliveryId = enqueueDelivery({
+      channel: 'webhook',
+      webhookId: wh.id,
       eventType: 'test',
-      severity: 'info',
-      title: 'Webhook Delivery Test',
-      message: `Test notification dispatched from MiCAS to "${wh.name}".`,
-      occurredAt: new Date().toISOString(),
-      details: { Format: wh.format.toUpperCase() },
-    },
-    maxAttempts: 1,
-  });
+      target: `${wh.name} (${maskUrlTarget(wh.url)})`,
+      subject: 'MiCAS Webhook Delivery Test',
+      payload: {
+        eventType: 'test',
+        severity: 'info',
+        title: 'Webhook Delivery Test',
+        message: `Test notification dispatched from MiCAS to "${wh.name}".`,
+        occurredAt: new Date().toISOString(),
+        details: { Format: wh.format.toUpperCase() },
+      },
+      maxAttempts: 1,
+    });
+    if (username) logAudit(username, 'TEST_WEBHOOK_DELIVERY', 'notification_deliveries', deliveryId,
+      `Requested test for webhook #${webhookId}`);
+    return deliveryId;
+  })();
   return (await processDeliveryById(id)) as NotificationDeliveryRow;
 }
 
