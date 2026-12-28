@@ -8421,9 +8421,8 @@ apiRouter.post('/reports/generate', requireAuth, asyncHandler(async (req, res) =
   const request = parseReportRequest(req, res);
   if (!request) return;
   const result = await writeReportExportFile({
-    ...request, format: format.data, generatedBy: req.user!.username,
+    ...request, format: format.data, generatedBy: req.user!.username, audit: true,
   });
-  logAudit(req.user!.username, 'GENERATE_REPORT', 'report_jobs', result.jobId, `Exported ${result.fileName} (${result.rowCount} rows)`);
   res.json(result);
 }));
 
@@ -8463,9 +8462,9 @@ apiRouter.post('/reports/schedules', requireAuth, manageReportSchedules, (req, r
     const id = Number(inserted.lastInsertRowid);
     db.prepare('INSERT INTO report_schedule_settings (schedule_id, filters_json, configured) VALUES (?, ?, ?)')
       .run(id, JSON.stringify(filters), Number(d.activateExecution));
+    logAudit(req.user!.username, 'CREATE_REPORT_SCHEDULE', 'report_schedules', id, `Created ${d.frequency} schedule "${d.name}"`);
     return id;
   })();
-  logAudit(req.user!.username, 'CREATE_REPORT_SCHEDULE', 'report_schedules', scheduleId, `Created ${d.frequency} schedule "${d.name}"`);
   res.status(201).json({ id: scheduleId });
 });
 
@@ -8536,8 +8535,8 @@ apiRouter.put('/reports/schedules/:id', requireAuth, manageReportSchedules, (req
     if (enabled && (!existing.enabled || frequency !== existing.frequency)) {
       db.prepare("UPDATE report_schedule_settings SET activated_at = datetime('now') WHERE schedule_id = ?").run(id);
     }
+    logAudit(req.user!.username, 'UPDATE_REPORT_SCHEDULE', 'report_schedules', id, `Updated schedule "${existing.name}"`);
   })();
-  logAudit(req.user!.username, 'UPDATE_REPORT_SCHEDULE', 'report_schedules', id, `Updated schedule "${existing.name}"`);
   res.json({ ok: true, enabled });
 });
 
@@ -8591,7 +8590,7 @@ apiRouter.post('/reports/schedules/:id/run', requireAuth, manageReportSchedules,
     res.status(400).json({ error: 'Invalid schedule run request.' });
     return;
   }
-  const runId = await runReportSchedule(id, true, new Date(), input.data.expectedRecipients);
+  const runId = await runReportSchedule(id, true, new Date(), input.data.expectedRecipients, req.user!.username);
   if (!runId) {
     if (db.prepare('SELECT 1 FROM report_schedule_runs WHERE schedule_id = ? AND finished_at IS NULL').get(id)) {
       res.status(409).json({ error: 'A run for this schedule is already in progress.' });
@@ -8600,7 +8599,6 @@ apiRouter.post('/reports/schedules/:id/run', requireAuth, manageReportSchedules,
     res.status(400).json({ error: 'Activate the schedule before executing it.' });
     return;
   }
-  logAudit(req.user!.username, 'RUN_REPORT_SCHEDULE', 'report_schedules', id, `Executed report schedule run #${runId}`);
   // The scheduler waits for export and initial delivery attempts before returning.
   const outcome = db.prepare('SELECT status, error FROM report_schedule_runs WHERE id = ?').get(runId) as
     { status: string; error: string | null };

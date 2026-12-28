@@ -1,3 +1,4 @@
+import { logAudit } from './auth.ts';
 import { likeLiteral, literalSearch } from './search.ts';
 import { fixedReportGrouping, isNumericReportColumn } from '../lib/report-columns.ts';
 import { accountCodeJoinSql, callExtExpr, effectiveEmpIdSql, effectiveEmpNameSql } from './call-attribution.ts';
@@ -1153,6 +1154,7 @@ async function createReportExport(params: {
   format: 'csv' | 'xlsx' | 'pdf';
   filters: ReportFilterInput;
   generatedBy: string;
+  audit?: boolean;
 }): Promise<{ jobId: number; fileName: string; rowCount: number }> {
   const dataset = buildReportDataset(params.reportType, params.filters, { fullExport: true });
   const enterprise = db.prepare('SELECT name FROM enterprises ORDER BY id LIMIT 1').get() as
@@ -1310,25 +1312,27 @@ async function createReportExport(params: {
       });
     }
 
-    const jobRes = db
-      .prepare(
-        `INSERT INTO report_jobs (report_type, format, filters_json, status, file_name, row_count, generated_by)
-         VALUES (?, ?, ?, 'completed', ?, ?, ?)`
-      )
-      .run(
-        params.reportType,
-        params.format,
-        JSON.stringify(params.filters),
-        fileName,
-        dataset.rows.length,
-        params.generatedBy
-      );
-
-    return {
-      jobId: Number(jobRes.lastInsertRowid),
-      fileName,
-      rowCount: dataset.rows.length,
-    };
+    return db.transaction(() => {
+      const jobRes = db
+        .prepare(
+          `INSERT INTO report_jobs (report_type, format, filters_json, status, file_name, row_count, generated_by)
+           VALUES (?, ?, ?, 'completed', ?, ?, ?)`
+        )
+        .run(
+          params.reportType,
+          params.format,
+          JSON.stringify(params.filters),
+          fileName,
+          dataset.rows.length,
+          params.generatedBy
+        );
+      const jobId = Number(jobRes.lastInsertRowid);
+      const rowCount = dataset.rows.length;
+      if (params.audit) {
+        logAudit(params.generatedBy, 'GENERATE_REPORT', 'report_jobs', jobId, `Exported ${fileName} (${rowCount} rows)`);
+      }
+      return { jobId, fileName, rowCount };
+    })();
   } catch (err) {
     try {
       if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);

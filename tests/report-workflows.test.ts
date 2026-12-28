@@ -602,3 +602,37 @@ it('rejects stale schedule recipients before overwriting, reactivating or genera
   expect(run.status).toBe(201);
   expect(await run.json()).toMatchObject({ runId: expect.any(Number), status: 'failed', error: 'Cannot read scheduled report filters.' });
 });
+
+it('rolls back schedule edits, manual runs and export files when audit logging fails', async () => {
+  const schedule = { name: 'Audit test', reportType: 'daily_usage', frequency: 'daily', format: 'csv',
+    recipients: 'finance@example.invalid', enabled: false, activateExecution: true };
+  const { id } = await (await post('/reports/schedules', schedule)).json();
+  const url = '/reports/schedules/' + id;
+  const files = fs.readdirSync(REPORTS_DIR).sort();
+  const jobs = () => db.prepare('SELECT COUNT(*) FROM report_jobs').pluck().get();
+  const before = jobs();
+  db.exec(`CREATE TEMP TRIGGER reject_report_audit BEFORE INSERT ON audit_logs
+    WHEN NEW.entity_type IN ('report_jobs', 'report_schedules')
+    BEGIN SELECT RAISE(ABORT, 'Audit unavailable'); END`);
+  try {
+    expect((await post('/reports/schedules', { ...schedule, name: 'Rollback schedule' })).status).toBe(500);
+    expect(db.prepare("SELECT id FROM report_schedules WHERE name='Rollback schedule'").get()).toBeUndefined();
+    const update = await fetch(base + url, { method: 'PUT', headers,
+      body: JSON.stringify({ enabled: true, recipients: 'other@example.invalid' }) });
+    expect(update.status).toBe(500);
+    expect(db.prepare('SELECT enabled, recipients FROM report_schedules WHERE id=?').get(id))
+      .toEqual({ enabled: 0, recipients: schedule.recipients });
+    expect((await post(url + '/run', {})).status).toBe(500);
+    expect(db.prepare('SELECT id FROM report_schedule_runs WHERE schedule_id=?').get(id)).toBeUndefined();
+    expect((await post('/reports/generate', { reportType: schedule.reportType, format: 'csv' })).status).toBe(500);
+    expect(jobs()).toBe(before);
+    expect(fs.readdirSync(REPORTS_DIR).sort()).toEqual(files);
+  } finally {
+    db.exec('DROP TRIGGER reject_report_audit');
+  }
+  const generated = await post('/reports/generate', { reportType: schedule.reportType, format: 'csv' });
+  expect(generated.status).toBe(200);
+  const { jobId } = await generated.json();
+  expect(db.prepare("SELECT username FROM audit_logs WHERE action='GENERATE_REPORT' AND entity_id=?")
+    .pluck().get(String(jobId))).toBe('report-test');
+});

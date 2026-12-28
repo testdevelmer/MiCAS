@@ -1,3 +1,4 @@
+import { logAudit } from './auth.ts';
 import { spawn } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -136,11 +137,15 @@ function scheduleTimezone() {
 
 export const RECIPIENT_CONFLICT = 'The recipients changed. Review the latest list before trying again.';
 
-export function runReportSchedule(scheduleId: number, manual = false, now = new Date(), expectedRecipients?: string) {
-  return runDatabaseTask(() => executeReportSchedule(scheduleId, manual, now, expectedRecipients));
+export function runReportSchedule(
+  scheduleId: number, manual = false, now = new Date(), expectedRecipients?: string, requestedBy?: string,
+) {
+  return runDatabaseTask(() => executeReportSchedule(scheduleId, manual, now, expectedRecipients, requestedBy));
 }
 
-async function executeReportSchedule(scheduleId: number, manual: boolean, now: Date, expectedRecipients?: string) {
+async function executeReportSchedule(
+  scheduleId: number, manual: boolean, now: Date, expectedRecipients?: string, requestedBy?: string,
+) {
   const schedule = db.prepare(
     `SELECT s.*, c.filters_json, c.activated_at FROM report_schedules s
      JOIN report_schedule_settings c ON c.schedule_id = s.id WHERE s.id = ? AND c.configured = 1 AND (s.enabled = 1 OR ?)`
@@ -172,11 +177,19 @@ async function executeReportSchedule(scheduleId: number, manual: boolean, now: D
   if (!manual && db.prepare(`SELECT 1 FROM report_schedule_runs
     WHERE schedule_id = ? AND run_key IN (?, ?) AND end_date = ?`)
     .get(schedule.id, runKey, period.startDate, period.endDate)) return null;
-  const claim = db.prepare(
-    `INSERT OR IGNORE INTO report_schedule_runs (schedule_id, run_key, start_date, end_date) VALUES (?, ?, ?, ?)`
-  ).run(schedule.id, runKey, period.startDate, period.endDate);
-  if (!claim.changes) return null;
-  const id = Number(claim.lastInsertRowid);
+  // Record the operator's request before any non-reversible delivery work.
+  const id = db.transaction(() => {
+    const claim = db.prepare(
+      `INSERT OR IGNORE INTO report_schedule_runs (schedule_id, run_key, start_date, end_date) VALUES (?, ?, ?, ?)`
+    ).run(schedule.id, runKey, period.startDate, period.endDate);
+    if (!claim.changes) return null;
+    const runId = Number(claim.lastInsertRowid);
+    if (manual && requestedBy) {
+      logAudit(requestedBy, 'RUN_REPORT_SCHEDULE', 'report_schedules', schedule.id, `Requested report schedule run #${runId}`);
+    }
+    return runId;
+  })();
+  if (id === null) return null;
 
   const deliveries: Array<{ recipient: string; status: string; at: string; error?: string }> = [];
   try {
