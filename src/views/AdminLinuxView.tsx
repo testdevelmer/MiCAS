@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { apiDownload, apiFetch, setAuthToken } from '../lib/api.ts';
+import { ApiError, apiDownload, apiFetch, setAuthToken } from '../lib/api.ts';
 import { formatServerTime } from '../lib/date.ts';
 import { MIVB_SMDR_GOLDEN_RULES } from '../lib/mivbGuidelines.ts';
 import { isDepartmentScopedRole } from '../lib/permissions.ts';
@@ -74,6 +74,7 @@ interface AdminOverview {
   users: Array<{
     id: number;
     username: string;
+    accessRevision: string;
     full_name: string;
     email: string;
     role: UserRole;
@@ -233,7 +234,9 @@ export function AdminLinuxView({
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
   // Admin password reset state
-  const [resetTarget, setResetTarget] = useState<{ id: number; username: string } | null>(null);
+  const [resetTarget, setResetTarget] = useState<Operator | null>(null);
+  const [resetError, setResetError] = useState('');
+  const [resetConflict, setResetConflict] = useState(false);
   const [resetNewPassword, setResetNewPassword] = useState('');
   const [resetConfirmPassword, setResetConfirmPassword] = useState('');
   const [showResetPassword, setShowResetPassword] = useState(false);
@@ -259,7 +262,7 @@ export function AdminLinuxView({
   const retentionRevision = useRef(0);
   const [departmentDrafts, setDepartmentDrafts] = useState<Record<number, { original: number | null; value: string }>>({});
   const changingAccess = assigningDeptUserId !== null || togglingUserId !== null;
-  useUnsavedChanges(Boolean(username || fullName || email || password || departmentId ||
+  useUnsavedChanges(Boolean(username || fullName || email || password || departmentId || resetNewPassword || resetConfirmPassword ||
     Object.keys(departmentDrafts).length || retentionEdited), 'admin-drafts');
 
   async function loadOverview() {
@@ -281,7 +284,8 @@ export function AdminLinuxView({
         const next = { ...drafts };
         for (const operator of res.users) {
           const draft = drafts[operator.id];
-          if (draft && draft.original !== (operator.department_id ?? null)) delete next[operator.id];
+          // A refresh can discover a concurrent assignment. Preserve an unresolved choice.
+          if (draft && draft.value === String(operator.department_id ?? '')) delete next[operator.id];
         }
         return next;
       });
@@ -460,7 +464,29 @@ export function AdminLinuxView({
 
   function departmentForm(operator: Operator) {
     const { id, username, department_id } = operator;
-    const selected = departmentDrafts[id]?.value ?? String(department_id ?? '');
+    const draft = departmentDrafts[id];
+    const selected = draft?.value ?? String(department_id ?? '');
+    const conflict = draft && draft.original !== (department_id ?? null);
+    if (conflict) {
+      const departmentName = (value: number | null) =>
+        data?.departments?.find(dept => dept.id === value)?.name ?? (value ? 'Unavailable' : 'Unassigned');
+      return (
+        <div className="mt-1 text-xs whitespace-normal break-words space-y-1">
+          <p role="alert">Department changed to <strong>{departmentName(department_id ?? null)}</strong>.
+            Your selection was <strong>{departmentName(Number(selected))}</strong>.</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={changingAccess} className="underline" onClick={() => {
+              const next = { ...departmentDrafts };
+              delete next[id];
+              setDepartmentDrafts(next);
+            }}>Use latest</button>
+            <button type="button" disabled={changingAccess} className="underline" onClick={() => {
+              setDepartmentDrafts({ ...departmentDrafts, [id]: { ...draft, original: department_id ?? null } });
+            }}>Keep my selection</button>
+          </div>
+        </div>
+      );
+    }
     return (
       <form onSubmit={event => assignDepartment(event, operator)} className="mt-1 flex items-center gap-2">
         <select
@@ -552,17 +578,46 @@ export function AdminLinuxView({
     }
   }
 
+  function closeReset() {
+    setResetTarget(null);
+    setResetNewPassword('');
+    setResetConfirmPassword('');
+    setShowResetPassword(false);
+    setResetError('');
+    setResetConflict(false);
+  }
+
+  function resetControl(operator: Operator) {
+    return (
+      <button
+        type="button"
+        aria-label={`Reset password for ${operator.username}`}
+        aria-haspopup="dialog"
+        disabled={changingAccess}
+        onClick={() => {
+          setResetTarget(operator);
+          setErrorMsg('');
+          setNotice('');
+        }}
+        className="inline-flex items-center gap-1 text-xs font-medium text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
+      >
+        <KeyRound aria-hidden="true" className="w-3 h-3" />
+        Reset Password
+      </button>
+    );
+  }
+
   async function handleResetUserPassword(e: FormEvent) {
     e.preventDefault();
-    if (!resetTarget) return;
+    if (!resetTarget || resetSaving || resetConflict) return;
     setNotice('');
-    setErrorMsg('');
+    setResetError('');
     if (resetNewPassword.length < 8) {
-      setErrorMsg('New password must be at least 8 characters.');
+      setResetError('New password must be at least 8 characters.');
       return;
     }
     if (resetNewPassword !== resetConfirmPassword) {
-      setErrorMsg('Reset password and confirmation do not match.');
+      setResetError('Reset password and confirmation do not match.');
       return;
     }
     setResetSaving(true);
@@ -571,20 +626,22 @@ export function AdminLinuxView({
         `/api/v1/admin/users/${resetTarget.id}/reset-password`,
         {
           method: 'POST',
-          body: JSON.stringify({ newPassword: resetNewPassword }),
+          body: JSON.stringify({ newPassword: resetNewPassword, expectedRevision: resetTarget.accessRevision }),
         }
       );
       if (res.token) {
         setAuthToken(res.token);
       }
       setNotice(`Password reset for "${res.username}". All prior sessions for this operator have been revoked.`);
-      setResetTarget(null);
-      setResetNewPassword('');
-      setResetConfirmPassword('');
-      setShowResetPassword(false);
+      closeReset();
       await loadOverview();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to reset operator password');
+      if (err instanceof ApiError && err.status === 409) {
+        setResetConflict(true);
+        setShowResetPassword(false);
+        await loadOverview();
+      }
+      setResetError(err instanceof Error ? err.message : 'Failed to reset operator password');
     } finally {
       setResetSaving(false);
     }
@@ -828,21 +885,7 @@ export function AdminLinuxView({
                     {isSuperAdmin && (
                       <div className="inline-flex items-center gap-3">
                         {activationControl(u)}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setResetTarget({ id: u.id, username: u.username });
-                            setResetNewPassword('');
-                            setResetConfirmPassword('');
-                            setShowResetPassword(false);
-                            setErrorMsg('');
-                            setNotice('');
-                          }}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
-                        >
-                          <KeyRound aria-hidden="true" className="w-3 h-3" />
-                          <span>Reset Password</span>
-                        </button>
+                        {resetControl(u)}
                       </div>
                     )}
                   </div>
@@ -894,21 +937,7 @@ export function AdminLinuxView({
                         <td className="px-4 py-2 text-right whitespace-nowrap">
                           <div className="inline-flex items-center justify-end gap-3">
                             {activationControl(u)}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setResetTarget({ id: u.id, username: u.username });
-                                setResetNewPassword('');
-                                setResetConfirmPassword('');
-                                setShowResetPassword(false);
-                                setErrorMsg('');
-                                setNotice('');
-                              }}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
-                            >
-                              <KeyRound aria-hidden="true" className="w-3 h-3" />
-                              <span>Reset Password</span>
-                            </button>
+                            {resetControl(u)}
                           </div>
                         </td>
                       )}
@@ -917,82 +946,6 @@ export function AdminLinuxView({
                 </tbody>
               </table>
             </div>
-
-            {isSuperAdmin && resetTarget && (
-              <form
-                onSubmit={handleResetUserPassword}
-                className="p-4 border-t border-[var(--glass-line)] glass-notice space-y-3 text-xs"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="font-semibold text-slate-900 dark:text-slate-100">
-                      Admin Password Reset for <span className="font-mono">{resetTarget.username}</span>
-                    </div>
-                    <div className="text-slate-600 dark:text-slate-300">
-                      Saving sets a new password and immediately revokes all existing sessions for this operator.
-                    </div>
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 items-center">
-                  <div className="relative">
-                    <input
-                      type={showResetPassword ? 'text' : 'password'}
-                      required
-                      disabled={resetSaving}
-                      minLength={8}
-                      maxLength={128}
-                      autoComplete="new-password"
-                      placeholder="New Password (8+ chars)"
-                      value={resetNewPassword}
-                      onChange={(e) => setResetNewPassword(e.target.value)}
-                      className="glass-input w-full pl-3 pr-8 py-1.5 rounded-[11px]"
-                    />
-                    <button
-                      type="button"
-                      disabled={resetSaving}
-                      onClick={() => setShowResetPassword((v) => !v)}
-                      aria-label={showResetPassword ? 'Hide reset password' : 'Show reset password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 disabled:opacity-50"
-                    >
-                      {showResetPassword ? <EyeOff aria-hidden="true" className="w-3.5 h-3.5" /> : <Eye aria-hidden="true" className="w-3.5 h-3.5" />}
-                    </button>
-                  </div>
-                  <input
-                    type={showResetPassword ? 'text' : 'password'}
-                    required
-                    disabled={resetSaving}
-                    minLength={8}
-                    maxLength={128}
-                    autoComplete="new-password"
-                    placeholder="Confirm New Password"
-                    value={resetConfirmPassword}
-                    onChange={(e) => setResetConfirmPassword(e.target.value)}
-                    className="glass-input w-full px-3 py-1.5 rounded-[11px]"
-                  />
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="submit"
-                      disabled={resetSaving}
-                      className="glass-btn-primary px-3.5 py-1.5 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-60"
-                    >
-                      {resetSaving ? 'Resetting...' : 'Apply Password Reset'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={resetSaving}
-                      onClick={() => {
-                        setResetTarget(null);
-                        setResetNewPassword('');
-                        setResetConfirmPassword('');
-                      }}
-                      className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              </form>
-            )}
 
             {isSuperAdmin && (
               <form
@@ -2217,6 +2170,76 @@ export function AdminLinuxView({
           </div>
         );
       })()}
+
+      <Modal
+        open={isSuperAdmin && resetTarget !== null}
+        onClose={() => { if (!resetSaving) closeReset(); }}
+        ariaLabelledBy="reset-password-title"
+        size="sm"
+        panelClassName="p-5"
+      >
+        <form onSubmit={handleResetUserPassword} className="space-y-3 text-xs" aria-busy={resetSaving}>
+          <div>
+            <h2 id="reset-password-title" className="text-sm font-semibold break-words">
+              Reset password for {resetTarget?.username}
+            </h2>
+            <p className="mt-1.5 leading-relaxed text-slate-600 dark:text-slate-300">
+              Saving immediately signs this operator out of all previous sessions.
+            </p>
+          </div>
+          <div>
+            <label htmlFor="reset-password" className="block mb-1">New password (8–128 characters)</label>
+            <div className="relative">
+              <input
+                id="reset-password"
+                type={showResetPassword ? 'text' : 'password'}
+                required
+                disabled={resetSaving || resetConflict}
+                minLength={8}
+                maxLength={128}
+                autoComplete="new-password"
+                value={resetNewPassword}
+                onChange={event => { setResetNewPassword(event.target.value); setResetError(''); }}
+                className="glass-input w-full pl-3 pr-10 py-2 rounded-[11px]"
+              />
+              <button
+                type="button"
+                disabled={resetSaving || resetConflict}
+                onClick={() => setShowResetPassword(value => !value)}
+                aria-label={showResetPassword ? 'Hide reset password' : 'Show reset password'}
+                className="absolute right-0 top-1/2 -translate-y-1/2 p-2 disabled:opacity-50"
+              >
+                {showResetPassword ? <EyeOff aria-hidden="true" className="w-4 h-4" /> : <Eye aria-hidden="true" className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+          <label className="block">
+            Confirm new password
+            <input
+              type={showResetPassword ? 'text' : 'password'}
+              required
+              disabled={resetSaving || resetConflict}
+              minLength={8}
+              maxLength={128}
+              autoComplete="new-password"
+              value={resetConfirmPassword}
+              onChange={event => { setResetConfirmPassword(event.target.value); setResetError(''); }}
+              className="glass-input mt-1 w-full px-3 py-2 rounded-[11px]"
+            />
+          </label>
+          {resetError && <p role="alert" className="text-red-700 dark:text-red-300">{resetError}</p>}
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" disabled={resetSaving} onClick={closeReset}
+              className="glass-btn-secondary px-3 py-2 rounded-[11px] font-medium">
+              {resetConflict ? 'Close' : 'Cancel'}
+            </button>
+            <button type="submit" disabled={resetSaving || resetConflict}
+              className="glass-btn-primary px-3 py-2 rounded-[11px] font-semibold disabled:opacity-60">
+              {resetSaving ? 'Resetting...' : 'Apply Password Reset'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       <Modal
         open={confirmDeactivateUser !== null}

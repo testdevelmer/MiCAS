@@ -466,7 +466,7 @@ def check_ui(page, url, password):
     assigned = page.get_by_label("Assigned Department")
     expect(assigned).to_have_value("")
     depts = assigned.locator("option").evaluate_all("options => options.map(o => o.value).filter(Boolean)")
-    assert len(depts) >= 2
+    assert len(depts) >= 3
     department = page.get_by_role("combobox", name="Department for scopecheck")
     department.select_option(depts[1])
     resize(320)
@@ -490,6 +490,62 @@ def check_ui(page, url, password):
     assert disabled.value.ok and disabled.value.request.post_data_json == {"active": False}
     user_row.get_by_role("button", name="Activate", exact=True).click()
     expect(user_row.get_by_role("button", name="Deactivate")).to_be_enabled()
+    # A second admin changes the same operator while the first is editing.
+    account = next(u for u in page.request.get(url + "/api/v1/admin/overview", headers=headers).json()["users"]
+                   if u["username"] == "scopecheck")
+    operator_path = url + "/api/v1/admin/users/" + str(account["id"])
+    resize(320)
+    trigger = button("Reset password for scopecheck")
+    trigger.click()
+    dialog = page.get_by_role("dialog", name="Reset password for scopecheck")
+    new_password = dialog.get_by_label("New password (8–128 characters)")
+    confirmation = dialog.get_by_label("Confirm new password")
+    apply_reset = button("Apply Password Reset")
+    expect(new_password).to_be_focused()
+    assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+    new_password.fill("FirstFixture123")
+    confirmation.fill("NotMatching123")
+    apply_reset.click()
+    expect(dialog.get_by_role("alert")).to_contain_text("do not match")
+    expect(new_password).to_have_value("FirstFixture123")
+    confirmation.fill("FirstFixture123")
+    assert page.request.post(operator_path + "/reset-password", headers=headers, data={
+        "expectedRevision": account["accessRevision"], "newPassword": "OtherFixture123",
+    }).ok
+    with page.expect_response(operator_path + "/reset-password") as stale_reset:
+        apply_reset.click()
+    assert stale_reset.value.status == 409
+    expect(dialog.get_by_role("alert")).to_contain_text("Account changed")
+    expect(apply_reset).to_be_disabled()
+    page.keyboard.press("Escape")
+    expect(trigger).to_be_focused()
+    resize(1440)
+    trigger.click()
+    expect(new_password).to_have_value("")
+    new_password.fill("FreshFixture123")
+    confirmation.fill("FreshFixture123")
+    with page.expect_response(operator_path + "/reset-password") as fresh_reset:
+        confirmation.press("Enter")
+    assert fresh_reset.value.ok
+    expect(dialog).not_to_be_visible()
+    expect(trigger).to_be_focused()
+    # Refresh after a conflicting department change must retain both choices.
+    department.select_option(depts[0])
+    assert page.request.patch(operator_path + "/department", headers=headers, data={
+        "departmentId": int(depts[2]), "expectedDepartmentId": int(depts[1]),
+    }).ok
+    with page.expect_response(operator_path + "/department") as stale_department:
+        department.locator("..").get_by_role("button", name="Save").click()
+    assert stale_department.value.status == 409
+    expect(user_row.get_by_role("alert")).to_contain_text("Your selection was")
+    resize(320)
+    button("Keep my selection").click()
+    expect(department).to_have_value(depts[0])
+    with page.expect_response(operator_path + "/department") as resolved:
+        department.locator("..").get_by_role("button", name="Save").click()
+    assert resolved.value.ok and resolved.value.request.post_data_json["expectedDepartmentId"] == int(depts[2])
+    expect(department).to_be_enabled()
+    resize(1440)
     expect(assigned).to_have_value("")
     page.get_by_role("tab", name="Backups").click()
     expect(raw_days).to_have_value("87")
