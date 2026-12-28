@@ -1352,8 +1352,9 @@ def check_ui(page, url, password):
     target = page.get_by_label("Import destination PBX")
     expect(target.locator("option:checked")).to_contain_text("Test controller")
     capture = page.get_by_label("Fixed-width SMDR records")
-    mode = page.get_by_label("Historical year context mode")
-    page.get_by_text("Historical Year Context (MM/DD Resolution)", exact=True).click()
+    mode = page.get_by_label("Year for MM/DD records")
+    expect(mode).to_have_accessible_description("Future dates and ambiguous December or January dates are held for review.")
+    page.get_by_text("Year for MM/DD records", exact=True).click()
     expect(mode).to_be_focused()
     # A trailing Telnet control byte is stripped by the parser. Preserve the draft on rejection.
     capture.fill(chr(255))

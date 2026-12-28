@@ -1141,20 +1141,25 @@ export function SmdrInspectorView({
           <div className="glass-subsurface border rounded-[14px] p-3.5 flex flex-wrap items-end gap-3 text-xs">
             <div className="min-w-0 max-w-full">
               <label htmlFor="import-mode" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
-                Historical Year Context (MM/DD Resolution)
+                Year for MM/DD records
               </label>
               <select
                 id="import-mode"
-                aria-label="Historical year context mode"
+                aria-describedby={importScopeMode === 'auto' ? 'import-mode-help' : undefined}
                 value={importScopeMode}
                 onChange={(e) => setImportScopeMode(e.target.value as 'auto' | 'year' | 'range')}
                 className="glass-input max-w-full min-w-0 px-2.5 py-1.5 rounded-[11px]"
               >
-                <option value="auto">Current Year (hold cross-year &amp; future)</option>
-                <option value="year">Explicit Calendar Year</option>
-                <option value="range">Explicit Date Range (e.g. Dec–Jan)</option>
+                <option value="auto">Current year</option>
+                <option value="year">Specific year</option>
+                <option value="range">Date range (e.g. Dec–Jan)</option>
               </select>
             </div>
+            {importScopeMode === 'auto' && (
+              <p id="import-mode-help" className="self-center text-slate-600 dark:text-slate-400">
+                Future dates and ambiguous December or January dates are held for review.
+              </p>
+            )}
             {importScopeMode === 'year' && (
               <div>
                 <label htmlFor="import-year" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
