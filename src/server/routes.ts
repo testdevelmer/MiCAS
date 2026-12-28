@@ -51,6 +51,7 @@ import {
 } from './retention.ts';
 import {
   buildReportDataset,
+  resolveReportLayout,
   buildReportWhereClause,
   compareReportPeriods,
   type ReportFilterInput,
@@ -8284,7 +8285,7 @@ apiRouter.post('/reports/saved', requireAuth, (req, res) => {
     return;
   }
   const { name, reportType, filters } = parsed.data;
-  if (filters.columns) buildReportDataset(reportType, scopeReportSettings(filters, req));
+  if (filters.columns) resolveReportLayout(reportType, scopeReportSettings(filters, req));
   const inserted = db.prepare('INSERT OR IGNORE INTO saved_reports (owner_id, name, report_type, filters_json) VALUES (?, ?, ?, ?)')
     .run(req.user!.id, name, reportType, JSON.stringify(filters));
   if (!inserted.changes) {
@@ -8447,7 +8448,7 @@ apiRouter.post('/reports/schedules', requireAuth, manageReportSchedules, (req, r
     res.status(400).json({ error: 'Invalid scheduled report filters.' });
     return;
   }
-  if (filters.columns) buildReportDataset(d.reportType, filters);
+  if (filters.columns) resolveReportLayout(d.reportType, filters);
   const scheduleId = db.transaction(() => {
     const inserted = db.prepare(
       'INSERT INTO report_schedules (name, report_type, frequency, format, recipients, enabled) VALUES (?, ?, ?, ?, ?, ?)'

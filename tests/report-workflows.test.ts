@@ -14,7 +14,7 @@ import { signToken } from '../src/server/auth.ts';
 import { db, initSchema, REPORTS_DIR, restoreDatabaseFromBackupFile, runDatabaseTask } from '../src/server/db.ts';
 import { getReportSchedulePeriod, runReportSchedule } from '../src/server/report-scheduler.ts';
 import { previewDataRetention, runDataRetention } from '../src/server/retention.ts';
-import { buildReportDataset, REPORT_CATALOG, writeReportExportFile } from '../src/server/reports.ts';
+import { buildReportDataset, resolveReportLayout, REPORT_CATALOG, writeReportExportFile } from '../src/server/reports.ts';
 import { apiRouter } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 import { ingestRawSmdrLine } from '../src/server/smdr/collector.ts';
@@ -141,6 +141,33 @@ describe('Report workflows', () => {
       const response = await fetch(base + '/calls?' + new URLSearchParams(dates), { headers });
       expect((await response.json()).total).toBe(1);
     } finally { db.exec('ROLLBACK TO final_second; RELEASE final_second'); }
+  });
+
+  it('checks saved and scheduled columns without reading call data', async () => {
+    const prepare = vi.spyOn(db, 'prepare');
+    try {
+      const reportType = 'trunk_concurrency';
+      const filters = { columns: ['Peak occupied channels', 'Controller / trunk'] };
+      const schedule = { name: 'Peak channels', reportType, frequency: 'weekly', format: 'csv',
+        recipients: 'scope@example.invalid', filters, enabled: false };
+      expect((await post('/reports/saved', { name: schedule.name, reportType, filters })).status).toBe(201);
+      expect((await post('/reports/schedules', schedule)).status).toBe(201);
+      for (const columns of [['Calls'], ['Controller / trunk', 'Controller / trunk']]) {
+        expect((await post('/reports/schedules', { ...schedule, filters: { columns } })).status).toBe(400);
+      }
+      expect(prepare.mock.calls.some(([sql]) => /\b(logical_calls|call_legs|call_charges)\b/i.test(sql))).toBe(false);
+    } finally {
+      prepare.mockRestore();
+    }
+    for (const viewMode of ['usage', 'cost', 'standard'] as const) {
+      for (const reportType of ['trunk_concurrency', 'detailed_calls', 'monthly_accounting']) {
+        const { columns } = resolveReportLayout(reportType, { viewMode });
+        const projection = [columns.at(-1)!, columns[0]];
+        const data = buildReportDataset(reportType, { viewMode, columns: projection });
+        expect(data.columns).toEqual(projection);
+        expect(data.rows.every(row => row.length === projection.length)).toBe(true);
+      }
+    }
   });
 
   it('projects saved columns and compares equal date ranges with exact metric drill-downs', async () => {

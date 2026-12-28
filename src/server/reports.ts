@@ -832,35 +832,60 @@ export function queryReportDrilldownCalls(params: {
   };
 }
 
+// Column validation is also used when saving layouts and schedules. It must
+// not require aggregating the entire call history or calculating trunk peaks.
+export function resolveReportLayout(reportType: string, filters: ReportFilterInput) {
+  const def = REPORT_CATALOG.find(report => report.id === reportType);
+  const viewMode: ReportViewMode =
+    filters.viewMode === 'usage' || filters.viewMode === 'cost' ? filters.viewMode : 'standard';
+  const groupBy: ReportGroupBy = filters.groupBy && REPORT_GROUP_SET.has(filters.groupBy)
+    ? filters.groupBy : def?.defaultGroup ?? 'dept';
+
+  let columns: string[];
+  if (viewMode === 'usage') {
+    columns = ['Site', 'Trunk / Route', 'Destination', 'Calls', 'Answered', 'Talk time'];
+  } else if (viewMode === 'cost') {
+    columns = ['Site', 'Trunk / Route', 'Destination', 'Calls', 'Carrier cost', 'Internal charge', 'VAT', 'Total incl. VAT'];
+  } else if (reportType === 'trunk_concurrency') {
+    columns = ['Controller / trunk', 'Peak simultaneous calls', 'Peak occupied channels', 'Channel capacity',
+      'Time at ≥80% capacity', 'Busy interval start', 'Busy interval end', 'Calls in interval', 'Channels in interval'];
+  } else if (groupBy === 'call') {
+    columns = ['Time', 'Controller', 'Extension', 'Other party', 'Category', 'Duration', 'Outcome',
+      'Carrier cost', 'Internal charge', 'VAT', 'Total incl. VAT'];
+  } else {
+    columns = [getGroupMetadata(groupBy).label, 'Calls', 'Answered', 'Talk time', 'Carrier cost',
+      'Internal charge', 'VAT', 'Total incl. VAT', 'Margin'];
+  }
+
+  const indices = filters.columns?.map(label => columns.indexOf(label));
+  if (indices && (indices.some(index => index < 0) || new Set(indices).size !== indices.length)) {
+    throw Object.assign(new Error('Choose columns available in the selected report and view.'), { status: 400 });
+  }
+  return { def, viewMode, groupBy, columns, indices };
+}
+
 export function buildReportDataset(
   reportType: string, filters: ReportFilterInput, options?: { fullExport?: boolean }
 ): ReportDatasetResult {
-  const dataset = buildUnprojectedReportDataset(reportType, filters, options?.fullExport ? -1 : 500);
-  if (!filters.columns?.length) return dataset;
-  const indices = filters.columns.map((label) => dataset.columns.indexOf(label));
-  if (indices.some((index) => index < 0) || new Set(indices).size !== indices.length) {
-    throw Object.assign(new Error('Choose columns available in the selected report and view.'), { status: 400 });
-  }
-  const project = (row: Array<string | number>) => indices.map((index) => row[index] ?? '');
+  const layout = resolveReportLayout(reportType, filters);
+  const dataset = buildUnprojectedReportDataset(reportType, filters, options?.fullExport ? -1 : 500, layout);
+  const { indices } = layout;
+  if (!indices?.length) return dataset;
+  const project = (row: Array<string | number>) => indices.map(index => row[index] ?? '');
   return {
-    ...dataset, columns: indices.map((index) => dataset.columns[index]), rows: dataset.rows.map(project),
+    ...dataset, columns: indices.map(index => dataset.columns[index]), rows: dataset.rows.map(project),
     footer: dataset.footer ? project(dataset.footer) : null,
   };
 }
 
-function buildUnprojectedReportDataset(reportType: string, filters: ReportFilterInput, detailLimit: number): ReportDatasetResult {
+function buildUnprojectedReportDataset(
+  reportType: string, filters: ReportFilterInput, detailLimit: number, layout: ReturnType<typeof resolveReportLayout>
+): ReportDatasetResult {
   const { whereSql, params } = buildReportWhereClause(reportType, filters);
-  const viewMode: ReportViewMode =
-    filters.viewMode === 'usage' || filters.viewMode === 'cost' ? filters.viewMode : 'standard';
-
-  const def = REPORT_CATALOG.find((r) => r.id === reportType);
+  const { def, viewMode, groupBy: effectiveGroupBy, columns } = layout;
   const title = def?.name ?? 'Call Accounting Report';
   const priority = def?.priority ?? 'P0';
   const tierLabel = def?.tierLabel ?? 'Core';
-  const effectiveGroupBy: ReportGroupBy =
-    filters.groupBy && REPORT_GROUP_SET.has(filters.groupBy)
-      ? filters.groupBy
-      : def?.defaultGroup ?? 'dept';
 
   const reconciliation = buildReconciliationData(reportType, filters, whereSql, params);
 
@@ -875,8 +900,7 @@ function buildUnprojectedReportDataset(reportType: string, filters: ReportFilter
       summaryPeaks: detailLimit < 0 ? undefined : trunks.map(t => ({
         label: t.trunk, calls: t.peakCalls, channels: t.peakChannels, capacity: t.capacity,
       })),
-      columns: ['Controller / trunk', 'Peak simultaneous calls', 'Peak occupied channels', 'Channel capacity',
-        'Time at ≥80% capacity', 'Busy interval start', 'Busy interval end', 'Calls in interval', 'Channels in interval'],
+      columns,
       rows: trunks.flatMap((trunk) => trunk.busiest.map((interval) => [
         trunk.trunk, trunk.peakCalls, trunk.peakChannels, trunk.capacity ?? '—',
         trunk.nearCapacitySec === null ? '—' : formatDuration(trunk.nearCapacitySec),
@@ -896,7 +920,7 @@ function buildUnprojectedReportDataset(reportType: string, filters: ReportFilter
       tierLabel,
       groupBy: effectiveGroupBy,
       totalCalls: t.calls,
-      columns: ['Site', 'Trunk / Route', 'Destination', 'Calls', 'Answered', 'Talk time'],
+      columns,
       rows: reconciliation.combined.map((r) => [
         r.siteName || 'Unknown Site',
         r.trunkLabel || 'Internal / No Trunk',
@@ -923,16 +947,7 @@ function buildUnprojectedReportDataset(reportType: string, filters: ReportFilter
       tierLabel,
       groupBy: effectiveGroupBy,
       totalCalls: t.calls,
-      columns: [
-        'Site',
-        'Trunk / Route',
-        'Destination',
-        'Calls',
-        'Carrier cost',
-        'Internal charge',
-        'VAT',
-        'Total incl. VAT',
-      ],
+      columns,
       rows: reconciliation.combined.map((r) => [
         r.siteName || 'Unknown Site',
         r.trunkLabel || 'Internal / No Trunk',
@@ -999,19 +1014,7 @@ function buildUnprojectedReportDataset(reportType: string, filters: ReportFilter
       tierLabel,
       groupBy: effectiveGroupBy,
       totalCalls: reconciliation.totals.calls,
-      columns: [
-        'Time',
-        'Controller',
-        'Extension',
-        'Other party',
-        'Category',
-        'Duration',
-        'Outcome',
-        'Carrier cost',
-        'Internal charge',
-        'VAT',
-        'Total incl. VAT',
-      ],
+      columns,
       rows: rows.map((r) => [
         r.started_at.replace('T', ' ').slice(0, 19),
         r.pbx_name,
@@ -1105,17 +1108,7 @@ function buildUnprojectedReportDataset(reportType: string, filters: ReportFilter
       subscriberChargeCentavos: r.sub_c ?? 0, taxCentavos: r.tax_c ?? 0,
       totalWithTaxCentavos: (r.sub_c ?? 0) + (r.tax_c ?? 0),
     })),
-    columns: [
-      groupMeta.label,
-      'Calls',
-      'Answered',
-      'Talk time',
-      'Carrier cost',
-      'Internal charge',
-      'VAT',
-      'Total incl. VAT',
-      'Margin',
-    ],
+    columns,
     rows: groupedRows.map((r) => [
       r.group_key,
       Number(r.total_calls || 0),
