@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
+import { snapshotRevision } from './revision.ts';
 import { logAudit } from './auth.ts';
 import { ARCHIVES_DIR, BACKUPS_DIR, db, isDatabaseRestoreInProgress } from './db.ts';
 import { listExpiredCommittedSpoolSegments, listSpoolSegments, listUncommittedSpoolEntries, pruneExpiredCommittedSpoolSegments, readSpoolSegment } from './smdr/spool.ts';
@@ -162,7 +163,7 @@ function listBackupsToPrune(retainCount: number): string[] {
   if (retainCount <= 0 || !fs.existsSync(BACKUPS_DIR)) return [];
   const files = fs
     .readdirSync(BACKUPS_DIR)
-    .filter((f) => f.endsWith('.db'))
+    .filter((f) => !f.startsWith('.') && f.endsWith('.db'))
     .map((fileName) => {
       const fullPath = path.resolve(BACKUPS_DIR, fileName);
       if (!fullPath.startsWith(BACKUPS_DIR + path.sep)) return null;
@@ -217,11 +218,14 @@ function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): Elig
     // If SQLite committed but the acknowledgement failed, this row is the
     // proof that replay must not post a second leg.
     if (rawRecordIds.length) {
-      const lookup = db.prepare('SELECT id FROM raw_smdr_records WHERE pbx_id = ? AND spool_entry_id = ?').pluck();
+      const entries = listUncommittedSpoolEntries();
       const pending = new Set<number>();
-      for (const entry of listUncommittedSpoolEntries()) {
-        const id = lookup.get(entry.pbxId, entry.entryId);
-        if (typeof id === 'number') pending.add(id);
+      for (let i = 0; i < entries.length; i += SQLITE_CHUNK_SIZE) {
+        const chunk = entries.slice(i, i + SQLITE_CHUNK_SIZE);
+        const matches = db.prepare(`SELECT id FROM raw_smdr_records
+          WHERE (pbx_id, spool_entry_id) IN (VALUES ${chunk.map(() => '(?, ?)').join(',')})`)
+          .pluck().all(...chunk.flatMap(entry => [entry.pbxId, entry.entryId])) as number[];
+        for (const id of matches) pending.add(id);
       }
       if (pending.size) rawRecordIds = rawRecordIds.filter((id) => !pending.has(id));
     }
@@ -338,6 +342,11 @@ function databaseRowCount(eligible: EligibleRetentionIds) {
     eligible.acknowledgedAlertIds.length + eligible.auditLogIds.length;
 }
 
+// Updating run history does not change the schedule an administrator edited.
+export function retentionPolicyRevision({ lastRunAt, lastRunSummary, ...settings }: DataRetentionPolicy) {
+  return snapshotRevision(settings);
+}
+
 export class RetentionPreviewChanged extends Error {
   constructor() {
     super('The retention policy or eligible records have changed. Review a fresh preview before confirming.');
@@ -347,11 +356,12 @@ export class RetentionPreviewChanged extends Error {
 // Counts alone cannot distinguish a changed selection of the same size.
 // Compare the normalized policy and deletion targets without exposing row IDs.
 function retentionPreviewId(
+  saved: DataRetentionPolicy,
   policy: DataRetentionPolicy,
   eligible: EligibleRetentionIds,
   spool: ReturnType<typeof listExpiredCommittedSpoolSegments>
 ): string {
-  const hash = createHash('sha256').update(JSON.stringify(policy));
+  const hash = createHash('sha256').update(retentionPolicyRevision(saved)).update(JSON.stringify(policy));
   for (const [key, values] of Object.entries(eligible)) {
     hash.update(key).update(JSON.stringify(values));
   }
@@ -371,7 +381,7 @@ export function previewDataRetention(
   const eligible = collectEligibleIds(policy, now);
   const expiredSpool = listExpiredCommittedSpoolSegments(policy.spoolRetentionDays, now);
   return {
-    previewId: retentionPreviewId(policy, eligible, expiredSpool),
+    previewId: retentionPreviewId(base, policy, eligible, expiredSpool),
     checkedAt: new Date(now).toISOString(),
     policy,
     counts: {
@@ -491,7 +501,7 @@ export function runDataRetention(options?: {
     const eligible = collectEligibleIds(policy, now);
     if (options?.previewId !== undefined) {
       const spool = listExpiredCommittedSpoolSegments(policy.spoolRetentionDays, now);
-      if (retentionPreviewId(policy, eligible, spool) !== options.previewId) {
+      if (retentionPreviewId(currentPolicy, policy, eligible, spool) !== options.previewId) {
         throw new RetentionPreviewChanged();
       }
     }

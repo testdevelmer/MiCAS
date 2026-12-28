@@ -3314,6 +3314,24 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
       });
       expect(audRun.status).toBe(403);
 
+      const requestRetention = (path: string, body: object) => fetch(baseUrl + '/admin/retention' + path, {
+        method: path ? 'POST' : 'PUT',
+        headers: { Authorization: `Bearer ${sysToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const initial = await audGet.json();
+      expect((await requestRetention('/run', {})).status).toBe(400);
+      expect(createdBackups.every(file => fs.existsSync(file))).toBe(true);
+      db.exec(`CREATE TEMP TRIGGER reject_policy_audit BEFORE INSERT ON audit_logs
+        WHEN NEW.action = 'UPDATE_DATA_RETENTION' BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`);
+      try {
+        expect((await requestRetention('', { enabled: !initial.policy.enabled })).status).toBe(500);
+        const check = await fetch(baseUrl + '/admin/retention', { headers: { Authorization: `Bearer ${sysToken}` } });
+        expect((await check.json()).policy).toEqual(initial.policy);
+      } finally {
+        db.exec('DROP TRIGGER reject_policy_audit');
+      }
+
       // 2. Save policy & dry-run preview
       const saveRes = await fetch(`${baseUrl}/admin/retention`, {
         method: 'PUT',
@@ -3350,6 +3368,13 @@ describe('Production Hardening Regressions (Dashboard Scoping, Locked Periods, F
       expect(saveJson.preview.counts.pbxEvents).toBeGreaterThanOrEqual(1);
       expect(saveJson.preview.counts.acknowledgedAlerts).toBeGreaterThanOrEqual(1);
       expect(saveJson.preview.counts.backupsToPrune).toBeGreaterThanOrEqual(2);
+
+      // An older client draft includes every field and could otherwise mask a concurrent save.
+      const stale = { ...initial.policy, expectedRevision: initial.retentionRevision };
+      expect((await requestRetention('', stale)).status).toBe(409);
+      expect((await requestRetention('/preview', stale)).status).toBe(409);
+      expect((await requestRetention('/run', { ...initial.policy, previewId: initial.preview.previewId })).status).toBe(409);
+      expect(createdBackups.every(file => fs.existsSync(file))).toBe(true);
 
       // Changing the archive policy after preview must not run any deletion.
       expect(saveJson.preview.previewId).toMatch(/^[a-f0-9]{64}$/);

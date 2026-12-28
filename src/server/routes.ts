@@ -45,6 +45,7 @@ import {
   listArchiveFiles,
   previewDataRetention,
   RetentionPreviewChanged,
+  retentionPolicyRevision,
   runDataRetention,
   saveDataRetentionPolicy,
 } from './retention.ts';
@@ -9012,6 +9013,7 @@ apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator'
     backups,
     archives,
     retentionPolicy,
+    retentionRevision: retentionPolicyRevision(retentionPolicy),
     spoolSizeBytes,
     services,
     uiTheme: getUiThemeSettings(),
@@ -9501,47 +9503,65 @@ const retentionPolicySchema = z.object({
   archiveBeforePurge: z.boolean().optional(),
 });
 
+const retentionDraftSchema = retentionPolicySchema.extend({
+  expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+});
+const retentionConflict = 'The saved retention policy changed. Review the latest settings before continuing.';
+
 apiRouter.get('/admin/retention', requireAuth, requireRole('System Administrator', 'Auditor'), (_req, res) => {
+  const policy = getDataRetentionPolicy();
   res.json({
-    policy: getDataRetentionPolicy(),
+    policy,
+    retentionRevision: retentionPolicyRevision(policy),
     archives: listArchiveFiles(),
     preview: previewDataRetention(),
   });
 });
 
 apiRouter.put('/admin/retention', requireAuth, requireRole('System Administrator'), (req, res) => {
-  const parsed = retentionPolicySchema.safeParse(req.body);
+  const parsed = retentionDraftSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid retention policy configuration', issues: parsed.error.issues });
     return;
   }
-  const policy = saveDataRetentionPolicy(parsed.data);
-  logAudit(
-    req.user!.username,
-    'UPDATE_DATA_RETENTION',
-    'system_settings',
-    'data_retention_policy',
-    `Enabled=${policy.enabled}, Raw=${policy.rawRecordsDays}d, Calls=${policy.callRecordsDays}d, Events=${policy.eventsAndAlertsDays}d, Audit=${policy.auditLogsDays}d, Spool=${policy.spoolRetentionDays}d, Backups=${policy.backupRetentionCount}, ArchiveBeforePurge=${policy.archiveBeforePurge}`
-  );
-  res.json({
-    policy,
-    preview: previewDataRetention(),
-  });
+  const { expectedRevision, ...changes } = parsed.data;
+  const saved = db.transaction(() => {
+    if (expectedRevision && expectedRevision !== retentionPolicyRevision(getDataRetentionPolicy())) return null;
+    const policy = saveDataRetentionPolicy(changes);
+    logAudit(
+      req.user!.username,
+      'UPDATE_DATA_RETENTION',
+      'system_settings',
+      'data_retention_policy',
+      `Enabled=${policy.enabled}, Raw=${policy.rawRecordsDays}d, Calls=${policy.callRecordsDays}d, Events=${policy.eventsAndAlertsDays}d, Audit=${policy.auditLogsDays}d, Spool=${policy.spoolRetentionDays}d, Backups=${policy.backupRetentionCount}, ArchiveBeforePurge=${policy.archiveBeforePurge}`
+    );
+    return { policy, retentionRevision: retentionPolicyRevision(policy), preview: previewDataRetention() };
+  }).immediate();
+  if (!saved) {
+    res.status(409).json({ error: retentionConflict });
+    return;
+  }
+  res.json(saved);
 });
 
 apiRouter.post('/admin/retention/preview', requireAuth, requireRole('System Administrator', 'Auditor'), (req, res) => {
-  const parsed = retentionPolicySchema.safeParse(req.body ?? {});
+  const parsed = retentionDraftSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid retention preview configuration', issues: parsed.error.issues });
     return;
   }
-  res.json(previewDataRetention(parsed.data));
+  const { expectedRevision, ...changes } = parsed.data;
+  if (expectedRevision && expectedRevision !== retentionPolicyRevision(getDataRetentionPolicy())) {
+    res.status(409).json({ error: retentionConflict });
+    return;
+  }
+  res.json(previewDataRetention(changes));
 });
 
 apiRouter.post('/admin/retention/run', requireAuth, requireRole('System Administrator'), (req, res) => {
-  const parsed = retentionPolicySchema.extend({ previewId: z.string().regex(/^[a-f0-9]{64}$/).optional() }).safeParse(req.body ?? {});
+  const parsed = retentionPolicySchema.extend({ previewId: z.string().regex(/^[a-f0-9]{64}$/) }).safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid retention run configuration', issues: parsed.error.issues });
+    res.status(400).json({ error: 'A valid retention preview is required. Review a fresh preview before confirming.', issues: parsed.error.issues });
     return;
   }
   try {

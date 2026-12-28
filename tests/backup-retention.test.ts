@@ -59,11 +59,12 @@ it('previews every charge deleted with a call, archives the rows and keeps pendi
   expect(archive.tables.logical_calls).toHaveLength(1);
 });
 
-it('excludes empty files and directories from backup rotation', () => {
+it('excludes hidden files, empty files and directories from backup rotation', () => {
   const files = ['a.db', 'b.db', 'c.db'].map((name) => path.join(BACKUPS_DIR, name));
   for (const file of files) fs.writeFileSync(file, 'test snapshot');
   fs.writeFileSync(path.join(BACKUPS_DIR, 'empty.db'), '');
   fs.mkdirSync(path.join(BACKUPS_DIR, 'folder.db'));
+  fs.writeFileSync(path.join(BACKUPS_DIR, '.staging.db'), 'partial');
   expect(previewDataRetention({ backupRetentionCount: 3 }).counts.backupsToPrune).toBe(0);
 });
 
@@ -172,7 +173,7 @@ it('ignores symlinked .db files during backup pruning and leaves their targets i
   try {
     const beforePreview = previewDataRetention({ backupRetentionCount: 3, archiveBeforePurge: false });
     const regularCount = fs.readdirSync(BACKUPS_DIR).filter((name) => {
-      if (!name.endsWith('.db')) return false;
+      if (name.startsWith('.') || !name.endsWith('.db')) return false;
       const stat = fs.lstatSync(path.join(BACKUPS_DIR, name), { throwIfNoEntry: false });
       return Boolean(stat?.isFile() && stat.size > 0);
     }).length;
