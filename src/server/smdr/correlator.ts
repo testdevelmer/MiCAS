@@ -671,7 +671,12 @@ function evaluateAlertsForCall(
     transferUpdate?: 'timing' | 'price-increased' | 'unrated';
   }
 ): void {
-  const rules = db.prepare('SELECT id, name, rule_type, threshold_value, severity FROM alert_rules WHERE enabled = 1').all() as Array<{
+  // A late transfer can revisit a call. Use the (call, rule) index once per
+  // candidate inside this query instead of preparing a statement per rule.
+  const rules = db.prepare(`SELECT r.id, r.name, r.rule_type, r.threshold_value, r.severity
+    FROM alert_rules r WHERE r.enabled = 1 AND NOT EXISTS (
+      SELECT 1 FROM alert_events ae WHERE ae.logical_call_id = ? AND ae.alert_rule_id = r.id
+    ) ORDER BY r.id`).all(logicalCallId) as Array<{
     id: number;
     name: string;
     rule_type: string;
@@ -687,11 +692,6 @@ function evaluateAlertsForCall(
     if (context?.transferUpdate && !['long_duration_sec', 'after_hours', 'dept_spend_limit'].includes(r.rule_type)
         && !(context.transferUpdate === 'price-increased' && r.rule_type === 'high_cost_centavos')
         && !(context.transferUpdate === 'unrated' && r.rule_type === 'unrated_call')) continue;
-    const existingAlert = db
-      .prepare('SELECT id FROM alert_events WHERE alert_rule_id = ? AND logical_call_id = ? LIMIT 1')
-      .get(r.id, logicalCallId);
-    if (existingAlert) continue;
-
     const emitAlert = (severityRaw: string, title: string, details: string) => {
       const info = db
         .prepare(

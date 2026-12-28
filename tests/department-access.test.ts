@@ -181,6 +181,12 @@ it('pages the full alert feed per department and preserves the original acknowle
     add.run(otherCall, 0);
     const first = await supervisor.json('/alerts?siteId=1&status=open');
     expect(first.events).toHaveLength(100);
+    const feed = await supervisor.json('/alerts?siteId=1&status=open&includeRules=0');
+    expect(feed.events).toEqual(first.events);
+    expect(feed.pagination).toEqual(first.pagination);
+    expect(feed.rules).toEqual([]);
+    expect(feed.departmentSpend).toBeUndefined();
+    expect(first.rules.length).toBeGreaterThan(0);
     expect(first.pagination).toMatchObject({ total: 105, open: 105, page: 1, pages: 2 });
     const second = await supervisor.json('/alerts?status=open&page=30');
     expect(second.events).toHaveLength(5);
@@ -193,7 +199,7 @@ it('pages the full alert feed per department and preserves the original acknowle
     add.run(ownCall, 0);
     expect(await supervisor.json('/alerts/acknowledge-all', { throughId: first.pagination.throughId, siteId: 1 })).toMatchObject({ updated: 104 });
     expect((await admin.json('/alerts?status=open')).events).toHaveLength(2);
-    for (const qs of ['page=0', 'status=closed', 'siteId=1&siteId=2']) {
+    for (const qs of ['page=0', 'status=closed', 'siteId=1&siteId=2', 'includeRules=bad']) {
       expect((await admin.request('/alerts?' + qs)).status).toBe(400);
     }
     expect((await admin.request('/alerts/acknowledge-all', { throughId: 0 })).status).toBe(400);

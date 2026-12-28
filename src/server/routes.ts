@@ -8655,17 +8655,7 @@ apiRouter.get('/alerts/count', requireAuth, (req, res) => {
   res.json({ openAlerts: countOpenAlerts(siteId, getDepartmentScope(req.user)) });
 });
 
-apiRouter.get('/alerts', requireAuth, (req, res) => {
-  const { siteId: rawSiteId, status = 'all' } = req.query;
-  const siteId = !rawSiteId || rawSiteId === 'all' ? null : parsePositiveInt(rawSiteId);
-  const requestedPage = req.query.page === undefined ? 1 : parsePositiveInt(req.query.page);
-  if ((rawSiteId && rawSiteId !== 'all' && !siteId) || !requestedPage ||
-      (status !== 'open' && status !== 'ack' && status !== 'all')) {
-    res.status(400).json({ error: 'Invalid alert site, status or page.' });
-    return;
-  }
-
-  const deptScope = getDepartmentScope(req.user);
+function readAlertRuleStats(siteId: number | null, deptScope: ReturnType<typeof getDepartmentScope>) {
   const scopeConds: string[] = [];
   const scopeParams: unknown[] = [];
   if (deptScope.scoped) {
@@ -8756,6 +8746,24 @@ apiRouter.get('/alerts', requireAuth, (req, res) => {
     return { ...rule, matchingCount, sampleTarget };
   });
 
+  return { rules, departmentSpend };
+}
+
+apiRouter.get('/alerts', requireAuth, (req, res) => {
+  const { siteId: rawSiteId, status = 'all', includeRules = '1' } = req.query;
+  const siteId = !rawSiteId || rawSiteId === 'all' ? null : parsePositiveInt(rawSiteId);
+  const requestedPage = req.query.page === undefined ? 1 : parsePositiveInt(req.query.page);
+  if ((rawSiteId && rawSiteId !== 'all' && !siteId) || !requestedPage ||
+      (includeRules !== '0' && includeRules !== '1') ||
+      (status !== 'open' && status !== 'ack' && status !== 'all')) {
+    res.status(400).json({ error: 'Invalid alert site, status, page or rule option.' });
+    return;
+  }
+
+  const deptScope = getDepartmentScope(req.user);
+  // The event feed and delivery log do not need aggregates over the entire call history.
+  const { rules, departmentSpend } = includeRules === '1'
+    ? readAlertRuleStats(siteId, deptScope) : { rules: [], departmentSpend: undefined };
   const { conditions: eventConds, params: eventParams } = getAlertEventScope(siteId, deptScope);
   const source = `FROM alert_events ae
     LEFT JOIN pbx_systems p ON p.id = ae.pbx_id

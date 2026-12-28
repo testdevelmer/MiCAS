@@ -264,6 +264,7 @@ export function ReportsAlertsView({
       setAlertTabState(next);
     }
   };
+  const includeRules = alertTab === 'rules';
   const [alertFilter, setAlertFilter] = useState<'all' | 'open' | 'ack'>('all');
   const [alertPage, setAlertPage] = useState(1);
   const [loadingAlerts, setLoadingAlerts] = useState(true);
@@ -286,7 +287,6 @@ export function ReportsAlertsView({
   }>({
     rules: [],
     events: [],
-    departmentSpend: [],
   });
 
   useUnsavedChanges(mode === 'alerts' && Object.keys(ruleDrafts).length > 0, 'alert-rule-drafts');
@@ -555,6 +555,7 @@ export function ReportsAlertsView({
     setAlertLoadError('');
     setErrorMsg('');
     const qs = new URLSearchParams({ status: alertFilter, page: String(alertPage) });
+    if (!includeRules) qs.set('includeRules', '0');
     if (numericSiteId) qs.set('siteId', String(numericSiteId));
     apiFetch<typeof alerts>(`/api/v1/alerts?${qs}`, { signal: controller.signal }).then(res => {
       if (seq !== alertRequest.current || controller.signal.aborted) return;
@@ -568,7 +569,7 @@ export function ReportsAlertsView({
       if (!controller.signal.aborted && seq === alertRequest.current) setLoadingAlerts(false);
     });
     return () => controller.abort();
-  }, [mode, numericSiteId, alertFilter, alertPage, refreshAlerts]);
+  }, [mode, numericSiteId, alertFilter, alertPage, refreshAlerts, includeRules]);
 
   useEffect(() => {
     setNotice('');
@@ -1060,12 +1061,12 @@ export function ReportsAlertsView({
             )}
           </div>
         </div>
-        {alertTab === 'rules' && !pagination && (
+        {includeRules && !alerts.departmentSpend && (
           <div {...tabPanelProps('alerts', 'rules')} className="glass-panel p-5 text-sm" aria-busy={loadingAlerts}>
-            <span role="status">{loadingAlerts ? 'Loading alert rules…' : 'Rule counts and department spending are unavailable.'}</span>
+            <span role="status">{alertLoadError ? 'Rule counts and department spending are unavailable.' : 'Loading alert rules…'}</span>
           </div>
         )}
-        {alertTab === 'rules' && pagination && (
+        {includeRules && alerts.departmentSpend && (
           <div {...tabPanelProps('alerts', 'rules')} key="rules" className="space-y-5 ui-view-enter">
             {/* Call Accounting Rules Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
