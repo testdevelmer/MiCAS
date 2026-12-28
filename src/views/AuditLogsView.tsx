@@ -162,6 +162,9 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
   }
 
   const totalPages = Math.max(1, Math.ceil(total / 30));
+  const othersSelected = scope === 'others' && selectedUser === '' && excludeLogins;
+  const changesSelected = scope === 'all' && selectedUser === '' && excludeLogins;
+  const totalSelected = scope === 'all' && selectedUser === '' && !excludeLogins;
   const hasFilters =
     scope !== 'all' ||
     selectedUser !== '' ||
@@ -220,6 +223,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
       ) : summaryLoaded ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
           <button
+            aria-pressed={othersSelected}
             type="button"
             onClick={() => {
               setScope('others');
@@ -227,7 +231,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
               setSelectedUser('');
             }}
             className={`glass-panel p-4 text-left transition-all cursor-pointer ${
-              scope === 'others' && selectedUser === '' && excludeLogins
+              othersSelected
                 ? 'ring-2 ring-[var(--dashboard-accent)]/70'
                 : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
             }`}
@@ -240,11 +244,12 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
               {summary.otherUsersChangeEvents.toLocaleString()}
             </div>
             <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-              {summary.otherUsersEvents.toLocaleString()} total events incl. logins
+              {summary.otherUsersEvents.toLocaleString()} {summary.otherUsersEvents === 1 ? 'event' : 'events'} incl. logins
             </div>
           </button>
 
           <button
+            aria-pressed={changesSelected}
             type="button"
             onClick={() => {
               setScope('all');
@@ -252,7 +257,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
               setExcludeLogins(true);
             }}
             className={`glass-panel p-4 text-left transition-all cursor-pointer ${
-              scope === 'all' && selectedUser === '' && excludeLogins
+              changesSelected
                 ? 'ring-2 ring-[var(--dashboard-accent)]/70'
                 : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
             }`}
@@ -270,6 +275,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
           </button>
 
           <button
+            aria-pressed={totalSelected}
             type="button"
             onClick={() => {
               setScope('all');
@@ -277,7 +283,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
               setExcludeLogins(false);
             }}
             className={`glass-panel p-4 text-left transition-all cursor-pointer ${
-              scope === 'all' && selectedUser === '' && !excludeLogins
+              totalSelected
                 ? 'ring-2 ring-[var(--dashboard-accent)]/70'
                 : 'hover:bg-white/75 dark:hover:bg-white/[0.06]'
             }`}

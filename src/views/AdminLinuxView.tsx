@@ -227,6 +227,7 @@ export function AdminLinuxView({
   const [restoring, setRestoring] = useState(false);
   const [creatingBackup, setCreatingBackup] = useState(false);
   const [creatingUser, setCreatingUser] = useState(false);
+  const [createError, setCreateError] = useState('');
   const [assigningDeptUserId, setAssigningDeptUserId] = useState<number | null>(null);
   const [togglingUserId, setTogglingUserId] = useState<number | null>(null);
   const [confirmDeactivateUser, setConfirmDeactivateUser] = useState<{ id: number; username: string; fullName: string } | null>(null);
@@ -432,9 +433,14 @@ export function AdminLinuxView({
   async function handleCreateUser(e: FormEvent) {
     e.preventDefault();
     if (creatingUser) return;
-    setCreatingUser(true);
     setNotice('');
     setErrorMsg('');
+    setCreateError('');
+    if (username.trim().length < 3 || fullName.trim().length < 2) {
+      setCreateError('Enter at least 3 characters for the username and 2 for the full name, excluding outer spaces.');
+      return;
+    }
+    setCreatingUser(true);
     const requiresDepartment = isDepartmentScopedRole(role);
     try {
       await apiFetch('/api/v1/admin/users', {
@@ -456,7 +462,7 @@ export function AdminLinuxView({
       setNotice('Operator account created.');
       void loadOverview();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to create operator account');
+      setCreateError(err instanceof Error ? err.message : 'Failed to create operator account');
     } finally {
       setCreatingUser(false);
     }
@@ -850,7 +856,7 @@ export function AdminLinuxView({
 
       {subTab === 'users' && (
         <div {...tabPanelProps('admin', subTab)} className="space-y-5 ui-view-enter">
-          <div className="glass-panel rounded-[18px] overflow-hidden">
+          <div className="glass-panel rounded-[18px] overflow-hidden @container">
             <div className="px-4 py-3 border-b border-[var(--glass-line)] text-sm font-semibold">
               Operator Accounts &amp; Roles
             </div>
@@ -950,83 +956,96 @@ export function AdminLinuxView({
             {isSuperAdmin && (
               <form
                 onSubmit={handleCreateUser}
-                className="p-4 border-t border-[var(--glass-line)] glass-subsurface grid grid-cols-2 md:grid-cols-3 gap-2 text-xs"
+                onChange={() => { if (createError) setCreateError(''); }}
+                aria-label="Create operator account"
+                className="p-4 border-t border-[var(--glass-line)] glass-subsurface grid grid-cols-1 @min-[440px]:grid-cols-2 @min-[680px]:grid-cols-3 gap-3 items-end text-xs"
               >
-                <input
-                  type="text"
-                  required
-                  disabled={creatingUser}
-                  aria-label="Username"
-                  placeholder="Username"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                />
-                <input
-                  type="text"
-                  required
-                  disabled={creatingUser}
-                  aria-label="Full name"
-                  placeholder="Full Name"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                />
-                <input
-                  type="email"
-                  required
-                  disabled={creatingUser}
-                  aria-label="Email"
-                  placeholder="Email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                />
-                <select
-                  aria-label="New user role"
-                  disabled={creatingUser}
-                  value={role}
-                  onChange={(e) => { setRole(e.target.value as UserRole); setDepartmentId(''); }}
-                  className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                >
-                  <option value="Super Administrator">Super Administrator</option>
-                  <option value="System Administrator">System Administrator</option>
-                  <option value="Billing Administrator">Billing Administrator</option>
-                  <option value="Department Manager">Department Manager</option>
-                  <option value="Supervisor">Supervisor</option>
-                  <option value="Auditor">Auditor</option>
-                  <option value="Report Viewer">Report Viewer</option>
-                  <option value="Employee">Employee</option>
-                </select>
-                {isDepartmentScopedRole(role) && (
-                  <select
+                <label className="grid min-w-0 gap-1">
+                  Username
+                  <input
+                    type="text"
                     required
                     disabled={creatingUser}
-                    value={departmentId}
-                    onChange={(e) => setDepartmentId(e.target.value)}
-                    aria-label="Assigned Department"
-                    className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                    minLength={3} maxLength={40}
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    className="glass-input w-full min-w-0 px-2.5 py-1.5 rounded-[11px]"
+                  />
+                </label>
+                <label className="grid min-w-0 gap-1">
+                  Full name
+                  <input
+                    type="text"
+                    required
+                    disabled={creatingUser}
+                    minLength={2} maxLength={80}
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    className="glass-input w-full min-w-0 px-2.5 py-1.5 rounded-[11px]"
+                  />
+                </label>
+                <label className="grid min-w-0 gap-1">
+                  Email
+                  <input
+                    type="email"
+                    required
+                    disabled={creatingUser}
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    className="glass-input w-full min-w-0 px-2.5 py-1.5 rounded-[11px]"
+                  />
+                </label>
+                <label className="grid min-w-0 gap-1">
+                  New user role
+                  <select
+                    disabled={creatingUser}
+                    value={role}
+                    onChange={(e) => { setRole(e.target.value as UserRole); setDepartmentId(''); }}
+                    className="glass-input w-full min-w-0 px-2.5 py-1.5 rounded-[11px]"
                   >
-                    <option value="">Select department</option>
-                    {(data.departments ?? []).map((dept) => (
-                      <option key={dept.id} value={String(dept.id)}>
-                        {dept.name}
-                      </option>
-                    ))}
+                    <option value="Super Administrator">Super Administrator</option>
+                    <option value="System Administrator">System Administrator</option>
+                    <option value="Billing Administrator">Billing Administrator</option>
+                    <option value="Department Manager">Department Manager</option>
+                    <option value="Supervisor">Supervisor</option>
+                    <option value="Auditor">Auditor</option>
+                    <option value="Report Viewer">Report Viewer</option>
+                    <option value="Employee">Employee</option>
                   </select>
+                </label>
+                {isDepartmentScopedRole(role) && (
+                  <label className="grid min-w-0 gap-1">
+                    Assigned Department
+                    <select
+                      required
+                      disabled={creatingUser}
+                      value={departmentId}
+                      onChange={(e) => setDepartmentId(e.target.value)}
+                      className="glass-input w-full min-w-0 px-2.5 py-1.5 rounded-[11px]"
+                    >
+                      <option value="">Select department</option>
+                      {(data.departments ?? []).map((dept) => (
+                        <option key={dept.id} value={String(dept.id)}>
+                          {dept.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 )}
-                <input
-                  type="password"
-                  required
-                  disabled={creatingUser}
-                  minLength={8}
-                  autoComplete="new-password"
-                  aria-label="New user password"
-                  placeholder="Password (8+ chars)"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="glass-input px-2.5 py-1.5 rounded-[11px]"
-                />
+                <label className="grid min-w-0 gap-1">
+                  New user password (8–128 characters)
+                  <input
+                    type="password"
+                    required
+                    disabled={creatingUser}
+                    minLength={8}
+                    autoComplete="new-password"
+                    maxLength={128}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="glass-input w-full min-w-0 px-2.5 py-1.5 rounded-[11px]"
+                  />
+                </label>
                 <button
                   type="submit"
                   disabled={creatingUser}
@@ -1035,6 +1054,7 @@ export function AdminLinuxView({
                   <UserPlus aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>{creatingUser ? 'Creating...' : 'Create User'}</span>
                 </button>
+                {createError && <p role="alert" className="col-span-full text-red-700 dark:text-red-300">{createError}</p>}
               </form>
             )}
           </div>
