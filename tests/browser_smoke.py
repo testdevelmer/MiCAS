@@ -170,6 +170,71 @@ def check_ui(page, url, password, layouts=False):
         check_layouts(page, resize)
         assert not errors, errors
         return
+    # Check session recovery and restore a real snapshot of the disposable fixture only.
+    for api in ("status", "me"):
+        page.route(f"**/auth/{api}", lambda route: route.fulfill(status=503, json={"error": "Temporarily unavailable"}), times=1)
+        page.reload()
+        expect(button("Retry connection")).to_be_focused()
+        expect(page.get_by_placeholder("Enter username")).to_have_count(0)
+        button("Retry connection").click()
+        expect(chart).to_be_visible()
+
+    navigate("#/admin?tab=backups")
+    chooser = page.get_by_label("Choose Backup File")
+    expect(chooser).to_be_visible()
+    resize(320)
+    chooser.set_input_files({"name": "empty.db", "mimeType": "application/octet-stream", "buffer": b""})
+    expect(page.get_by_role("alert")).to_contain_text("empty")
+    chooser.set_input_files({"name": "archive.tar.gz", "mimeType": "application/octet-stream", "buffer": b"test"})
+    expect(page.get_by_role("alert")).to_contain_text(".sqlite")
+    invalid_file = {"name": "December-" + "X" * 99 + ".db", "mimeType": "application/octet-stream", "buffer": b"test"}
+    chooser.set_input_files(invalid_file)
+    upload = button("Upload & Restore")
+    upload.click()
+    dialog = page.get_by_role("dialog", name="Replace the active database?")
+    expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
+    expect(dialog).to_contain_text(invalid_file["name"])
+    assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+    resize(320)
+    page.keyboard.press("Escape")
+    expect(upload).to_be_focused()
+    page.get_by_role("tab", name="Commissioning").click()
+    page.get_by_role("tab", name="Backups").click()
+    expect(chooser).to_have_value("")
+    expect(upload).to_have_count(0)
+    chooser.set_input_files(invalid_file)
+    upload.click()
+    with page.expect_response("**/admin/backups/restore") as invalid:
+        button("Confirm Restore").click()
+    assert invalid.value.status == 400
+    expect(page.get_by_role("alert")).to_contain_text("compatible MiCAS")
+    expect(upload).to_be_focused()
+    button("Clear").click()
+    with page.expect_download() as download:
+        button("Download Backup").click()
+    with TemporaryDirectory() as tmp:
+        snapshot = Path(tmp) / "before.db"
+        download.value.save_as(snapshot)
+        chooser.set_input_files(snapshot)
+        upload.click()
+        pending_status = []
+        page.route("**/auth/status", lambda route: pending_status.append(route), times=1)
+        with page.expect_response("**/admin/backups/restore") as restored, page.expect_request("**/auth/status"):
+            button("Confirm Restore").click()
+        assert restored.value.ok, restored.value.text()[:200]
+        assert restored.value.json()["collectorsStarted"]
+    expect(page.get_by_text("Initializing MiCAS...")).to_be_visible()
+    expect(page.get_by_placeholder("Enter username")).to_have_count(0)
+    pending_status[0].continue_()
+    expect(page.get_by_placeholder("Enter username")).to_be_visible()
+    expect(page.get_by_text("Database restored.", exact=False)).to_be_visible()
+    resize(320)
+    resize(1440)
+    page.get_by_placeholder("Enter username").fill("demo")
+    page.get_by_placeholder("Enter password").fill(password)
+    page.locator("[type=submit]").click()
+    expect(chart).to_be_visible()
+
     # Check real parser and multipart boundaries without importing any records.
     endpoint = url + "/api/v1/smdr/import"
     headers = {"X-Requested-With": "MiCAS"}

@@ -179,7 +179,7 @@ interface AdminLinuxViewProps {
   routeTab?: string;
   onRouteTabChange?: (tab: string) => void;
   onThemeChange: (next: UiThemeSettings) => void;
-  onDatabaseRestored?: () => void | Promise<void>;
+  onDatabaseRestored?: (collectorsStarted: boolean) => void;
   onOpenAuditLogs?: () => void;
 }
 
@@ -240,7 +240,7 @@ export function AdminLinuxView({
   // Backup & Restore state
   const [fileError, setFileError] = useState('');
   const [selectedBackupFile, setSelectedBackupFile] = useState<File | null>(null);
-  const [confirmRestore, setConfirmRestore] = useState(false);
+  const [restoreTarget, setRestoreTarget] = useState<File | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [creatingBackup, setCreatingBackup] = useState(false);
   const [creatingUser, setCreatingUser] = useState(false);
@@ -250,6 +250,16 @@ export function AdminLinuxView({
   const [confirmDeactivateUser, setConfirmDeactivateUser] = useState<{ id: number; username: string; fullName: string } | null>(null);
   const [downloadingFreshBackup, setDownloadingFreshBackup] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  // The native file input is unmounted when the Backups tab closes.
+  useEffect(() => {
+    if (subTab !== 'backups') {
+      setSelectedBackupFile(null);
+      setRestoreTarget(null);
+      setFileError('');
+    }
+  }, [subTab]);
+
 
   // Admin password reset state
   const [resetTarget, setResetTarget] = useState<Operator | null>(null);
@@ -438,34 +448,30 @@ export function AdminLinuxView({
   }
 
   async function handleRestoreBackupUpload() {
-    if (!selectedBackupFile || restoring) return;
+    if (!restoreTarget || restoring) return;
+    if (restoreTarget !== selectedBackupFile || restoreTarget !== restoreInputRef.current?.files?.[0]) {
+      setRestoreTarget(null);
+      setSelectedBackupFile(null);
+      setFileError('The file selection changed. Choose the backup again.');
+      return;
+    }
     setRestoring(true);
     setNotice('');
     setErrorMsg('');
+    setFileError('');
     try {
       const fd = new FormData();
-      fd.append('backup', selectedBackupFile);
-      const res = await apiFetch<{
-        ok: boolean;
-        restoredFrom: string;
-        preRestoreFileName: string;
-        counts: { calls: number; pbxSystems: number; users: number };
-      }>('/api/v1/admin/backups/restore', {
+      fd.append('backup', restoreTarget);
+      const result = await apiFetch<{ collectorsStarted: boolean }>('/api/v1/admin/backups/restore', {
         method: 'POST',
         body: fd,
       });
-      setSelectedBackupFile(null);
-      setConfirmRestore(false);
-      if (restoreInputRef.current) {
-        restoreInputRef.current.value = '';
-      }
-      setNotice(
-        `Database restored from "${res.restoredFrom}" (${res.counts.calls.toLocaleString()} call records, ${res.counts.pbxSystems} PBX systems, ${res.counts.users} users). Pre-restore checkpoint saved as ${res.preRestoreFileName}.`
-      );
-      await onDatabaseRestored?.();
+      onDatabaseRestored?.(result.collectorsStarted);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Database backup restore failed');
+      setFileError(err instanceof ApiError && err.status < 500
+        ? err.message : 'Could not confirm the restore. Check the database and audit log before trying again.');
     } finally {
+      setRestoreTarget(null);
       setRestoring(false);
     }
   }
@@ -880,7 +886,7 @@ export function AdminLinuxView({
           {!isAuditor && (
             <button
               type="button"
-              disabled={creatingBackup}
+              disabled={creatingBackup || downloadingFreshBackup}
               onClick={handleBackup}
               className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
             >
@@ -1357,14 +1363,14 @@ export function AdminLinuxView({
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Backups</h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                    Verified SQLite snapshots stored on disk · Pre-restore checkpoints preserved automatically
+                    Files on disk. MiCAS checks database integrity when you upload a backup for restore.
                   </p>
                 </div>
                 {!isAuditor && (
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      disabled={creatingBackup}
+                      disabled={creatingBackup || downloadingFreshBackup}
                       onClick={handleBackup}
                       className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap disabled:opacity-60"
                     >
@@ -1373,7 +1379,7 @@ export function AdminLinuxView({
                     </button>
                     <button
                       type="button"
-                      disabled={downloadingFreshBackup}
+                      disabled={creatingBackup || downloadingFreshBackup}
                       onClick={handleDownloadCurrentBackup}
                       className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
                     >
@@ -1391,7 +1397,7 @@ export function AdminLinuxView({
                       <th className="text-left px-4 py-2 font-medium">When</th>
                       <th className="text-left px-4 py-2 font-medium">Contents</th>
                       <th className="text-right px-4 py-2 font-medium">Size</th>
-                      <th className="text-left px-4 py-2 font-medium">Result</th>
+                      <th className="text-left px-4 py-2 font-medium">Web restore</th>
                       {!isAuditor && <th className="text-right px-4 py-2 font-medium">Action</th>}
                     </tr>
                   </thead>
@@ -1424,12 +1430,12 @@ export function AdminLinuxView({
                           <td className="px-4 py-2.5">
                             <span
                               className={`font-medium ${
-                                b.status === 'WARN'
+                                b.status !== 'Check on upload'
                                   ? 'text-amber-700 dark:text-amber-300'
-                                  : 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-slate-700 dark:text-slate-300'
                               }`}
                             >
-                              {b.status || 'OK'}
+                              {b.status || 'Not checked'}
                             </span>
                           </td>
                           {!isAuditor && (
@@ -1441,6 +1447,7 @@ export function AdminLinuxView({
                                     (err) => setErrorMsg(err instanceof Error ? err.message : 'Backup download failed')
                                   )
                                 }
+                                aria-label={`Download ${b.fileName}`}
                                 className="inline-flex items-center gap-1 text-[var(--dashboard-accent)] font-medium hover:underline whitespace-nowrap"
                               >
                                 <Download aria-hidden="true" className="w-3.5 h-3.5" />
@@ -1487,27 +1494,30 @@ export function AdminLinuxView({
                           className="sr-only"
                           onChange={(e) => {
                             const file = e.target.files?.[0] ?? null;
-                            setConfirmRestore(false);
-                            const oversized = file && file.size > BACKUP_LIMIT;
-                            setFileError(oversized ? uploadLimitMessage(BACKUP_LIMIT) : '');
-                            setSelectedBackupFile(oversized ? null : file);
-                            if (oversized) e.target.value = '';
+                            setRestoreTarget(null);
+                            const error = !file ? '' : !file.size ? 'This file is empty. Choose a database backup.'
+                              : file.size > BACKUP_LIMIT ? uploadLimitMessage(BACKUP_LIMIT)
+                              : !/\.(db|sqlite|sqlite3)$/i.test(file.name) ? 'Choose a .db, .sqlite or .sqlite3 backup.' : '';
+                            setFileError(error);
+                            setSelectedBackupFile(error ? null : file);
+                            if (error) e.target.value = '';
                           }}
                         />
                       </label>
                       {selectedBackupFile && (
-                        <span className="font-mono text-slate-700 dark:text-slate-300 truncate max-w-[230px]">
+                        <span className="font-mono text-slate-700 dark:text-slate-300 min-w-0 [overflow-wrap:anywhere]">
                           {selectedBackupFile.name} ({(selectedBackupFile.size / 1024).toFixed(1)} KiB)
                         </span>
                       )}
                     </div>
 
                     {fileError && <p role="alert" className="text-red-700 dark:text-red-300">{fileError}</p>}
-                    {selectedBackupFile && !confirmRestore && (
+                    {selectedBackupFile && (
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => setConfirmRestore(true)}
+                          disabled={creatingBackup || downloadingFreshBackup || restoring}
+                          onClick={() => { setRestoreTarget(selectedBackupFile); setFileError(''); }}
                           className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
                         >
                           <Upload aria-hidden="true" className="w-3.5 h-3.5" />
@@ -1517,6 +1527,7 @@ export function AdminLinuxView({
                           type="button"
                           onClick={() => {
                             setSelectedBackupFile(null);
+                            setFileError('');
                             if (restoreInputRef.current) restoreInputRef.current.value = '';
                           }}
                           className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium"
@@ -1526,32 +1537,22 @@ export function AdminLinuxView({
                       </div>
                     )}
 
-                    {selectedBackupFile && confirmRestore && (
-                      <div className="glass-subsurface border rounded-[12px] p-3 space-y-2.5">
-                        <div className="text-amber-800 dark:text-amber-200 font-medium">
-                          Replace the active database with <span className="font-mono">{selectedBackupFile.name}</span>?
-                          Collectors pause briefly. All users will need to sign in again with accounts from the backup.
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={restoring}
-                            onClick={handleRestoreBackupUpload}
-                            className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
-                          >
-                            {restoring ? 'Restoring...' : 'Confirm Restore'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={restoring}
-                            onClick={() => setConfirmRestore(false)}
-                            className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium"
-                          >
-                            Cancel
-                          </button>
-                        </div>
+                    <Modal open={Boolean(restoreTarget)} size="sm" ariaLabelledBy="restore-title"
+                      onClose={() => { if (!restoring) setRestoreTarget(null); }} panelClassName="p-5 space-y-3 text-sm">
+                      <h3 id="restore-title" className="text-base font-semibold">Replace the active database?</h3>
+                      <p className="font-mono text-xs [overflow-wrap:anywhere]">{restoreTarget?.name}</p>
+                      <p>MiCAS saves a checkpoint before replacement. Collectors pause and everyone must sign in again.
+                        Scheduled reports and pending notifications from the backup may resume.</p>
+                      {restoring && <p role="status">Restoring the database. Keep this window open.</p>}
+                      <div className="flex flex-wrap justify-end gap-2">
+                        <button type="button" disabled={restoring} onClick={() => setRestoreTarget(null)}
+                          className="glass-btn-secondary px-3 py-2 rounded-[11px]">Cancel</button>
+                        <button type="button" disabled={restoring} onClick={handleRestoreBackupUpload}
+                          className="bg-red-700 text-white px-3 py-2 rounded-[11px] font-semibold disabled:opacity-60">
+                          {restoring ? 'Restoring…' : 'Confirm Restore'}
+                        </button>
                       </div>
-                    )}
+                    </Modal>
                   </div>
                 )}
               </div>
@@ -1936,6 +1937,7 @@ export function AdminLinuxView({
                                     (err) => setErrorMsg(err instanceof Error ? err.message : 'Archive download failed')
                                   )
                                 }
+                                aria-label={`Download ${a.fileName}`}
                                 className="inline-flex items-center gap-1 text-[var(--dashboard-accent)] font-medium hover:underline whitespace-nowrap"
                               >
                                 <Download aria-hidden="true" className="w-3.5 h-3.5" />

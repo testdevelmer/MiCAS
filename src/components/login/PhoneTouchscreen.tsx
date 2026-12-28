@@ -703,7 +703,7 @@ export function PhoneTouchscreen({
                     )}
                   </div>
                 )}
-                {mode === 'login' && sessionNotice && !error && (
+                {sessionNotice && !error && (
                   <div
                     role="status"
                     className="mb-3.5 text-xs text-amber-800 dark:text-amber-200 bg-amber-500/15 border border-amber-400/40 rounded-xl px-3 py-2"

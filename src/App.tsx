@@ -28,7 +28,7 @@ import { ChangePasswordModal } from './components/ChangePasswordModal.tsx';
 import { Drawer } from './components/ui/Drawer.tsx';
 import { ToastProvider } from './components/ui/ToastRegion.tsx';
 import { ViewErrorBoundary } from './components/ui/ViewErrorBoundary.tsx';
-import { apiFetch, setAuthToken, setUnauthorizedHandler } from './lib/api.ts';
+import { ApiError, apiFetch, setAuthToken, setUnauthorizedHandler } from './lib/api.ts';
 import { isDepartmentScopedRole } from './lib/permissions.ts';
 import {
   areCallQueriesEqualExceptCall,
@@ -219,19 +219,23 @@ export default function App() {
   );
 }
 
+interface AuthStatus {
+  needsBootstrap: boolean;
+  envPasscodeActive: boolean;
+  enterpriseName: string;
+  pbxLocation?: string;
+  pbxHomeAreaCode?: string;
+  pbxIpAddress?: string;
+  pbxSmdrPort?: number;
+  areaCodes?: Array<{ area_code: string; area_name: string; region: string; subscriber_length: number }>;
+  uiTheme?: UiThemeSettings;
+}
+
 function AppShell() {
   const { confirmLeave } = useConfirmUnsavedChanges();
-  const [authStatus, setAuthStatus] = useState<{
-    needsBootstrap: boolean;
-    envPasscodeActive: boolean;
-    enterpriseName: string;
-    pbxLocation?: string;
-    pbxHomeAreaCode?: string;
-    pbxIpAddress?: string;
-    pbxSmdrPort?: number;
-    areaCodes?: Array<{ area_code: string; area_name: string; region: string; subscriber_length: number }>;
-    uiTheme?: UiThemeSettings;
-  } | null>(null);
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [startupAttempt, setStartupAttempt] = useState(0);
+  const [startupFailed, setStartupFailed] = useState(false);
   const [user, setUser] = useState<SessionUser | null>(null);
   const [sessionRestoring, setSessionRestoring] = useState(true);
   const [sessionNotice, setSessionNotice] = useState('');
@@ -471,50 +475,43 @@ function AppShell() {
     }
   }, [authStatus?.enterpriseName, user, activeTab]);
 
-  const refreshAuthStatus = useCallback(() => {
-    return apiFetch<{
-      needsBootstrap: boolean;
-      envPasscodeActive: boolean;
-      enterpriseName: string;
-      pbxLocation?: string;
-      pbxHomeAreaCode?: string;
-      pbxIpAddress?: string;
-      pbxSmdrPort?: number;
-      areaCodes?: Array<{ area_code: string; area_name: string; region: string; subscriber_length: number }>;
-      uiTheme?: UiThemeSettings;
-    }>('/api/v1/auth/status')
-      .then((res) => {
-        setAuthStatus(res);
-        if (res.uiTheme) {
-          setWorkspaceTheme(prev => normalizeUiTheme(res.uiTheme, prev));
-        }
-      })
-      .catch(() => setAuthStatus({ needsBootstrap: false, envPasscodeActive: false, enterpriseName: 'MiCAS' }));
+  const retryStartup = useCallback(() => {
+    setSessionRestoring(true);
+    setStartupFailed(false);
+    setStartupAttempt(value => value + 1);
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    Promise.all([
-      refreshAuthStatus(),
-      pendingSignOut() ? Promise.resolve() : apiFetch<{ user: SessionUser }>('/api/v1/auth/me')
-        .then((res) => {
-          if (!cancelled && res?.user) {
-            setPreferences(res.user.appearance ?? {});
-            setUser(res.user);
-          }
-        })
-        .catch(() => {
-          // No active session cookie; remain on sign-in gate
-        }),
-    ]).finally(() => {
-      if (!cancelled) {
+    if (pendingSignOut()) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+    const session = apiFetch<{ user: SessionUser }>('/api/v1/auth/me', { signal })
+      .then(result => result.user)
+      .catch(err => {
+        if (err instanceof ApiError && err.status === 401) return null;
+        throw err;
+      });
+    // Commit both responses together. A transport error says nothing about
+    // whether the installation has an administrator or the session is valid.
+    Promise.all([apiFetch<AuthStatus>('/api/v1/auth/status', { signal }), session])
+      .then(([status, operator]) => {
+        if (controller.signal.aborted) return;
+        if (typeof status?.needsBootstrap !== 'boolean' || operator === undefined) throw new Error('Invalid startup response');
+        setAuthStatus(status);
+        if (status.uiTheme) setWorkspaceTheme(prev => normalizeUiTheme(status.uiTheme, prev));
+        if (operator) {
+          setPreferences(operator.appearance ?? {});
+          setUser(operator);
+        }
         setSessionRestoring(false);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [refreshAuthStatus]);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        controller.abort();
+        setStartupFailed(true);
+      });
+    return () => controller.abort();
+  }, [startupAttempt]);
 
   useEffect(() => {
     if (!user) return;
@@ -584,10 +581,13 @@ function AppShell() {
     }
   }, [user, siteFilter, updateAlertBadge]);
 
-  const handleDatabaseRestored = useCallback(async () => {
-    clearWorkspace('Database restored. Sign in again with an account from the backup.');
-    await refreshAuthStatus();
-  }, [clearWorkspace, refreshAuthStatus]);
+  const handleDatabaseRestored = useCallback((collectorsStarted: boolean) => {
+    clearWorkspace(collectorsStarted
+      ? 'Database restored. Sign in with an account from the backup or complete setup.'
+      : 'Database restored. Collectors could not restart. Check PBX Systems after signing in.');
+    setAuthStatus(null);
+    retryStartup();
+  }, [clearWorkspace, retryStartup]);
 
   useEffect(() => {
     void loadSites();
@@ -696,6 +696,7 @@ function AppShell() {
       window.sessionStorage.removeItem(PENDING_SIGN_OUT);
     } catch { /* Storage is optional. */ }
     clearWorkspace('');
+    if (!authStatus) retryStartup();
     setSignOutState('idle');
     const reduced = readPrefersReducedMotion();
     const exitMode: AuthTransitionMode = reduced ? 'exiting-reduced' : 'exiting';
@@ -746,10 +747,24 @@ function AppShell() {
     );
   }
 
+  if (startupFailed) {
+    return (
+      <div className="min-h-screen glass-canvas flex items-center justify-center p-6">
+        <div className="glass-panel rounded-[18px] p-5 max-w-sm text-sm text-slate-900 dark:text-slate-100 space-y-3">
+          {sessionNotice && <p role="status">{sessionNotice}</p>}
+          <p role="alert">MiCAS could not check your session or setup status. Check the connection and try again.</p>
+          <button type="button" autoFocus onClick={retryStartup} className="glass-btn-primary px-3.5 py-2 rounded-[11px]">
+            Retry connection
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!authStatus || sessionRestoring) {
     return (
       <div className="min-h-screen glass-canvas flex items-center justify-center p-6">
-        <div className="glass-panel rounded-[18px] px-6 py-4 text-xs text-slate-600 dark:text-slate-300 font-medium">
+        <div role="status" className="glass-panel rounded-[18px] px-6 py-4 text-xs text-slate-600 dark:text-slate-300 font-medium">
           Initializing MiCAS...
         </div>
       </div>

@@ -117,6 +117,14 @@ After installation, open the MiCAS HTTPS address and complete the setup wizard.
 - **Check application readiness:** `curl --fail http://127.0.0.1:3000/api/v1/health`
 - **Run system diagnostics:** Open **Administration → System & Appearance → Run System Check** to verify SQLite integrity, writable directories, PBX collectors, quarantine queue, billing state, **Node.js Runtime** (Node.js 26 LTS target; 22.12+ supported), and `SMDR_SESSION_SECRET` / `SMDR_SECRETS_KEY` status (configured/missing only).
 
+### Restoring a database
+
+Use **Administration → Backups → Choose Backup File** to select a trusted MiCAS SQLite snapshot (`.db`, `.sqlite` or `.sqlite3`, up to 50 MiB). **Check on upload** means the file meets the name and size requirements. MiCAS checks its database integrity and schema during restore. Compressed archives cannot be uploaded here.
+
+Before confirming, check the filename and make sure you can sign in with an account from the backup. Pending notifications and enabled report schedules in the restored database can resume. For a recovery drill, use an isolated environment without live mail, webhook or PBX connections.
+
+MiCAS pauses collection, saves a pre-restore checkpoint and replaces the database. Sign in again or complete first-time setup when prompted. Check **PBX Systems** for collector status. If the connection drops before confirmation, check **Audit Logs** for `RESTORE_BACKUP` and **Backups** for the checkpoint before retrying.
+
 ### Department access after an upgrade
 
 Supervisors, Department Managers and Employees need an assigned department. A Super Administrator can set it in **Administration → Operator Accounts & Roles**. Unassigned operators see no department calls, reports or alerts. Changing an assignment ends the operator’s current sessions. Auditors and Report Viewers retain enterprise-wide read access.
