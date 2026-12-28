@@ -649,6 +649,8 @@ def check_ui(page, url, password):
     run_now.click()
     expect(retention.get_by_role("button", name="Cancel")).to_be_focused()
     assert retention.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert retention.get_by_role("group").evaluate(
+        "el => el.getBoundingClientRect().top >= 64 && el.getBoundingClientRect().bottom <= innerHeight")
     page.keyboard.press("Escape")
     expect(run_now).to_be_focused()
     with page.expect_response("**/admin/retention/preview") as empty_preview:

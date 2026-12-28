@@ -288,8 +288,13 @@ export function AdminLinuxView({
   const blockRetention = retentionBusy || retentionConflict || Boolean(invalidField) || !draftRevision;
   useEffect(() => {
     if (retentionBusy || subTab !== 'backups') return;
-    if (confirmRetentionRun) cancelRunButton.current?.focus();
-    else if (restoreRunFocus.current) runButton.current?.focus();
+    if (confirmRetentionRun) {
+      const cancel = cancelRunButton.current;
+      cancel?.focus({ preventScroll: true });
+      cancel?.closest('[role="group"]')?.scrollIntoView({ block: 'center', behavior: 'instant' });
+    } else if (restoreRunFocus.current) {
+      runButton.current?.focus();
+    }
     restoreRunFocus.current = false;
   }, [confirmRetentionRun, retentionBusy, subTab]);
 
