@@ -644,6 +644,9 @@ def check_ui(page, url, password):
         status=503, json={"error": "Catalog offline"}), times=1)
     schedule.get_by_role("button", name="Pause", exact=True).click()
     expect(panel.get_by_role("alert")).to_contain_text("Catalog offline")
+    archive = page.get_by_role("region", name="Export archive", exact=True)
+    expect(archive.get_by_role("button", name="Retry archive")).to_be_visible()
+    expect(archive).not_to_contain_text("No exported report files yet")
     expect(schedule.get_by_role("button", name="Run now")).to_be_disabled()
     panel.get_by_role("button", name="Retry schedules").click()
     expect(schedule.get_by_role("button", name="Resume")).to_be_enabled()
@@ -663,8 +666,39 @@ def check_ui(page, url, password):
     expect(history).to_contain_text("Mail not configured")
     schedule.get_by_role("button", name="Close history").click()
     resize(1440)
+    page.route("**/reports/saved", lambda route: route.fulfill(
+        status=503, json={"error": "Saved list offline"}), times=1)
     locations.select_option("all")
     expect(schedule).to_contain_text("Branch · All departments")
+    expect(page.get_by_label("Open saved report")).to_be_disabled()
+    button("Retry saved reports").click()
+    expect(page.get_by_label("Open saved report")).to_be_enabled()
+
+    # The job exists even if its initial download fails. Retry the same file.
+    page.route("**/reports/*/download", lambda route: route.fulfill(
+        status=503, json={"error": "Download offline"}), times=1)
+    with page.expect_response("**/reports/generate") as generated:
+        button("CSV").first.click()
+    job = generated.value.json()
+    expect(page.get_by_text("Export saved. Download offline")).to_be_visible()
+    file_button = archive.get_by_role("button", name="Download " + job["fileName"], exact=True)
+    expect(file_button).to_be_visible()
+    resize(320)
+    assert archive.evaluate("el => el.scrollWidth <= el.clientWidth")
+    with page.expect_request("**/reports/" + str(job["jobId"]) + "/download"), page.expect_download() as transfer:
+        button("Retry download").press("Enter")
+    assert transfer.value.suggested_filename == job["fileName"]
+    expect(button("Retry download")).to_have_count(0)
+    held_download = []
+    page.route("**/reports/*/download", lambda route: held_download.append(route), times=1)
+    with page.expect_request("**/reports/*/download"):
+        file_button.click()
+    expect(file_button).to_be_disabled()
+    held_download[0].fulfill(status=503, json={"error": "Archive transfer failed"})
+    expect(page.get_by_text("Archive transfer failed", exact=False)).to_be_visible()
+    with page.expect_download():
+        file_button.press("Enter")
+    expect(page.get_by_text("Archive transfer failed", exact=False)).to_have_count(0)
     resize(1920)
     toolbar = page.get_by_role("region", name="Saved reports", exact=True)
     columns = toolbar.get_by_role("button", name=re.compile("^Report columns"))

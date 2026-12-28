@@ -51,11 +51,16 @@ interface ReportDepartmentOption {
   division: string;
 }
 
+interface ExportFile {
+  jobId: number;
+  fileName: string;
+}
+
 interface ReportJob {
   id: number;
   report_type: string;
   format: string;
-  file_name: string;
+  file_name: string | null;
   row_count: number;
   generated_by: string;
   created_at: string;
@@ -196,6 +201,8 @@ export function ReportsAlertsView({
   const [departments, setDepartments] = useState<ReportDepartmentOption[]>([]);
   const [jobs, setJobs] = useState<ReportJob[]>([]);
   const [catalogError, setCatalogError] = useState('');
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [savedError, setSavedError] = useState('');
   const [schedules, setSchedules] = useState<ReportSchedule[]>([]);
   const [tierFilter, setTierFilter] = useState<'ALL' | 'P0' | 'P1' | 'P2'>('ALL');
   const [selectedReport, setSelectedReport] = useState('department_summary');
@@ -211,7 +218,7 @@ export function ReportsAlertsView({
   const [previewVersion, setPreviewVersion] = useState(0);
   const [rowLimit, setRowLimit] = useState(100);
   const [savedReports, setSavedReports] = useState<SavedReport[]>([]);
-  const availableReports = savedReports.filter(report => !report.unavailable);
+  const availableReports = savedError ? [] : savedReports.filter(report => !report.unavailable);
   const [savedName, setSavedName] = useState('');
   const [savingReport, setSavingReport] = useState(false);
   const [savedReportId, setSavedReportId] = useState<number | null>(null);
@@ -219,7 +226,10 @@ export function ReportsAlertsView({
   const [chosenColumns, setChosenColumns] = useState<string[] | null>(null);
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [comparePeriods, setComparePeriods] = useState(false);
-  const [exporting, setExporting] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [downloading, setDownloading] = useState<number>();
+  const [downloadFailure, setDownloadFailure] = useState<{ file: ExportFile; message: string; archive: boolean }>();
+  const exporting = generating || downloading !== undefined;
   const [copiedCsv, setCopiedCsv] = useState(false);
   const [drillFilter, setDrillFilter] = useState<ReportDrillFilter | null>(null);
   const [drillTitle, setDrillTitle] = useState('');
@@ -287,7 +297,8 @@ export function ReportsAlertsView({
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const catalogSectionRef = useRef<HTMLElement | null>(null);
-  const catalogRequest = useRef(0);
+  const catalogRequest = useRef<AbortController | null>(null);
+  const reportsActive = useRef(false);
   const drillRequestRef = useRef(0);
   const drillAbortRef = useRef<AbortController | null>(null);
   const copiedCsvTimerRef = useRef<number | null>(null);
@@ -408,17 +419,22 @@ export function ReportsAlertsView({
   }, [mode, notice, errorMsg]);
 
   async function loadReports() {
-    const requestId = ++catalogRequest.current;
-    try {
-      const res = await apiFetch<{
-        catalog: ReportItem[];
-        groupOptions?: ReportGroupOption[];
-        sites?: ReportSiteOption[];
-        departments?: ReportDepartmentOption[];
-        jobs: ReportJob[];
-        schedules?: ReportSchedule[];
-      }>('/api/v1/reports/catalog');
-      if (requestId !== catalogRequest.current) return;
+    if (!reportsActive.current) return;
+    catalogRequest.current?.abort();
+    const controller = new AbortController();
+    catalogRequest.current = controller;
+    const { signal } = controller;
+    setCatalogLoading(true);
+    // A saved-template outage must not withhold jobs or schedule updates.
+    const catalogRead = apiFetch<{
+      catalog: ReportItem[];
+      groupOptions?: ReportGroupOption[];
+      sites?: ReportSiteOption[];
+      departments?: ReportDepartmentOption[];
+      jobs: ReportJob[];
+      schedules?: ReportSchedule[];
+    }>('/api/v1/reports/catalog', { signal }).then(res => {
+      if (signal.aborted) return;
       setCatalogError('');
       setCatalog(res.catalog);
       setGroupOptions(res.groupOptions ?? []);
@@ -426,19 +442,19 @@ export function ReportsAlertsView({
       setDepartments(res.departments ?? []);
       setJobs(res.jobs);
       setSchedules(res.schedules ?? []);
-    } catch (err) {
-      if (requestId === catalogRequest.current) {
-        setCatalogError(err instanceof Error ? err.message : 'Unable to load report catalog.');
-      }
-      return;
-    }
-    try {
-      const saved = await apiFetch<{ reports: SavedReport[] }>('/api/v1/reports/saved');
-      if (requestId === catalogRequest.current) setSavedReports(saved.reports);
-    } catch (err) {
-      if (requestId !== catalogRequest.current) return;
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load saved reports.');
-    }
+    }).catch(err => {
+      if (!signal.aborted) setCatalogError(err instanceof Error ? err.message : 'Unable to load report catalog.');
+    }).finally(() => {
+      if (!signal.aborted) setCatalogLoading(false);
+    });
+    const savedRead = apiFetch<{ reports: SavedReport[] }>('/api/v1/reports/saved', { signal }).then(saved => {
+      if (signal.aborted) return;
+      setSavedReports(saved.reports);
+      setSavedError('');
+    }).catch(err => {
+      if (!signal.aborted) setSavedError(err instanceof Error ? err.message : 'Unable to load saved reports.');
+    });
+    await Promise.all([catalogRead, savedRead]);
   }
 
   useEffect(() => {
@@ -563,33 +579,49 @@ export function ReportsAlertsView({
     if (mode === 'reports') {
       setSavedSite(null);
       setSavedReportId(null);
-      loadReports();
+      reportsActive.current = true;
+      void loadReports();
+      return () => {
+        reportsActive.current = false;
+        catalogRequest.current?.abort();
+      };
     } else {
       closeDrilldown();
     }
   }, [mode, siteFilter]);
 
+  async function downloadFile(file: ExportFile, archive: boolean) {
+    if (downloading !== undefined) return;
+    setDownloading(file.jobId);
+    setDownloadFailure(undefined);
+    try {
+      await apiDownload(`/api/v1/reports/${file.jobId}/download`, file.fileName);
+      if (!archive) setNotice(`Downloaded ${file.fileName}.`);
+    } catch (err) {
+      setDownloadFailure({ file, archive, message: err instanceof Error ? err.message : 'Download failed.' });
+    } finally {
+      setDownloading(undefined);
+    }
+  }
+
   async function handleExport(format: 'csv' | 'xlsx' | 'pdf') {
-    if (!preview) return;
-    setExporting(true);
+    if (!preview || exporting) return;
+    setGenerating(true);
+    setDownloadFailure(undefined);
     setErrorMsg('');
     setNotice('');
     try {
-      const res = await apiFetch<{ jobId: number; fileName: string }>('/api/v1/reports/generate', {
+      const file = await apiFetch<ExportFile>('/api/v1/reports/generate', {
         method: 'POST',
-        body: JSON.stringify({
-          reportType: selectedReport,
-          format,
-          ...currentReportSettings,
-        }),
+        body: JSON.stringify({ reportType: selectedReport, format, ...currentReportSettings }),
       });
-      await apiDownload(`/api/v1/reports/${res.jobId}/download`, res.fileName);
-      setNotice(`Generated and downloaded ${res.fileName}.`);
-      loadReports();
+      // Generation committed the job, even if the following transfer fails.
+      void loadReports();
+      await downloadFile(file, false);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Report export failed');
     } finally {
-      setExporting(false);
+      setGenerating(false);
     }
   }
 
@@ -848,7 +880,7 @@ export function ReportsAlertsView({
         </div>
 
         {notice && (
-          <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+          <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100 [overflow-wrap:anywhere]">
             {notice}
           </div>
         )}
@@ -1385,13 +1417,21 @@ export function ReportsAlertsView({
             className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
             <FileText className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{exporting ? 'Exporting...' : 'Download PDF'}</span>
+            <span>Download PDF</span>
           </button>
         </div>
       </div>
 
+      {generating && <p role="status" className="text-xs app-muted">Exporting report…</p>}
+      {downloadFailure && !downloadFailure.archive && (
+        <div role="alert" className="glass-notice flex flex-wrap items-center gap-2 p-3 text-xs [overflow-wrap:anywhere]">
+          <span>Export saved. {downloadFailure.message}</span>
+          <button type="button" disabled={exporting} className="glass-btn-secondary rounded-[10px] px-3 py-2"
+            onClick={() => void downloadFile(downloadFailure.file, false)}>Retry download</button>
+        </div>
+      )}
       {notice && (
-        <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+        <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100 [overflow-wrap:anywhere]">
           {notice}
         </div>
       )}
@@ -1496,12 +1536,17 @@ export function ReportsAlertsView({
         {/* Right Stack: Active Report Runner + Scheduled Reports + Export Archive */}
         <div className="space-y-5 min-w-0">
           <section aria-labelledby="saved-reports-title" className="@container glass-panel flex flex-col gap-3 rounded-[18px] p-4 text-xs">
+            {savedError && <div role="alert" className="flex flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
+              <span>Saved reports unavailable. {savedError}</span>
+              <button type="button" className="glass-btn-secondary px-3 py-2 rounded-[10px]"
+                onClick={() => void loadReports()}>Retry saved reports</button>
+            </div>}
             <div className="grid grid-cols-1 items-center gap-3 @min-[540px]:grid-cols-[1fr_auto] @min-[1050px]:grid-cols-[auto_minmax(0,1fr)_auto]">
               <h2 id="saved-reports-title" className="text-sm font-semibold">Saved reports</h2>
               <form onSubmit={saveCurrentReport}
                 className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-2 @min-[540px]:col-span-2 @min-[540px]:row-start-2 @min-[540px]:grid-cols-[1fr_1fr_auto] @min-[1050px]:col-span-1 @min-[1050px]:row-start-auto">
                 <div className="col-span-2 flex min-w-0 gap-2 @min-[540px]:col-span-1">
-                  <select aria-label="Open saved report" className="glass-input min-w-0 flex-1 p-2 h-9" value={activeSavedReport ?? ''}
+                  <select aria-label="Open saved report" disabled={Boolean(savedError)} className="glass-input min-w-0 flex-1 p-2 h-9" value={activeSavedReport ?? ''}
                     onChange={(event) => {
                       const report = availableReports.find((item) => item.id === Number(event.target.value));
                       if (report) applySavedReport(report);
@@ -1567,7 +1612,7 @@ export function ReportsAlertsView({
                 </div>
               </div>
             )}
-            {savedReports.filter(report => report.unavailable).map(report => (
+            {!savedError && savedReports.filter(report => report.unavailable).map(report => (
               <div key={report.id} className="flex flex-wrap items-center gap-2">
                 <span className="break-all">Unable to read the settings for “{report.name}”. Recreate this report to use it.</span>
                 <button type="button" className="glass-btn-secondary px-2 py-1"
@@ -2227,44 +2272,39 @@ export function ReportsAlertsView({
           {canViewDeliveries && <DeliveryLogPanel canRetry={canManageSchedules} refreshKey={deliveryRefreshKey}
             onRetry={() => setDeliveryRefreshKey(k => k + 1)} />}
 
-          {/* Export Archive Card (Retained for re-downloading past CSV / XLSX / PDF artifacts) */}
-          <section className="glass-panel rounded-[18px] overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[var(--glass-line)] flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Export archive</h2>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                {jobs.length} files
-              </span>
+          <section className="@container glass-panel rounded-[18px] overflow-hidden [overflow-wrap:anywhere]">
+            <div className="px-4 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold">Export archive</h2>
+              {!catalogError && !catalogLoading && <span className="text-[11px] app-muted tabular-nums">
+                {jobs.length} {jobs.length === 1 ? 'file' : 'files'}
+              </span>}
             </div>
-            <div tabIndex={0} role="region" aria-label="Export archive" className="divide-y divide-[var(--glass-line)] text-xs max-h-60 overflow-y-auto">
-              {jobs.length === 0 ? (
-                <div className="p-4 text-slate-500 dark:text-slate-400">
-                  No exported report files yet. Use CSV, Excel, or PDF export above to generate one.
-                </div>
-              ) : (
-                jobs.map((j) => (
-                  <div key={j.id} className="px-5 py-2.5 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="font-mono font-medium truncate text-slate-900 dark:text-slate-100">
-                        {j.file_name}
-                      </div>
-                      <div className="text-slate-600 dark:text-slate-400 tabular-nums">
-                        {j.row_count} rows · {j.format.toUpperCase()} · {j.generated_by} · {formatServerTime(j.created_at)}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        apiDownload(`/api/v1/reports/${j.id}/download`, j.file_name).catch((err) =>
-                          setErrorMsg(err instanceof Error ? err.message : 'Download failed')
-                        )
-                      }
-                      className="text-[var(--dashboard-accent)] font-semibold hover:underline shrink-0"
-                    >
-                      Download
-                    </button>
+            {downloadFailure?.archive && <p role="alert" className="px-4 py-2 text-xs text-red-700 dark:text-red-300">
+              {downloadFailure.file.fileName} · {downloadFailure.message}
+            </p>}
+            <div tabIndex={0} role="region" aria-label="Export archive" aria-busy={catalogLoading}
+              className="divide-y divide-[var(--glass-line)] text-xs max-h-60 overflow-y-auto">
+              {catalogLoading ? <p role="status" className="p-4 app-muted">Refreshing exports…</p> :
+                catalogError ? <div className="p-4 flex flex-wrap items-center gap-2">
+                  <span>{jobs.length ? 'Export list may be out of date.' : 'Export archive unavailable.'}</span>
+                  <button type="button" className="glass-btn-secondary rounded-[10px] px-3 py-2"
+                    onClick={() => void loadReports()}>Retry archive</button>
+                </div> : !jobs.length && (
+                  <p className="p-4 app-muted">No exported report files yet. Use CSV, Excel, or PDF export above to generate one.</p>
+                )}
+              {jobs.map(j => (
+                <div key={j.id} className="px-4 py-3 flex flex-col @min-[440px]:flex-row @min-[440px]:items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-mono font-medium">{j.file_name || 'File unavailable'}</p>
+                    <p className="app-muted tabular-nums">{j.row_count} rows · {j.format.toUpperCase()} · {j.generated_by} · {formatServerTime(j.created_at)}</p>
                   </div>
-                ))
-              )}
+                  {j.file_name && <button type="button" disabled={exporting} aria-label={`Download ${j.file_name}`}
+                    onClick={() => j.file_name && void downloadFile({ jobId: j.id, fileName: j.file_name }, true)}
+                    className="glass-btn-secondary px-3 py-2 rounded-[10px] shrink-0 disabled:opacity-60">
+                    {downloading === j.id ? 'Downloading…' : 'Download'}
+                  </button>}
+                </div>
+              ))}
             </div>
           </section>
         </div>
