@@ -3618,7 +3618,10 @@ apiRouter.get('/tariffs', requireAuth, (req, res) => {
     ratedCallCounts[r.destination_type] = r.count;
   }
 
-  res.json({ plans, versions, patterns, periods, adjustments, areaCodes, pbxDefaults, ratedCallCounts });
+  // Billing needs only department choices, not the entire organization directory.
+  const departments = db.prepare(`SELECT id, name FROM departments
+    ${scope.scoped ? 'WHERE id = ?' : ''} ORDER BY name, id`).all(...deptParams);
+  res.json({ plans, versions, patterns, periods, adjustments, areaCodes, pbxDefaults, ratedCallCounts, departments });
 });
 
 apiRouter.post('/tariffs/plans', requireAuth, requireRole('Billing Administrator'), (req, res) => {

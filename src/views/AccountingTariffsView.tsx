@@ -145,6 +145,7 @@ interface BillingAdjustment {
 }
 
 interface TariffData {
+  departments: DepartmentOption[];
   plans: TariffPlan[];
   versions: RateVersion[];
   patterns: TariffPattern[];
@@ -230,8 +231,6 @@ interface MarkupPreviewResponse {
 interface DepartmentOption {
   id: number;
   name: string;
-  division: string;
-  cost_center_code?: string | null;
 }
 
 type TariffSubTab = 'rates' | 'cls' | 'sim';
@@ -565,7 +564,7 @@ export function AccountingTariffsView({
     userRole === 'System Administrator' ||
     userRole === 'Auditor';
   const [data, setData] = useState<TariffData | null>(null);
-  const [departments, setDepartments] = useState<DepartmentOption[]>([]);
+  const billingRequest = useRef<AbortController | null>(null);
   const [confirmDeletePlan, setConfirmDeletePlan] = useState(false);
   const [selectedPlanId, setSelectedPlanId] = useState<number | null>(null);
   const [notice, setNotice] = useState('');
@@ -788,16 +787,15 @@ export function AccountingTariffsView({
   }
 
   async function loadData(preferredPlanId?: number | null, reloadVersion?: number) {
+    billingRequest.current?.abort();
+    const controller = new AbortController();
+    billingRequest.current = controller;
     try {
-      const [res, orgRes] = await Promise.all([
-        apiFetch<TariffData>('/api/v1/tariffs'),
-        apiFetch<{ departments: DepartmentOption[] }>('/api/v1/organization').catch(() => null),
-      ]);
+      const res = await apiFetch<TariffData>('/api/v1/tariffs', { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (!Array.isArray(res.departments)) throw new Error('Department choices unavailable. Refresh billing data to continue.');
       setData(res);
       setTrendsVersion(version => version + 1);
-      if (orgRes) {
-        setDepartments(orgRes.departments ?? []);
-      }
       const resolvedPlanId =
         (preferredPlanId && res.plans.some((p) => p.id === preferredPlanId) ? preferredPlanId : null) ??
         (selectedPlanId && res.plans.some((p) => p.id === selectedPlanId) ? selectedPlanId : null) ??
@@ -818,12 +816,14 @@ export function AccountingTariffsView({
         return defaultPeriod?.id ?? null;
       });
     } catch (err) {
+      if (controller.signal.aborted) return;
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load tariff and billing configuration');
     }
   }
 
   useEffect(() => {
-    loadData();
+    void loadData();
+    return () => billingRequest.current?.abort();
   }, []);
 
   useEffect(() => {
@@ -857,10 +857,10 @@ export function AccountingTariffsView({
       setMarkupError('Enter a markup from 0% to 300%.');
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     const timer = setTimeout(() => {
       apiFetch<MarkupPreviewResponse>('/api/v1/accounting/markup-preview', {
-        method: 'POST',
+        method: 'POST', signal: controller.signal,
         body: JSON.stringify({
           periodId: selectedPeriodId ?? undefined,
           callType: markupCallType,
@@ -868,14 +868,14 @@ export function AccountingTariffsView({
         }),
       })
         .then((res) => {
-          if (!cancelled) setMarkupPreview(res);
+          if (!controller.signal.aborted) setMarkupPreview(res);
         })
         .catch((err) => {
-          if (!cancelled) setMarkupError(err instanceof Error ? err.message : 'Unable to preview markup.');
+          if (!controller.signal.aborted) setMarkupError(err instanceof Error ? err.message : 'Unable to preview markup.');
         });
     }, 150);
     return () => {
-      cancelled = true;
+      controller.abort();
       clearTimeout(timer);
     };
   }, [mode, data, selectedPeriodId, markupCallType, markupPct, markupRetry]);
@@ -1053,7 +1053,7 @@ export function AccountingTariffsView({
 
   async function handleCreateAdjustment(e: FormEvent) {
     e.preventDefault();
-    if (!currentPeriod || periodLocked || savingAdjustment) return;
+    if (!currentPeriod || periodLocked || savingAdjustment || missingDepartment) return;
     const id = currentPeriod.id;
     setSavingAdjustment(true);
     setNotice('');
@@ -1491,6 +1491,9 @@ export function AccountingTariffsView({
         </button>
       </div> : <span role="status">Loading chargeback…</span>;
   const adjustment = (currentPeriod && adjustmentDrafts[currentPeriod.id]) ?? { departmentId: '', amount: '', reason: '' };
+  const { departments } = data;
+  const missingDepartment = adjustment.departmentId !== '' &&
+    !departments.some(d => String(d.id) === adjustment.departmentId);
   const periodAdjustments = chargeback?.adjustments ?? data.adjustments.filter((a) => !currentPeriod || a.period_code === currentPeriod.period_code);
   const statementRow =
     statementDeptId !== null && chargeback
@@ -2323,7 +2326,10 @@ export function AccountingTariffsView({
                       onSubmit={handleCreateAdjustment}
                       className="p-4 border-t border-[var(--glass-line)] glass-subsurface flex flex-wrap items-end gap-2.5 text-xs"
                     >
-                      <label className="flex flex-col gap-1 min-w-[130px]">
+                      {missingDepartment && <p role="alert" className="basis-full text-red-700 dark:text-red-300">
+                        The selected department is no longer available. Choose where to apply this adjustment.
+                      </p>}
+                      <label className="flex flex-col gap-1 min-w-[130px] max-w-full">
                         <span className="text-[11px] text-slate-600 dark:text-slate-400">Department</span>
                         <select
                           value={adjustment.departmentId}
@@ -2331,6 +2337,7 @@ export function AccountingTariffsView({
                           onChange={(e) => updateAdjustment('departmentId', e.target.value)}
                           className="glass-input px-2.5 py-1.5 rounded-[11px] disabled:opacity-60"
                         >
+                          {missingDepartment && <option value={adjustment.departmentId} disabled>Unavailable department</option>}
                           <option value="">Enterprise-wide</option>
                           {departments.map((d) => (
                             <option key={d.id} value={String(d.id)}>
@@ -2372,7 +2379,7 @@ export function AccountingTariffsView({
                       </label>
                       <button
                         type="submit"
-                        disabled={periodLocked || savingAdjustment}
+                        disabled={periodLocked || savingAdjustment || missingDepartment}
                         className="glass-btn-secondary px-3.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                       >
                         {savingAdjustment ? 'Adding…' : 'Add'}

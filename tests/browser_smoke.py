@@ -882,12 +882,19 @@ def check_ui(page, url, password):
 
     page.route("**/accounting/chargeback?*", lambda route: route.fulfill(
         status=503, json={"error": "Chargeback offline"}), times=1)
+    # Adjustment targets come from the scoped billing response, even during a directory outage.
+    def directory_offline(route):
+        route.fulfill(status=503, json={"error": "Directory offline"})
+    page.route("**/organization", directory_offline)
     button("Call Accounting").click()
     expect(button("Retry chargeback")).to_be_visible()
     expect(button("Lock period")).to_be_disabled()
     with page.expect_response("**/accounting/chargeback?*") as loaded:
         button("Retry chargeback").click()
     period_id = loaded.value.json()["period"]["id"]
+    adjustment_form = page.get_by_placeholder("-50.00").locator("xpath=ancestor::form")
+    expect(adjustment_form.locator("select option")).to_contain_text(["Enterprise-wide", "IT Infrastructure"])
+    page.unroute("**/organization", directory_offline)
     expect(button("Lock period")).to_be_enabled()
     bulk = page.get_by_role("heading", name="Markup change preview").locator("xpath=ancestor::section[1]")
     expect(bulk).to_contain_text("Active markups range from 18% to 20%")

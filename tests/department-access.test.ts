@@ -81,6 +81,10 @@ it('limits calls, chargebacks, directory, PBX coverage and tariff adjustments to
   expect(charges.adjustments).toMatchObject([{ department_id: own }]);
   expect((await op.json('/organization')).departments).toMatchObject([{ id: own }]);
   const tariffs = await op.json('/tariffs');
+  expect(tariffs.departments).toEqual([{ id: own, name: 'Own' }]);
+  expect((await admin.json('/tariffs')).departments).toEqual(expect.arrayContaining([
+    { id: own, name: 'Own' }, { id: other, name: 'Other' },
+  ]));
   expect(tariffs.adjustments).toMatchObject([{ department_id: own }]);
   expect(tariffs.ratedCallCounts.IDD).toBe(1);
   const days = Object.values((await op.json('/pbx')).coverage).flat() as Array<{ hours: Array<{ count: number }> }>;
@@ -131,6 +135,7 @@ it('requires a department at creation and lets only a Super Administrator assign
   expect((await admin.request('/admin/users', { username: 'newuser', fullName: 'Test User', email: 'new@example.test',
     role: 'Supervisor', password: 'TestOnly123!' })).status).toBe(400);
   expect((await unassigned.json('/calls')).total).toBe(0);
+  expect((await unassigned.json('/tariffs')).departments).toEqual([]);
   expect((await unassigned.json('/reports/preview', filters)).totalCalls).toBe(0);
   expect((await unassigned.json('/alerts')).events).toEqual([]);
   const url = '/admin/users/' + unassigned.id + '/department';
