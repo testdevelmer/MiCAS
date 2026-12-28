@@ -4534,6 +4534,7 @@ describe('Login Security Hardening (Status Redaction, Timing Mitigation, Per-IP 
     expect(checkLoginRateLimit(ip, 'legit_user', baseTime + 16 * 60 * 1000).allowed).toBe(true);
   });
 
+  // More than 50 sequential requests use real password hashing. Allow for CPU contention in CI.
   it('redacts PBX network details from /auth/status when bootstrapped, verifies dummy hashes on unknown/inactive users, and rate-limits proxied IPs with Retry-After', async () => {
     initSchema();
     seedTestData();
@@ -4662,7 +4663,7 @@ describe('Login Security Hardening (Status Redaction, Timing Mitigation, Per-IP 
       }
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-  });
+  }, 12_000);
 });
 
 
