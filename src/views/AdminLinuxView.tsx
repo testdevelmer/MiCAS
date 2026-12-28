@@ -43,6 +43,22 @@ interface DataRetentionPolicy {
   lastRunSummary: string | null;
 }
 
+const retentionFields = [
+  { key: 'rawRecordsDays', id: 'raw-days', label: 'Raw SMDR (Days)', min: 7, max: 3650 },
+  { key: 'callRecordsDays', id: 'call-days', label: 'Call Records (Days)', min: 30, max: 3650 },
+  { key: 'eventsAndAlertsDays', id: 'events-days', label: 'Alerts & Events (Days)', min: 7, max: 3650 },
+  { key: 'auditLogsDays', id: 'audit-days', label: 'Audit Logs (Days)', min: 90, max: 3650 },
+  { key: 'spoolRetentionDays', id: 'spool-days', label: 'Disk Spool (Days)', min: 1, max: 3650 },
+  { key: 'backupRetentionCount', id: 'backup-count', label: 'Keep DB Backups', min: 3, max: 365 },
+] as const;
+type RetentionKey = typeof retentionFields[number]['key'];
+type RetentionDraft = Omit<DataRetentionPolicy, RetentionKey> & Record<RetentionKey, string | number>;
+
+function invalidRetentionValue(value: string | number, min: number, max: number) {
+  const n = Number(value);
+  return value === '' || !Number.isInteger(n) || (n !== 0 && (n < min || n > max));
+}
+
 interface DataRetentionPreview {
   previewId: string;
   checkedAt: string;
@@ -104,7 +120,8 @@ interface AdminOverview {
     status?: string;
   }>;
   archives?: ArchiveFileItem[];
-  retentionPolicy?: DataRetentionPolicy;
+  retentionPolicy: DataRetentionPolicy;
+  retentionRevision: string;
   services?: Array<{
     unit: string;
     fn: string;
@@ -244,7 +261,12 @@ export function AdminLinuxView({
   const [resetSaving, setResetSaving] = useState(false);
 
   // Retention & archival state
-  const [retentionPolicy, setRetentionPolicy] = useState<DataRetentionPolicy>(DEFAULT_RETENTION_POLICY);
+  const [retentionPolicy, setRetentionPolicy] = useState<RetentionDraft>(DEFAULT_RETENTION_POLICY);
+  const [draftRevision, setDraftRevision] = useState('');
+  const [retentionNotice, setRetentionNotice] = useState('');
+  const runButton = useRef<HTMLButtonElement>(null);
+  const cancelRunButton = useRef<HTMLButtonElement>(null);
+  const restoreRunFocus = useRef(false);
   const [retentionPreview, setRetentionPreview] = useState<DataRetentionPreview | null>(null);
   const [archives, setArchives] = useState<ArchiveFileItem[]>([]);
   const [retentionError, setRetentionError] = useState('');
@@ -261,6 +283,28 @@ export function AdminLinuxView({
   const overviewRequest = useRef(0);
   const [retentionEdited, setRetentionEdited] = useState(false);
   const retentionRevision = useRef(0);
+  const retentionConflict = Boolean(data && draftRevision !== data.retentionRevision);
+  const invalidField = retentionFields.find(({ key, min, max }) => invalidRetentionValue(retentionPolicy[key], min, max));
+  const blockRetention = retentionBusy || retentionConflict || Boolean(invalidField) || !draftRevision;
+  useEffect(() => {
+    if (retentionBusy || subTab !== 'backups') return;
+    if (confirmRetentionRun) cancelRunButton.current?.focus();
+    else if (restoreRunFocus.current) runButton.current?.focus();
+    restoreRunFocus.current = false;
+  }, [confirmRetentionRun, retentionBusy, subTab]);
+
+  function restoreSavedRetention() {
+    if (!data) return;
+    retentionRevision.current++;
+    setRetentionPolicy(data.retentionPolicy);
+    setDraftRevision(data.retentionRevision);
+    setRetentionEdited(false);
+    setRetentionPreview(null);
+    setConfirmRetentionRun(false);
+    setRetentionError('');
+    setRetentionNotice('');
+  }
+
   const [departmentDrafts, setDepartmentDrafts] = useState<Record<number, { original: number | null; value: string }>>({});
   const changingAccess = assigningDeptUserId !== null || togglingUserId !== null;
   useUnsavedChanges(Boolean(username || fullName || email || password || departmentId || resetNewPassword || resetConfirmPassword ||
@@ -271,14 +315,8 @@ export function AdminLinuxView({
     const policyRevision = retentionRevision.current;
     const revision = themeRevision.current;
     try {
-      const [res, ret] = await Promise.all([
-        apiFetch<AdminOverview>('/api/v1/admin/overview'),
-        apiFetch<{
-          policy: DataRetentionPolicy;
-          archives: ArchiveFileItem[];
-          preview: DataRetentionPreview;
-        }>('/api/v1/admin/retention').catch(() => null),
-      ]);
+      // A preview scans historical records and disk captures. Only calculate it on request.
+      const res = await apiFetch<AdminOverview>('/api/v1/admin/overview');
       if (request !== overviewRequest.current) return;
       setData(res);
       setDepartmentDrafts(drafts => {
@@ -290,18 +328,15 @@ export function AdminLinuxView({
         }
         return next;
       });
-      setArchives(ret?.archives ?? res.archives ?? []);
-      // Account and backup refreshes must not replace an in-progress retention policy.
-      if (!retentionEdited && policyRevision === retentionRevision.current) {
-        setConfirmRetentionRun(false);
-        if (ret) {
-          setRetentionError('');
-          setRetentionPolicy(ret.policy);
-          setRetentionPreview(ret.preview);
-        } else {
+      setArchives(res.archives ?? []);
+      if (policyRevision === retentionRevision.current) {
+        if (!retentionEdited) {
+          setRetentionPolicy(res.retentionPolicy);
+          setDraftRevision(res.retentionRevision);
+        }
+        if (res.retentionRevision !== draftRevision) {
+          setConfirmRetentionRun(false);
           setRetentionPreview(null);
-          setRetentionError('Retention preview unavailable. Retry Preview Impact before running a purge.');
-          if (res.retentionPolicy) setRetentionPolicy(res.retentionPolicy);
         }
       }
       if (res.uiTheme && revision === themeRevision.current && !themeSaving) {
@@ -653,35 +688,44 @@ export function AdminLinuxView({
     }
   }
 
-  function retentionPayload(policy: DataRetentionPolicy) {
+  function retentionPayload(policy: RetentionDraft) {
     return {
       enabled: policy.enabled,
-      rawRecordsDays: policy.rawRecordsDays,
-      callRecordsDays: policy.callRecordsDays,
-      eventsAndAlertsDays: policy.eventsAndAlertsDays,
-      auditLogsDays: policy.auditLogsDays,
-      spoolRetentionDays: policy.spoolRetentionDays,
-      backupRetentionCount: policy.backupRetentionCount,
+      rawRecordsDays: Number(policy.rawRecordsDays),
+      callRecordsDays: Number(policy.callRecordsDays),
+      eventsAndAlertsDays: Number(policy.eventsAndAlertsDays),
+      auditLogsDays: Number(policy.auditLogsDays),
+      spoolRetentionDays: Number(policy.spoolRetentionDays),
+      backupRetentionCount: Number(policy.backupRetentionCount),
       archiveBeforePurge: policy.archiveBeforePurge,
     };
   }
 
+  async function retentionFailure(err: unknown) {
+    setRetentionPreview(null);
+    setConfirmRetentionRun(false);
+    setRetentionError(err instanceof Error ? err.message : 'Unable to complete the retention request.');
+    if (err instanceof ApiError && err.status === 409) await loadOverview();
+  }
+
   async function handlePreviewRetention(confirmRun = false) {
+    if (blockRetention) return;
     setConfirmRetentionRun(false);
     setRetentionPreview(null);
     setRetentionLoading(true);
     setRetentionError('');
+    setRetentionNotice('');
     setErrorMsg('');
     try {
       const preview = await apiFetch<DataRetentionPreview>('/api/v1/admin/retention/preview', {
         method: 'POST',
-        body: JSON.stringify(retentionPayload(retentionPolicy)),
+        body: JSON.stringify({ ...retentionPayload(retentionPolicy), expectedRevision: draftRevision }),
       });
       setRetentionPreview(preview);
       setConfirmRetentionRun(confirmRun && Boolean(preview.previewId));
       if (confirmRun && !preview.previewId) setRetentionError('The server could not verify the preview. Refresh and try again.');
     } catch (err) {
-      setRetentionError(err instanceof Error ? err.message : 'Failed to preview data retention impact');
+      await retentionFailure(err);
     } finally {
       setRetentionLoading(false);
     }
@@ -689,60 +733,60 @@ export function AdminLinuxView({
 
   async function handleSaveRetentionPolicy(e: FormEvent) {
     e.preventDefault();
-    setNotice('');
-    setErrorMsg('');
+    if (blockRetention || isAuditor) return;
+    setConfirmRetentionRun(false);
+    setRetentionError('');
+    setRetentionNotice('');
     setRetentionSaving(true);
     try {
-      const res = await apiFetch<{ policy: DataRetentionPolicy; preview: DataRetentionPreview }>(
+      const res = await apiFetch<{ policy: DataRetentionPolicy; preview: DataRetentionPreview; retentionRevision: string }>(
         '/api/v1/admin/retention',
         {
           method: 'PUT',
-          body: JSON.stringify(retentionPayload(retentionPolicy)),
+          body: JSON.stringify({ ...retentionPayload(retentionPolicy), expectedRevision: draftRevision }),
         }
       );
+      retentionRevision.current++;
+      setData(prev => prev && ({ ...prev, retentionPolicy: res.policy, retentionRevision: res.retentionRevision }));
+      setDraftRevision(res.retentionRevision);
       setRetentionEdited(false);
       setRetentionPolicy(res.policy);
       setRetentionPreview(res.preview);
-      setConfirmRetentionRun(false);
-      setNotice(
-        res.policy.enabled
-          ? 'Saved automatic daily data retention & archival policy.'
-          : 'Saved data retention policy (scheduled daily cleanup disabled).'
-      );
-      await loadOverview();
+      setRetentionNotice(res.policy.enabled ? 'Daily retention policy saved.' : 'Policy saved. Scheduled cleanup is off.');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save retention policy');
+      await retentionFailure(err);
     } finally {
       setRetentionSaving(false);
     }
   }
 
   async function handleRunRetentionNow() {
-    if (!confirmRetentionRun || !retentionPreview?.previewId || retentionBusy) return;
+    if (!confirmRetentionRun || !retentionPreview?.previewId || blockRetention || isAuditor) return;
     setConfirmRetentionRun(false);
-    setNotice('');
-    setErrorMsg('');
     setRetentionRunning(true);
     setRetentionError('');
+    restoreRunFocus.current = true;
     try {
       const res = await apiFetch<{
-        result: { summary: string; archiveFileName: string | null };
+        result: { summary: string; warning?: string };
         policy: DataRetentionPolicy;
-        archives: ArchiveFileItem[];
-        preview: DataRetentionPreview;
+        archives?: ArchiveFileItem[];
+        preview: DataRetentionPreview | null;
       }>('/api/v1/admin/retention/run', {
         method: 'POST',
         body: JSON.stringify({ ...retentionPayload(retentionPreview.policy), previewId: retentionPreview.previewId }),
       });
-      setRetentionEdited(false);
-      setRetentionPolicy(res.policy);
-      setArchives(res.archives ?? []);
-      setRetentionPreview(res.preview);
-      setNotice(res.result.summary);
+      // Running a one-off selection updates history, never the saved schedule.
+      setRetentionPolicy(prev => retentionEdited
+        ? { ...prev, lastRunAt: res.policy.lastRunAt, lastRunSummary: res.policy.lastRunSummary }
+        : res.policy);
+      if (res.archives) setArchives(res.archives);
+      setRetentionPreview(retentionEdited ? null : res.preview);
+      setRetentionNotice(retentionEdited ? 'Manual run completed. Your draft is still unsaved.' : 'Manual run completed.');
+      setRetentionError(res.result.warning ?? '');
       await loadOverview();
     } catch (err) {
-      setRetentionPreview(null);
-      setRetentionError(err instanceof Error ? err.message : 'Data retention archival run failed');
+      await retentionFailure(err);
     } finally {
       setRetentionRunning(false);
     }
@@ -1567,10 +1611,13 @@ export function AdminLinuxView({
           {/* Automated Data Retention & Archival + Archives Table */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <form
+              aria-label="Data retention policy"
+              aria-busy={retentionBusy}
               onSubmit={handleSaveRetentionPolicy}
               onChange={() => {
                 retentionRevision.current++;
                 setRetentionEdited(true);
+                setRetentionNotice('');
                 setConfirmRetentionRun(false);
                 setRetentionError('');
                 setRetentionPreview(null);
@@ -1638,127 +1685,66 @@ export function AdminLinuxView({
                 </label>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-                <div>
-                  <label htmlFor="retention-raw-days" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
-                    Raw SMDR (Days)
-                  </label>
-                  <input
-                    id="retention-raw-days"
-                    type="number"
-                    min={0}
-                    max={3650}
-                    disabled={isAuditor || retentionBusy}
-                    value={retentionPolicy.rawRecordsDays}
-                    onChange={(e) => {
-                      const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
-                      setRetentionPolicy((prev) => ({ ...prev, rawRecordsDays: next }));
-                    }}
-                    className="glass-input w-full px-2.5 py-1.5 font-mono tabular-nums"
-                  />
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">0 = Forever · min 7d</div>
-                </div>
-
-                <div>
-                  <label htmlFor="retention-call-days" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
-                    Call Records (Days)
-                  </label>
-                  <input
-                    id="retention-call-days"
-                    type="number"
-                    min={0}
-                    max={3650}
-                    disabled={isAuditor || retentionBusy}
-                    value={retentionPolicy.callRecordsDays}
-                    onChange={(e) => {
-                      const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
-                      setRetentionPolicy((prev) => ({ ...prev, callRecordsDays: next }));
-                    }}
-                    className="glass-input w-full px-2.5 py-1.5 font-mono tabular-nums"
-                  />
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">0 = Forever · min 30d</div>
-                </div>
-
-                <div>
-                  <label htmlFor="retention-events-days" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
-                    Alerts &amp; Events (Days)
-                  </label>
-                  <input
-                    id="retention-events-days"
-                    type="number"
-                    min={0}
-                    max={3650}
-                    disabled={isAuditor || retentionBusy}
-                    value={retentionPolicy.eventsAndAlertsDays}
-                    onChange={(e) => {
-                      const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
-                      setRetentionPolicy((prev) => ({ ...prev, eventsAndAlertsDays: next }));
-                    }}
-                    className="glass-input w-full px-2.5 py-1.5 font-mono tabular-nums"
-                  />
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">0 = Forever · min 7d</div>
-                </div>
-
-                <div>
-                  <label htmlFor="retention-audit-days" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
-                    Audit Logs (Days)
-                  </label>
-                  <input
-                    id="retention-audit-days"
-                    type="number"
-                    min={0}
-                    max={3650}
-                    disabled={isAuditor || retentionBusy}
-                    value={retentionPolicy.auditLogsDays}
-                    onChange={(e) => {
-                      const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
-                      setRetentionPolicy((prev) => ({ ...prev, auditLogsDays: next }));
-                    }}
-                    className="glass-input w-full px-2.5 py-1.5 font-mono tabular-nums"
-                  />
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">0 = Forever · min 90d</div>
-                </div>
-
-                <div>
-                  <label htmlFor="retention-spool-days" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
-                    Disk Spool (Days)
-                  </label>
-                  <input
-                    id="retention-spool-days"
-                    type="number"
-                    min={0}
-                    max={3650}
-                    disabled={isAuditor || retentionBusy}
-                    value={retentionPolicy.spoolRetentionDays}
-                    onChange={(e) => {
-                      const next = Math.max(0, Math.min(3650, Number(e.target.value) || 0));
-                      setRetentionPolicy((prev) => ({ ...prev, spoolRetentionDays: next }));
-                    }}
-                    className="glass-input w-full px-2.5 py-1.5 font-mono tabular-nums"
-                  />
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">0 = Forever · min 1d</div>
-                </div>
-
-                <div>
-                  <label htmlFor="retention-backup-count" className="block text-slate-600 dark:text-slate-400 mb-1 font-medium">
-                    Keep DB Backups
-                  </label>
-                  <input
-                    id="retention-backup-count"
-                    type="number"
-                    min={0}
-                    max={365}
-                    disabled={isAuditor || retentionBusy}
-                    value={retentionPolicy.backupRetentionCount}
-                    onChange={(e) => {
-                      const next = Math.max(0, Math.min(365, Number(e.target.value) || 0));
-                      setRetentionPolicy((prev) => ({ ...prev, backupRetentionCount: next }));
-                    }}
-                    className="glass-input w-full px-2.5 py-1.5 font-mono tabular-nums"
-                  />
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">0 = Unlimited · min 3</div>
-                </div>
+              <p id="retention-unlimited" className="text-slate-600 dark:text-slate-300">
+                Enter 0 to keep all records or files in that category indefinitely.
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                {retentionFields.map(({ key, id, label, min, max }) => {
+                  const invalid = invalidRetentionValue(retentionPolicy[key], min, max);
+                  return (
+                    <div key={key} className="flex flex-col min-w-0">
+                      <label htmlFor={`retention-${id}`} className="flex-1 text-slate-600 dark:text-slate-400 mb-1 font-medium">
+                        {label}
+                      </label>
+                      <input
+                        id={`retention-${id}`}
+                        type="number"
+                        required
+                        min={0}
+                        max={max}
+                        disabled={isAuditor || retentionBusy}
+                        aria-invalid={invalid}
+                        aria-describedby={`retention-${id}-hint retention-unlimited`}
+                        value={retentionPolicy[key]}
+                        onChange={event => {
+                          const value = event.target.value;
+                          setRetentionPolicy(prev => ({ ...prev, [key]: value }));
+                        }}
+                        className="glass-input w-full min-w-0 px-2.5 py-1.5 font-mono tabular-nums"
+                      />
+                      <span id={`retention-${id}-hint`} className={`mt-1 text-[11px] ${invalid
+                        ? 'text-red-700 dark:text-red-300' : 'text-slate-600 dark:text-slate-400'}`}>
+                        {invalid ? `Enter 0 or a whole number from ${min} to ${max}.` : `0 or ${min}–${max}`}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
+
+              {retentionConflict && (
+                <div className="glass-notice p-3 rounded-[12px] space-y-2">
+                  <p role="alert">The saved policy changed. Compare the latest settings with your draft above.</p>
+                  <ul className="space-y-1">
+                    <li>Daily cleanup {data.retentionPolicy.enabled ? 'on' : 'off'}</li>
+                    <li>Archive before purge {data.retentionPolicy.archiveBeforePurge ? 'on' : 'off'}</li>
+                    {retentionFields.map(({ key, label }) => (
+                      <li key={key}>{label} · {data.retentionPolicy[key] || 'Unlimited'}</li>
+                    ))}
+                  </ul>
+                  <div className="flex flex-wrap gap-3">
+                    <button type="button" disabled={retentionBusy} className="underline" onClick={restoreSavedRetention}>
+                      Use saved policy
+                    </button>
+                    <button type="button" disabled={retentionBusy} className="underline" onClick={() => {
+                      setDraftRevision(data.retentionRevision);
+                      setRetentionPreview(null);
+                      setConfirmRetentionRun(false);
+                      setRetentionError('');
+                      setRetentionNotice('Draft retained. Preview the impact before running or saving.');
+                    }}>Keep my draft</button>
+                  </div>
+                </div>
+              )}
 
               {retentionPreview && (
                 <div className="glass-subsurface border rounded-[14px] p-3.5 space-y-2">
@@ -1800,7 +1786,8 @@ export function AdminLinuxView({
                 </div>
               )}
 
-              {retentionError && (
+              {retentionNotice && <p role="status">{retentionNotice}</p>}
+              {retentionError && !retentionConflict && (
                 <p role="alert" className="text-red-700 dark:text-red-300">{retentionError}</p>
               )}
               {retentionPolicy.lastRunSummary && (
@@ -1813,7 +1800,7 @@ export function AdminLinuxView({
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
-                  disabled={retentionBusy}
+                  disabled={blockRetention}
                   onClick={() => handlePreviewRetention()}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium disabled:opacity-60"
                 >
@@ -1825,7 +1812,7 @@ export function AdminLinuxView({
                   <>
                     <button
                       type="submit"
-                      disabled={retentionBusy}
+                      disabled={blockRetention}
                       className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                     >
                       <Check aria-hidden="true" className="w-3.5 h-3.5" />
@@ -1835,26 +1822,34 @@ export function AdminLinuxView({
                     {!confirmRetentionRun || !retentionPreview ? (
                       <button
                         type="button"
-                        disabled={retentionBusy}
+                        disabled={blockRetention}
+                        ref={runButton}
                         onClick={() => handlePreviewRetention(true)}
                         className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium"
                       >
                         <Play aria-hidden="true" className="w-3.5 h-3.5" />
-                        <span>Run Archival &amp; Purge Now</span>
+                        <span>{retentionRunning ? 'Running…' : 'Run Archival & Purge Now'}</span>
                       </button>
                     ) : (
-                      <div className="flex flex-wrap items-center gap-2 glass-notice px-3 py-1.5 rounded-[11px]">
-                        <span className="font-medium text-slate-900 dark:text-slate-100">
+                      <div role="group" aria-labelledby="retention-review" className="flex flex-wrap items-center gap-2 glass-notice px-3 py-2 rounded-[11px]"
+                        onKeyDown={event => {
+                          if (event.key === 'Escape') {
+                            restoreRunFocus.current = true;
+                            setConfirmRetentionRun(false);
+                          }
+                        }}>
+                        <span id="retention-review" className="font-medium text-slate-900 dark:text-slate-100">
+                          {retentionEdited && 'This one-time run uses your draft and leaves the saved schedule unchanged. '}
                           Delete {retentionPreview.totalDatabaseRows.toLocaleString()} database row(s),{' '}
                           {retentionPreview.counts.backupsToPrune} backup(s) and{' '}
                           {retentionPreview.counts.spoolSegmentsToPrune ?? 0} spool segment(s)?{' '}
-                          {retentionPreview.policy.archiveBeforePurge
+                          {retentionPreview.totalDatabaseRows > 0 && (retentionPreview.policy.archiveBeforePurge
                             ? 'Database rows will be archived first.'
-                            : 'No archive will be created.'}
+                            : 'No archive will be created.')}
                         </span>
                         <button
                           type="button"
-                          disabled={retentionBusy}
+                          disabled={blockRetention}
                           onClick={handleRunRetentionNow}
                           className="glass-btn-primary px-2.5 py-1 rounded-[9px] font-semibold disabled:opacity-60"
                         >
@@ -1863,7 +1858,12 @@ export function AdminLinuxView({
                         <button
                           type="button"
                           disabled={retentionBusy}
-                          onClick={() => setConfirmRetentionRun(false)}
+                          aria-describedby="retention-review"
+                          ref={cancelRunButton}
+                          onClick={() => {
+                            restoreRunFocus.current = true;
+                            setConfirmRetentionRun(false);
+                          }}
                           className="glass-btn-secondary px-2.5 py-1 rounded-[9px] font-medium"
                         >
                           Cancel
@@ -1873,6 +1873,11 @@ export function AdminLinuxView({
                   </>
                 )}
               </div>
+              {retentionEdited && !retentionConflict && (
+                <button type="button" className="underline" disabled={retentionBusy} onClick={restoreSavedRetention}>
+                  Discard retention draft
+                </button>
+              )}
             </form>
 
             {/* Generated .json.gz Archives Table */}

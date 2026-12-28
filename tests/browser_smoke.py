@@ -613,6 +613,58 @@ def check_ui(page, url, password):
     button("Preview Impact").click()
     expect(page.get_by_text("Dry-Run Retention Impact Preview")).to_be_visible()
 
+    # The form must never turn blank or out-of-range input into another deletion rule.
+    resize(320)
+    retention = page.get_by_role("form", name="Data retention policy")
+    raw_days = retention.get_by_label("Raw SMDR (Days)")
+    run_now = button("Run Archival & Purge Now")
+    save_retention = button("Save Retention Policy")
+    for value in ("", "1", "7.5", "3651"):
+        raw_days.fill(value)
+        expect(raw_days).to_have_value(value)
+        expect(raw_days).to_have_attribute("aria-invalid", "true")
+        expect(button("Preview Impact")).to_be_disabled()
+        expect(save_retention).to_be_disabled()
+        expect(run_now).to_be_disabled()
+    raw_days.fill("87")
+    policy_url = url + "/api/v1/admin/retention"
+    previous = page.request.get(policy_url, headers=headers).json()
+    assert page.request.put(policy_url, headers=headers, data={
+        "expectedRevision": previous["retentionRevision"], "rawRecordsDays": 99,
+    }).ok
+    with page.expect_response(policy_url) as stale_save:
+        save_retention.click()
+    assert stale_save.value.status == 409
+    expect(retention.get_by_role("alert")).to_contain_text("saved policy changed")
+    expect(raw_days).to_have_value("87")
+    expect(run_now).to_be_disabled()
+    button("Keep my draft").click()
+    with page.expect_response(policy_url) as saved_settings:
+        save_retention.click()
+    assert saved_settings.value.ok and saved_settings.value.json()["policy"]["rawRecordsDays"] == 87
+    expect(button("Discard retention draft")).to_have_count(0)
+    # Use only a no-op selection in the disposable database.
+    for field in retention.get_by_role("spinbutton").all():
+        field.fill("0")
+    run_now.click()
+    expect(retention.get_by_role("button", name="Cancel")).to_be_focused()
+    assert retention.evaluate("el => el.scrollWidth <= el.clientWidth")
+    page.keyboard.press("Escape")
+    expect(run_now).to_be_focused()
+    with page.expect_response("**/admin/retention/preview") as empty_preview:
+        run_now.click()
+    selection = empty_preview.value.json()
+    assert selection["totalDatabaseRows"] == selection["counts"]["backupsToPrune"] == selection["counts"]["spoolSegmentsToPrune"] == 0
+    with page.expect_response("**/admin/retention/run") as manual:
+        button("Confirm Run").click()
+    assert manual.value.ok and manual.value.json()["policy"]["rawRecordsDays"] == 87
+    expect(retention.get_by_role("status")).to_contain_text("still unsaved")
+    expect(raw_days).to_have_value("0")
+    expect(run_now).to_be_focused()
+    button("Discard retention draft").click()
+    expect(raw_days).to_have_value("87")
+    resize(1440)
+
     # Saving a shared style must neither publish our private choice nor reset it.
     page.get_by_role("tab", name="System & Appearance").click()
     defaults = page.get_by_role("group", name="Default color mode")
