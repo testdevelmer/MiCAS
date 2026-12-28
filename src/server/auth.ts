@@ -270,9 +270,10 @@ export function logAudit(
   action: string,
   entityType: string,
   entityId: string | number | null,
-  details: string
+  details: string,
+  connection = db
 ): void {
-  db.prepare(
+  connection.prepare(
     'INSERT INTO audit_logs (username, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?)'
   ).run(username, action, entityType, entityId !== null ? String(entityId) : null, details);
 }

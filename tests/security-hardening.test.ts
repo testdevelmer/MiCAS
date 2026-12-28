@@ -892,6 +892,10 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
         counts: { calls: number; pbxSystems: number; users: number };
       };
       expect(validRestoreJson.ok).toBe(true);
+      const audit = db.prepare("SELECT details FROM audit_logs WHERE action = 'RESTORE_BACKUP' AND entity_id = ?")
+        .pluck().all('downloaded-snapshot.db');
+      expect(audit).toEqual([expect.stringContaining(validRestoreJson.preRestoreFileName)]);
+      expect(fs.existsSync(path.join(BACKUPS_DIR, validRestoreJson.preRestoreFileName))).toBe(true);
       expect(validRestoreJson.preRestoreFileName.endsWith('.db')).toBe(true);
       expect(validRestoreJson.counts.pbxSystems).toBeGreaterThanOrEqual(1);
       expect(validRestoreJson.counts.users).toBeGreaterThanOrEqual(1);

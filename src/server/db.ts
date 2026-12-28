@@ -1252,8 +1252,17 @@ function migrateAlertRuleDefaults(db: Database.Database): void {
 
 const REQUIRED_BACKUP_TABLES = ['enterprises', 'sites', 'pbx_systems', 'users', 'logical_calls', 'alert_rules'];
 
+export class BackupValidationError extends Error {}
+
 export function validateBackupDatabaseFile(candidatePath: string): void {
-  checkSnapshot(candidatePath, true);
+  try {
+    checkSnapshot(candidatePath, true);
+  } catch (err) {
+    if (['SQLITE_NOTADB', 'SQLITE_CORRUPT', 'SQLITE_ERROR'].includes((err as { code?: string }).code ?? '')) {
+      throw new BackupValidationError('The uploaded SQLite database is unreadable.');
+    }
+    throw err;
+  }
 }
 
 function checkSnapshot(candidatePath: string, checkReferences: boolean): void {
@@ -1262,7 +1271,7 @@ function checkSnapshot(candidatePath: string, checkReferences: boolean): void {
   try {
     const bytesRead = fs.readSync(fd, headerBuf, 0, 16, 0);
     if (bytesRead < 16 || headerBuf.toString('utf8') !== 'SQLite format 3\0') {
-      throw new Error('Uploaded file is not a valid SQLite 3 database backup.');
+      throw new BackupValidationError('Uploaded file is not a valid SQLite 3 database backup.');
     }
   } finally {
     fs.closeSync(fd);
@@ -1272,10 +1281,10 @@ function checkSnapshot(candidatePath: string, checkReferences: boolean): void {
   try {
     const integrity = candidate.pragma('quick_check', { simple: true });
     if (integrity !== 'ok') {
-      throw new Error(`Backup integrity verification failed (${String(integrity)}).`);
+      throw new BackupValidationError(`Backup integrity verification failed (${String(integrity)}).`);
     }
     if (checkReferences && candidate.prepare('PRAGMA foreign_key_check').get()) {
-      throw new Error('Backup integrity verification failed (foreign key violation).');
+      throw new BackupValidationError('Backup integrity verification failed (foreign key violation).');
     }
     const tables = candidate
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -1283,7 +1292,7 @@ function checkSnapshot(candidatePath: string, checkReferences: boolean): void {
     const tableSet = new Set(tables.map((t) => t.name));
     const missing = REQUIRED_BACKUP_TABLES.filter((reqName) => !tableSet.has(reqName));
     if (missing.length > 0) {
-      throw new Error(`Uploaded database is missing required MiCAS tables (${missing.join(', ')}).`);
+      throw new BackupValidationError(`Uploaded database is missing required MiCAS tables (${missing.join(', ')}).`);
     }
   } finally {
     candidate.close();
@@ -1313,9 +1322,12 @@ export async function runDatabaseTask<T>(task: () => Promise<T>): Promise<T> {
 
 // Publish only complete snapshots. A partial file must never be available for
 // download or count towards the retention limit, even if the process stops.
-async function writeSnapshot(kind: 'backup' | 'pre-restore') {
+function snapshotName(kind: 'backup' | 'pre-restore') {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const fileName = `smdr-insight-${kind}-${stamp}-${crypto.randomUUID()}.db`;
+  return `smdr-insight-${kind}-${stamp}-${crypto.randomUUID()}.db`;
+}
+
+async function writeSnapshot(kind: 'backup' | 'pre-restore', fileName = snapshotName(kind)) {
   const dest = path.join(BACKUPS_DIR, fileName);
   const staging = fs.mkdtempSync(path.join(BACKUPS_DIR, '.snapshot-'));
   try {
@@ -1326,7 +1338,16 @@ async function writeSnapshot(kind: 'backup' | 'pre-restore') {
     fs.renameSync(temp, dest);
     return { fileName, dest };
   } finally {
-    fs.rmSync(staging, { recursive: true, force: true });
+    cleanStagingDirectory(staging);
+  }
+}
+
+// Cleanup must not turn an already installed database or published snapshot into a failed operation.
+function cleanStagingDirectory(directory: string) {
+  try {
+    fs.rmSync(directory, { recursive: true, force: true });
+  } catch (err) {
+    console.error('[DB] Could not remove temporary snapshot directory', { directory, code: (err as NodeJS.ErrnoException).code });
   }
 }
 
@@ -1334,13 +1355,23 @@ export function createDatabaseBackup() {
   return runDatabaseTask(() => writeSnapshot('backup'));
 }
 
-export async function restoreDatabaseFromBackupFile(candidatePath: string) {
+interface RestoreResult {
+  preRestoreFileName: string;
+  counts: { calls: number; pbxSystems: number; users: number };
+}
+
+interface RestoreHooks {
+  recordAudit?: (staged: Database.Database, result: RestoreResult) => void;
+  beforeCheckpoint?: () => void;
+}
+
+export async function restoreDatabaseFromBackupFile(candidatePath: string, hooks: RestoreHooks = {}) {
   if (restoreInProgress || activeDatabaseTasks > 0) {
     throw Object.assign(new Error('Wait for active database backups, report exports, or scheduled deliveries to finish.'), { status: 409 });
   }
   restoreInProgress = true;
   try {
-    return await replaceDatabaseFromBackup(candidatePath);
+    return await replaceDatabaseFromBackup(candidatePath, hooks);
   } finally {
     restoreInProgress = false;
   }
@@ -1365,16 +1396,33 @@ function verifyMigratedSchema(candidate: Database.Database) {
   if (candidate.prepare('PRAGMA foreign_key_check').get()) throw new Error('Foreign key violation after migration');
 }
 
-function prepareRestoredDatabase(candidatePath: string, stagedPath: string) {
+function prepareRestoredDatabase(candidatePath: string, stagedPath: string, hooks: RestoreHooks): RestoreResult {
   fs.copyFileSync(candidatePath, stagedPath);
   const staged = configureVerifiedDatabase(stagedPath);
   try {
-    initializeSchema(staged);
-    verifyMigratedSchema(staged);
+    try {
+      initializeSchema(staged);
+      verifyMigratedSchema(staged);
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code && !['SQLITE_ERROR', 'SQLITE_CORRUPT', 'SQLITE_NOTADB'].includes(code) && !code.startsWith('SQLITE_CONSTRAINT')) throw err;
+      throw new BackupValidationError(`Backup integrity verification failed (${err instanceof Error ? err.message : 'schema migration'}).`);
+    }
+    const result = {
+      preRestoreFileName: snapshotName('pre-restore'),
+      counts: {
+        calls: staged.prepare('SELECT COUNT(*) FROM logical_calls').pluck().get() as number,
+        pbxSystems: staged.prepare('SELECT COUNT(*) FROM pbx_systems').pluck().get() as number,
+        users: staged.prepare('SELECT COUNT(*) FROM users').pluck().get() as number,
+      },
+    };
+    // The audit and new session scope travel with the atomic replacement.
     staged.prepare("UPDATE system_settings SET value = ? WHERE key = 'spool_scope'").run(crypto.randomUUID());
-    staged.pragma('wal_checkpoint(TRUNCATE)');
-  } catch (err) {
-    throw Object.assign(new Error(`Backup integrity verification failed (${err instanceof Error ? err.message : 'schema migration'}).`), { status: 400 });
+    hooks.recordAudit?.(staged, result);
+    if (staged.pragma('wal_checkpoint(TRUNCATE)', { simple: true }) !== 0) {
+      throw new Error('Unable to checkpoint the staged database.');
+    }
+    return result;
   } finally {
     staged.close();
   }
@@ -1386,15 +1434,16 @@ export function removeSqliteSidecars(dbPath: string): void {
   }
 }
 
-async function replaceDatabaseFromBackup(candidatePath: string) {
+async function replaceDatabaseFromBackup(candidatePath: string, hooks: RestoreHooks) {
   validateBackupDatabaseFile(candidatePath);
   // Stage on the same filesystem so the final rename is atomic. No failed
   // migration or interrupted upload can truncate the running database.
   const staging = fs.mkdtempSync(path.join(DATA_DIR, '.restore-'));
   const stagedPath = path.join(staging, 'replacement.db');
   try {
-    prepareRestoredDatabase(candidatePath, stagedPath);
-    const { fileName: preRestoreFileName, dest: preRestorePath } = await writeSnapshot('pre-restore');
+    const result = prepareRestoredDatabase(candidatePath, stagedPath, hooks);
+    hooks.beforeCheckpoint?.();
+    const { dest: preRestorePath } = await writeSnapshot('pre-restore', result.preRestoreFileName);
     if (db.pragma('wal_checkpoint(TRUNCATE)', { simple: true }) !== 0) {
       throw Object.assign(new Error('Database is busy. Retry the restore shortly.'), { status: 409 });
     }
@@ -1420,11 +1469,8 @@ async function replaceDatabaseFromBackup(candidatePath: string) {
       throw err;
     }
 
-    const calls = db.prepare('SELECT COUNT(*) FROM logical_calls').pluck().get() as number;
-    const pbxSystems = db.prepare('SELECT COUNT(*) FROM pbx_systems').pluck().get() as number;
-    const users = db.prepare('SELECT COUNT(*) FROM users').pluck().get() as number;
-    return { preRestoreFileName, counts: { calls, pbxSystems, users } };
+    return result;
   } finally {
-    fs.rmSync(staging, { recursive: true, force: true });
+    cleanStagingDirectory(staging);
   }
 }

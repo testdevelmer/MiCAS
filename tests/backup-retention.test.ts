@@ -11,6 +11,7 @@ const dir = vi.hoisted(() => {
 
 import { ARCHIVES_DIR, BACKUPS_DIR, createDatabaseBackup, db, initSchema, restoreDatabaseFromBackupFile, spoolScope } from '../src/server/db.ts';
 import { getDataRetentionPolicy, listArchiveFiles, previewDataRetention, runDataRetention } from '../src/server/retention.ts';
+import { logAudit } from '../src/server/auth.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 
 beforeAll(() => {
@@ -142,6 +143,29 @@ it('leaves the live database open when a backup cannot be migrated', async () =>
   expect(db.open).toBe(true);
   expect(spoolScope).toBe(scope);
   expect(db.pragma('quick_check', { simple: true })).toBe('ok');
+});
+
+it('does not pause collectors or replace the live database when the staged audit fails', async () => {
+  const file = path.join(dir, 'audit-failure.db');
+  await db.backup(file);
+  const beforeCheckpoint = vi.fn();
+  const current = db;
+  const scope = spoolScope;
+  const before = fs.readdirSync(BACKUPS_DIR);
+  await expect(restoreDatabaseFromBackupFile(file, {
+    beforeCheckpoint,
+    recordAudit(staged) {
+      expect(staged).not.toBe(current);
+      staged.exec("CREATE TEMP TRIGGER fail_audit BEFORE INSERT ON audit_logs BEGIN SELECT RAISE(ABORT, 'audit failed'); END");
+      logAudit('operator', 'RESTORE_BACKUP', 'backup', 'test.db', 'Test restore', staged);
+    },
+  })).rejects.toThrow('audit failed');
+  expect(beforeCheckpoint).not.toHaveBeenCalled();
+  expect(db).toBe(current);
+  expect(db.open).toBe(true);
+  expect(spoolScope).toBe(scope);
+  expect(fs.readdirSync(BACKUPS_DIR)).toEqual(before);
+  expect(fs.readdirSync(dir).some(name => name.startsWith('.restore-'))).toBe(false);
 });
 
 it('restores a legacy snapshot over orphaned data and preserves schedule settings', async () => {

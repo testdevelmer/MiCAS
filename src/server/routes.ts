@@ -39,7 +39,7 @@ import {
   revokeSession,
   type UserRole,
 } from './auth.ts';
-import { ARCHIVES_DIR, BACKUPS_DIR, createDatabaseBackup, db, DB_PATH, runDatabaseTask, hasActiveDatabaseTasks, IMPORTS_DIR, REPORT_JOB_DEPARTMENT_SQL, REPORTS_DIR, restoreDatabaseFromBackupFile, isDatabaseRestoreInProgress, SPOOL_DIR, validateBackupDatabaseFile } from './db.ts';
+import { ARCHIVES_DIR, BACKUPS_DIR, createDatabaseBackup, db, DB_PATH, runDatabaseTask, BackupValidationError, IMPORTS_DIR, REPORT_JOB_DEPARTMENT_SQL, REPORTS_DIR, restoreDatabaseFromBackupFile, isDatabaseRestoreInProgress, SPOOL_DIR } from './db.ts';
 import {
   getDataRetentionPolicy,
   listArchiveFiles,
@@ -9289,8 +9289,6 @@ apiRouter.get('/admin/backups/:fileName', requireAuth, requireRole('System Admin
   res.download(target, cleanName);
 });
 
-let backupRestoreInProgress = false;
-
 apiRouter.post(
   '/admin/backups/restore',
   requireAuth,
@@ -9303,7 +9301,7 @@ apiRouter.post(
     }
 
     const resolvedUpload = path.resolve(req.file.path);
-    const originalName = path.basename(req.file.originalname || 'uploaded-backup.db');
+    const originalName = sanitizeUploadFilename(req.file.originalname, 'uploaded-backup.db');
     const ext = path.extname(originalName).toLowerCase();
 
     if (!isRegularFileInside(IMPORTS_DIR, resolvedUpload)) {
@@ -9317,52 +9315,48 @@ apiRouter.post(
         return;
       }
 
-      if (backupRestoreInProgress || isDatabaseRestoreInProgress() || hasActiveDatabaseTasks()) {
-        res.status(409).json({ error: 'Wait for active database restores, backups, report exports, or scheduled deliveries to finish.' });
-        return;
-      }
-
+      let paused = false;
+      const restart = () => {
+        if (!paused) return true;
+        paused = false;
+        try {
+          smdrCollector.startAll();
+          return true;
+        } catch (err) {
+          console.error('[SMDR] Collector restart after restore failed', { code: (err as NodeJS.ErrnoException).code });
+          return false;
+        }
+      };
       try {
-        validateBackupDatabaseFile(resolvedUpload);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to validate uploaded database backup.';
-        res.status(400).json({ error: msg });
-        return;
-      }
-
-      backupRestoreInProgress = true;
-      try {
-        smdrCollector.stopAll();
-        const result = await restoreDatabaseFromBackupFile(resolvedUpload);
-        logAudit(
-          req.user!.username,
-          'RESTORE_BACKUP',
-          'backup',
-          originalName,
-          `Restored database from uploaded backup "${originalName}" (${result.counts.calls} calls, ${result.counts.pbxSystems} PBX systems). Pre-restore checkpoint: ${result.preRestoreFileName}`
-        );
-        clearSessionCookie(req, res);
-        res.json({
-          ok: true,
-          restoredFrom: originalName,
-          preRestoreFileName: result.preRestoreFileName,
-          counts: result.counts,
+        const result = await restoreDatabaseFromBackupFile(resolvedUpload, {
+          recordAudit: (staged, { counts, preRestoreFileName }) => {
+            logAudit(req.user!.username, 'RESTORE_BACKUP', 'backup', originalName,
+              `Restored database from uploaded backup "${originalName}" (${counts.calls} calls, ${counts.pbxSystems} PBX systems). Pre-restore checkpoint: ${preRestoreFileName}`,
+              staged);
+          },
+          beforeCheckpoint: () => {
+            paused = true;
+            smdrCollector.stopAll();
+          },
         });
+        const collectorsStarted = restart();
+        clearSessionCookie(req, res);
+        res.json({ ok: true, restoredFrom: originalName, ...result, collectorsStarted });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to restore uploaded database backup.';
-        const isValidationErr =
-          msg.includes('not a valid SQLite') ||
-          msg.includes('integrity verification failed') ||
-          msg.includes('missing required MiCAS tables');
-        const status = (err as { status?: number } | null)?.status;
-        res.status(isValidationErr ? 400 : status === 409 ? 409 : 500).json({ error: msg });
+        if (err instanceof BackupValidationError) {
+          res.status(400).json({ error: 'This file is not a valid, compatible MiCAS SQLite backup. Check the file and try again.' });
+        } else if ((err as { status?: number })?.status === 409) {
+          res.status(409).json({ error: 'The database is busy. Wait for active operations to finish before restoring.' });
+        } else {
+          console.error('[DB] Restore failed', { code: (err as NodeJS.ErrnoException)?.code });
+          res.status(500).json({ error: 'Database restore failed. Check the server logs and database status before retrying.' });
+        }
       } finally {
-        backupRestoreInProgress = false;
-        smdrCollector.startAll();
+        restart();
       }
     } finally {
       // SQLite can create sidecars even for read-only validation of WAL databases.
-      for (const suffix of ['', '-wal', '-shm']) {
+      for (const suffix of ['', '-wal', '-shm', '-journal']) {
         try {
           fs.rmSync(resolvedUpload + suffix, { force: true });
         } catch {
