@@ -286,9 +286,32 @@ def check_ui(page, url, password):
     expect(page.get_by_text("No departmental spend recorded yet.")).to_have_count(0)
     button("Retry alerts").click()
     expect(high.get_by_role("spinbutton")).to_have_value("0.75")
+    # Another operator commits while our original threshold draft is still open.
+    rules = page.request.get(url + "/api/v1/alerts", headers=headers).json()["rules"]
+    high_id = next(rule["id"] for rule in rules if rule["rule_type"] == "high_cost_centavos")
+    rule_url = url + "/api/v1/alerts/rules/" + str(high_id)
+    assert page.request.put(rule_url, headers=headers, data={"thresholdValue": 725}).ok
+    with page.expect_response(rule_url) as conflict:
+        high.get_by_role("button", name="Save", exact=True).click()
+    assert conflict.value.status == 409
+    expect(high.get_by_role("alert")).to_contain_text("7.25 PHP")
+    expect(high.get_by_role("spinbutton")).to_have_value("0.75")
+    expect(high.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+    resize(320)
+    assert high.evaluate("el => el.scrollWidth <= el.clientWidth")
+    high.get_by_role("button", name="Keep my edit").press("Enter")
     with page.expect_response(lambda r: "/alerts/rules/" in r.url) as saved_threshold:
         high.get_by_role("button", name="Save", exact=True).click()
     assert saved_threshold.value.json()["thresholdValue"] == 75
+    expect(high.get_by_role("button", name="Save", exact=True)).to_have_count(0)
+    # A background refresh cannot silently rebase an old draft.
+    high.get_by_role("spinbutton").fill("2")
+    assert page.request.put(rule_url, headers=headers, data={"thresholdValue": 125}).ok
+    button("Refresh alerts").click()
+    expect(high.get_by_role("alert")).to_contain_text("1.25 PHP")
+    button("Use saved value").click()
+    expect(high.get_by_role("spinbutton")).to_have_value("1.25")
+    resize(1440)
     repeated = page.get_by_role("group", name="Repeated destination", exact=True)
     repeated.get_by_role("spinbutton").fill("1.5")
     expect(repeated.get_by_role("alert")).to_contain_text("whole number")

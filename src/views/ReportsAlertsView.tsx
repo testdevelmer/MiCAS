@@ -14,7 +14,7 @@ import {
   HorizontalAttributionChart,
   SegmentedDonutBreakdown,
 } from '../components/charts/TelemetryCharts.tsx';
-import { apiDownload, apiFetch, formatDuration, formatPhp } from '../lib/api.ts';
+import { ApiError, apiDownload, apiFetch, formatDuration, formatPhp } from '../lib/api.ts';
 import { formatServerTime } from '../lib/date.ts';
 import { destinationColor, getChartTheme, useDocumentTheme } from '../lib/chart-theme.ts';
 import { isDepartmentScopedRole } from '../lib/permissions.ts';
@@ -271,7 +271,7 @@ export function ReportsAlertsView({
   const alertRequest = useRef(0);
   const alertFeedRef = useRef<HTMLDivElement>(null);
   const [refreshAlerts, setRefreshAlerts] = useState(0);
-  const [ruleDrafts, setRuleDrafts] = useState<Record<number, string>>({});
+  const [ruleDrafts, setRuleDrafts] = useState<Record<number, { value: string; original: number }>>({});
   const [savingRuleId, setSavingRuleId] = useState<number | null>(null);
   const [ackingAlertId, setAckingAlertId] = useState<number | null>(null);
   const [ackingAll, setAckingAll] = useState(false);
@@ -289,10 +289,7 @@ export function ReportsAlertsView({
     departmentSpend: [],
   });
 
-  useUnsavedChanges(mode === 'alerts' && Object.entries(ruleDrafts).some(([id, value]) => {
-    const rule = alerts.rules.find(item => item.id === Number(id));
-    return !rule || value !== ruleToDisplayThreshold(rule);
-  }), 'alert-rule-drafts');
+  useUnsavedChanges(mode === 'alerts' && Object.keys(ruleDrafts).length > 0, 'alert-rule-drafts');
 
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -731,7 +728,7 @@ export function ReportsAlertsView({
 
   async function handleAckAllAlerts(throughId?: number) {
     const targetThroughId = throughId ?? alerts.pagination?.throughId;
-    if (!targetThroughId || loadingAlerts || ackingAll) return;
+    if (!targetThroughId || loadingAlerts || ackingAll || ackingAlertId !== null) return;
     setAckingAll(true);
     setErrorMsg('');
     setNotice('');
@@ -756,55 +753,103 @@ export function ReportsAlertsView({
     }
   }
 
-  async function handleToggleRule(rule: AlertRule) {
+  async function changeRule(rule: AlertRule, action: 'toggle' | 'save') {
+    if (savingRuleId !== null || loadingAlerts) return;
+    const draft = ruleDrafts[rule.id];
+    const threshold = draft && displayToRawThreshold(rule, draft.value);
+    if (action === 'save' && (!threshold || draft.original !== rule.threshold_value)) return;
     setSavingRuleId(rule.id);
     setErrorMsg('');
     setNotice('');
     try {
-      await apiFetch(`/api/v1/alerts/rules/${rule.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ enabled: !rule.enabled }),
+      const changes = action === 'toggle'
+        ? { enabled: !rule.enabled, expectedEnabled: Boolean(rule.enabled), expectedThresholdValue: rule.threshold_value }
+        : { thresholdValue: threshold, expectedThresholdValue: draft.original };
+      const saved = await apiFetch<{ enabled: boolean; thresholdValue: number }>(`/api/v1/alerts/rules/${rule.id}`, {
+        method: 'PUT', body: JSON.stringify(changes),
       });
-      setNotice(`${rule.name} ${rule.enabled ? 'disabled' : 'enabled'}.`);
+      setAlerts(prev => ({ ...prev, rules: prev.rules.map(item => item.id === rule.id
+        ? { ...item, enabled: Number(saved.enabled), threshold_value: saved.thresholdValue } : item) }));
+      if (action === 'save') {
+        // If the operator continued typing, their newer edit starts from the just-saved value.
+        setRuleDrafts(prev => {
+          const current = prev[rule.id];
+          if (!current) return prev;
+          const next = { ...prev };
+          if (current.value === draft.value) delete next[rule.id];
+          else next[rule.id] = { ...current, original: saved.thresholdValue };
+          return next;
+        });
+      }
+      setNotice(action === 'save' ? `Updated threshold for ${rule.name}.`
+        : `${rule.name} ${saved.enabled ? 'enabled' : 'disabled'}.`);
       loadAlerts();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to update alert rule');
+      if (err instanceof ApiError && err.status === 409) {
+        setNotice(err.message);
+        loadAlerts();
+      } else setErrorMsg(err instanceof Error ? err.message : 'Unable to update alert rule.');
     } finally {
       setSavingRuleId(null);
     }
   }
 
-  async function handleSaveRuleThreshold(rule: AlertRule) {
-    if (savingRuleId !== null) return;
-    setErrorMsg('');
-    setNotice('');
-    const draft = ruleDrafts[rule.id] ?? ruleToDisplayThreshold(rule);
-    const rawThreshold = displayToRawThreshold(rule, draft);
-    if (rawThreshold === null) {
-      const unit = ruleUnitLabel(rule.rule_type) ?? 'value';
-      setErrorMsg(`Enter a positive ${unit} threshold for ${rule.name}.`);
-      return;
-    }
-    setSavingRuleId(rule.id);
-    try {
-      await apiFetch(`/api/v1/alerts/rules/${rule.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ thresholdValue: rawThreshold }),
-      });
-      // Preserve unrelated edits and any new input made while this save was pending.
+  function thresholdEditor(rule: AlertRule) {
+    const unit = ruleUnitLabel(rule.rule_type);
+    if (!unit) return null;
+    const draft = ruleDrafts[rule.id];
+    const saved = ruleToDisplayThreshold(rule);
+    const value = draft?.value ?? saved;
+    const invalid = displayToRawThreshold(rule, value) === null;
+    const conflict = draft && draft.original !== rule.threshold_value;
+    const busy = loadingAlerts || savingRuleId !== null;
+    const department = rule.rule_type === 'dept_spend_limit';
+    function edit(text: string, reviewed = false) {
       setRuleDrafts(prev => {
-        if (prev[rule.id] !== draft) return prev;
         const next = { ...prev };
-        delete next[rule.id];
+        if (text === saved && savingRuleId !== rule.id) delete next[rule.id];
+        else next[rule.id] = {
+          value: text, original: reviewed ? rule.threshold_value : prev[rule.id]?.original ?? rule.threshold_value,
+        };
         return next;
       });
-      setNotice(`Updated threshold for ${rule.name}.`);
-      loadAlerts();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to update threshold');
-    } finally {
-      setSavingRuleId(null);
     }
+    return (
+      <div className="flex flex-wrap items-end gap-2 text-xs">
+        <label className="flex flex-col gap-1">
+          <span className="text-[11px] app-muted">{department ? 'Limit (PHP)' : unit}</span>
+          <input type="number" min={unit === 'PHP' ? 0.01 : unit === 'Calls' ? 2 : 0}
+            step={unit === 'PHP' ? '0.01' : unit === 'Calls' ? '1' : 'any'}
+            aria-invalid={invalid} disabled={!canManageSchedules} value={value}
+            onChange={e => edit(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && draft && !busy && !conflict && !invalid) {
+                e.preventDefault();
+                void changeRule(rule, 'save');
+              }
+            }}
+            className={`glass-input ${department ? 'w-36' : 'w-28'} px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums`}
+            aria-label={department ? 'Department spending limit (PHP)' : `${rule.name} (${unit})`} />
+        </label>
+        {invalid && <span role="alert" className="text-red-700 dark:text-red-300">
+          {unit === 'Calls' ? 'Enter a whole number of at least 2.' : unit === 'PHP'
+            ? 'Enter ₱0.01 to ₱1,000,000 with at most two decimal places.' : 'Enter at least one second in minutes.'}
+        </span>}
+        {canManageSchedules && draft && (
+          <button type="button" disabled={busy || invalid || conflict} onClick={() => void changeRule(rule, 'save')}
+            className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-50">
+            {savingRuleId === rule.id ? 'Saving...' : 'Save'}
+          </button>
+        )}
+        {conflict && <div className="basis-full glass-notice rounded-[12px] flex flex-wrap items-center gap-2 p-3">
+          <span role="alert">The saved threshold changed to {saved} {unit}.</span>
+          <button type="button" disabled={busy} className="glass-btn-secondary px-3 py-2 rounded-[10px]"
+            onClick={() => edit(saved)}>Use saved value</button>
+          {value !== saved && <button type="button" disabled={busy} className="glass-btn-secondary px-3 py-2 rounded-[10px]"
+            onClick={() => edit(value, true)}>Keep my edit</button>}
+        </div>}
+      </div>
+    );
   }
 
   if (mode === 'alerts') {
@@ -822,11 +867,6 @@ export function ReportsAlertsView({
     const maxDeptSpend = Math.max(...deptSpendList.map((d) => d.subscriberChargeCentavos), 1);
     const deptLimitCentavos =
       deptRule && deptRule.threshold_value > 0 ? deptRule.threshold_value : maxDeptSpend;
-    const deptDraft = deptRule ? ruleDrafts[deptRule.id] ?? ruleToDisplayThreshold(deptRule) : '25000';
-    const deptSavedDisplay = deptRule ? ruleToDisplayThreshold(deptRule) : '25000';
-    const invalidDeptDraft = !!deptRule && displayToRawThreshold(deptRule, deptDraft) === null;
-    const deptDirty = Boolean(deptRule && deptDraft !== deptSavedDisplay);
-
     return (
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -850,7 +890,7 @@ export function ReportsAlertsView({
             {alertTab === 'feed' && openCount > 0 && canAckAlerts && (
               <button
                 type="button"
-                disabled={ackingAll || loadingAlerts || !alerts.pagination?.throughId}
+                disabled={ackingAll || ackingAlertId !== null || loadingAlerts || !alerts.pagination?.throughId}
                 onClick={() => {
                   const throughId = alerts.pagination?.throughId;
                   if (!throughId) return;
@@ -1030,11 +1070,6 @@ export function ReportsAlertsView({
             {/* Call Accounting Rules Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {gridRules.map((r) => {
-                const unit = ruleUnitLabel(r.rule_type);
-                const draftVal = ruleDrafts[r.id] ?? ruleToDisplayThreshold(r);
-                const savedDisplay = ruleToDisplayThreshold(r);
-                const isDirty = draftVal !== savedDisplay;
-                const invalidDraft = isDirty && displayToRawThreshold(r, draftVal) === null;
                 const matches = r.matchingCount ?? 0;
                 const matchLabel =
                   r.rule_type === 'repeated_destination'
@@ -1054,8 +1089,8 @@ export function ReportsAlertsView({
                           role="switch"
                           aria-checked={Boolean(r.enabled)}
                           aria-label={`Enable ${r.name}`}
-                          disabled={!canManageSchedules || savingRuleId !== null}
-                          onClick={() => handleToggleRule(r)}
+                          disabled={!canManageSchedules || loadingAlerts || savingRuleId !== null}
+                          onClick={() => void changeRule(r, 'toggle')}
                           className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
                             r.enabled ? 'bg-[var(--accent-primary)]' : 'bg-slate-300 dark:bg-slate-700'
                           }`}
@@ -1068,49 +1103,7 @@ export function ReportsAlertsView({
                         </button>
                       </div>
 
-                      {unit && (
-                        <div className="flex flex-wrap items-end gap-2 text-xs">
-                          <label className="flex flex-col gap-1">
-                            <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">{unit}</span>
-                            <input
-                              type="number"
-                              min={unit === 'PHP' ? 0.01 : unit === 'Calls' ? 2 : 0}
-                              step={unit === 'PHP' ? '0.01' : unit === 'Calls' ? '1' : 'any'}
-                              aria-invalid={invalidDraft}
-                              disabled={!canManageSchedules}
-                              value={draftVal}
-                              onChange={(e) =>
-                                setRuleDrafts((prev) => ({
-                                  ...prev,
-                                  [r.id]: e.target.value,
-                                }))
-                              }
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' && canManageSchedules && isDirty && !invalidDraft) {
-                                  e.preventDefault();
-                                  handleSaveRuleThreshold(r);
-                                }
-                              }}
-                              className="glass-input w-28 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
-                              aria-label={`${r.name} (${unit})`}
-                            />
-                          </label>
-                          {invalidDraft && <span role="alert" className="text-red-700 dark:text-red-300">
-                            {unit === 'Calls' ? 'Enter a whole number of at least 2.' : unit === 'PHP'
-                              ? 'Enter ₱0.01 to ₱1,000,000 with at most two decimal places.' : 'Enter at least one second in minutes.'}
-                          </span>}
-                          {canManageSchedules && isDirty && (
-                            <button
-                              type="button"
-                              disabled={savingRuleId !== null || invalidDraft}
-                              onClick={() => handleSaveRuleThreshold(r)}
-                              className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold"
-                            >
-                              {savingRuleId === r.id ? 'Saving...' : 'Save'}
-                            </button>
-                          )}
-                        </div>
-                      )}
+                      {thresholdEditor(r)}
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-[var(--glass-line)] text-xs">
@@ -1156,8 +1149,8 @@ export function ReportsAlertsView({
                     role="switch"
                     aria-checked={Boolean(deptRule.enabled)}
                     aria-label={`Enable ${deptRule.name}`}
-                    disabled={!canManageSchedules || savingRuleId !== null}
-                    onClick={() => handleToggleRule(deptRule)}
+                    disabled={!canManageSchedules || loadingAlerts || savingRuleId !== null}
+                    onClick={() => void changeRule(deptRule, 'toggle')}
                     className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
                       deptRule.enabled ? 'bg-[var(--accent-primary)]' : 'bg-slate-300 dark:bg-slate-700'
                     }`}
@@ -1171,48 +1164,7 @@ export function ReportsAlertsView({
                 )}
               </div>
 
-              {deptRule && (
-                <div className="flex flex-wrap items-end gap-2 text-xs">
-                  <label className="flex flex-col gap-1">
-                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">Limit (PHP)</span>
-                    <input
-                      type="number"
-                      min={0.01}
-                      step="0.01"
-                      aria-invalid={invalidDeptDraft}
-                      disabled={!canManageSchedules}
-                      value={deptDraft}
-                      onChange={(e) =>
-                        setRuleDrafts((prev) => ({
-                          ...prev,
-                          [deptRule.id]: e.target.value,
-                        }))
-                      }
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && canManageSchedules && deptDirty && !invalidDeptDraft) {
-                          e.preventDefault();
-                          handleSaveRuleThreshold(deptRule);
-                        }
-                      }}
-                      className="glass-input w-36 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
-                      aria-label="Department spending limit (PHP)"
-                    />
-                  </label>
-                  {invalidDeptDraft && <span role="alert" className="text-red-700 dark:text-red-300">
-                    Enter ₱0.01 to ₱1,000,000 with at most two decimal places.
-                  </span>}
-                  {canManageSchedules && deptDirty && (
-                    <button
-                      type="button"
-                      disabled={savingRuleId !== null || invalidDeptDraft}
-                      onClick={() => handleSaveRuleThreshold(deptRule)}
-                      className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold"
-                    >
-                      {savingRuleId === deptRule.id ? 'Saving...' : 'Save'}
-                    </button>
-                  )}
-                </div>
-              )}
+              {deptRule && thresholdEditor(deptRule)}
 
               {deptSpendList.length === 0 ? (
                 <div className="text-xs text-slate-500 dark:text-slate-400">No departmental spend recorded yet.</div>

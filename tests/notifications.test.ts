@@ -650,3 +650,37 @@ it('rolls back webhook edits, queue retirement and test sends when auditing fail
   }
   expect(send).not.toHaveBeenCalled();
 });
+
+it('rejects stale threshold and switch edits while retaining unrelated settings', async () => {
+  const rule = db.prepare("SELECT * FROM alert_rules WHERE rule_type='high_cost_centavos'").get() as
+    { id: number; enabled: number; threshold_value: number };
+  const edit = (body: object) => fetch(base + '/alerts/rules/' + rule.id,
+    { method: 'PUT', headers: scheduleHeaders(), body: JSON.stringify(body) });
+  const initial = { expectedThresholdValue: rule.threshold_value };
+  expect((await edit({ ...initial, thresholdValue: 725 })).status).toBe(200);
+  expect((await edit({ ...initial, thresholdValue: 75 })).status).toBe(409);
+  expect((await edit({ expectedEnabled: true, enabled: false })).status).toBe(200);
+  expect((await edit({ expectedEnabled: true, enabled: false })).status).toBe(409);
+  expect((await edit({ expectedThresholdValue: 725, thresholdValue: 75 })).status).toBe(200);
+  expect((await edit({ expectedThresholdValue: 75 })).status).toBe(400);
+  expect(db.prepare('SELECT enabled,threshold_value FROM alert_rules WHERE id=?').get(rule.id))
+    .toEqual({ enabled: 0, threshold_value: 75 });
+  expect(db.prepare("SELECT COUNT(*) FROM audit_logs WHERE action='UPDATE_ALERT_RULE'").pluck().get()).toBe(3);
+});
+
+it('leaves rules and acknowledgements unchanged if the audit write fails', async () => {
+  const event = db.prepare("INSERT INTO alert_events(severity,title,details) VALUES ('warning','Test','Details')").run().lastInsertRowid;
+  const rule = db.prepare('SELECT id, enabled FROM alert_rules LIMIT 1').get() as { id: number; enabled: number };
+  db.exec(`CREATE TEMP TRIGGER reject_alert_audit BEFORE INSERT ON audit_logs
+    BEGIN SELECT RAISE(ABORT, 'Audit unavailable'); END`);
+  for (const [url, method] of [[`/alerts/rules/${rule.id}`, 'PUT'],
+    [`/alerts/${event}/acknowledge`, 'POST'], ['/alerts/acknowledge-all', 'POST']]) {
+    const response = await fetch(base + url, {
+      method, headers: scheduleHeaders(), body: JSON.stringify({ enabled: !rule.enabled }),
+    });
+    expect(response.status).toBe(500);
+    expect(db.prepare('SELECT acknowledged, acknowledged_by, acknowledged_at FROM alert_events WHERE id=?').get(event))
+      .toEqual({ acknowledged: 0, acknowledged_by: null, acknowledged_at: null });
+    expect(db.prepare('SELECT enabled FROM alert_rules WHERE id=?').pluck().get(rule.id)).toBe(rule.enabled);
+  }
+});

@@ -8794,24 +8794,34 @@ apiRouter.put(
       return;
     }
     const schema = z.object({
+      expectedEnabled: z.boolean().optional(),
+      expectedThresholdValue: z.number().int().optional(),
       enabled: z.boolean().optional(),
       thresholdValue: z.number().int().min(existing.rule_type === 'repeated_destination' ? 2 : 1).max(100000000).optional(),
     });
     const parsed = schema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid alert rule update payload' });
+    if (!parsed.success || (parsed.data.enabled === undefined && parsed.data.thresholdValue === undefined)) {
+      res.status(400).json({ error: 'Choose an alert rule setting to update.' });
       return;
     }
-    const nextEnabled = parsed.data.enabled !== undefined ? (parsed.data.enabled ? 1 : 0) : existing.enabled;
-    const nextThreshold = parsed.data.thresholdValue !== undefined ? parsed.data.thresholdValue : existing.threshold_value;
-    db.prepare('UPDATE alert_rules SET enabled = ?, threshold_value = ? WHERE id = ?').run(nextEnabled, nextThreshold, id);
-    logAudit(
-      req.user!.username,
-      'UPDATE_ALERT_RULE',
-      'alert_rules',
-      id,
-      `${existing.name}: enabled=${Boolean(nextEnabled)}, threshold=${nextThreshold}`
-    );
+    const changes = parsed.data;
+    const nextEnabled = changes.enabled === undefined ? existing.enabled : Number(changes.enabled);
+    const nextThreshold = changes.thresholdValue ?? existing.threshold_value;
+    const saved = db.transaction(() => {
+      const result = db.prepare(`UPDATE alert_rules SET enabled = ?, threshold_value = ?
+        WHERE id = ? AND enabled = ? AND threshold_value = ?`).run(
+        nextEnabled, nextThreshold, id, Number(changes.expectedEnabled ?? existing.enabled),
+        changes.expectedThresholdValue ?? existing.threshold_value
+      );
+      if (!result.changes) return false;
+      logAudit(req.user!.username, 'UPDATE_ALERT_RULE', 'alert_rules', id,
+        `${existing.name}: enabled=${Boolean(nextEnabled)}, threshold=${nextThreshold}`);
+      return true;
+    })();
+    if (!saved) {
+      res.status(409).json({ error: 'This rule changed. Review the latest settings before saving.' });
+      return;
+    }
     res.json({ ok: true, enabled: Boolean(nextEnabled), thresholdValue: nextThreshold });
   }
 );
@@ -8846,17 +8856,20 @@ apiRouter.post(
       conditions.push('ae.id <= ?');
       params.push(throughId);
     }
-    const info = db.prepare(`
-      UPDATE alert_events SET acknowledged = 1, acknowledged_by = ?, acknowledged_at = datetime('now')
-      WHERE id IN (
-        SELECT ae.id FROM alert_events ae
-        LEFT JOIN logical_calls lc ON lc.id = ae.logical_call_id
-        LEFT JOIN pbx_systems p ON p.id = ae.pbx_id
-        WHERE ${['ae.acknowledged = 0', ...conditions].join(' AND ')}
-      )`).run(req.user!.username, ...params);
+    const updated = db.transaction(() => {
+      const info = db.prepare(`
+        UPDATE alert_events SET acknowledged = 1, acknowledged_by = ?, acknowledged_at = datetime('now')
+        WHERE id IN (
+          SELECT ae.id FROM alert_events ae
+          LEFT JOIN logical_calls lc ON lc.id = ae.logical_call_id
+          LEFT JOIN pbx_systems p ON p.id = ae.pbx_id
+          WHERE ${['ae.acknowledged = 0', ...conditions].join(' AND ')}
+        )`).run(req.user!.username, ...params);
 
-    logAudit(req.user!.username, 'ACK_ALL_ALERTS', 'alert_events', null, `Acknowledged ${info.changes} alert(s)`);
-    res.json({ ok: true, updated: info.changes });
+      if (info.changes) logAudit(req.user!.username, 'ACK_ALL_ALERTS', 'alert_events', null, `Acknowledged ${info.changes} alert(s)`);
+      return info.changes;
+    })();
+    res.json({ ok: true, updated });
   }
 );
 
@@ -8887,9 +8900,11 @@ apiRouter.post(
       res.status(403).json({ error: 'Insufficient permissions for this alert event.' });
       return;
     }
-    const result = db.prepare(`UPDATE alert_events SET acknowledged = 1, acknowledged_by = ?, acknowledged_at = datetime('now')
-      WHERE id = ? AND acknowledged = 0`).run(req.user!.username, id);
-    if (result.changes) logAudit(req.user!.username, 'ACK_ALERT', 'alert_events', id, 'Alert acknowledged');
+    db.transaction(() => {
+      const result = db.prepare(`UPDATE alert_events SET acknowledged = 1, acknowledged_by = ?, acknowledged_at = datetime('now')
+        WHERE id = ? AND acknowledged = 0`).run(req.user!.username, id);
+      if (result.changes) logAudit(req.user!.username, 'ACK_ALERT', 'alert_events', id, 'Alert acknowledged');
+    })();
     res.json({ ok: true });
   }
 );
