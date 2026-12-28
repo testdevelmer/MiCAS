@@ -136,6 +136,10 @@ const CALL_LEGS_INDEXES = `CREATE INDEX IF NOT EXISTS idx_call_legs_logical ON c
     CREATE INDEX IF NOT EXISTS idx_call_legs_callid ON call_legs(call_identifier);
     CREATE INDEX IF NOT EXISTS idx_call_legs_associated_callid ON call_legs(associated_call_id);`;
 
+// Keep the lookup expression identical to the index. Legacy jobs may contain invalid JSON.
+export const REPORT_JOB_DEPARTMENT_SQL =
+  "CASE WHEN json_valid(filters_json) THEN json_extract(filters_json, '$.departmentId') END";
+
 export function initSchema(): void {
   initializeSchema(db);
   refreshSpoolScope();
@@ -501,6 +505,9 @@ function initializeSchema(db: Database.Database): void {
       generated_by TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE INDEX IF NOT EXISTS idx_report_jobs_department_recent
+      ON report_jobs (${REPORT_JOB_DEPARTMENT_SQL}, id DESC);
 
     CREATE TABLE IF NOT EXISTS saved_reports (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

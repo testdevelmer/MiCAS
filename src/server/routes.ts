@@ -38,7 +38,7 @@ import {
   revokeSession,
   type UserRole,
 } from './auth.ts';
-import { ARCHIVES_DIR, BACKUPS_DIR, createDatabaseBackup, db, DB_PATH, runDatabaseTask, hasActiveDatabaseTasks, IMPORTS_DIR, REPORTS_DIR, restoreDatabaseFromBackupFile, isDatabaseRestoreInProgress, SPOOL_DIR, validateBackupDatabaseFile } from './db.ts';
+import { ARCHIVES_DIR, BACKUPS_DIR, createDatabaseBackup, db, DB_PATH, runDatabaseTask, hasActiveDatabaseTasks, IMPORTS_DIR, REPORT_JOB_DEPARTMENT_SQL, REPORTS_DIR, restoreDatabaseFromBackupFile, isDatabaseRestoreInProgress, SPOOL_DIR, validateBackupDatabaseFile } from './db.ts';
 import {
   getDataRetentionPolicy,
   listArchiveFiles,
@@ -8329,7 +8329,12 @@ apiRouter.get('/reports/catalog', requireAuth, (req, res) => {
   // Limit the visible archive after applying the same scope as downloads.
   const jobs = [];
   if (!deptScope.scoped || deptScope.departmentId) {
-    const recent = db.prepare('SELECT * FROM report_jobs ORDER BY id DESC').iterate() as Iterable<{ filters_json: string }>;
+    // The index narrows candidates only. Apply the download authorization check
+    // before counting results, including for ambiguous legacy filters.
+    const recent = (deptScope.scoped
+      ? db.prepare(`SELECT * FROM report_jobs WHERE ${REPORT_JOB_DEPARTMENT_SQL} = ? ORDER BY id DESC`).iterate(deptScope.departmentId)
+      : db.prepare('SELECT * FROM report_jobs ORDER BY id DESC LIMIT 30').iterate()
+    ) as Iterable<{ filters_json: string }>;
     for (const job of recent) {
       if (deptScope.scoped && !isDepartmentReport(job.filters_json, deptScope.departmentId)) continue;
       jobs.push(job);

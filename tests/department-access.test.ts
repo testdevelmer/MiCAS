@@ -8,7 +8,7 @@ const dir = vi.hoisted(() => {
   return process.env.SMDR_DATA_DIR;
 });
 import { signToken, type UserRole } from '../src/server/auth.ts';
-import { db, initSchema } from '../src/server/db.ts';
+import { db, initSchema, REPORT_JOB_DEPARTMENT_SQL } from '../src/server/db.ts';
 import { apiRouter } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 
@@ -102,7 +102,14 @@ it('keeps reports scoped even with a conflicting filter or a direct download lin
     INSERT INTO report_jobs (report_type, format, filters_json, generated_by)
     SELECT 'detailed_calls', 'csv', ?, 'other' FROM seq`).run(JSON.stringify({ departmentId: other }));
   expect((await supervisor.json('/calls?reportType=detailed_calls')).total).toBe(1);
+  const legacy = db.prepare(`INSERT INTO report_jobs (report_type, format, filters_json, generated_by)
+    VALUES ('detailed_calls', 'csv', ?, 'legacy')`);
+  legacy.run('broken');
+  legacy.run(JSON.stringify({ departmentId: String(own) }));
   expect((await supervisor.json('/reports/catalog')).jobs).toMatchObject([{ id: result.jobId }]);
+  const plan = db.prepare(`EXPLAIN QUERY PLAN SELECT * FROM report_jobs
+    WHERE ${REPORT_JOB_DEPARTMENT_SQL} = ? ORDER BY id DESC`).all(own);
+  expect(plan).toContainEqual(expect.objectContaining({ detail: expect.stringContaining('idx_report_jobs_department_recent') }));
 });
 
 it('only permits acknowledgement of alerts in the assigned department', async () => {
