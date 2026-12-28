@@ -617,7 +617,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
           </p>
         </div>
 
-        <div className="relative w-full sm:w-80 shrink-0">
+        <div className="relative w-full max-w-80 min-w-0">
           <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 absolute left-3 top-2.5 pointer-events-none" aria-hidden="true" />
           <input
             type="text"
