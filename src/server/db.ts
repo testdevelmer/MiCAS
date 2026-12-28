@@ -628,6 +628,8 @@ function initializeSchema(db: Database.Database): void {
       duration_tolerance_sec INTEGER NOT NULL DEFAULT 10,
       amount_tolerance_centavos INTEGER NOT NULL DEFAULT 50,
       total_lines INTEGER NOT NULL DEFAULT 0,
+      skipped_lines INTEGER,
+      review_version INTEGER NOT NULL DEFAULT 0,
       matched_count INTEGER NOT NULL DEFAULT 0,
       variance_count INTEGER NOT NULL DEFAULT 0,
       carrier_only_count INTEGER NOT NULL DEFAULT 0,
@@ -721,6 +723,13 @@ function initializeSchema(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_notification_deliveries_created ON notification_deliveries(created_at DESC);
   `);
 
+  // Older uploads did not persist how many rows the parser rejected.
+  if (!hasColumn(db, 'carrier_invoices', 'skipped_lines')) {
+    db.exec('ALTER TABLE carrier_invoices ADD COLUMN skipped_lines INTEGER');
+  }
+  if (!hasColumn(db, 'carrier_invoices', 'review_version')) {
+    db.exec('ALTER TABLE carrier_invoices ADD COLUMN review_version INTEGER NOT NULL DEFAULT 0');
+  }
   if (!hasColumn(db, 'notification_deliveries', 'retired_at')) {
     db.exec('ALTER TABLE notification_deliveries ADD COLUMN retired_at TEXT');
   }

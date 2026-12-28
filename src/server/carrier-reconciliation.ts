@@ -1,6 +1,7 @@
 import { parseDelimitedRows } from './delimited.ts';
 import crypto from 'crypto';
 import { phpToCentavos } from '../lib/money.ts';
+import { snapshotRevision } from './revision.ts';
 import { db } from './db.ts';
 
 export type MatchStatus = 'matched' | 'variance' | 'carrier_only' | 'smdr_only';
@@ -62,6 +63,8 @@ export interface CarrierInvoiceRow {
   duration_tolerance_sec: number;
   amount_tolerance_centavos: number;
   total_lines: number;
+  skipped_lines: number | null;
+  review_version: number;
   matched_count: number;
   variance_count: number;
   carrier_only_count: number;
@@ -81,6 +84,9 @@ export interface CarrierInvoiceRow {
 export interface PeriodReconciliationSummary {
   billingPeriodId: number;
   invoiceCount: number;
+  skippedCount: number;
+  unknownSkippedBatches: number;
+  revision: string;
   matchedCount: number;
   varianceCount: number;
   carrierOnlyCount: number;
@@ -939,6 +945,7 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
            smdr_total_centavos = ?,
            variance_total_centavos = ?,
            status = 'reconciled',
+           review_version = review_version + 1,
            reconciled_at = datetime('now')
        WHERE id = ?`
     ).run(
@@ -960,34 +967,32 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
   return db.prepare('SELECT * FROM carrier_invoices WHERE id = ?').get(invoiceId) as CarrierInvoiceRow;
 }
 
-export function getPeriodReconciliationSummary(periodId: number): PeriodReconciliationSummary {
-  const row = db
-    .prepare(
-      `SELECT COUNT(*) as invoiceCount,
-              COALESCE(SUM(matched_count), 0) as matchedCount,
-              COALESCE(SUM(variance_count), 0) as varianceCount,
-              COALESCE(SUM(carrier_only_count), 0) as carrierOnlyCount,
-              COALESCE(SUM(smdr_only_count), 0) as smdrOnlyCount,
-              COALESCE(SUM(carrier_total_centavos), 0) as carrierTotalCentavos,
-              COALESCE(SUM(smdr_total_centavos), 0) as smdrTotalCentavos
-       FROM carrier_invoices
-       WHERE billing_period_id = ?`
-    )
-    .get(periodId) as {
-    invoiceCount: number;
-    matchedCount: number;
-    varianceCount: number;
-    carrierOnlyCount: number;
-    smdrOnlyCount: number;
-    carrierTotalCentavos: number;
-    smdrTotalCentavos: number;
-
+export function getPeriodReconciliationSummary(
+  periodId: number, invoices = listPeriodCarrierInvoices(periodId)
+): PeriodReconciliationSummary {
+  const totals = {
+    billingPeriodId: periodId, invoiceCount: invoices.length, unreconciledPeriod: !invoices.length,
+    matchedCount: 0, varianceCount: 0, carrierOnlyCount: 0, smdrOnlyCount: 0,
+    openDiscrepancyCount: 0, disputedCount: 0, resolvedCount: 0,
+    skippedCount: 0, unknownSkippedBatches: 0, carrierTotalCentavos: 0,
   };
+  for (const invoice of invoices) {
+    totals.matchedCount += invoice.matched_count;
+    totals.varianceCount += invoice.variance_count;
+    totals.carrierOnlyCount += invoice.carrier_only_count;
+    totals.smdrOnlyCount += invoice.smdr_only_count;
+    totals.openDiscrepancyCount += invoice.open_discrepancy_count;
+    totals.disputedCount += invoice.disputed_count;
+    totals.resolvedCount += invoice.resolved_count;
+    totals.carrierTotalCentavos += invoice.carrier_total_centavos;
+    if (invoice.skipped_lines === null) totals.unknownSkippedBatches++;
+    else totals.skippedCount += invoice.skipped_lines;
+  }
 
   // Each batch independently compares against the period. Sum carrier lines
   // across batches, but use only the latest reconciliation snapshot per call.
   // Deleted calls have no surviving identity and must not be grouped together.
-  const smdrTotalCentavos = row.invoiceCount <= 1 ? row.smdrTotalCentavos : db.prepare(`
+  const smdrTotalCentavos = invoices.length <= 1 ? (invoices[0]?.smdr_total_centavos ?? 0) : db.prepare(`
     SELECT COALESCE(SUM(smdr_base_cost_centavos), 0)
     FROM carrier_reconciliation_items
     WHERE id IN (
@@ -997,58 +1002,21 @@ export function getPeriodReconciliationSummary(periodId: number): PeriodReconcil
       GROUP BY COALESCE(ri.logical_call_id, -ri.id)
     )`).pluck().get(periodId) as number;
 
-  // Queue counts describe individual review decisions, including disputes.
-  const itemCounts = db
-    .prepare(
-      `SELECT SUM(CASE WHEN ri.match_status != 'matched' AND ri.resolution_status = 'open' THEN 1 ELSE 0 END) as openDiscrepancyCount,
-              SUM(CASE WHEN ri.resolution_status = 'disputed' THEN 1 ELSE 0 END) as disputedCount,
-              SUM(CASE WHEN ri.match_status != 'matched' AND ri.resolution_status IN ('accepted', 'resolved') THEN 1 ELSE 0 END) as resolvedCount
-       FROM carrier_reconciliation_items ri
-       JOIN carrier_invoices ci ON ci.id = ri.invoice_id
-       WHERE ci.billing_period_id = ?`
-    )
-    .get(periodId) as {
-    openDiscrepancyCount: number | null;
-    disputedCount: number | null;
-    resolvedCount: number | null;
-  };
-
-  return {
-    billingPeriodId: periodId,
-    invoiceCount: row.invoiceCount ?? 0,
-    matchedCount: row.matchedCount ?? 0,
-    varianceCount: row.varianceCount ?? 0,
-    carrierOnlyCount: row.carrierOnlyCount ?? 0,
-    smdrOnlyCount: row.smdrOnlyCount ?? 0,
-    openDiscrepancyCount: itemCounts.openDiscrepancyCount ?? 0,
-    disputedCount: itemCounts.disputedCount ?? 0,
-    resolvedCount: itemCounts.resolvedCount ?? 0,
-    carrierTotalCentavos: row.carrierTotalCentavos ?? 0,
-    smdrTotalCentavos,
-    varianceTotalCentavos: row.carrierTotalCentavos - smdrTotalCentavos,
-    unreconciledPeriod: (row.invoiceCount ?? 0) === 0,
-  };
+  const summary = { ...totals, smdrTotalCentavos, varianceTotalCentavos: totals.carrierTotalCentavos - smdrTotalCentavos };
+  // A note, a replacement invoice or a new matching run may leave every total unchanged.
+  const revision = snapshotRevision([summary, invoices.map(i => [i.id, i.review_version])]);
+  return { ...summary, revision };
 }
 
-export function listPeriodCarrierInvoices(periodId: number): CarrierInvoiceRow[] {
-  return db
-    .prepare(
-      `SELECT ci.*,
-              COALESCE((
-                SELECT COUNT(*) FROM carrier_reconciliation_items ri
-                WHERE ri.invoice_id = ci.id AND ri.match_status != 'matched' AND ri.resolution_status = 'open'
-              ), 0) as open_discrepancy_count,
-              COALESCE((
-                SELECT COUNT(*) FROM carrier_reconciliation_items ri
-                WHERE ri.invoice_id = ci.id AND ri.resolution_status = 'disputed'
-              ), 0) as disputed_count,
-              COALESCE((
-                SELECT COUNT(*) FROM carrier_reconciliation_items ri
-                WHERE ri.invoice_id = ci.id AND ri.match_status != 'matched' AND ri.resolution_status IN ('accepted', 'resolved')
-              ), 0) as resolved_count
-       FROM carrier_invoices ci
-       WHERE ci.billing_period_id = ?
-       ORDER BY ci.id DESC`
-    )
-    .all(periodId) as CarrierInvoiceRow[];
+export function listPeriodCarrierInvoices(periodId: number) {
+  return db.prepare(`
+    SELECT ci.*,
+           COUNT(*) FILTER (WHERE ri.match_status != 'matched' AND ri.resolution_status = 'open') AS open_discrepancy_count,
+           COUNT(*) FILTER (WHERE ri.resolution_status = 'disputed') AS disputed_count,
+           COUNT(*) FILTER (WHERE ri.match_status != 'matched' AND ri.resolution_status IN ('accepted', 'resolved')) AS resolved_count
+    FROM carrier_invoices ci
+    LEFT JOIN carrier_reconciliation_items ri ON ri.invoice_id = ci.id
+    WHERE ci.billing_period_id = ?
+    GROUP BY ci.id ORDER BY ci.id DESC
+  `).all(periodId) as Required<CarrierInvoiceRow>[];
 }

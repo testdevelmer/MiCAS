@@ -442,11 +442,16 @@ it('rolls back the upload if matching fails and lets the same invoice be retried
   });
   db.exec("CREATE TEMP TRIGGER fail_match BEFORE INSERT ON carrier_reconciliation_items BEGIN SELECT RAISE(ABORT,'fixture write failure'); END");
   const failed = await send();
-  expect(failed.ok).toBe(false);
-  expect((await failed.json()).error).toContain('fixture write failure');
+  expect(failed.status).toBe(500);
+  expect((await failed.json()).error).not.toContain('fixture write failure');
   expect(db.prepare('SELECT count(*) FROM carrier_invoices').pluck().get()).toBe(0);
   expect(db.prepare('SELECT count(*) FROM carrier_invoice_lines').pluck().get()).toBe(0);
   db.exec('DROP TRIGGER fail_match');
+  db.exec("CREATE TEMP TRIGGER fail_upload_audit BEFORE INSERT ON audit_logs BEGIN SELECT RAISE(ABORT,'audit failed'); END");
+  expect((await send()).status).toBe(500);
+  expect(db.prepare('SELECT count(*) FROM carrier_invoices').pluck().get()).toBe(0);
+  expect(db.prepare('SELECT count(*) FROM carrier_reconciliation_items').pluck().get()).toBe(0);
+  db.exec('DROP TRIGGER fail_upload_audit');
   expect((await send()).status).toBe(201);
   expect(db.prepare('SELECT count(*) FROM carrier_reconciliation_items').pluck().get()).toBe(1);
 });
@@ -637,4 +642,82 @@ it('rejects dense matching before replacing the last complete reconciliation', a
     body: JSON.stringify({ timeToleranceSec: 120, durationToleranceSec: 10, amountTolerancePhp: 0.5 }) });
   expect(res.status).toBe(422);
   expect((await readQueue(url)).items).toEqual(original);
+});
+
+const readInvoiceSummary = async () => (await fetch(base + '/accounting/reconciliation/summary?periodId=' + periodId,
+  { headers: reviewHeaders() })).json();
+const toleranceBody = { timeToleranceSec: 100, durationToleranceSec: 15, amountTolerancePhp: 0.5 };
+
+it('rejects stale deletion, rerun and locking even if an open note left the totals unchanged', async () => {
+  const url = await reconcileLines(['2026-11-01 10:00,09175550111,20,3.00,One,,']);
+  const { invoices, summary } = await readInvoiceSummary();
+  const bill = await (await fetch(base + '/accounting/chargeback?periodId=' + periodId, { headers: reviewHeaders() })).json();
+  const { items } = await readQueue(url);
+  const edited = await fetch(base + '/accounting/reconciliation/items/' + items[0].id, {
+    method: 'PATCH', headers: billingHeaders(), body: JSON.stringify({ resolutionStatus: 'open', resolutionNote: 'Recheck' }),
+  });
+  expect(edited.status).toBe(200);
+  const expectedVersion = invoices[0].review_version;
+  const remove = (version: number) => fetch(url, { method: 'DELETE', headers: billingHeaders(),
+    body: JSON.stringify({ expectedVersion: version }) });
+  expect((await remove(-1)).status).toBe(400);
+  expect((await remove(expectedVersion)).status).toBe(409);
+  expect((await fetch(url + '/rerun', { method: 'POST', headers: billingHeaders(),
+    body: JSON.stringify({ ...toleranceBody, expectedVersion }) })).status).toBe(409);
+  expect((await fetch(base + '/accounting/periods/' + periodId + '/lock', {
+    method: 'POST', headers: billingHeaders(),
+    body: JSON.stringify({ expectedReview: { chargeback: bill.revision, reconciliation: summary.revision } }),
+  })).status).toBe(409);
+  expect((await readQueue(url)).items[0].resolution_note).toBe('Recheck');
+  const fresh = (await readInvoiceSummary()).invoices[0].review_version;
+  expect((await fetch(url + '/rerun', { method: 'POST', headers: billingHeaders(),
+    body: JSON.stringify({ ...toleranceBody, expectedVersion: fresh }) })).status).toBe(200);
+  expect((await remove(fresh)).status).toBe(409);
+  expect((await remove((await readInvoiceSummary()).invoices[0].review_version)).status).toBe(200);
+});
+
+it('rolls back decisions, versions, rematching and deletion if their audit cannot be written', async () => {
+  const url = await reconcileLines(['2026-11-01 10:00,09175550111,20,3.00,One,,']);
+  const queue = await readQueue(url);
+  const before = await readInvoiceSummary();
+  const itemId = queue.items[0].id;
+  db.exec("CREATE TEMP TRIGGER fail_invoice_audit BEFORE INSERT ON audit_logs BEGIN SELECT RAISE(ABORT,'audit failed'); END");
+  for (const [method, endpoint, body] of [
+    ['PATCH', base + '/accounting/reconciliation/items/' + itemId, { resolutionStatus: 'accepted' }],
+    ['POST', url + '/bulk-resolve', { itemIds: [itemId], resolutionStatus: 'disputed' }],
+    ['POST', url + '/rerun', toleranceBody],
+    ['DELETE', url, { expectedVersion: before.invoices[0].review_version }],
+  ] as const) {
+    const response = await fetch(endpoint, { method, headers: billingHeaders(), body: JSON.stringify(body) });
+    expect(response.status).toBe(500);
+    expect(await readQueue(url)).toEqual(queue);
+    expect(await readInvoiceSummary()).toEqual(before);
+  }
+});
+
+it('preserves skipped counts across rematching and warns at lock even after all exceptions are resolved', async () => {
+  const url = await reconcileLines(['2026-11-01 10:00,09175550111,20,3.00,One,,', 'bad,09175550112,20,2.00,Two,,']);
+  const rerun = await fetch(url + '/rerun', { method: 'POST', headers: billingHeaders(), body: JSON.stringify(toleranceBody) });
+  expect(rerun.status).toBe(200);
+  const itemIds = (await readQueue(url)).items.map(row => row.id);
+  expect((await fetch(url + '/bulk-resolve', { method: 'POST', headers: billingHeaders(),
+    body: JSON.stringify({ itemIds, resolutionStatus: 'accepted' }) })).status).toBe(200);
+  const { invoices, summary } = await readInvoiceSummary();
+  expect(invoices[0]).toMatchObject({ skipped_lines: 1, total_lines: 1 });
+  expect(summary).toMatchObject({ skippedCount: 1, unknownSkippedBatches: 0, openDiscrepancyCount: 0 });
+  expect((await fetch(base + '/accounting/periods/' + periodId + '/lock', { method: 'POST', headers: billingHeaders() })).status).toBe(200);
+  expect(db.prepare("SELECT details FROM audit_logs WHERE action='LOCK_BILLING_PERIOD' ORDER BY id DESC LIMIT 1").pluck().get())
+    .toContain('1 skipped CSV row');
+});
+
+it('migrates an older batch without inventing a zero skipped count or losing its decisions', async () => {
+  const url = await reconcileLines(['2026-11-01 10:00,09175550111,20,3.00,Legacy,,']);
+  const original = await readQueue(url);
+  db.exec('ALTER TABLE carrier_invoices DROP COLUMN skipped_lines; ALTER TABLE carrier_invoices DROP COLUMN review_version');
+  initSchema();
+  initSchema();
+  const { invoices, summary } = await readInvoiceSummary();
+  expect(invoices[0]).toMatchObject({ skipped_lines: null, review_version: 0 });
+  expect(summary.unknownSkippedBatches).toBe(1);
+  expect((await readQueue(url)).items).toEqual(original.items);
 });

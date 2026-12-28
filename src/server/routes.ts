@@ -4580,7 +4580,7 @@ apiRouter.post('/accounting/periods/:id/lock', requireAuth, requireRole('Billing
   const { expectedReview } = parsed.data;
   const reconciliationSummary = db.transaction(() => {
     const summary = getPeriodReconciliationSummary(id);
-    if (expectedReview && (expectedReview.reconciliation !== snapshotRevision(summary) ||
+    if (expectedReview && (expectedReview.reconciliation !== summary.revision ||
         expectedReview.chargeback !== readChargeback(period, getDepartmentScope(req.user)).revision)) return null;
     const changed = db.prepare("UPDATE billing_periods SET status = 'locked', locked_at = datetime('now'), locked_by = ? WHERE id = ? AND status = 'open'")
       .run(req.user!.username, id);
@@ -4594,8 +4594,9 @@ apiRouter.post('/accounting/periods/:id/lock', requireAuth, requireRole('Billing
     ).run(id, period.start_date, period.end_date);
     const reconNote = summary.unreconciledPeriod
       ? ' (no carrier invoice reconciled)'
-      : summary.openDiscrepancyCount > 0 || summary.disputedCount > 0
-        ? ` (warning: ${summary.openDiscrepancyCount} open, ${summary.disputedCount} disputed reconciliation item(s))`
+      : summary.openDiscrepancyCount || summary.disputedCount || summary.skippedCount || summary.unknownSkippedBatches
+        ? ` (warning: ${summary.openDiscrepancyCount} open, ${summary.disputedCount} disputed reconciliation item(s), ` +
+          `${summary.skippedCount} skipped CSV row(s), ${summary.unknownSkippedBatches} batch(es) with unknown skipped count)`
         : ' (carrier reconciliation clean)';
     logAudit(
       req.user!.username,
@@ -4675,11 +4676,32 @@ apiRouter.get(
       res.status(404).json({ error: 'Billing period not found.' });
       return;
     }
-    const summary = getPeriodReconciliationSummary(periodId);
-    const invoices = listPeriodCarrierInvoices(periodId);
-    res.json({ period, summary: { ...summary, revision: snapshotRevision(summary) }, invoices });
+    const result = db.transaction(() => {
+      const invoices = listPeriodCarrierInvoices(periodId);
+      return { summary: getPeriodReconciliationSummary(periodId, invoices), invoices };
+    })();
+    res.json({ period, ...result });
   }
 );
+
+// Only parser diagnostics are safe to return as CSV validation errors.
+function parseInvoiceInput<T>(parse: () => T): T {
+  try {
+    return parse();
+  } catch (err) {
+    throw Object.assign(new Error(err instanceof Error ? err.message : 'Invalid invoice CSV.'), { status: 400 });
+  }
+}
+
+function invoiceUploadError(res: Response, err: unknown) {
+  const status = (err as { status?: number })?.status;
+  if (err instanceof Error && (status === 400 || status === 409 || status === 422)) {
+    res.status(status).json({ error: err.message });
+    return;
+  }
+  console.error('Carrier invoice processing failed', { code: (err as { code?: string })?.code });
+  res.status(500).json({ error: 'Could not process the carrier invoice. Check the server logs and retry.' });
+}
 
 apiRouter.post(
   '/accounting/reconciliation/preview-csv',
@@ -4689,7 +4711,7 @@ apiRouter.post(
   (req, res) => {
     try {
       const csvText = readUploadedImportFile(req.file);
-      const parsed = parseCsvRecords(csvText);
+      const parsed = parseInvoiceInput(() => parseCsvRecords(csvText));
       const suggestedMapping = suggestColumnMapping(parsed.headers);
       res.json({
         filename: sanitizeUploadFilename(req.file?.originalname, 'carrier-invoice.csv'),
@@ -4699,8 +4721,7 @@ apiRouter.post(
         suggestedMapping,
       });
     } catch (err) {
-      const status = typeof (err as { status?: number })?.status === 'number' ? (err as { status: number }).status : 400;
-      res.status(status).json({ error: err instanceof Error ? err.message : 'Failed to parse CSV file.' });
+      invoiceUploadError(res, err);
     } finally {
       cleanupUploadedImportFile(req.file);
     }
@@ -4765,18 +4786,8 @@ apiRouter.post(
       const mapping: CarrierCsvMapping = mappingParsed.data;
 
       const checksum = computeCsvChecksum(csvText);
-      const duplicate = db
-        .prepare('SELECT id, invoice_number FROM carrier_invoices WHERE billing_period_id = ? AND source_checksum = ?')
-        .get(billingPeriodId, checksum) as { id: number; invoice_number: string } | undefined;
-      if (duplicate) {
-        res.status(409).json({
-          error: `This CSV file was already uploaded to ${period.period_code} as invoice ${duplicate.invoice_number}. Delete the existing batch first if you need to re-import it.`,
-        });
-        return;
-      }
-
-      const parsedCsv = parseCsvRecords(csvText);
-      const { lines, skippedErrors } = parseCarrierInvoiceLines(parsedCsv, mapping);
+      const parsedCsv = parseInvoiceInput(() => parseCsvRecords(csvText));
+      const { lines, skippedErrors } = parseInvoiceInput(() => parseCarrierInvoiceLines(parsedCsv, mapping));
       const tolerances = {
         timeToleranceSec: metaParsed.data.timeToleranceSec,
         durationToleranceSec: metaParsed.data.durationToleranceSec,
@@ -4784,15 +4795,23 @@ apiRouter.post(
       };
 
       // Keep the checksum, invoice lines and initial matches atomic so a failed upload can be retried.
-      const invoice = db.transaction(() => {
+      const result = db.transaction(() => {
+        if (!db.prepare("SELECT 1 FROM billing_periods WHERE id = ? AND status = 'open'").get(billingPeriodId)) {
+          throw Object.assign(new Error('This billing period is no longer open.'), { status: 409 });
+        }
+        const duplicate = db.prepare('SELECT invoice_number FROM carrier_invoices WHERE billing_period_id = ? AND source_checksum = ?')
+          .get(billingPeriodId, checksum) as { invoice_number: string } | undefined;
+        if (duplicate) {
+          throw Object.assign(new Error(`This CSV file was already uploaded to ${period.period_code} as invoice ${duplicate.invoice_number}.`), { status: 409 });
+        }
         const info = db
           .prepare(
             `INSERT INTO carrier_invoices (
                billing_period_id, provider_name, invoice_number, invoice_date,
                source_filename, source_checksum, column_mapping_json,
                time_tolerance_sec, duration_tolerance_sec, amount_tolerance_centavos,
-               total_lines, uploaded_by
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+               total_lines, skipped_lines, uploaded_by
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             billingPeriodId,
@@ -4806,6 +4825,7 @@ apiRouter.post(
             tolerances.durationToleranceSec,
             tolerances.amountToleranceCentavos,
             lines.length,
+            skippedErrors.length,
             req.user!.username
           );
         const invoiceId = Number(info.lastInsertRowid);
@@ -4835,27 +4855,19 @@ apiRouter.post(
             line.rawRowJson
           );
         }
-        return runReconciliationForInvoice(invoiceId, tolerances);
-      })();
-      const summary = getPeriodReconciliationSummary(billingPeriodId);
-
-      logAudit(
-        req.user!.username,
-        'UPLOAD_CARRIER_INVOICE',
-        'carrier_invoices',
-        invoice.id,
-        `Uploaded ${metaParsed.data.providerName} invoice ${metaParsed.data.invoiceNumber} (${lines.length} lines, ${skippedErrors.length} skipped) for ${period.period_code}`
-      );
+        const invoice = runReconciliationForInvoice(invoiceId, tolerances);
+        logAudit(req.user!.username, 'UPLOAD_CARRIER_INVOICE', 'carrier_invoices', invoice.id,
+          `Uploaded ${metaParsed.data.providerName} invoice ${metaParsed.data.invoiceNumber} (${lines.length} lines, ${skippedErrors.length} skipped) for ${period.period_code}`);
+        return { invoice, summary: getPeriodReconciliationSummary(billingPeriodId) };
+      }).immediate();
 
       res.status(201).json({
-        invoice,
-        summary,
+        ...result,
         skippedCount: skippedErrors.length,
         skippedSamples: skippedErrors.slice(0, 10),
       });
     } catch (err) {
-      const status = typeof (err as { status?: number })?.status === 'number' ? (err as { status: number }).status : 400;
-      res.status(status).json({ error: err instanceof Error ? err.message : 'Failed to reconcile carrier invoice.' });
+      invoiceUploadError(res, err);
     } finally {
       cleanupUploadedImportFile(req.file);
     }
@@ -4916,7 +4928,7 @@ function reviewRevision(row: ReviewDecision) {
 // Re-running matching replaces row IDs. Check every selected row before any write,
 // including rows with open notes whose resolved_at is always null.
 function saveReview(invoiceId: number, ids: number[], status: string, note: string,
-  username: string, bulk: boolean, revisions?: Record<string, string>) {
+  username: string, bulkInvoice: string | null, revisions?: Record<string, string>) {
   return db.transaction(() => {
     const placeholders = ids.map(() => '?').join(',');
     const rows = db.prepare(`SELECT ri.id, ri.resolution_status, ri.resolution_note, ri.resolved_by, ri.resolved_at
@@ -4928,8 +4940,16 @@ function saveReview(invoiceId: number, ids: number[], status: string, note: stri
     db.prepare(`UPDATE carrier_reconciliation_items
       SET resolution_status = ?, resolution_note = COALESCE(?, resolution_note), resolved_by = ?, resolved_at = ?
       WHERE invoice_id = ? AND id IN (${placeholders})`)
-      .run(status, bulk && !note ? null : note, status === 'open' ? null : username,
+      .run(status, bulkInvoice !== null && !note ? null : note, status === 'open' ? null : username,
         status === 'open' ? null : new Date().toISOString(), invoiceId, ...ids);
+    db.prepare('UPDATE carrier_invoices SET review_version = review_version + 1 WHERE id = ?').run(invoiceId);
+    if (bulkInvoice !== null) {
+      logAudit(username, 'BULK_RESOLVE_RECONCILIATION', 'carrier_invoices', invoiceId,
+        `Marked ${ids.length} item(s) on invoice ${bulkInvoice} as ${status}`);
+    } else {
+      logAudit(username, 'RESOLVE_RECONCILIATION_ITEM', 'carrier_reconciliation_items', ids[0],
+        `Set reconciliation item #${ids[0]} to ${status}${note ? `: ${note}` : ''}`);
+    }
     return true;
   }).immediate();
 }
@@ -5015,6 +5035,19 @@ apiRouter.get(
   }
 );
 
+const invoiceVersion = z.number().int().nonnegative().optional();
+const invoiceConflict = 'Invoice or review decisions changed. Review the latest batch before trying again.';
+
+// Check the reviewed batch under the same write lock as the replacement or deletion.
+function changeInvoice<T>(id: number, expectedVersion: number | undefined, change: () => T) {
+  return db.transaction(() => {
+    const current = db.prepare(`SELECT ci.review_version FROM carrier_invoices ci
+      JOIN billing_periods bp ON bp.id = ci.billing_period_id WHERE ci.id = ? AND bp.status = 'open'`).pluck().get(id);
+    if (current === undefined || (expectedVersion !== undefined && current !== expectedVersion)) return null;
+    return change();
+  }).immediate();
+}
+
 apiRouter.post(
   '/accounting/reconciliation/invoices/:id/rerun',
   requireAuth,
@@ -5045,6 +5078,7 @@ apiRouter.post(
     }
 
     const schema = z.object({
+      expectedVersion: invoiceVersion,
       timeToleranceSec: z.number().int().min(0).max(3600),
       durationToleranceSec: z.number().int().min(0).max(600),
       amountTolerancePhp: z.number().finite().min(0).max(10000),
@@ -5055,20 +5089,24 @@ apiRouter.post(
       return;
     }
 
-    const invoice = runReconciliationForInvoice(invoiceId, {
-      timeToleranceSec: parsed.data.timeToleranceSec,
-      durationToleranceSec: parsed.data.durationToleranceSec,
-      amountToleranceCentavos: phpToCentavos(parsed.data.amountTolerancePhp),
+    const result = changeInvoice(invoiceId, parsed.data.expectedVersion, () => {
+      const invoice = runReconciliationForInvoice(invoiceId, {
+        timeToleranceSec: parsed.data.timeToleranceSec,
+        durationToleranceSec: parsed.data.durationToleranceSec,
+        amountToleranceCentavos: phpToCentavos(parsed.data.amountTolerancePhp),
+      });
+      const summary = getPeriodReconciliationSummary(existing.billing_period_id);
+      logAudit(
+        req.user!.username,
+        'RERUN_CARRIER_RECONCILIATION',
+        'carrier_invoices',
+        invoiceId,
+        `Re-ran reconciliation for invoice ${existing.invoice_number} (±${parsed.data.timeToleranceSec}s, ±${parsed.data.durationToleranceSec}s, ±₱${parsed.data.amountTolerancePhp.toFixed(2)})`
+      );
+      return { invoice, summary };
     });
-    const summary = getPeriodReconciliationSummary(existing.billing_period_id);
-    logAudit(
-      req.user!.username,
-      'RERUN_CARRIER_RECONCILIATION',
-      'carrier_invoices',
-      invoiceId,
-      `Re-ran reconciliation for invoice ${existing.invoice_number} (±${parsed.data.timeToleranceSec}s, ±${parsed.data.durationToleranceSec}s, ±₱${parsed.data.amountTolerancePhp.toFixed(2)})`
-    );
-    res.json({ invoice, summary });
+    if (!result) return void res.status(409).json({ error: invoiceConflict });
+    res.json(result);
   }
 );
 
@@ -5115,18 +5153,10 @@ apiRouter.patch(
 
     const { expectedRevision, resolutionStatus, resolutionNote } = parsed.data;
     if (!saveReview(existing.invoice_id, [itemId], resolutionStatus, resolutionNote, req.user!.username,
-        false, expectedRevision ? { [itemId]: expectedRevision } : undefined)) {
+        null, expectedRevision ? { [itemId]: expectedRevision } : undefined)) {
       res.status(409).json({ error: reviewConflict });
       return;
     }
-
-    logAudit(
-      req.user!.username,
-      'RESOLVE_RECONCILIATION_ITEM',
-      'carrier_reconciliation_items',
-      itemId,
-      `Set reconciliation item #${itemId} to ${parsed.data.resolutionStatus}${parsed.data.resolutionNote ? `: ${parsed.data.resolutionNote}` : ''}`
-    );
 
     const updated = db.prepare('SELECT * FROM carrier_reconciliation_items WHERE id = ?').get(itemId) as ReviewDecision;
     const summary = getPeriodReconciliationSummary(existing.billing_period_id);
@@ -5177,18 +5207,10 @@ apiRouter.post(
     }
 
     const { itemIds, expectedRevisions, resolutionStatus, resolutionNote } = parsed.data;
-    if (!saveReview(invoiceId, itemIds, resolutionStatus, resolutionNote, req.user!.username, true, expectedRevisions)) {
+    if (!saveReview(invoiceId, itemIds, resolutionStatus, resolutionNote, req.user!.username, existing.invoice_number, expectedRevisions)) {
       res.status(409).json({ error: reviewConflict });
       return;
     }
-
-    logAudit(
-      req.user!.username,
-      'BULK_RESOLVE_RECONCILIATION',
-      'carrier_invoices',
-      invoiceId,
-      `Marked ${itemIds.length} item(s) on invoice ${existing.invoice_number} as ${parsed.data.resolutionStatus}`
-    );
 
     const summary = getPeriodReconciliationSummary(existing.billing_period_id);
     res.json({ updatedCount: itemIds.length, summary });
@@ -5224,15 +5246,15 @@ apiRouter.delete(
       return;
     }
 
-    db.prepare('DELETE FROM carrier_invoices WHERE id = ?').run(invoiceId);
-    logAudit(
-      req.user!.username,
-      'DELETE_CARRIER_INVOICE',
-      'carrier_invoices',
-      invoiceId,
-      `Deleted ${existing.provider_name} invoice ${existing.invoice_number} from ${existing.period_code}`
-    );
-    const summary = getPeriodReconciliationSummary(existing.billing_period_id);
+    const review = z.object({ expectedVersion: invoiceVersion }).safeParse(req.body ?? {});
+    if (!review.success) return void res.status(400).json({ error: 'Invalid invoice version.' });
+    const summary = changeInvoice(invoiceId, review.data.expectedVersion, () => {
+      db.prepare('DELETE FROM carrier_invoices WHERE id = ?').run(invoiceId);
+      logAudit(req.user!.username, 'DELETE_CARRIER_INVOICE', 'carrier_invoices', invoiceId,
+        `Deleted ${existing.provider_name} invoice ${existing.invoice_number} from ${existing.period_code}`);
+      return getPeriodReconciliationSummary(existing.billing_period_id);
+    });
+    if (!summary) return void res.status(409).json({ error: invoiceConflict });
     res.json({ deleted: true, summary });
   }
 );
