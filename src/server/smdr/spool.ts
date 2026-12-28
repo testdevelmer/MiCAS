@@ -59,13 +59,7 @@ export interface SpoolSegmentInfo {
   mtimeMs: number;
 }
 
-export interface ExpiredSpoolSegment {
-  pbxId: number;
-  fileName: string;
-  fullPath: string;
-  isActive: boolean;
-  sizeBytes: number;
-}
+export type ExpiredSpoolSegment = SpoolSegmentInfo;
 
 export interface SpoolReplayResult {
   recovered: number;
@@ -453,13 +447,7 @@ export function listExpiredCommittedSpoolSegments(
     }
 
     if (inspectSegmentForExpiry(seg, committed, cutoffMs)) {
-      expired.push({
-        pbxId: seg.pbxId,
-        fileName: seg.fileName,
-        fullPath: seg.fullPath,
-        isActive: seg.isActive,
-        sizeBytes: seg.sizeBytes,
-      });
+      expired.push(seg);
       totalBytes += seg.sizeBytes;
     }
   }
@@ -516,7 +504,9 @@ function compactSpoolAckFile(pbxId: number): void {
 
 export function pruneExpiredCommittedSpoolSegments(
   spoolRetentionDays: number,
-  now = Date.now()
+  now = Date.now(),
+  reviewed?: ExpiredSpoolSegment[],
+  onRemoved?: (size: number) => void
 ): { prunedSegments: number; prunedBytes: number; files: string[] } {
   if (!Number.isFinite(spoolRetentionDays) || spoolRetentionDays <= 0) {
     return { prunedSegments: 0, prunedBytes: 0, files: [] };
@@ -524,6 +514,7 @@ export function pruneExpiredCommittedSpoolSegments(
 
   const cutoffMs = now - spoolRetentionDays * 86_400_000;
   const allSegments = listSpoolSegments();
+  const selected = reviewed && new Map(reviewed.map(seg => [seg.fileName, seg]));
   const touchedPbxIds = new Set<number>();
   const ackCache = new Map<number, Set<string>>();
   const removedFiles: string[] = [];
@@ -531,6 +522,10 @@ export function pruneExpiredCommittedSpoolSegments(
   let prunedBytes = 0;
 
   for (const seg of allSegments) {
+    if (selected) {
+      const original = selected.get(seg.fileName);
+      if (!original || original.sizeBytes !== seg.sizeBytes || original.mtimeMs !== seg.mtimeMs) continue;
+    }
     let committed = ackCache.get(seg.pbxId);
     if (!committed) {
       committed = readCommittedSpoolIds(seg.pbxId);
@@ -559,6 +554,7 @@ export function pruneExpiredCommittedSpoolSegments(
       fs.rmSync(rotated.fullPath, { force: true });
       prunedSegments += 1;
       prunedBytes += rotated.sizeBytes;
+      onRemoved?.(rotated.sizeBytes);
       removedFiles.push(rotated.fileName);
       touchedPbxIds.add(seg.pbxId);
     } else {
@@ -567,6 +563,7 @@ export function pruneExpiredCommittedSpoolSegments(
         fs.rmSync(resolved, { force: true });
         prunedSegments += 1;
         prunedBytes += seg.sizeBytes;
+        onRemoved?.(seg.sizeBytes);
         removedFiles.push(seg.fileName);
         touchedPbxIds.add(seg.pbxId);
       }

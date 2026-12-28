@@ -60,6 +60,7 @@ export interface DataRetentionRunResult {
   };
   skippedOpenPeriodCalls: number;
   summary: string;
+  warning?: string;
 }
 
 const SETTINGS_KEY = 'data_retention_policy';
@@ -159,7 +160,14 @@ export function listArchiveFiles(): Array<{ fileName: string; sizeBytes: number;
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-function listBackupsToPrune(retainCount: number): string[] {
+interface BackupCandidate {
+  fullPath: string;
+  size: number;
+  mtimeMs: number;
+  ino: number;
+}
+
+function listBackupsToPrune(retainCount: number): BackupCandidate[] {
   if (retainCount <= 0 || !fs.existsSync(BACKUPS_DIR)) return [];
   const files = fs
     .readdirSync(BACKUPS_DIR)
@@ -169,13 +177,13 @@ function listBackupsToPrune(retainCount: number): string[] {
       if (!fullPath.startsWith(BACKUPS_DIR + path.sep)) return null;
       const st = fs.lstatSync(fullPath, { throwIfNoEntry: false });
       if (!st?.isFile() || !st.size) return null;
-      return { fileName, fullPath, mtimeMs: st.mtimeMs };
+      return { fullPath, size: st.size, mtimeMs: st.mtimeMs, ino: st.ino };
     })
-    .filter((x): x is { fileName: string; fullPath: string; mtimeMs: number } => x !== null)
-    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    .filter((x): x is BackupCandidate => x !== null)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs || a.fullPath.localeCompare(b.fullPath));
 
   if (files.length <= retainCount) return [];
-  return files.slice(retainCount).map((f) => f.fullPath);
+  return files.slice(retainCount);
 }
 
 function cutoffSqlTimestamp(days: number, now = Date.now()): string {
@@ -193,7 +201,7 @@ interface EligibleRetentionIds {
   pbxEventIds: number[];
   acknowledgedAlertIds: number[];
   auditLogIds: number[];
-  backupsToPrune: string[];
+  backupsToPrune: BackupCandidate[];
 }
 
 function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): EligibleRetentionIds {
@@ -223,7 +231,7 @@ function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): Elig
       for (let i = 0; i < entries.length; i += SQLITE_CHUNK_SIZE) {
         const chunk = entries.slice(i, i + SQLITE_CHUNK_SIZE);
         const matches = db.prepare(`SELECT id FROM raw_smdr_records
-          WHERE (pbx_id, spool_entry_id) IN (VALUES ${chunk.map(() => '(?, ?)').join(',')})`)
+          WHERE spool_entry_id IS NOT NULL AND (pbx_id, spool_entry_id) IN (VALUES ${chunk.map(() => '(?, ?)').join(',')})`)
           .pluck().all(...chunk.flatMap(entry => [entry.pbxId, entry.entryId])) as number[];
         for (const id of matches) pending.add(id);
       }
@@ -365,10 +373,6 @@ function retentionPreviewId(
   for (const [key, values] of Object.entries(eligible)) {
     hash.update(key).update(JSON.stringify(values));
   }
-  for (const file of eligible.backupsToPrune) {
-    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    hash.update(JSON.stringify([stat?.size, stat?.mtimeMs]));
-  }
   return hash.update(JSON.stringify(spool.segments)).digest('hex');
 }
 
@@ -428,8 +432,7 @@ function selectByForeignColumn<T = unknown>(
   return rows;
 }
 
-function deleteRowsByIds(table: string, ids: number[]): number {
-  if (ids.length === 0) return 0;
+function deleteRowsByIds(table: string, ids: number[]) {
   let totalChanges = 0;
   for (let i = 0; i < ids.length; i += SQLITE_CHUNK_SIZE) {
     const chunk = ids.slice(i, i + SQLITE_CHUNK_SIZE);
@@ -437,7 +440,7 @@ function deleteRowsByIds(table: string, ids: number[]): number {
     const res = db.prepare(`DELETE FROM ${table} WHERE id IN (${placeholders})`).run(...chunk);
     totalChanges += res.changes;
   }
-  return totalChanges;
+  if (totalChanges !== ids.length) throw new RetentionPreviewChanged();
 }
 
 // The acknowledgment file may be lost after the raw record expires. Save
@@ -493,14 +496,15 @@ export function runDataRetention(options?: {
     const now = options?.now ?? Date.now();
     const executedAt = new Date(now).toISOString();
     const actor = options?.triggeredBy || 'scheduler';
+    const dataVersion = db.pragma('data_version', { simple: true });
     const currentPolicy = getDataRetentionPolicy();
     const policy = options?.policyOverride
       ? normalizeRetentionPolicy(options.policyOverride, currentPolicy)
       : currentPolicy;
 
     const eligible = collectEligibleIds(policy, now);
+    const spool = listExpiredCommittedSpoolSegments(policy.spoolRetentionDays, now);
     if (options?.previewId !== undefined) {
-      const spool = listExpiredCommittedSpoolSegments(policy.spoolRetentionDays, now);
       if (retentionPreviewId(currentPolicy, policy, eligible, spool) !== options.previewId) {
         throw new RetentionPreviewChanged();
       }
@@ -570,72 +574,104 @@ export function runDataRetention(options?: {
       }
     }
 
-    let purgedRaw = 0;
-    let purgedCalls = 0;
-    let purgedErrors = 0;
-    let purgedPbxEvents = 0;
-    let purgedAlerts = 0;
-    let purgedAudits = 0;
+    const needsCleanup = eligible.backupsToPrune.length > 0 || spool.segments.length > 0;
+    const databaseSummary = totalRows === 0
+      ? 'No database rows met the retention cutoff.'
+      : `Purged ${eligible.rawRecordIds.length} raw SMDR, ${eligible.callLegIds.length} legs, ${eligible.logicalCallIds.length} calls, ${eligible.callChargeIds.length} charges, ${eligible.parseErrorIds.length} errors, ${eligible.pbxEventIds.length} events, ${eligible.acknowledgedAlertIds.length} alerts, ${eligible.auditLogIds.length} audit rows.` +
+        (archiveFileName ? ` Archived to ${archiveFileName}.` : '');
+    let summary = databaseSummary + (needsCleanup
+      ? ` File cleanup pending for ${eligible.backupsToPrune.length} backup(s) and ${spool.segments.length} spool segment(s).`
+      : '');
 
-    if (totalRows > 0) {
+    // Files cannot participate in a SQLite rollback. Record the committed
+    // database outcome before removing a single backup or spool segment.
+    try {
       db.transaction(() => {
-        purgedErrors = deleteRowsByIds('smdr_parse_errors', eligible.parseErrorIds);
-        purgedPbxEvents = deleteRowsByIds('pbx_connection_events', eligible.pbxEventIds);
-        purgedAlerts = deleteRowsByIds('alert_events', eligible.acknowledgedAlertIds);
+        // Another connection may have committed while the archive was being written.
+        if (db.pragma('data_version', { simple: true }) !== dataVersion) throw new RetentionPreviewChanged();
+        deleteRowsByIds('smdr_parse_errors', eligible.parseErrorIds);
+        deleteRowsByIds('pbx_connection_events', eligible.pbxEventIds);
+        deleteRowsByIds('alert_events', eligible.acknowledgedAlertIds);
         deleteRowsByIds('call_legs', eligible.callLegIds);
         rememberRetiredCaptures(eligible.rawRecordIds);
-        purgedRaw = deleteRowsByIds('raw_smdr_records', eligible.rawRecordIds);
-        purgedCalls = deleteRowsByIds('logical_calls', eligible.logicalCallIds);
-        purgedAudits = deleteRowsByIds('audit_logs', eligible.auditLogIds);
-      })();
+        deleteRowsByIds('raw_smdr_records', eligible.rawRecordIds);
+        deleteRowsByIds('logical_calls', eligible.logicalCallIds);
+        deleteRowsByIds('audit_logs', eligible.auditLogIds);
+        saveDataRetentionPolicy({ lastRunAt: executedAt, lastRunSummary: summary });
+        logAudit(actor, 'RUN_DATA_RETENTION', 'system_settings', SETTINGS_KEY, summary);
+      }).immediate();
+    } catch (err) {
+      if (archiveFileName) {
+        try {
+          fs.rmSync(path.join(ARCHIVES_DIR, archiveFileName), { force: true });
+        } catch (cleanupError) {
+          console.error('[Retention] Could not remove unused archive', cleanupError);
+        }
+      }
+      throw err;
     }
 
     let backupsPruned = 0;
-    for (const backupPath of eligible.backupsToPrune) {
-      const resolved = path.resolve(backupPath);
-      if (!resolved.startsWith(BACKUPS_DIR + path.sep)) continue;
-      if (fs.lstatSync(resolved, { throwIfNoEntry: false })?.isFile()) {
-        fs.rmSync(resolved, { force: true });
-        backupsPruned++;
+    let spoolSegmentsPruned = 0;
+    let spoolBytesPruned = 0;
+    let warning: string | undefined;
+    try {
+      for (const { fullPath: backupPath, size, mtimeMs, ino } of eligible.backupsToPrune) {
+        if (!backupPath.startsWith(BACKUPS_DIR + path.sep)) continue;
+        const stat = fs.lstatSync(backupPath, { throwIfNoEntry: false });
+        if (stat?.isFile() && stat.ino === ino && stat.mtimeMs === mtimeMs && stat.size === size) {
+          fs.rmSync(backupPath);
+          backupsPruned++;
+        }
+      }
+      if (spool.segments.length) {
+        pruneExpiredCommittedSpoolSegments(policy.spoolRetentionDays, now, spool.segments, size => {
+          spoolSegmentsPruned++;
+          spoolBytesPruned += size;
+        });
+      }
+      forgetRemovedCaptures();
+      if (backupsPruned !== eligible.backupsToPrune.length || spoolSegmentsPruned !== spool.segments.length) {
+        warning = 'Some files changed during cleanup. Review a fresh preview before retrying.';
+      }
+    } catch (err) {
+      console.error('[Retention] File cleanup incomplete', err);
+      warning = 'File cleanup was incomplete. Check storage and permissions before previewing again.';
+    }
+    if (needsCleanup || warning) {
+      summary = databaseSummary + ` Pruned ${backupsPruned} backup(s) and ${spoolSegmentsPruned} spool segment(s).` +
+        (warning ? ' ' + warning : '');
+      try {
+        db.transaction(() => {
+          saveDataRetentionPolicy({ lastRunSummary: summary });
+          logAudit(actor, 'RETENTION_FILE_CLEANUP', 'system_settings', SETTINGS_KEY, summary);
+        })();
+      } catch (err) {
+        console.error('[Retention] Could not record cleanup outcome', err);
+        warning = 'Cleanup status could not be recorded. Verify the remaining files before retrying.';
       }
     }
-
-    const spoolPruned = pruneExpiredCommittedSpoolSegments(policy.spoolRetentionDays, now);
-    forgetRemovedCaptures();
-
-    const summary =
-      totalRows === 0 && backupsPruned === 0 && spoolPruned.prunedSegments === 0
-        ? 'No eligible records, spool segments, or excess backups met the retention cutoff.'
-        : `Purged ${purgedRaw} raw SMDR, ${eligible.callLegIds.length} legs, ${purgedCalls} calls, ${eligible.callChargeIds.length} charges, ${purgedErrors} errors, ${purgedPbxEvents} events, ${purgedAlerts} alerts, ${purgedAudits} audit rows; pruned ${backupsPruned} backup(s), ${spoolPruned.prunedSegments} spool segment(s)${
-            archiveFileName ? ` (archived to ${archiveFileName})` : ''
-          }.`;
-
-    saveDataRetentionPolicy({
-      lastRunAt: executedAt,
-      lastRunSummary: summary,
-    });
-
-    logAudit(actor, 'RUN_DATA_RETENTION', 'system_settings', 'data_retention_policy', summary);
 
     return {
       executedAt,
       archiveFileName,
       archiveSizeBytes,
       purged: {
-        rawRecords: purgedRaw,
+        rawRecords: eligible.rawRecordIds.length,
         callLegs: eligible.callLegIds.length,
         callCharges: eligible.callChargeIds.length,
-        callRecords: purgedCalls,
-        parseErrors: purgedErrors,
-        pbxEvents: purgedPbxEvents,
-        acknowledgedAlerts: purgedAlerts,
-        auditLogs: purgedAudits,
+        callRecords: eligible.logicalCallIds.length,
+        parseErrors: eligible.parseErrorIds.length,
+        pbxEvents: eligible.pbxEventIds.length,
+        acknowledgedAlerts: eligible.acknowledgedAlertIds.length,
+        auditLogs: eligible.auditLogIds.length,
         backupsPruned,
-        spoolSegmentsPruned: spoolPruned.prunedSegments,
-        spoolBytesPruned: spoolPruned.prunedBytes,
+        spoolSegmentsPruned,
+        spoolBytesPruned,
       },
       skippedOpenPeriodCalls: eligible.skippedOpenPeriodCalls,
       summary,
+      warning,
     };
   } finally {
     retentionRunInProgress = false;

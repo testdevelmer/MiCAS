@@ -9571,15 +9571,25 @@ apiRouter.post('/admin/retention/run', requireAuth, requireRole('System Administ
       triggeredBy: req.user!.username,
       policyOverride: Object.keys(policyOverride).length > 0 ? policyOverride : undefined,
     });
-    res.json({
-      result,
-      policy: getDataRetentionPolicy(),
-      archives: listArchiveFiles(),
-      preview: previewDataRetention(),
-    });
+    const policy = getDataRetentionPolicy();
+    let preview = null;
+    let archives;
+    try {
+      archives = listArchiveFiles();
+      preview = previewDataRetention();
+    } catch (err) {
+      console.error('[Retention] Post-run refresh failed', err);
+      result.warning = [result.warning, 'The run completed but results could not be refreshed. Reload Backups.'].filter(Boolean).join(' ');
+    }
+    res.json({ result, policy, retentionRevision: retentionPolicyRevision(policy), archives, preview });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Data retention job failed.';
-    res.status(err instanceof RetentionPreviewChanged || msg.includes('already running') ? 409 : 500).json({ error: msg });
+    if (err instanceof RetentionPreviewChanged || msg.includes('already running')) {
+      res.status(409).json({ error: msg });
+      return;
+    }
+    console.error('[Retention] Run failed', err);
+    res.status(500).json({ error: 'Retention failed. Check the server logs and review a new preview before retrying.' });
   }
 });
 

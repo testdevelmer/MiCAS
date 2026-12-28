@@ -10,7 +10,7 @@ const dir = vi.hoisted(() => {
 });
 
 import { ARCHIVES_DIR, BACKUPS_DIR, createDatabaseBackup, db, initSchema, restoreDatabaseFromBackupFile, spoolScope } from '../src/server/db.ts';
-import { listArchiveFiles, previewDataRetention, runDataRetention } from '../src/server/retention.ts';
+import { getDataRetentionPolicy, listArchiveFiles, previewDataRetention, runDataRetention } from '../src/server/retention.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 
 beforeAll(() => {
@@ -66,6 +66,56 @@ it('excludes hidden files, empty files and directories from backup rotation', ()
   fs.mkdirSync(path.join(BACKUPS_DIR, 'folder.db'));
   fs.writeFileSync(path.join(BACKUPS_DIR, '.staging.db'), 'partial');
   expect(previewDataRetention({ backupRetentionCount: 3 }).counts.backupsToPrune).toBe(0);
+});
+
+it('keeps database rows and files intact when recording the purge fails', () => {
+  db.exec('SAVEPOINT keepHistory');
+  const extra = Array.from({ length: 4 }, (_, index) => path.join(BACKUPS_DIR, 'overflow-' + index + '.db'));
+  for (const file of extra) fs.writeFileSync(file, 'overflow');
+  const files = fs.readdirSync(BACKUPS_DIR);
+  const archives = listArchiveFiles();
+  const before = getDataRetentionPolicy();
+  try {
+    db.exec(`INSERT INTO pbx_connection_events (pbx_id, event_type, message, occurred_at)
+      VALUES (1, 'info', 'keep this event', '2010-01-01');
+      CREATE TEMP TRIGGER reject_run BEFORE INSERT ON audit_logs WHEN NEW.action = 'RUN_DATA_RETENTION'
+        BEGIN SELECT RAISE(ABORT, 'simulated audit failure'); END`);
+    const policy = { backupRetentionCount: 3, eventsAndAlertsDays: 7, archiveBeforePurge: true };
+    const preview = previewDataRetention(policy);
+    expect(preview.counts.backupsToPrune).toBeGreaterThan(0);
+    expect(() => runDataRetention({ policyOverride: policy, previewId: preview.previewId })).toThrow(/audit failure/);
+    expect(db.prepare("SELECT id FROM pbx_connection_events WHERE message = 'keep this event'").get()).toBeDefined();
+    expect(getDataRetentionPolicy()).toEqual(before);
+    expect(fs.readdirSync(BACKUPS_DIR)).toEqual(files);
+    expect(listArchiveFiles()).toEqual(archives);
+  } finally {
+    db.exec('ROLLBACK TO keepHistory; RELEASE keepHistory');
+    for (const file of extra) fs.rmSync(file, { force: true });
+  }
+});
+
+it('reports a committed purge separately from incomplete file cleanup', () => {
+  db.exec('SAVEPOINT partialCleanup');
+  const extra = Array.from({ length: 4 }, (_, index) => path.join(BACKUPS_DIR, 'overflow-' + index + '.db'));
+  for (const file of extra) fs.writeFileSync(file, 'overflow');
+  const remove = vi.spyOn(fs, 'rmSync').mockImplementationOnce(() => { throw new Error('simulated file failure'); });
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    db.exec(`INSERT INTO pbx_connection_events (pbx_id, event_type, message, occurred_at)
+      VALUES (1, 'info', 'old event', '2010-01-01')`);
+    const result = runDataRetention({ policyOverride: { backupRetentionCount: 3, eventsAndAlertsDays: 7, archiveBeforePurge: false } });
+    expect(result.warning).toMatch(/incomplete/);
+    expect(result.purged).toMatchObject({ pbxEvents: 1, backupsPruned: 0 });
+    expect(db.prepare("SELECT id FROM pbx_connection_events WHERE message = 'old event'").get()).toBeUndefined();
+    expect(getDataRetentionPolicy().lastRunSummary).toContain('incomplete');
+    expect(db.prepare("SELECT details FROM audit_logs WHERE action = 'RETENTION_FILE_CLEANUP' ORDER BY id DESC")
+      .pluck().get()).toContain('incomplete');
+  } finally {
+    remove.mockRestore();
+    log.mockRestore();
+    db.exec('ROLLBACK TO partialCleanup; RELEASE partialCleanup');
+    for (const file of extra) fs.rmSync(file, { force: true });
+  }
 });
 
 it('ignores directories and broken symlinks when listing archive files', () => {
