@@ -78,6 +78,8 @@ Existing Linux installations continue to use their current systemd units, settin
 
 After `npm run build`, run `python3 tests/browser_smoke.py` with Python Playwright and Chromium installed (`python3 -m pip install playwright` in a virtual environment, then `python3 -m playwright install chromium`). Set `CHROMIUM_PATH` to use an existing Chromium executable. The test starts a loopback server with a temporary database and collection disabled. It uses disposable schedules and runs an export without a live mail transport. It checks dashboard resizing, color preferences, alert navigation, call filters, CSV downloads and mobile navigation. It also tests report preview recovery, mobile report selection, drill-through totals, chart recovery after a failed request, re-rating, billing adjustments across periods and changing audit filters during an export. Schedule checks cover site selection, recipient editing, run history recovery and narrow screens.
 
+Run `python3 tests/browser_smoke.py --layouts` separately to check the main navigation and tabs in light and dark modes at 320, 768 and 1440 pixels. It checks for horizontal page overflow, view failures, unexpected theme changes and unnamed form controls in the main content.
+
 ## Operations dashboard
 
 Use the global site filter and dashboard date controls to scope traffic, spending, and recent calls. Live mode refreshes the same backend view every 15 seconds. Select a recent call to open its stored details, or switch the main chart between Calls and Spend.

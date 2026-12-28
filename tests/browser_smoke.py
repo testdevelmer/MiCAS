@@ -1,4 +1,5 @@
 """Optional end-to-end checks against a disposable local production build."""
+import argparse
 import csv
 import os
 import re
@@ -70,7 +71,58 @@ db.close();
 """
 
 
-def check_ui(page, url, password):
+def check_layouts(page, resize):
+    """Exercise actual navigation and tabs against the seeded production build."""
+    modules = {
+        "Dashboard": [],
+        "Call Records": ["All Calls", "Unknown Extensions", "Unknown Trunks", "Unknown Account Codes", "Zero Usage"],
+        "Call Accounting": ["December 2026 (open)"],
+        "Tariff Plans": ["Rates and markup", "Dialing classifier", "Costing simulator"],
+        "PBX Systems": [],
+        "Organization": ["Structure & Sites", "Employees & Import", "Extensions & History",
+                         "PH Numbering & Classifier", "Trunks & Account Codes"],
+        "Reports": ["Summary", "Usage View", "Cost View"],
+        "Alerts": ["Alert Feed", "Call Accounting Rules", "Delivery Log & Retries"],
+        "SMDR Inspector": ["Live Verification", "Raw vs Parsed", "Quarantine (1)", "Import Capture", "Field Offset Map"],
+        "Audit Logs": [],
+        "Administration": ["Users & Access", "System & Appearance", "Backups", "Commissioning"],
+        "Help": [],
+    }
+    main = page.get_by_role("main")
+    checks = 0
+    for theme in ("light", "dark"):
+        resize(1440)
+        if theme == "dark":
+            with page.expect_response(lambda r: r.url.endswith("/me/appearance")) as saved:
+                page.get_by_role("button", name="Switch to dark mode").click()
+            assert saved.value.ok
+        for module, tabs in modules.items():
+            resize(1440)
+            nav = page.locator(f'nav button[title="{module}"]')
+            nav.click()
+            expect(nav).to_have_attribute("aria-current", "page")
+            expect(main.get_by_label("Loading view")).to_have_count(0)
+            for tab in tabs or [None]:
+                resize(1440)
+                if tab:
+                    selected = main.get_by_role("tab", name=tab, exact=True)
+                    selected.click()
+                    expect(selected).to_have_attribute("aria-selected", "true")
+                page.evaluate("document.fonts.ready")
+                for width in (1440, 768, 320):
+                    resize(width)
+                    context = (theme, module, tab, width)
+                    assert page.evaluate('document.documentElement.classList.contains("dark")') == (theme == "dark"), context
+                    assert not main.get_by_text("This view failed to load").count(), context
+                    for role in ("button", "textbox", "combobox", "switch", "checkbox", "spinbutton", "radio"):
+                        unnamed = main.get_by_role(role, name="", exact=True)
+                        assert not unnamed.count(), (context, role, unnamed.first.evaluate("el => el.outerHTML.slice(0, 180)"))
+                    checks += 1
+            print(theme, module, "passed")
+    print(f"{checks} layout checks passed")
+
+
+def check_ui(page, url, password, layouts=False):
     def button(label):
         return page.get_by_role("button", name=label, exact=True)
 
@@ -114,6 +166,10 @@ def check_ui(page, url, password):
     page.locator("[type=submit]").click()
     chart = page.get_by_role("img", name="Distribution of calls by direction")
     expect(chart).to_be_visible()
+    if layouts:
+        check_layouts(page, resize)
+        assert not errors, errors
+        return
     # Check real parser and multipart boundaries without importing any records.
     endpoint = url + "/api/v1/smdr/import"
     headers = {"X-Requested-With": "MiCAS"}
@@ -1789,6 +1845,9 @@ def check_ui(page, url, password):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--layouts", action="store_true", help="Run the light/dark responsive navigation sweep")
+    args = parser.parse_args()
     if not (ROOT / "dist/index.html").exists():
         raise SystemExit("Run npm run build first.")
     with TemporaryDirectory() as directory, sync_playwright() as playwright:
@@ -1811,7 +1870,7 @@ def main():
                 raise RuntimeError("Local test server failed to start")
             browser = playwright.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))
             page = browser.new_page(color_scheme="light", reduced_motion="reduce", viewport={"width": 1440, "height": 910})
-            check_ui(page, url, password)
+            check_ui(page, url, password, args.layouts)
             browser.close()
             print("Browser smoke checks passed")
         finally:
