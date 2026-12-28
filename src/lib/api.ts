@@ -28,6 +28,12 @@ function handleUnauthorizedIfNeeded(status: number, url: string): void {
   }
 }
 
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 export async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   const generation = sessionGeneration;
   const headers = new Headers(options.headers);
@@ -48,7 +54,7 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
     checkSession(generation);
     handleUnauthorizedIfNeeded(res.status, url);
     const fallback = res.status === 413 ? 'Request too large. Send fewer records or choose a smaller file.' : `Request failed (${res.status})`;
-    throw new Error(typeof errBody?.error === 'string' && errBody.error.trim() ? errBody.error : fallback);
+    throw new ApiError(res.status, typeof errBody?.error === 'string' && errBody.error.trim() ? errBody.error : fallback);
   }
   const result = await res.json() as T;
   checkSession(generation);
@@ -68,7 +74,7 @@ export async function apiDownload(url: string, fallbackName: string): Promise<vo
     const errBody = await res.json().catch(() => ({})) as { error?: unknown };
     checkSession(generation);
     handleUnauthorizedIfNeeded(res.status, url);
-    throw new Error(typeof errBody?.error === 'string' && errBody.error.trim() ? errBody.error : `Download failed (${res.status})`);
+    throw new ApiError(res.status, typeof errBody?.error === 'string' && errBody.error.trim() ? errBody.error : `Download failed (${res.status})`);
   }
   const blob = await res.blob();
   checkSession(generation);

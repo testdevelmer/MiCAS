@@ -1,6 +1,6 @@
 import { Mail, Plus, Send, Trash2, Webhook, X } from 'lucide-react';
-import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
-import { apiFetch } from '../lib/api.ts';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { ApiError, apiFetch } from '../lib/api.ts';
 import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 
 interface SmtpConfig {
@@ -19,6 +19,7 @@ interface SmtpConfig {
 }
 
 interface WebhookItem {
+  revision: string;
   id: number;
   name: string;
   url: string;
@@ -73,6 +74,11 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
   const [whEnabled, setWhEnabled] = useState(true);
   const [whSecret, setWhSecret] = useState('');
   const [whClearSecret, setWhClearSecret] = useState(false);
+  const [webhookError, setWebhookError] = useState<{ message: string; staleId?: number }>();
+  const [webhookNotice, setWebhookNotice] = useState('');
+  const [reloadingWh, setReloadingWh] = useState(false);
+  const webhookFeedback = useRef<HTMLDivElement>(null);
+  const webhookName = useRef<HTMLInputElement>(null);
   const [savingWh, setSavingWh] = useState(false);
   const [testingWhId, setTestingWhId] = useState<number | null>(null);
   const [confirmDeleteWhId, setConfirmDeleteWhId] = useState<number | null>(null);
@@ -109,7 +115,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
   useUnsavedChanges(canEdit && (smtpDirty || webhookDirty), 'notification-settings');
 
   const smtpBusy = savingSmtp || testingSmtp || reloadingSmtp;
-  const webhookBusy = savingWh || testingWhId !== null || deletingWhId !== null;
+  const webhookBusy = reloadingWh || savingWh || testingWhId !== null || deletingWhId !== null;
   const canTestSmtp = canEdit && !smtpBusy && smtp?.enabled && !smtpDirty && !!testEmail.trim();
 
   const applySmtp = useCallback((config: SmtpConfig) => {
@@ -219,6 +225,46 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
     }
   }
 
+  useEffect(() => {
+    if (!webhookError && !webhookNotice) return;
+    const feedback = webhookFeedback.current;
+    if (!feedback?.getClientRects().length) return;
+    feedback.focus({ preventScroll: true });
+    feedback.scrollIntoView({ block: 'center' });
+  }, [webhookError, webhookNotice]);
+
+  useEffect(() => {
+    if (showWebhookForm) webhookName.current?.focus();
+  }, [showWebhookForm, editingWebhookId]);
+
+  function showWebhookError(err: unknown, id: number | null) {
+    const stale = err instanceof ApiError && (err.status === 409 || err.status === 404);
+    setWebhookError({ message: err instanceof Error ? err.message : 'Webhook request failed.',
+      staleId: stale && id !== null ? id : undefined });
+  }
+
+  async function reloadWebhook(id: number) {
+    if (webhookBusy) return;
+    setReloadingWh(true);
+    try {
+      const { webhooks } = await apiFetch<{ webhooks: WebhookItem[] }>('/api/v1/notifications/settings');
+      const latest = webhooks.find(item => item.id === id);
+      // Only replace the reviewed endpoint. Other editors may have unfinished changes.
+      setWebhooks(prev => latest ? prev.map(item => item.id === id ? latest : item) : prev.filter(item => item.id !== id));
+      if (editingWebhookId === id) {
+        if (latest) applyEditWebhook(latest);
+        else resetWebhookForm();
+      }
+      setConfirmDeleteWhId(null);
+      setWebhookError(undefined);
+      setWebhookNotice(latest ? 'Latest webhook settings loaded.' : 'This webhook was removed.');
+    } catch (err) {
+      setWebhookError({ message: err instanceof Error ? err.message : 'Unable to reload webhook.', staleId: id });
+    } finally {
+      setReloadingWh(false);
+    }
+  }
+
   function resetWebhookForm() {
     setEditingWebhookId(null);
     setWhName('');
@@ -228,7 +274,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
     setWhEnabled(true);
     setWhSecret('');
     setWhClearSecret(false);
-    setErrorMsg('');
+    setWebhookError(undefined);
     setPendingWebhookSwitch(null);
     setShowWebhookForm(false);
   }
@@ -242,8 +288,8 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
     setWhEnabled(wh.enabled);
     setWhSecret('');
     setWhClearSecret(false);
-    setNotice('');
-    setErrorMsg('');
+    setWebhookNotice('');
+    setWebhookError(undefined);
     setPendingWebhookSwitch(null);
     setShowWebhookForm(true);
   }
@@ -267,14 +313,15 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
     e.preventDefault();
     if (webhookBusy || pendingWebhookSwitch) return;
     if (whEvents.length === 0) {
-      setErrorMsg('Select at least one event type for the webhook.');
+      setWebhookError({ message: 'Select at least one event type for the webhook.' });
       return;
     }
-    setNotice('');
-    setErrorMsg('');
+    setWebhookNotice('');
+    setWebhookError(undefined);
     setSavingWh(true);
     try {
       const payload = {
+        expectedRevision: editingWebhook?.revision,
         name: whName.trim(),
         url: whUrl.trim(),
         format: whFormat,
@@ -289,47 +336,52 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
         body: JSON.stringify(payload),
       });
       setWebhooks(prev => editingWebhookId ? prev.map(item => item.id === webhook.id ? webhook : item) : [webhook, ...prev]);
-      setNotice(`${editingWebhookId ? 'Updated' : 'Added'} webhook "${webhook.name}".`);
+      setWebhookNotice(`${editingWebhookId ? 'Updated' : 'Added'} webhook "${webhook.name}".`);
       resetWebhookForm();
       onDeliveryActivity?.();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save webhook.');
+      showWebhookError(err, editingWebhookId);
     } finally {
       setSavingWh(false);
     }
   }
 
-  async function handleTestWebhook(id: number, name: string) {
-    if (testingWhId !== null || deletingWhId !== null || savingWh) return;
-    setNotice('');
-    setErrorMsg('');
+  async function handleTestWebhook({ id, name, revision }: WebhookItem) {
+    if (webhookBusy) return;
+    setWebhookNotice('');
+    setWebhookError(undefined);
     setTestingWhId(id);
     try {
-      await apiFetch(`/api/v1/notifications/webhooks/${id}/test`, { method: 'POST' });
-      setNotice(`Test notification delivered to webhook "${name}".`);
+      await apiFetch(`/api/v1/notifications/webhooks/${id}/test`, {
+        method: 'POST', body: JSON.stringify({ expectedRevision: revision }),
+      });
+      setWebhookNotice(`Test notification delivered to webhook "${name}".`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Webhook test failed.');
+      showWebhookError(err, id);
     } finally {
       setTestingWhId(null);
       onDeliveryActivity?.();
     }
   }
 
-  async function handleDeleteWebhook(id: number) {
-    if (deletingWhId !== null || savingWh || testingWhId !== null) return;
-    setNotice('');
-    setErrorMsg('');
+  async function handleDeleteWebhook({ id, revision }: WebhookItem) {
+    if (webhookBusy) return;
+    setWebhookNotice('');
+    setWebhookError(undefined);
     setDeletingWhId(id);
     try {
-      await apiFetch(`/api/v1/notifications/webhooks/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/v1/notifications/webhooks/${id}`, {
+        method: 'DELETE', body: JSON.stringify({ expectedRevision: revision }),
+      });
       setConfirmDeleteWhId(null);
-      setNotice('Webhook endpoint deleted.');
+      setWebhookNotice('Webhook endpoint deleted.');
       setWebhooks(prev => prev.filter(wh => wh.id !== id));
       setPendingWebhookSwitch(prev => (prev?.kind === 'edit' && prev.webhook.id === id ? null : prev));
       if (editingWebhookId === id) resetWebhookForm();
       onDeliveryActivity?.();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete webhook.');
+      setConfirmDeleteWhId(null);
+      showWebhookError(err, id);
     } finally {
       setDeletingWhId(null);
     }
@@ -617,6 +669,21 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
             )}
           </div>
 
+          {(webhookError || webhookNotice) && (
+            <div ref={webhookFeedback} tabIndex={-1}
+              className="glass-notice flex flex-wrap items-center gap-2 rounded-[12px] p-3">
+              {webhookError ? <span role="alert" className="text-red-800 dark:text-red-200">{webhookError.message}</span>
+                : <span role="status">{webhookNotice}</span>}
+              {webhookError?.staleId !== undefined && (
+                <button type="button" disabled={webhookBusy} className="glass-btn-secondary rounded-[9px] px-3 py-2"
+                  onClick={() => void reloadWebhook(webhookError.staleId!)}>
+                  {reloadingWh ? 'Reloading…' : editingWebhookId === webhookError.staleId && webhookDirty
+                    ? 'Discard webhook edits and reload' : 'Reload webhook'}
+                </button>
+              )}
+            </div>
+          )}
+
           {pendingWebhookSwitch && (
             <div role="alert" className="px-3.5 py-2.5 rounded-[12px] border border-amber-400/50 bg-amber-500/10 text-amber-950 dark:text-amber-100 flex flex-wrap items-center justify-between gap-2">
               <span>You have unsaved webhook changes. Discard them?</span>
@@ -659,6 +726,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                     type="text"
                     required
                     maxLength={100}
+                    ref={webhookName}
                     placeholder="NOC Teams Channel"
                     value={whName}
                     onChange={(e) => setWhName(e.target.value)}
@@ -772,7 +840,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
               </div>
             ) : (
               webhooks.map((wh) => (
-                <div key={wh.id} className="py-3 flex flex-wrap items-start justify-between gap-2">
+                <div key={wh.id} role="group" aria-label={wh.name} className="py-3 flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0 flex-1 basis-48 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2 font-medium text-slate-900 dark:text-slate-100">
                       <span className="min-w-0">{wh.name}</span>
@@ -801,7 +869,8 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                       <button
                         type="button"
                         disabled={webhookBusy || !!pendingWebhookSwitch || (editingWebhookId === wh.id && webhookDirty)}
-                        onClick={() => handleTestWebhook(wh.id, wh.name)}
+                        aria-label={`Test webhook ${wh.name}`}
+                        onClick={() => handleTestWebhook(wh)}
                         className="glass-btn-secondary px-2 py-1 rounded-[8px] text-[11px] disabled:opacity-50"
                       >
                         {testingWhId === wh.id ? 'Testing…' : 'Test'}
@@ -809,6 +878,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                       <button
                         type="button"
                         disabled={webhookBusy || !!pendingWebhookSwitch}
+                        aria-label={`Edit webhook ${wh.name}`}
                         onClick={() => startEditWebhook(wh)}
                         className="glass-btn-secondary px-2 py-1 rounded-[8px] text-[11px] disabled:opacity-50"
                       >
@@ -819,7 +889,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                           <button
                             type="button"
                             disabled={webhookBusy || !!pendingWebhookSwitch}
-                            onClick={() => handleDeleteWebhook(wh.id)}
+                            onClick={() => handleDeleteWebhook(wh)}
                             className="px-2 py-1 rounded-[8px] bg-red-600 text-white text-[11px] font-semibold disabled:opacity-60"
                           >
                             {deletingWhId === wh.id ? 'Deleting…' : 'Confirm'}

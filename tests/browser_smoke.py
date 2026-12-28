@@ -187,13 +187,37 @@ def check_ui(page, url, password):
         button("Create Webhook").click()
     expect(button("Add Webhook")).to_be_disabled()
     pending = pending_webhooks[0]
-    pending.fulfill(status=201, json={"webhook": {**pending.request.post_data_json, "id": 99, "secretSource": "none"}})
+    endpoint = {**pending.request.post_data_json, "id": 99, "secretSource": "none", "revision": "a" * 64}
+    pending.fulfill(status=201, json={"webhook": endpoint})
     name = page.get_by_text(long_name, exact=True)
     expect(name).to_be_visible()
     for width in [320, 768, 1440]:
         resize(width)
         assert name.evaluate("el => el.getBoundingClientRect().right <= el.closest('.glass-panel').getBoundingClientRect().right")
     expect(host).to_have_value("draft.example.invalid")
+
+    # A stale edit cannot replace another endpoint. Recovery leaves the SMTP draft alone.
+    resize(320)
+    button("Edit webhook " + long_name).click()
+    wh_name = form.get_by_label("Name", exact=True)
+    expect(wh_name).to_be_focused()
+    wh_name.fill("My draft")
+    page.route("**/notifications/webhooks/99", lambda route: route.fulfill(
+        status=409, json={"error": "Webhook changed."}), times=1)
+    with page.expect_request("**/notifications/webhooks/99") as edit:
+        form.get_by_role("button", name="Save Changes").click()
+    assert edit.value.post_data_json["expectedRevision"] == endpoint["revision"]
+    feedback = page.get_by_text("Webhook changed.", exact=True)
+    expect(feedback).to_be_in_viewport()
+    expect(feedback.locator("..")).to_be_focused()
+    expect(wh_name).to_have_value("My draft")
+    page.route("**/notifications/settings", lambda route: route.fulfill(json={
+        "webhooks": [{**endpoint, "name": "Changed by admin", "revision": "b" * 64}]}), times=1)
+    button("Discard webhook edits and reload").click()
+    expect(wh_name).to_have_value("Changed by admin")
+    expect(host).to_have_value("draft.example.invalid")
+    form.get_by_role("button", name="Cancel").click()
+    resize(1440)
 
     # A different operator removes or replaces the recipient list while this form is open.
     current = page.request.get(url + "/api/v1/notifications/settings").json()["smtp"]
