@@ -62,6 +62,8 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
   const [exporting, setExporting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+  const [exportError, setExportError] = useState('');
+  const listRequest = useRef<AbortController | null>(null);
   const loadSeqRef = useRef(0);
 
   useEffect(() => {
@@ -88,11 +90,14 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
 
   async function loadAuditLogs(targetPage = page) {
     const seq = ++loadSeqRef.current;
+    listRequest.current?.abort();
+    const controller = new AbortController();
+    listRequest.current = controller;
     setLoading(true);
     setErrorMsg('');
     try {
       const qs = buildFilterQuery(targetPage);
-      const res = await apiFetch<AuditLogResponse>(`/api/v1/audit-logs?${qs}`);
+      const res = await apiFetch<AuditLogResponse>(`/api/v1/audit-logs?${qs}`, { signal: controller.signal });
       if (seq !== loadSeqRef.current) return;
       setItems(res.items);
       setTotal(res.total);
@@ -103,12 +108,13 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       setItems([]);
-      setPage(1);
+      setPage(targetPage);
       setTotal(0);
       setSummaryLoaded(false);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load audit logs');
     } finally {
       if (seq === loadSeqRef.current) {
+        listRequest.current = null;
         setLoading(false);
       }
     }
@@ -116,7 +122,10 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
 
   useEffect(() => {
     loadAuditLogs(1);
-    return () => { loadSeqRef.current++; };
+    return () => {
+      loadSeqRef.current++;
+      listRequest.current?.abort();
+    };
   }, [scope, selectedUser, category, excludeLogins, startDate, endDate, debouncedSearch]);
 
   const filtersPending = loading || search !== debouncedSearch;
@@ -124,7 +133,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
     if (filtersPending || exporting || total === 0) return;
     const exportSeq = loadSeqRef.current;
     setExporting(true);
-    setErrorMsg('');
+    setExportError('');
     try {
       const qs = buildFilterQuery();
       const stamp = localIsoDate();
@@ -132,7 +141,10 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
       // A download can finish after the operator changes filters or pages.
       if (exportSeq === loadSeqRef.current) await loadAuditLogs(page);
     } catch (err) {
-      if (exportSeq === loadSeqRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to export audit logs');
+      const message = err instanceof Error ? err.message : 'Unable to download CSV.';
+      setExportError(exportSeq === loadSeqRef.current
+        ? `CSV export failed. ${message}`
+        : `Earlier CSV export failed. ${message} Check your filters before exporting again.`);
     } finally {
       setExporting(false);
     }
@@ -172,7 +184,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
           <button
             type="button"
             onClick={() => loadAuditLogs(page)}
-            disabled={loading}
+            disabled={filtersPending}
             className="glass-btn-secondary p-2 shrink-0 disabled:opacity-60"
             title="Refresh audit logs"
             aria-label="Refresh audit logs"
@@ -190,6 +202,13 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
           </button>
         </div>
       </div>
+
+      {exportError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200">
+          <span>{exportError}</span>
+          <button type="button" onClick={() => setExportError('')} className="underline">Dismiss export error</button>
+        </div>
+      )}
 
       {/* Summary Metrics Strip */}
       {loading ? (
@@ -400,22 +419,22 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
           </select>
 
           <div className="date-range grid w-full grid-cols-[auto_minmax(0,1fr)] sm:flex sm:w-auto items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
-            <span>From</span>
+            <span>From (UTC)</span>
             <input
               type="date"
               value={startDate}
               max={endDate || undefined}
               onChange={(e) => setStartDate(e.target.value)}
-              aria-label="Audit log start date"
+              aria-label="Audit log start date (UTC)"
               className="glass-input min-w-0 w-full sm:w-auto px-2 py-1 text-xs font-mono"
             />
-            <span>To</span>
+            <span>To (UTC)</span>
             <input
               type="date"
               value={endDate}
               min={startDate || undefined}
               onChange={(e) => setEndDate(e.target.value)}
-              aria-label="Audit log end date"
+              aria-label="Audit log end date (UTC)"
               className="glass-input min-w-0 w-full sm:w-auto px-2 py-1 text-xs font-mono"
             />
           </div>
@@ -434,14 +453,17 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
 
       {errorMsg && (
         <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
-          {errorMsg}
+          {errorMsg}{' '}
+          <button type="button" disabled={filtersPending} onClick={() => loadAuditLogs(page)} className="underline">
+            Retry loading events
+          </button>
         </div>
       )}
 
       {/* Audit Event Table */}
       <div className="glass-panel overflow-hidden @container">
         <div tabIndex={0} role="region" aria-label="Audit events table" className="overflow-x-auto">
-          <table aria-label="Audit events" className="w-full text-xs @max-[850px]:block">
+          <table aria-label="Audit events" aria-busy={loading} className="w-full text-xs @max-[850px]:block">
             <thead className="@max-[850px]:sr-only glass-subsurface border-b text-slate-600 dark:text-slate-400">
               <tr>
                 <th className="text-left px-4 py-2.5 font-medium whitespace-nowrap">Timestamp (UTC)</th>

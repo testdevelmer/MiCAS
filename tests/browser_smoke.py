@@ -1183,6 +1183,23 @@ def check_ui(page, url, password):
     expect(button("Export CSV")).to_be_enabled()
     expect(page.get_by_text("Smoke test credit", exact=True)).to_have_count(0)
     expect(page.get_by_text("LOGIN", exact=True).first).to_be_visible()
+    # A late CSV failure still gets feedback, independently of the new results.
+    pending = []
+    page.route("**/audit-logs/export?*", lambda route: pending.append(route), times=1)
+    with page.expect_request("**/audit-logs/export?*"):
+        button("Export CSV").click()
+    page.get_by_label("Filter by module category").select_option("accounting")
+    expect(events_table.get_by_text("Smoke test credit", exact=True)).to_be_visible()
+    pending[0].fulfill(status=503, json={"error": "Archive busy"})
+    expect(page.get_by_role("alert")).to_contain_text("Earlier CSV export failed. Archive busy")
+    button("Dismiss export error").click()
+    page.route("**/audit-logs?*", lambda route: route.fulfill(status=503, json={"error": "Try later"}), times=1)
+    button("Refresh audit logs").click()
+    expect(page.get_by_role("alert")).to_contain_text("Try later")
+    expect(button("Export CSV")).to_be_disabled()
+    button("Retry loading events").click()
+    expect(events_table.get_by_text("Smoke test credit", exact=True)).to_be_visible()
+    expect(button("Export CSV")).to_be_enabled()
     button("PBX Systems").click()
     port = page.get_by_label("SMDR port", exact=True)
     # Same-controller clicks, refresh and concurrent edits must protect local settings.
