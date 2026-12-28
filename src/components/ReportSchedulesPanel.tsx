@@ -8,6 +8,9 @@ export interface ReportSchedule {
   id: number;
   name: string;
   report_type: string;
+  reportName: string;
+  revision: string;
+  invalid_settings: boolean;
   frequency: string;
   format: string;
   recipients: string;
@@ -147,7 +150,8 @@ export function ReportSchedulesPanel({
   const [name, setName] = useState(monthly);
   const [frequency, setFrequency] = useState('monthly');
   const [historyId, setHistoryId] = useState<number>();
-  const [editing, setEditing] = useState<{ id: number; recipients: string; draft: string }>();
+  const [editing, setEditing] = useState<{ id: number; recipients: string; draft: string; revision: string }>();
+  const recipientInput = useRef<HTMLInputElement>(null);
   const [newRecipients, setNewRecipients] = useState('');
   const [format, setFormat] = useState('pdf');
   const [reviewed, setReviewed] = useState<string>();
@@ -219,11 +223,18 @@ export function ReportSchedulesPanel({
     });
   }
 
+  function reviewRecipients(schedule: ReportSchedule, draft: string) {
+    setEditing({ id: schedule.id, recipients: schedule.recipients, revision: schedule.revision, draft });
+    setError('');
+    recipientInput.current?.focus();
+  }
+
   function update(schedule: ReportSchedule, changes: { recipients?: string; enabled?: boolean; activateExecution?: boolean }) {
+    if (editing?.id === schedule.id && editing.revision !== schedule.revision) return;
     void change(schedule.id, async () => {
       const expectedRecipients = editing?.id === schedule.id ? editing.recipients : schedule.recipients;
       await apiFetch(`/api/v1/reports/schedules/${schedule.id}`, {
-        method: 'PUT', body: JSON.stringify({ ...changes, expectedRecipients }),
+        method: 'PUT', body: JSON.stringify({ ...changes, expectedRecipients, expectedRevision: schedule.revision }),
       });
       if (changes.recipients !== undefined) {
         setEditing(undefined);
@@ -238,7 +249,7 @@ export function ReportSchedulesPanel({
     void change(schedule.id, async () => {
       const result = await apiFetch<Pick<ReportScheduleRun, 'status' | 'error'>>(
         `/api/v1/reports/schedules/${schedule.id}/run`, {
-          method: 'POST', body: JSON.stringify({ expectedRecipients: schedule.recipients }),
+          method: 'POST', body: JSON.stringify({ expectedRecipients: schedule.recipients, expectedRevision: schedule.revision }),
         });
       setHistoryId(schedule.id);
       onDeliveryActivity();
@@ -333,7 +344,10 @@ export function ReportSchedulesPanel({
                   {s.configured ? s.enabled ? 'Active' : 'Paused' : 'Setup required'}
                 </span>
               </div>
-              <p className="app-muted">{scope(s.site_id, s.department_unassigned ? 'unassigned' : s.department_id)}</p>
+              <p className="app-muted">{s.reportName}</p>
+              {s.invalid_settings
+                ? <p className={errorStyle}>Saved filters could not be read. Pause this schedule and recreate it before sending.</p>
+                : <p className="app-muted">{scope(s.site_id, s.department_unassigned ? 'unassigned' : s.department_id)}</p>}
               <p>{s.recipients}</p>
               {Boolean(s.missing_settings) && <p className="text-amber-800 dark:text-amber-200">
                 This older schedule has no saved filters. Enabling it includes all sites and departments.
@@ -345,13 +359,13 @@ export function ReportSchedulesPanel({
                 {historyId === s.id ? 'Close history' : 'History'}
               </button>
               <button type="button" className={button} disabled={waiting || editing !== undefined}
-                onClick={() => setEditing({ id: s.id, recipients: s.recipients, draft: s.recipients })}>Edit recipients</button>
+                onClick={() => setEditing({ id: s.id, recipients: s.recipients, draft: s.recipients, revision: s.revision })}>Edit recipients</button>
               {s.configured ? <>
-                <button type="button" className={button} disabled={waiting || editing?.id === s.id}
+                <button type="button" className={button} disabled={waiting || editing?.id === s.id || (s.invalid_settings && !s.enabled)}
                   onClick={() => update(s, { enabled: !s.enabled })}>{s.enabled ? 'Pause' : 'Resume'}</button>
-                <button type="button" className={button} disabled={waiting || editing?.id === s.id}
+                <button type="button" className={button} disabled={waiting || editing?.id === s.id || s.invalid_settings}
                   onClick={() => run(s)}>Run now</button>
-              </> : <button type="button" className={button} disabled={waiting || editing?.id === s.id}
+              </> : <button type="button" className={button} disabled={waiting || editing?.id === s.id || s.invalid_settings}
                 onClick={() => update(s, { activateExecution: true, enabled: true })}>Enable runs</button>}
             </div>
           </div>
@@ -360,15 +374,21 @@ export function ReportSchedulesPanel({
             update(s, { recipients: editing.draft });
           }}>
             <label className={label}>Recipients
-              <input className={input} name="recipients" autoFocus value={editing.draft}
+              <input className={input} name="recipients" ref={recipientInput} autoFocus value={editing.draft}
                 onChange={event => setEditing({ ...editing, draft: event.target.value })} required maxLength={1000} disabled={waiting} />
             </label>
             <p className="app-muted">Use commas to separate up to 20 addresses. Removing an address stops its queued reports.</p>
-            {editing.recipients !== s.recipients && <p className={errorStyle}>
-              The current list is shown above. Copy any draft changes, then cancel and reopen the editor.
-            </p>}
+            {editing.revision !== s.revision && <div className="glass-notice p-3 rounded-xl space-y-2">
+              <p>The schedule changed while you were editing. Review its settings and current recipients above.</p>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={button} disabled={waiting}
+                  onClick={() => reviewRecipients(s, s.recipients)}>Use current list</button>
+                <button type="button" className={button} disabled={waiting}
+                  onClick={() => reviewRecipients(s, editing.draft)}>Keep my draft</button>
+              </div>
+            </div>}
             <div className="flex gap-2 flex-wrap">
-              <button type="submit" className={primary} disabled={waiting || editing.recipients !== s.recipients}>Save recipients</button>
+              <button type="submit" className={primary} disabled={waiting || editing.revision !== s.revision}>Save recipients</button>
               <button type="button" className={button} disabled={busy !== undefined} onClick={() => setEditing(undefined)}>Cancel</button>
             </div>
           </form>}

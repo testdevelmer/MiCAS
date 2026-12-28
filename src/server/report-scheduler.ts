@@ -1,3 +1,4 @@
+import { snapshotRevision } from './revision.ts';
 import { logAudit } from './auth.ts';
 import { spawn } from 'node:child_process';
 import { lstatSync } from 'node:fs';
@@ -31,8 +32,48 @@ interface Schedule {
   frequency: string;
   recipients: string;
   format: 'pdf' | 'xlsx' | 'csv';
-  filters_json: string;
-  activated_at: string;
+  enabled: number;
+  configured: number;
+  filters_json: string | null;
+  activated_at: string | null;
+}
+
+const scheduleQuery = `SELECT s.*, COALESCE(c.configured, 0) AS configured, c.filters_json, c.activated_at
+  FROM report_schedules s LEFT JOIN report_schedule_settings c ON c.schedule_id = s.id`;
+
+export function getReportSchedule(id: number) {
+  return db.prepare(scheduleQuery + ' WHERE s.id = ?').get(id) as Schedule | undefined;
+}
+
+// Running a schedule changes its history, not the settings an operator reviewed.
+export function scheduleRevision(s: Schedule) {
+  return snapshotRevision([s.id, s.name, s.report_type, s.frequency, s.recipients, s.format,
+    s.enabled, s.configured, s.filters_json]);
+}
+
+export function listReportSchedules() {
+  const rows = db.prepare(scheduleQuery + ' ORDER BY s.id DESC').all() as Schedule[];
+  return rows.map(row => {
+    const { filters_json, activated_at, ...schedule } = row;
+    let filters: z.infer<typeof scheduleFilters> | undefined;
+    if (filters_json !== null) {
+      try {
+        filters = scheduleFilters.safeParse(JSON.parse(filters_json)).data;
+      } catch {
+        // Unreadable settings are different from an older schedule with no filters.
+      }
+    }
+    return {
+      ...schedule,
+      revision: scheduleRevision(row),
+      reportName: REPORT_CATALOG.find(report => report.id === row.report_type)?.name ?? row.report_type,
+      missing_settings: Number(filters_json === null),
+      invalid_settings: filters_json !== null && !filters,
+      site_id: filters?.siteId ?? null,
+      department_id: filters?.departmentId ?? null,
+      department_unassigned: filters?.departmentUnassigned == null ? null : Number(filters.departmentUnassigned),
+    };
+  });
 }
 
 // Never send an unrestricted report when saved filters cannot be read.
@@ -135,26 +176,34 @@ function scheduleTimezone() {
   }
 }
 
+export const SCHEDULE_CONFLICT = 'Schedule settings changed. Review the latest schedule before trying again.';
 export const RECIPIENT_CONFLICT = 'The recipients changed. Review the latest list before trying again.';
 
+interface ScheduleReview {
+  expectedRecipients?: string;
+  expectedRevision?: string;
+  requestedBy?: string;
+}
+
 export function runReportSchedule(
-  scheduleId: number, manual = false, now = new Date(), expectedRecipients?: string, requestedBy?: string,
+  scheduleId: number, manual = false, now = new Date(), review: ScheduleReview = {},
 ) {
-  return runDatabaseTask(() => executeReportSchedule(scheduleId, manual, now, expectedRecipients, requestedBy));
+  return runDatabaseTask(() => executeReportSchedule(scheduleId, manual, now, review));
 }
 
 async function executeReportSchedule(
-  scheduleId: number, manual: boolean, now: Date, expectedRecipients?: string, requestedBy?: string,
+  scheduleId: number, manual: boolean, now: Date, { expectedRecipients, expectedRevision, requestedBy }: ScheduleReview,
 ) {
-  const schedule = db.prepare(
-    `SELECT s.*, c.filters_json, c.activated_at FROM report_schedules s
-     JOIN report_schedule_settings c ON c.schedule_id = s.id WHERE s.id = ? AND c.configured = 1 AND (s.enabled = 1 OR ?)`
-  ).get(scheduleId, Number(manual)) as Schedule | undefined;
+  const schedule = getReportSchedule(scheduleId);
   if (!schedule) return null;
-  // Check the same snapshot that supplies the delivery targets, before claiming a run.
   if (expectedRecipients !== undefined && schedule.recipients !== expectedRecipients) {
     throw Object.assign(new Error(RECIPIENT_CONFLICT), { status: 409 });
   }
+  const revision = scheduleRevision(schedule);
+  if (expectedRevision && expectedRevision !== revision) {
+    throw Object.assign(new Error(SCHEDULE_CONFLICT), { status: 409 });
+  }
+  if (!schedule.configured || (!manual && !schedule.enabled) || schedule.filters_json === null || schedule.activated_at === null) return null;
   const cadence = normalizeReportCadence(schedule.frequency);
   if (!cadence) return null;
 
@@ -179,6 +228,11 @@ async function executeReportSchedule(
     .get(schedule.id, runKey, period.startDate, period.endDate)) return null;
   // Record the operator's request before any non-reversible delivery work.
   const id = db.transaction(() => {
+    const current = getReportSchedule(schedule.id);
+    if (!current || scheduleRevision(current) !== revision) {
+      if (!manual) return null;
+      throw Object.assign(new Error(SCHEDULE_CONFLICT), { status: 409 });
+    }
     const claim = db.prepare(
       `INSERT OR IGNORE INTO report_schedule_runs (schedule_id, run_key, start_date, end_date) VALUES (?, ?, ?, ?)`
     ).run(schedule.id, runKey, period.startDate, period.endDate);
@@ -188,7 +242,7 @@ async function executeReportSchedule(
       logAudit(requestedBy, 'RUN_REPORT_SCHEDULE', 'report_schedules', schedule.id, `Requested report schedule run #${runId}`);
     }
     return runId;
-  })();
+  }).immediate();
   if (id === null) return null;
 
   const deliveries: Array<{ recipient: string; status: string; at: string; error?: string }> = [];

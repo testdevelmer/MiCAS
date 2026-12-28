@@ -59,7 +59,10 @@ import {
   REPORT_GROUP_OPTIONS,
   writeReportExportFile,
 } from './reports.ts';
-import { scheduleFilters, normalizeReportCadence, reportRecipients, runReportSchedule, RECIPIENT_CONFLICT, scheduleMailOutcome } from './report-scheduler.ts';
+import {
+  getReportSchedule, listReportSchedules, scheduleRevision, scheduleFilters, normalizeReportCadence,
+  reportRecipients, runReportSchedule, RECIPIENT_CONFLICT, SCHEDULE_CONFLICT, scheduleMailOutcome,
+} from './report-scheduler.ts';
 import { classifyPhilippineNumber, getSmdrOutcome, type AreaCodeRule } from './smdr/classifier.ts';
 import {
   dismissQuarantinedOverlapRecords,
@@ -8331,11 +8334,7 @@ apiRouter.get('/reports/catalog', requireAuth, (req, res) => {
     }
   }
   const schedules = ['Super Administrator', 'System Administrator', 'Billing Administrator'].includes(req.user!.role)
-    ? db.prepare(`SELECT s.*, COALESCE(c.configured, 0) AS configured, c.schedule_id IS NULL AS missing_settings,
-          CASE WHEN json_valid(c.filters_json) THEN json_extract(c.filters_json, '$.siteId') END AS site_id,
-          CASE WHEN json_valid(c.filters_json) THEN json_extract(c.filters_json, '$.departmentId') END AS department_id,
-          CASE WHEN json_valid(c.filters_json) THEN json_extract(c.filters_json, '$.departmentUnassigned') END AS department_unassigned
-       FROM report_schedules s LEFT JOIN report_schedule_settings c ON c.schedule_id = s.id ORDER BY s.id DESC`).all()
+    ? listReportSchedules()
     : [];
   const sites = db.prepare('SELECT id, name, site_code FROM sites ORDER BY id ASC').all();
   const departments = deptScope.scoped
@@ -8468,14 +8467,14 @@ apiRouter.put('/reports/schedules/:id', requireAuth, manageReportSchedules, (req
     res.status(400).json({ error: 'Invalid report schedule ID.' });
     return;
   }
-  const existing = db.prepare('SELECT id, name, enabled, frequency, recipients FROM report_schedules WHERE id = ?')
-    .get(id) as { id: number; name: string; enabled: number; frequency: string; recipients: string } | undefined;
+  const existing = getReportSchedule(id);
   if (!existing) {
     res.status(404).json({ error: 'Report schedule not found.' });
     return;
   }
   const parsed = z.object({
     expectedRecipients: z.string().optional(),
+    expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     enabled: z.boolean().optional(),
     frequency: z.string().trim().min(2).max(80).optional(),
     recipients: z.string().trim().max(1000).optional(),
@@ -8503,12 +8502,18 @@ apiRouter.put('/reports/schedules/:id', requireAuth, manageReportSchedules, (req
     res.status(409).json({ error: RECIPIENT_CONFLICT });
     return;
   }
-  const changingRecipients = recipients !== existing.recipients;
-  if (changingRecipients && db.prepare('SELECT 1 FROM report_schedule_runs WHERE schedule_id = ? AND finished_at IS NULL').get(id)) {
-    res.status(409).json({ error: 'Wait for the current run to finish before changing recipients.' });
+  const revision = scheduleRevision(existing);
+  if (d.expectedRevision && d.expectedRevision !== revision) {
+    res.status(409).json({ error: SCHEDULE_CONFLICT });
     return;
   }
-  db.transaction(() => {
+  const changingRecipients = recipients !== existing.recipients;
+  const conflict = db.transaction(() => {
+    const current = getReportSchedule(id);
+    if (!current || scheduleRevision(current) !== revision) return SCHEDULE_CONFLICT;
+    if (changingRecipients && db.prepare('SELECT 1 FROM report_schedule_runs WHERE schedule_id = ? AND finished_at IS NULL').get(id)) {
+      return 'Wait for the current run to finish before changing recipients.';
+    }
     if (changingRecipients) {
       // Retire only unsent copies for removed addresses. Re-adding an address
       // must not resurrect attachments from earlier reporting periods.
@@ -8530,7 +8535,12 @@ apiRouter.put('/reports/schedules/:id', requireAuth, manageReportSchedules, (req
       db.prepare("UPDATE report_schedule_settings SET activated_at = datetime('now') WHERE schedule_id = ?").run(id);
     }
     logAudit(req.user!.username, 'UPDATE_REPORT_SCHEDULE', 'report_schedules', id, `Updated schedule "${existing.name}"`);
-  })();
+    return null;
+  }).immediate();
+  if (conflict) {
+    res.status(409).json({ error: conflict });
+    return;
+  }
   res.json({ ok: true, enabled });
 });
 
@@ -8579,12 +8589,15 @@ apiRouter.post('/reports/schedules/:id/run', requireAuth, manageReportSchedules,
     res.status(400).json({ error: 'Invalid report schedule ID.' });
     return;
   }
-  const input = z.object({ expectedRecipients: z.string().optional() }).safeParse(req.body ?? {});
+  const input = z.object({
+    expectedRecipients: z.string().optional(),
+    expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  }).safeParse(req.body ?? {});
   if (!input.success) {
     res.status(400).json({ error: 'Invalid schedule run request.' });
     return;
   }
-  const runId = await runReportSchedule(id, true, new Date(), input.data.expectedRecipients, req.user!.username);
+  const runId = await runReportSchedule(id, true, new Date(), { ...input.data, requestedBy: req.user!.username });
   if (!runId) {
     if (db.prepare('SELECT 1 FROM report_schedule_runs WHERE schedule_id = ? AND finished_at IS NULL').get(id)) {
       res.status(409).json({ error: 'A run for this schedule is already in progress.' });

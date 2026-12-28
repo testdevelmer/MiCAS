@@ -802,6 +802,10 @@ def check_ui(page, url, password):
     expect(schedule.get_by_text("other@example.invalid", exact=True)).to_be_visible()
     expect(draft).to_have_value("draft@example.invalid")
     expect(schedule.get_by_role("button", name="Save recipients")).to_be_disabled()
+    schedule.get_by_role("button", name="Keep my draft").click()
+    expect(draft).to_have_value("draft@example.invalid")
+    expect(draft).to_be_focused()
+    expect(schedule.get_by_role("button", name="Save recipients")).to_be_enabled()
     schedule.get_by_role("button", name="Cancel").click()
     assert page.request.put(schedule_api, headers=headers, data={"recipients": "latest@example.invalid"}).ok
     schedule.get_by_role("button", name="Run now").click()
@@ -823,6 +827,13 @@ def check_ui(page, url, password):
     expect(schedule.get_by_role("button", name="Run now")).to_be_disabled()
     panel.get_by_role("button", name="Retry schedules").click()
     expect(schedule.get_by_role("button", name="Resume")).to_be_enabled()
+    assert page.request.put(schedule_api, headers=headers, data={"frequency": "monthly"}).ok
+    with page.expect_response(schedule_api + "/run") as stale_run:
+        schedule.get_by_role("button", name="Run now").click()
+    assert stale_run.value.status == 409
+    expect(panel.get_by_role("alert")).to_contain_text("Schedule settings changed")
+    expect(schedule).to_contain_text("monthly")
+    assert page.request.get(schedule_api + "/runs", headers=headers).json()["runs"] == []
     schedule.get_by_role("button", name="Run now").click()
     expect(panel.get_by_role("status").first).to_contain_text("Export only")
     history = schedule.get_by_role("region", name="Run history")

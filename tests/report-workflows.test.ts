@@ -581,6 +581,34 @@ describe('Trunk occupancy scope', () => {
   });
 });
 
+it('requires review of changed schedule settings even when the recipients match', async () => {
+  const recipients = 'same@example.invalid';
+  const { id } = await (await post('/reports/schedules', {
+    name: 'Reviewed weekly', reportType: 'daily_usage', frequency: 'weekly', format: 'csv',
+    recipients, enabled: false, activateExecution: true,
+  })).json();
+  const url = '/reports/schedules/' + id;
+  async function latest() {
+    const catalog = await (await fetch(base + '/reports/catalog', { headers })).json();
+    return catalog.schedules.find((s: { id: number }) => s.id === id);
+  }
+  const update = (body: object) => fetch(base + url, { method: 'PUT', headers, body: JSON.stringify(body) });
+  const before = await latest();
+  const review = { expectedRecipients: recipients, expectedRevision: before.revision };
+  expect(before.revision).toMatch(/^[a-f0-9]{64}$/);
+  expect(before).not.toHaveProperty('filters_json');
+  expect((await update({ ...review, frequency: 'monthly' })).status).toBe(200);
+  expect((await post(url + '/run', review)).status).toBe(409);
+  expect((await update({ ...review, enabled: true })).status).toBe(409);
+  expect((await update({ ...review, recipients: 'stale@example.invalid' })).status).toBe(409);
+  const month = await latest();
+  expect(month).toMatchObject({ frequency: 'monthly', enabled: 0, recipients });
+  db.prepare("UPDATE report_schedule_settings SET filters_json='broken' WHERE schedule_id=?").run(id);
+  expect((await latest()).invalid_settings).toBe(true);
+  expect((await post(url + '/run', { expectedRevision: month.revision })).status).toBe(409);
+  expect(db.prepare('SELECT 1 FROM report_schedule_runs WHERE schedule_id=?').get(id)).toBeUndefined();
+});
+
 it('rejects stale schedule recipients before overwriting, reactivating or generating a report', async () => {
   const expectedRecipients = 'old@example.invalid';
   const recipients = 'updated@example.invalid';
