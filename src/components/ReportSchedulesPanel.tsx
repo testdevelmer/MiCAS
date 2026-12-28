@@ -149,16 +149,28 @@ export function ReportSchedulesPanel({
   const [historyId, setHistoryId] = useState<number>();
   const [editing, setEditing] = useState<{ id: number; recipients: string; draft: string }>();
   const [newRecipients, setNewRecipients] = useState('');
-  useUnsavedChanges(Boolean(newRecipients.trim()) || editing?.draft !== editing?.recipients, 'schedule-recipients');
+  const [format, setFormat] = useState('pdf');
+  const [reviewed, setReviewed] = useState<string>();
+  const hasDraft = Boolean(newRecipients || preset !== 'monthly' || name !== monthly ||
+    frequency !== 'monthly' || format !== 'pdf');
+  useUnsavedChanges(hasDraft || editing?.draft !== editing?.recipients, 'schedule-recipients');
   const [busy, setBusy] = useState<number>();
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const waiting = busy !== undefined || Boolean(catalogError);
-  const selected = saved.find(item => 'saved:' + item.id === preset);
-  const settings = preset === 'current' ? current : preset.startsWith('saved:') ? selected?.filters :
-    { siteId, groupBy: preset === 'weekly' ? 'call' : 'dept' };
-  const template = preset === 'monthly' ? 'monthly_accounting' : preset === 'weekly' ? 'unanswered_failed' :
-    selected?.reportType ?? reportType;
+  function sourceFor(value: string) {
+    const selected = saved.find(item => 'saved:' + item.id === value);
+    const source = value === 'current' ? current : value.startsWith('saved:') ? selected?.filters :
+      { siteId, groupBy: value === 'weekly' ? 'call' : 'dept' };
+    const template = value === 'monthly' ? 'monthly_accounting' : value === 'weekly' ? 'unanswered_failed' :
+      selected?.reportType ?? reportType;
+    // The cadence determines dates. Everything else affects what recipients receive.
+    const { startDate, endDate, ...settings } = source ?? {};
+    return { selected, template, settings: source ? settings : undefined,
+      signature: source ? JSON.stringify([template, settings]) : undefined };
+  }
+  const { selected, settings, template, signature } = sourceFor(preset);
+  const needsReview = settings && signature !== reviewed;
 
   function scope(site?: number | null, department?: ReportSettings['departmentId'] | null) {
     const location = site ? sites.find(s => s.id === site)?.name ?? `Site #${site}` : 'All sites';
@@ -190,16 +202,16 @@ export function ReportSchedulesPanel({
 
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!settings) return;
-    const fields = new FormData(event.currentTarget);
+    if (!settings || needsReview) return;
     void change(0, async () => {
       await apiFetch('/api/v1/reports/schedules', {
         method: 'POST',
         body: JSON.stringify({ name: name.trim(), reportType: template, filters: settings, frequency,
-          activateExecution: true, format: fields.get('format'), recipients: fields.get('recipients'), enabled: true }),
+          activateExecution: true, format, recipients: newRecipients, enabled: true }),
       });
       setAdding(false);
       setNewRecipients('');
+      setFormat('pdf');
       setPreset('monthly');
       setName(monthly);
       setFrequency('monthly');
@@ -244,8 +256,11 @@ export function ReportSchedulesPanel({
           <h2 className="text-sm font-semibold">Scheduled reports</h2>
           <p className="app-muted">Runs at 06:00 in the enterprise time zone for the previous completed period.</p>
         </div>
-        <button type="button" className={button} disabled={waiting} aria-expanded={adding} onClick={() => { setNewRecipients(''); setAdding(!adding); }}>
-          {!adding && <Plus aria-hidden="true" className="inline size-3.5 mr-1" />}{adding ? 'Close' : 'Add schedule'}
+        <button type="button" className={button} disabled={waiting} aria-expanded={adding} onClick={() => {
+          if (!adding && !hasDraft) setReviewed(signature);
+          setAdding(!adding);
+        }}>
+          {!adding && <Plus aria-hidden="true" className="inline size-3.5 mr-1" />}{adding ? 'Close' : hasDraft ? 'Resume draft' : 'Add schedule'}
         </button>
       </header>
       {message && <p className="px-4 pb-3" role="status">{message}</p>}
@@ -259,6 +274,7 @@ export function ReportSchedulesPanel({
           <label className={label}>Report preset
             <select value={preset} className={input} onChange={e => {
               const value = e.target.value;
+              setReviewed(sourceFor(value).signature);
               setPreset(value);
               if (value === 'monthly' || value === 'weekly') {
                 setFrequency(value);
@@ -270,6 +286,7 @@ export function ReportSchedulesPanel({
               <option value="monthly">{monthly}</option>
               <option value="weekly">{weekly}</option>
               <option value="current">Current report settings</option>
+              {preset.startsWith('saved:') && !selected && <option value={preset} disabled>Saved report unavailable</option>}
               {saved.map(item => <option key={item.id} value={'saved:' + item.id}>{item.name}</option>)}
             </select>
           </label>
@@ -284,7 +301,7 @@ export function ReportSchedulesPanel({
             </select>
           </label>
           <label className={label}>Format
-            <select name="format" className={input}>
+            <select name="format" value={format} onChange={e => setFormat(e.target.value)} className={input}>
               <option value="pdf">PDF</option><option value="xlsx">Excel (.xlsx)</option><option value="csv">CSV</option>
             </select>
           </label>
@@ -292,12 +309,16 @@ export function ReportSchedulesPanel({
             <input className={input} name="recipients" value={newRecipients} onChange={e => setNewRecipients(e.target.value)} required maxLength={1000} placeholder="finance@example.com, ops@example.com" />
           </label>
           <div className="flex flex-wrap gap-3 items-center justify-between @min-[450px]:col-span-2">
-            <p className="flex-1 min-w-32">{settings ? scope(settings.siteId, settings.departmentId) :
+            <p aria-live="polite" className="flex-1 min-w-32">{settings ? scope(settings.siteId, settings.departmentId) :
               preset === 'current' ? 'A valid preview is required.' : 'Choose an available saved report.'}</p>
-            <button type="submit" className={primary} disabled={!settings || name.trim().length < 2}>
+            <button type="submit" className={primary} disabled={!settings || needsReview || name.trim().length < 2}>
               {busy === 0 ? 'Saving…' : 'Save schedule'}
             </button>
           </div>
+          {needsReview && <div className="col-span-full flex flex-wrap items-center gap-2">
+            <p role="alert">Report settings changed. Check the recipients before using {preset === 'current' ? reportName : name} for {scope(settings.siteId, settings.departmentId)}.</p>
+            <button type="button" className={button} onClick={() => setReviewed(signature)}>Use updated settings</button>
+          </div>}
         </fieldset>
       </form>}
       {!catalogError && !schedules.length && <p className="px-4 pb-4 app-muted">No scheduled deliveries configured.</p>}
