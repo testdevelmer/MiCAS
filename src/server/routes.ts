@@ -125,6 +125,28 @@ const backupUpload = multer({
   limits: { fileSize: BACKUP_LIMIT },
 });
 
+// Multer yields while streaming. A restore or access change can invalidate
+// the operator between accepting a request and processing its contents.
+function checkedUpload(role: UserRole, receive: RequestHandler): RequestHandler[] {
+  const authorize = requireRole(role);
+  return [requireAuth, authorize, receive, (req, res, next) => {
+    if (!req.is('multipart/form-data')) return next();
+    let accepted = false;
+    try {
+      if (isDatabaseRestoreInProgress()) {
+        res.status(503).json({ error: 'A database restore is in progress. Please retry shortly.' });
+        return;
+      }
+      requireAuth(req, res, () => authorize(req, res, () => {
+        accepted = true;
+        next();
+      }));
+    } finally {
+      if (!accepted) cleanupUploadedImportFile(req.file);
+    }
+  }];
+}
+
 const timezoneSchema = z.string().trim().min(2).max(60).refine(zone => {
   try {
     new Intl.DateTimeFormat('en', { timeZone: zone });
@@ -235,7 +257,7 @@ function isRegularFileInside(baseDir: string, filePath: string): boolean {
 }
 
 function isAllowedBackupFileName(fileName: string): boolean {
-  if (!fileName || fileName.startsWith('.')) return false;
+  if (!fileName || fileName.startsWith('.') || fileName.includes('..') || fileName.includes('\\')) return false;
   const lower = fileName.toLowerCase();
   return (
     lower.endsWith('.db') ||
@@ -3355,7 +3377,7 @@ function parseHistoricalScopeOptions(raw: {
   return { ok: true, importYear, startDate, endDate };
 }
 
-apiRouter.post('/smdr/import', requireAuth, requireRole('System Administrator'), upload.single('file'), (req, res) => {
+apiRouter.post('/smdr/import', ...checkedUpload('System Administrator', upload.single('file')), (req, res) => {
   const rawPbxId = req.body?.pbxId;
   // Legacy single-controller uploads may omit the PBX. Never guess between controllers.
   const pbxId = rawPbxId === undefined
@@ -4705,9 +4727,7 @@ function invoiceUploadError(res: Response, err: unknown) {
 
 apiRouter.post(
   '/accounting/reconciliation/preview-csv',
-  requireAuth,
-  requireRole('Billing Administrator'),
-  upload.single('file'),
+  ...checkedUpload('Billing Administrator', upload.single('file')),
   (req, res) => {
     try {
       const csvText = readUploadedImportFile(req.file);
@@ -4730,9 +4750,7 @@ apiRouter.post(
 
 apiRouter.post(
   '/accounting/reconciliation/invoices',
-  requireAuth,
-  requireRole('Billing Administrator'),
-  upload.single('file'),
+  ...checkedUpload('Billing Administrator', upload.single('file')),
   (req, res) => {
     try {
       const csvText = readUploadedImportFile(req.file);
@@ -8957,10 +8975,10 @@ apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator'
                 fileName: f,
                 sizeBytes: st.size,
                 createdAt: st.mtime.toISOString(),
-                contents: f.includes('pre-restore')
-                  ? 'Pre-restore database checkpoint'
-                  : 'Database snapshot',
-                status: st.size > 0 ? 'OK' : 'WARN',
+                contents: f.toLowerCase().endsWith('.tar.gz') ? 'Backup archive'
+                  : f.includes('pre-restore') ? 'Pre-restore database checkpoint' : 'Database snapshot',
+                status: !st.size ? 'Empty file' : f.toLowerCase().endsWith('.tar.gz') ? 'Archive only'
+                  : st.size > BACKUP_LIMIT ? 'Exceeds upload limit' : 'Check on upload',
               }
             : null;
         })
@@ -9291,9 +9309,7 @@ apiRouter.get('/admin/backups/:fileName', requireAuth, requireRole('System Admin
 
 apiRouter.post(
   '/admin/backups/restore',
-  requireAuth,
-  requireRole('System Administrator'),
-  backupUpload.single('backup'),
+  ...checkedUpload('System Administrator', backupUpload.single('backup')),
   asyncHandler(async (req, res) => {
     if (!req.file) {
       res.status(400).json({ error: 'Select a SQLite database backup file (.db) to restore.' });
