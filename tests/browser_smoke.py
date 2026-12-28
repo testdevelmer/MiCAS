@@ -1146,6 +1146,22 @@ def check_ui(page, url, password):
     # Invoice review must stay usable on a phone with long batch names.
     panel = page.get_by_role("region", name="Carrier invoice reconciliation")
     resize(320)
+    button("Open Month").click()
+    code = page.get_by_label("Billing period code (YYYY-MM)")
+    expect(code).to_be_focused()
+    form = code.locator("xpath=ancestor::form")
+    assert form.evaluate("el => el.scrollWidth <= el.clientWidth")
+    code.fill("2027-01")
+    pending_period = []
+    page.route("**/accounting/periods", lambda route: pending_period.append(route), times=1)
+    with page.expect_request("**/accounting/periods"):
+        button("Create Period").click()
+    expect(button("Creating…")).to_be_disabled()
+    expect(code).to_be_disabled()
+    pending_period[0].fulfill(status=409, json={"error": "Period already exists"})
+    expect(code).to_have_value("2027-01")
+    expect(button("Create Period")).to_be_enabled()
+    form.get_by_role("button", name="Cancel", exact=True).click()
     button("Upload Carrier CSV").click()
     previews = []
     page.route("**/reconciliation/preview-csv", lambda route: previews.append(route), times=1)
@@ -1154,7 +1170,8 @@ def check_ui(page, url, password):
             "name": "December-2026-SIP-provider-invoice-long-label.csv", "mimeType": "text/csv",
             "buffer": (b"Timestamp,Called,Duration,Amount,Ref\n"
                        b"2026-12-01 10:00,09175550111,20,3.00,TEST_1\n"
-                       b"2026-12-02 11:00,09175550222,20,4.00,TESTX1\n"),
+                       b"2026-12-02 11:00,09175550222,20,4.00,TESTX1\n"
+                       b"invalid,09175550223,20,5.00,SKIPPED\n"),
         })
     number = panel.get_by_label("Invoice number", exact=True)
     number.fill("Manual invoice number")
@@ -1177,6 +1194,10 @@ def check_ui(page, url, password):
     for element in [panel, queue.locator("..")]:
         assert element.evaluate("el => el.scrollWidth <= el.clientWidth")
     queue.get_by_role("button", name="Review").click()
+    expect(queue.get_by_label("Item resolution status")).to_be_focused()
+    queue.get_by_role("button", name="Cancel").click()
+    expect(queue.get_by_role("button", name="Review")).to_be_focused()
+    queue.get_by_role("button", name="Review").click()
     # Simulate a second reviewer editing after the queue loaded.
     item_id = queue.get_by_role("checkbox", name=re.compile("^Select reconciliation item")).get_attribute("aria-label").split()[-1]
     note = queue.get_by_label("Item resolution note")
@@ -1188,6 +1209,23 @@ def check_ui(page, url, password):
     expect(note).to_have_value("Draft note")
     button("Discard edits and refresh queue").click()
     expect(queue).to_contain_text("Other reviewer")
+    expect(panel).to_contain_text("1 CSV row was skipped")
+    delete_batch = panel.get_by_role("button", name="Delete", exact=True)
+    delete_batch.click()
+    dialog = page.get_by_role("dialog", name="Delete invoice batch?")
+    expect(dialog).to_contain_text("Manual invoice number")
+    expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
+    assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+    page.keyboard.press("Escape")
+    expect(delete_batch).to_be_focused()
+    delete_batch.click()
+    assert page.request.patch(url + "/api/v1/accounting/reconciliation/items/" + item_id, headers=headers,
+                              data={"resolutionStatus": "open", "resolutionNote": "Latest review"}).ok
+    with page.expect_response("**/reconciliation/invoices/*") as stale_delete:
+        dialog.get_by_role("button", name="Delete batch").click()
+    assert stale_delete.value.status == 409
+    expect(panel.get_by_role("alert")).to_contain_text("Invoice or review decisions changed")
+    expect(queue).to_contain_text("Latest review")
     queue.get_by_role("button", name="Review").click()
     queue.get_by_label("Item resolution status").select_option("disputed")
     queue.get_by_role("button", name="Save").click()
@@ -1220,6 +1258,7 @@ def check_ui(page, url, password):
     # A new adjustment invalidates a pending review. It must not lock the period.
     button("Lock period").click()
     expect(page.get_by_text("disputed reconciliation item(s) remain", exact=False)).to_be_visible()
+    expect(page.get_by_text("1 CSV row was skipped", exact=False)).to_have_count(2)
     assert page.request.post(url + "/api/v1/accounting/adjustments", headers=headers, data={
         "billingPeriodId": period_id, "amountPhp": -0.37, "reason": "Concurrent adjustment"}).ok
     with page.expect_response(f"**/accounting/periods/{period_id}/lock") as conflict:

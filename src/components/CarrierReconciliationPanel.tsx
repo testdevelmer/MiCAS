@@ -15,12 +15,15 @@ import {
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import './carrier-reconciliation.css';
 import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
-import { apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { Modal } from './ui/Modal.tsx';
+import { ApiError, apiDownload, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 
 export interface CarrierInvoiceSummary {
   revision?: string;
   billingPeriodId: number;
   invoiceCount: number;
+  skippedCount: number;
+  unknownSkippedBatches: number;
   matchedCount: number;
   varianceCount: number;
   carrierOnlyCount: number;
@@ -34,6 +37,14 @@ export interface CarrierInvoiceSummary {
   unreconciledPeriod: boolean;
 }
 
+export function invoiceCoverageWarning(summary: CarrierInvoiceSummary) {
+  const { skippedCount, unknownSkippedBatches } = summary;
+  return [
+    skippedCount && `${skippedCount.toLocaleString()} CSV ${skippedCount === 1 ? 'row was' : 'rows were'} skipped and excluded from this period’s totals.`,
+    unknownSkippedBatches && `Skipped row counts are unavailable for ${unknownSkippedBatches} older ${unknownSkippedBatches === 1 ? 'invoice' : 'invoices'}.`,
+  ].filter(Boolean).join(' ');
+}
+
 interface CarrierInvoice {
   id: number;
   billing_period_id: number;
@@ -45,6 +56,8 @@ interface CarrierInvoice {
   duration_tolerance_sec: number;
   amount_tolerance_centavos: number;
   total_lines: number;
+  skipped_lines: number | null;
+  review_version: number;
   matched_count: number;
   variance_count: number;
   carrier_only_count: number;
@@ -248,7 +261,7 @@ export function CarrierReconciliationPanel({
   const [rerunning, setRerunning] = useState(false);
 
   // Delete confirm
-  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<CarrierInvoice | null>(null);
   const [deletingInvoiceId, setDeletingInvoiceId] = useState<number | null>(null);
 
   // Inline item review editor
@@ -359,7 +372,7 @@ export function CarrierReconciliationPanel({
     setShowUpload(false);
     resetUploadForm();
     setShowRerun(false);
-    setConfirmDeleteId(null);
+    setDeleteTarget(null);
     setEditingItemId(null);
     setSelectedIds([]);
     setPage(1);
@@ -547,6 +560,14 @@ export function CarrierReconciliationPanel({
     }
   }
 
+  async function handleInvoiceError(err: unknown, fallback: string) {
+    setErrorMsg(err instanceof Error ? err.message : fallback);
+    if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
+      setShowRerun(false);
+      await loadSummary();
+    }
+  }
+
   async function handleRerunMatching(e: FormEvent) {
     e.preventDefault();
     if (!selectedInvoice || freezeQueue) return;
@@ -559,6 +580,7 @@ export function CarrierReconciliationPanel({
         {
           method: 'POST',
           body: JSON.stringify({
+            expectedVersion: selectedInvoice.review_version,
             timeToleranceSec: Number(rerunTimeTol),
             durationToleranceSec: Number(rerunDurTol),
             amountTolerancePhp: Number(rerunAmtTol),
@@ -570,28 +592,30 @@ export function CarrierReconciliationPanel({
       setNotice('Re-ran reconciliation with updated tolerances. Notes were retained for unchanged pairs. Changed exceptions require review again.');
       await loadSummary();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to re-run reconciliation.');
+      await handleInvoiceError(err, 'Failed to re-run reconciliation.');
     } finally {
       setRerunning(false);
     }
   }
 
-  async function handleDeleteInvoice(invoiceId: number) {
-    if (freezeQueue) return;
+  async function handleDeleteInvoice() {
+    if (freezeQueue || !deleteTarget) return;
+    const invoiceId = deleteTarget.id;
     setErrorMsg('');
     setNotice('');
     setDeletingInvoiceId(invoiceId);
     try {
       const res = await apiFetch<{ deleted: boolean; summary: CarrierInvoiceSummary }>(
         `/api/v1/accounting/reconciliation/invoices/${invoiceId}`,
-        { method: 'DELETE' }
+        { method: 'DELETE', body: JSON.stringify({ expectedVersion: deleteTarget.review_version }) }
       );
-      setConfirmDeleteId(null);
+      setDeleteTarget(null);
       setSummary(res.summary);
       setNotice('Carrier invoice batch deleted.');
       await loadSummary();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete carrier invoice.');
+      setDeleteTarget(null);
+      await handleInvoiceError(err, 'Failed to delete carrier invoice.');
     } finally {
       setDeletingInvoiceId(null);
     }
@@ -681,6 +705,7 @@ export function CarrierReconciliationPanel({
   }
 
   const allVisibleSelected = items.length > 0 && items.every((it) => selectedIds.includes(it.id));
+  const coverageWarning = summary && invoiceCoverageWarning(summary);
   const totalPages = Math.max(1, Math.ceil(itemsTotal / pageSize));
 
   return (
@@ -1150,7 +1175,7 @@ export function CarrierReconciliationPanel({
                   setShowRerun(false);
                   setPage(1);
                   setEditingItemId(null);
-                  setConfirmDeleteId(null);
+                  setDeleteTarget(null);
                 }}
               >
                 {invoices.map((inv) => (
@@ -1177,37 +1202,31 @@ export function CarrierReconciliationPanel({
                   <SlidersHorizontal aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>Adjust Tolerances</span>
                 </button>
-                {confirmDeleteId === selectedInvoice.id ? (
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-red-700 dark:text-red-300 font-medium">Delete batch?</span>
-                    <button
-                      type="button"
-                      disabled={freezeQueue}
-                      onClick={() => handleDeleteInvoice(selectedInvoice.id)}
-                      className="px-2.5 py-1 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-60"
-                    >
-                      {deletingInvoiceId === selectedInvoice.id ? 'Deleting…' : 'Confirm'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={freezeQueue}
-                      onClick={() => setConfirmDeleteId(null)}
-                      className="glass-btn-secondary px-2.5 py-1 rounded-[9px] disabled:opacity-60"
-                    >
-                      Cancel
+                <button
+                  type="button"
+                  disabled={freezeQueue}
+                  onClick={() => setDeleteTarget(selectedInvoice)}
+                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] text-red-700 dark:text-red-300 font-medium"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Delete</span>
+                </button>
+                <Modal open={Boolean(deleteTarget)} size="sm" ariaLabelledBy="remove-invoice"
+                  onClose={() => { if (!writing) setDeleteTarget(null); }} panelClassName="p-5 space-y-3">
+                  <h3 id="remove-invoice" className="text-base font-semibold">Delete invoice batch?</h3>
+                  <p className="text-sm [overflow-wrap:anywhere]">
+                    This will permanently remove {deleteTarget?.provider_name} invoice {deleteTarget?.invoice_number} from {periodLabel},
+                    including its matching results, review notes and disputes.
+                  </p>
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <button type="button" disabled={writing} onClick={() => setDeleteTarget(null)}
+                      className="glass-btn-secondary px-3 py-2 rounded-[10px]">Cancel</button>
+                    <button type="button" disabled={freezeQueue} onClick={handleDeleteInvoice}
+                      className="px-3 py-2 rounded-[10px] bg-red-700 text-white font-semibold disabled:opacity-60">
+                      {deletingInvoiceId !== null ? 'Deleting…' : 'Delete batch'}
                     </button>
                   </div>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={freezeQueue}
-                    onClick={() => setConfirmDeleteId(selectedInvoice.id)}
-                    className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] text-red-700 dark:text-red-300 font-medium"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Delete</span>
-                  </button>
-                )}
+                </Modal>
               </div>
             )}
           </div>
@@ -1287,6 +1306,8 @@ export function CarrierReconciliationPanel({
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                     {selectedInvoice.total_lines.toLocaleString()} invoice line(s)
+                    {selectedInvoice.skipped_lines === null ? ' · Skipped count unavailable'
+                      : selectedInvoice.skipped_lines > 0 ? ` · ${selectedInvoice.skipped_lines.toLocaleString()} skipped` : ''}
                   </div>
                 </div>
                 <div className="glass-subsurface border border-[var(--glass-line)] rounded-[12px] p-3">
@@ -1325,6 +1346,12 @@ export function CarrierReconciliationPanel({
                   </div>
                 </div>
               </div>
+
+              {coverageWarning && (
+                <p className="glass-notice px-3.5 py-2 text-xs rounded-[12px]">
+                  {coverageWarning} Check the original invoices against the imported rows.
+                </p>
+              )}
 
               {summary && (summary.openDiscrepancyCount > 0 || summary.disputedCount > 0) && !periodLocked && (
                 <div className="px-3.5 py-2 text-xs rounded-[12px] border border-amber-400/40 bg-amber-500/12 text-amber-900 dark:text-amber-200 flex items-center gap-2">
@@ -1613,6 +1640,7 @@ export function CarrierReconciliationPanel({
                               {isEditing ? (
                                 <div className="mt-2 space-y-2">
                                   <select
+                                    autoFocus
                                     aria-label="Item resolution status"
                                     disabled={savingItem}
                                     value={editStatus}
@@ -1647,7 +1675,11 @@ export function CarrierReconciliationPanel({
                                     <button
                                       type="button"
                                       disabled={savingItem}
-                                      onClick={() => { setEditingItemId(null); setReviewError(''); }}
+                                      onClick={() => {
+                                        setEditingItemId(null);
+                                        setReviewError('');
+                                        requestAnimationFrame(() => document.getElementById(`review-item-${item.id}`)?.focus());
+                                      }}
                                       className="glass-btn-secondary px-2.5 py-1 rounded-[8px] text-[11px] disabled:opacity-60"
                                     >
                                       Cancel
@@ -1671,6 +1703,7 @@ export function CarrierReconciliationPanel({
                                   <button
                                     type="button"
                                     disabled={freezeQueue}
+                                    id={`review-item-${item.id}`}
                                     onClick={() => startEditItem(item)}
                                     className="glass-btn-secondary px-2.5 py-1 rounded-[8px] text-[11px] font-medium disabled:opacity-50"
                                   >

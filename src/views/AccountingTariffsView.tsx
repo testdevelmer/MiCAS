@@ -17,6 +17,7 @@ import { localIsoDate, localYearMonth, parseServerUtcDate } from '../lib/date.ts
 import type { CallFilterPreset, UserRole } from '../types/smdr.ts';
 import {
   CarrierReconciliationPanel,
+  invoiceCoverageWarning,
   type CarrierInvoiceSummary,
 } from '../components/CarrierReconciliationPanel.tsx';
 import { CallVolumeTrendsPanel } from '../components/CallVolumeTrendsPanel.tsx';
@@ -646,6 +647,7 @@ export function AccountingTariffsView({
   const [chargebackRetry, setChargebackRetry] = useState(0);
   const [reviewRefresh, setReviewRefresh] = useState(0);
   const [chargebackError, setChargebackError] = useState('');
+  const [creatingPeriod, setCreatingPeriod] = useState(false);
   const [showOpenMonthForm, setShowOpenMonthForm] = useState(false);
   const [chargebackResult, setChargeback] = useState<ChargebackResponse | null>(null);
   const [statementDeptId, setStatementDeptId] = useState<ChargebackRow['departmentId'] | null>(null);
@@ -998,6 +1000,8 @@ export function AccountingTariffsView({
 
   async function handleCreatePeriod(e: FormEvent) {
     e.preventDefault();
+    if (creatingPeriod) return;
+    setCreatingPeriod(true);
     setNotice('');
     setErrorMsg('');
     try {
@@ -1011,6 +1015,8 @@ export function AccountingTariffsView({
       await loadData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to open billing period');
+    } finally {
+      setCreatingPeriod(false);
     }
   }
 
@@ -1032,7 +1038,8 @@ export function AccountingTariffsView({
         : rs && (rs.openDiscrepancyCount > 0 || rs.disputedCount > 0)
           ? ` Note: locked with ${rs.openDiscrepancyCount} open and ${rs.disputedCount} disputed reconciliation item(s).`
           : '';
-      setNotice(`Billing period locked. Historical rates and finalized charges are now read-only.${warnText}`);
+      const coverage = rs && invoiceCoverageWarning(rs);
+      setNotice(`Billing period locked. Historical rates and finalized charges are now read-only.${warnText}${coverage ? ' ' + coverage : ''}`);
       await loadData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to lock billing period');
@@ -1541,6 +1548,8 @@ export function AccountingTariffsView({
               {canManageTariffs && (
                 <button
                   type="button"
+                  disabled={creatingPeriod}
+                  aria-expanded={showOpenMonthForm}
                   onClick={() => setShowOpenMonthForm((s) => !s)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
                 >
@@ -1632,8 +1641,9 @@ export function AccountingTariffsView({
                   Create a new open accounting period in YYYY-MM format for SMDR call rating and chargebacks.
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <fieldset disabled={creatingPeriod} className="flex flex-wrap min-w-0 max-sm:w-full items-center gap-2 disabled:opacity-70">
                 <input
+                  autoFocus
                   type="text"
                   required
                   aria-label="Billing period code (YYYY-MM)"
@@ -1642,13 +1652,13 @@ export function AccountingTariffsView({
                   placeholder="YYYY-MM"
                   value={newPeriodCode}
                   onChange={(e) => setNewPeriodCode(e.target.value)}
-                  className="glass-input w-28 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                  className="glass-input w-full sm:w-28 px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
                 />
                 <button
                   type="submit"
                   className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
                 >
-                  Create Period
+                  {creatingPeriod ? 'Creating…' : 'Create Period'}
                 </button>
                 <button
                   type="button"
@@ -1657,7 +1667,7 @@ export function AccountingTariffsView({
                 >
                   Cancel
                 </button>
-              </div>
+              </fieldset>
             </form>
           )}
 
@@ -1697,6 +1707,7 @@ export function AccountingTariffsView({
                       (reviewCurrent ? (
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-amber-700 dark:text-amber-300 font-medium">
+                            {reconSummary && invoiceCoverageWarning(reconSummary)}{' '}
                             {reconSummary?.unreconciledPeriod
                               ? `No carrier invoice reconciled for ${formatPeriodLabel(currentPeriod.period_code)}. Lock anyway? Rates and adjustments become read-only.`
                               : reconSummary && (reconSummary.openDiscrepancyCount > 0 || reconSummary.disputedCount > 0)
