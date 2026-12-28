@@ -9608,6 +9608,18 @@ function parseAuditQueryFilters(req: Request, res: Response): {
   category: string;
   usernameFilter: string;
 } | null {
+  // Repeated or structured filters must never silently expand a CSV or list.
+  for (const key of ['scope', 'category', 'username', 'startDate', 'endDate', 'search', 'excludeLogins']) {
+    const value = req.query[key];
+    if (value !== undefined && typeof value !== 'string') {
+      res.status(400).json({ error: `Provide a single value for ${key}.` });
+      return null;
+    }
+  }
+  if (typeof req.query.excludeLogins === 'string' && !['', '0', '1', 'false', 'true'].includes(req.query.excludeLogins)) {
+    res.status(400).json({ error: 'Invalid excludeLogins query parameter (expected 0, 1, false, or true).' });
+    return null;
+  }
   const rawScope = typeof req.query.scope === 'string' && req.query.scope !== '' ? req.query.scope : 'all';
   if (rawScope !== 'all' && rawScope !== 'others' && rawScope !== 'mine') {
     res.status(400).json({ error: 'Invalid scope query parameter (expected all, others, or mine)' });
@@ -9740,16 +9752,20 @@ apiRouter.get('/audit-logs', requireAuth, requireRole('System Administrator', 'A
     distinctActors: number;
   };
 
-  const total = (
-    db
-      .prepare(
-        `SELECT COUNT(*) as cnt
-         FROM audit_logs al
-         LEFT JOIN users u ON u.username = TRIM(al.username)
-         WHERE ${filters.whereSql}`
-      )
-      .get(...filters.params) as { cnt: number }
-  ).cnt;
+  // The summary already partitions matching events by actor and login status.
+  // Only a named operator narrows the results beyond those partitions.
+  const all = filters.excludeLogins ? summaryRow.changeEvents : summaryRow.totalEvents;
+  const others = filters.excludeLogins ? summaryRow.otherUsersChangeEvents : summaryRow.otherUsersEvents;
+  let total = all;
+  if (filters.usernameFilter) {
+    total = (db.prepare(`SELECT COUNT(*) as cnt FROM audit_logs al
+      LEFT JOIN users u ON u.username = TRIM(al.username)
+      WHERE ${filters.whereSql}`).get(...filters.params) as { cnt: number }).cnt;
+  } else if (filters.scope === 'others') {
+    total = others;
+  } else if (filters.scope === 'mine') {
+    total = all - others;
+  }
 
   const maxPage = Math.max(1, Math.ceil(total / limit));
   const clampedPage = Math.min(page, maxPage);

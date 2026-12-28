@@ -2208,6 +2208,27 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
         Number(insAudit.run(`audit_peer_${suffix}`, 'CREATE_TARIFF_PLAN', 'tariff_plans', '99', `=SUM(1,2) Peer tariff change ${suffix}`).lastInsertRowid)
       );
 
+      const auditHeaders = { Authorization: `Bearer ${superAdmin.token}` };
+      for (const endpoint of ['audit-logs', 'audit-logs/export']) {
+        for (const query of [
+          'scope=others&scope=mine', 'username=a&username=b', 'search=a&search=b',
+          'startDate=a&startDate=b', 'endDate=a&endDate=b', 'category=auth&category=system',
+          'excludeLogins=0&excludeLogins=1', 'excludeLogins=yes',
+        ]) {
+          const response = await fetch(`${baseUrl}/${endpoint}?${query}`, { headers: auditHeaders });
+          expect(response.status, endpoint + '?' + query).toBe(400);
+        }
+      }
+      for (const scope of ['all', 'others', 'mine']) {
+        for (const excludeLogins of [true, false]) {
+          const query = new URLSearchParams({ scope, excludeLogins: String(excludeLogins), search: String(suffix) });
+          const response = await fetch(`${baseUrl}/audit-logs?${query}`, { headers: auditHeaders });
+          const result = await response.json() as { total: number; items: unknown[] };
+          expect(result.total).toBe((scope === 'all' ? 2 : 1) * (excludeLogins ? 1 : 2));
+          expect(result.items).toHaveLength(result.total);
+        }
+      }
+
       // scope=others returns only peerAdmin rows (none from superAdmin)
       const othersRes = await fetch(
         `${baseUrl}/audit-logs?scope=others&search=${encodeURIComponent(String(suffix))}&startDate=2026-12-10&endDate=2026-12-10`,
