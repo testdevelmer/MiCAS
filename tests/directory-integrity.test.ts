@@ -320,3 +320,45 @@ it('matches trimmed desk and account aliases and skips calls locked by period id
   expect(db.prepare('SELECT employee_id,cost_center_id FROM logical_calls ORDER BY id').raw().all())
     .toEqual([[next, center], [current, null], [current, null]]);
 });
+
+it('restores surviving account and employee defaults only on calls referencing a deleted center', async () => {
+  const { current } = await scheduleTransfer();
+  const center = (code: string) => Number(db.prepare('INSERT INTO cost_centers(code,name) VALUES (?,?)').run(code,code).lastInsertRowid);
+  const old = center('OLD'), team = center('TEAM'), project = center('PROJECT'), manual = center('MANUAL');
+  db.prepare('UPDATE employees SET cost_center_id=? WHERE id=?').run(team, current);
+  db.prepare("INSERT INTO account_codes(code,description,cost_center_id) VALUES ('OLD','Old',?), ('AC1','Work',?)").run(old, project);
+  const insert = db.prepare(`INSERT INTO logical_calls(correlation_key,pbx_id,site_id,started_at,ended_at,direction,
+    destination_type,outcome,billing_status,calling_party,called_party,employee_id,cost_center_id,account_code)
+    VALUES (?,?,?,'2024-01-01','2024-01-01','OUTBOUND','LOCAL','ANSWERED','RATED','5100','T077',?,?,?)`);
+  insert.run('team',pbxId,siteId,current,old,'OLD');
+  insert.run('account',pbxId,siteId,current,old,' ac1 ');
+  insert.run('manual',pbxId,siteId,current,manual,'AC1');
+  insert.run('none',pbxId,siteId,null,old,'');
+  const costs = () => db.prepare('SELECT cost_center_id FROM logical_calls ORDER BY id').pluck().all();
+  const path = '/organization/cost-centers/' + old;
+  db.exec(`CREATE TEMP TRIGGER fail_center BEFORE INSERT ON audit_logs
+    BEGIN SELECT RAISE(ABORT,'Audit unavailable'); END;`);
+  expect((await send(path, {}, 'DELETE')).status).toBe(500);
+  expect(costs()).toEqual([old,old,manual,old]);
+  expect(db.prepare("SELECT cost_center_id FROM account_codes WHERE code='OLD'").pluck().get()).toBe(old);
+  db.exec('DROP TRIGGER fail_center');
+  expect((await send(path, {}, 'DELETE')).status).toBe(200);
+  expect(costs()).toEqual([team,project,manual,null]);
+});
+
+it('rolls back both the directory and open call tags when the mapping audit fails', async () => {
+  const group = await send('/organization/trunk-groups', { pbxId, groupCode: 'GR', name: 'Group' });
+  const center = await send('/organization/cost-centers', { code: 'CC', name: 'Center' });
+  expect([group.status, center.status]).toEqual([201,201]);
+  db.prepare(`INSERT INTO logical_calls(correlation_key,pbx_id,site_id,started_at,ended_at,direction,
+    destination_type,outcome,billing_status,calling_party,called_party,trunk_identifier,account_code)
+    VALUES ('sample',?,?,'2024-01-01','2024-01-01','OUTBOUND','LOCAL','ANSWERED','RATED','5100','T077',' t77 ',' ac77 ')`).run(pbxId,siteId);
+  db.exec(`CREATE TEMP TRIGGER fail_mappings BEFORE INSERT ON audit_logs
+    BEGIN SELECT RAISE(ABORT,'Audit unavailable'); END;`);
+  const trunk = await send('/organization/trunks', { pbxId, trunkIdentifier: 'T77', trunkGroupId: (await group.json()).id });
+  const code = await send('/organization/account-codes', { code: 'AC77', description: 'Work', costCenterId: (await center.json()).id });
+  expect([trunk.status, code.status]).toEqual([500,500]);
+  expect(db.prepare("SELECT id FROM trunks WHERE trunk_identifier='T77'").get()).toBeUndefined();
+  expect(db.prepare("SELECT id FROM account_codes WHERE code='AC77'").get()).toBeUndefined();
+  expect(db.prepare("SELECT trunk_group_id,cost_center_id FROM logical_calls WHERE correlation_key='sample'").raw().get()).toEqual([null,null]);
+});

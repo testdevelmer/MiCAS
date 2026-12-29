@@ -2846,10 +2846,10 @@ apiRouter.post('/pbx/sites', requireAuth, requireRole('System Administrator'), (
         JSON.stringify(RECOMMENDED_MIVB_SMDR_OPTIONS)
       );
     pbxId = Number(pbxIns.lastInsertRowid);
+    logAudit(req.user!.username, 'CREATE_SITE', 'sites', siteId, `Added site ${d.siteName} (${cleanCode}) with controller ${d.pbxName}`);
   })();
 
   if (d.collectionEnabled) smdrCollector.connectController(pbxId);
-  logAudit(req.user!.username, 'CREATE_SITE', 'sites', siteId, `Added site ${d.siteName} (${cleanCode}) with controller ${d.pbxName}`);
   res.status(201).json({ siteId, pbxId });
 });
 
@@ -6478,13 +6478,15 @@ apiRouter.put('/organization/enterprise', requireAuth, requireRole('System Admin
   const d = parsed.data;
   const nextCurrency = (d.currency ?? existing.currency).toUpperCase();
   const nextTimezone = d.timezone ?? existing.timezone;
-  db.prepare('UPDATE enterprises SET name = ?, currency = ?, timezone = ?, commissioned = 1 WHERE id = ?').run(
-    d.name,
-    nextCurrency,
-    nextTimezone,
-    existing.id
-  );
-  logAudit(req.user!.username, 'UPDATE_ENTERPRISE', 'enterprises', existing.id, `Updated company profile to ${d.name} (${nextCurrency}, ${nextTimezone})`);
+  db.transaction(() => {
+    db.prepare('UPDATE enterprises SET name = ?, currency = ?, timezone = ?, commissioned = 1 WHERE id = ?').run(
+      d.name,
+      nextCurrency,
+      nextTimezone,
+      existing.id
+    );
+    logAudit(req.user!.username, 'UPDATE_ENTERPRISE', 'enterprises', existing.id, `Updated company profile to ${d.name} (${nextCurrency}, ${nextTimezone})`);
+  })();
   res.json({ enterprise: { id: existing.id, name: d.name, currency: nextCurrency, timezone: nextTimezone } });
 });
 
@@ -6512,11 +6514,14 @@ apiRouter.post('/organization/sites', requireAuth, requireRole('System Administr
     res.status(400).json({ error: 'Enterprise record not initialized.' });
     return;
   }
-  const info = db
-    .prepare('INSERT INTO sites (enterprise_id, name, site_code, home_area_code, timezone) VALUES (?, ?, ?, ?, ?)')
-    .run(ent.id, d.name, cleanCode, d.homeAreaCode, d.timezone);
-  const siteId = Number(info.lastInsertRowid);
-  logAudit(req.user!.username, 'CREATE_SITE', 'sites', siteId, `Added site ${d.name} (${cleanCode}, area ${d.homeAreaCode})`);
+  const siteId = db.transaction(() => {
+    const info = db
+      .prepare('INSERT INTO sites (enterprise_id, name, site_code, home_area_code, timezone) VALUES (?, ?, ?, ?, ?)')
+      .run(ent.id, d.name, cleanCode, d.homeAreaCode, d.timezone);
+    const siteId = Number(info.lastInsertRowid);
+    logAudit(req.user!.username, 'CREATE_SITE', 'sites', siteId, `Added site ${d.name} (${cleanCode}, area ${d.homeAreaCode})`);
+    return siteId;
+  })();
   res.status(201).json({ id: siteId });
 });
 
@@ -6568,15 +6573,14 @@ apiRouter.put('/organization/sites/:id', requireAuth, requireRole('System Admini
       const info = db.prepare('UPDATE pbx_systems SET home_area_code = ? WHERE site_id = ?').run(d.homeAreaCode, id);
       syncedControllers = info.changes;
     }
+    logAudit(
+      req.user!.username,
+      'UPDATE_SITE',
+      'sites',
+      id,
+      `Updated site ${d.name} (${cleanCode}, Area=${d.homeAreaCode}${d.syncControllers ? `, synced ${syncedControllers} MiVB controller(s)` : ''})`
+    );
   })();
-
-  logAudit(
-    req.user!.username,
-    'UPDATE_SITE',
-    'sites',
-    id,
-    `Updated site ${d.name} (${cleanCode}, Area=${d.homeAreaCode}${d.syncControllers ? `, synced ${syncedControllers} MiVB controller(s)` : ''})`
-  );
   res.json({ ok: true, syncedControllers });
 });
 
@@ -6662,8 +6666,8 @@ apiRouter.delete('/organization/sites/:id', requireAuth, requireRole('System Adm
     db.prepare('DELETE FROM cost_centers WHERE department_id IN (SELECT id FROM departments WHERE site_id = ?)').run(id);
     db.prepare('DELETE FROM departments WHERE site_id = ?').run(id);
     db.prepare('DELETE FROM sites WHERE id = ?').run(id);
+    logAudit(req.user!.username, 'DELETE_SITE', 'sites', id, `Deleted site #${id}`);
   })();
-  logAudit(req.user!.username, 'DELETE_SITE', 'sites', id, `Deleted site #${id}`);
   res.json({ deleted: true });
 });
 
@@ -6687,8 +6691,10 @@ apiRouter.put('/organization/trunk-groups/:id/tariff-plan', requireAuth, require
     res.status(404).json({ error: 'Selected tariff plan not found' });
     return;
   }
-  db.prepare('UPDATE trunk_groups SET tariff_plan_id = ? WHERE id = ?').run(parsed.data.tariffPlanId, id);
-  logAudit(req.user!.username, 'UPDATE_TRUNK_GROUP_PLAN', 'trunk_groups', id, `Assigned tariff plan #${parsed.data.tariffPlanId}`);
+  db.transaction(() => {
+    db.prepare('UPDATE trunk_groups SET tariff_plan_id = ? WHERE id = ?').run(parsed.data.tariffPlanId, id);
+    logAudit(req.user!.username, 'UPDATE_TRUNK_GROUP_PLAN', 'trunk_groups', id, `Assigned tariff plan #${parsed.data.tariffPlanId}`);
+  })();
   res.json({ ok: true });
 });
 
@@ -6727,33 +6733,36 @@ apiRouter.post('/organization/trunk-groups', requireAuth, requireRole('System Ad
     return;
   }
 
-  const info = db
-    .prepare(
-      `INSERT INTO trunk_groups (
-         pbx_id, group_code, name, trunk_type, tariff_plan_id,
-         sip_host, pilot_did, channel_count, transport, notes
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      d.pbxId,
-      cleanCode,
-      d.name,
-      d.trunkType,
-      effectivePlanId,
-      d.sipHost,
-      d.pilotDid,
-      d.channelCount,
-      d.transport,
-      d.notes
+  const newId = db.transaction(() => {
+    const info = db
+      .prepare(
+        `INSERT INTO trunk_groups (
+           pbx_id, group_code, name, trunk_type, tariff_plan_id,
+           sip_host, pilot_did, channel_count, transport, notes
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        d.pbxId,
+        cleanCode,
+        d.name,
+        d.trunkType,
+        effectivePlanId,
+        d.sipHost,
+        d.pilotDid,
+        d.channelCount,
+        d.transport,
+        d.notes
+      );
+    const newId = Number(info.lastInsertRowid);
+    logAudit(
+      req.user!.username,
+      'CREATE_TRUNK_GROUP',
+      'trunk_groups',
+      newId,
+      `Created ${d.trunkType} trunk group ${cleanCode} (${d.name}, ${d.transport}${d.sipHost ? ` @ ${d.sipHost}` : ''})`
     );
-  const newId = Number(info.lastInsertRowid);
-  logAudit(
-    req.user!.username,
-    'CREATE_TRUNK_GROUP',
-    'trunk_groups',
-    newId,
-    `Created ${d.trunkType} trunk group ${cleanCode} (${d.name}, ${d.transport}${d.sipHost ? ` @ ${d.sipHost}` : ''})`
-  );
+    return newId;
+  })();
   res.status(201).json({ id: newId });
 });
 
@@ -6804,31 +6813,33 @@ apiRouter.put('/organization/trunk-groups/:id', requireAuth, requireRole('System
     return;
   }
 
-  db.prepare(
-    `UPDATE trunk_groups
-     SET pbx_id = ?, group_code = ?, name = ?, trunk_type = ?, tariff_plan_id = ?,
-         sip_host = ?, pilot_did = ?, channel_count = ?, transport = ?, notes = ?
-     WHERE id = ?`
-  ).run(
-    d.pbxId,
-    cleanCode,
-    d.name,
-    d.trunkType,
-    effectivePlanId,
-    d.sipHost,
-    d.pilotDid,
-    d.channelCount,
-    d.transport,
-    d.notes,
-    id
-  );
-  logAudit(
-    req.user!.username,
-    'UPDATE_TRUNK_GROUP',
-    'trunk_groups',
-    id,
-    `Updated trunk group ${cleanCode} (${d.name}, ${d.trunkType}, ${d.transport}${d.sipHost ? ` @ ${d.sipHost}` : ''})`
-  );
+  db.transaction(() => {
+    db.prepare(
+      `UPDATE trunk_groups
+       SET pbx_id = ?, group_code = ?, name = ?, trunk_type = ?, tariff_plan_id = ?,
+           sip_host = ?, pilot_did = ?, channel_count = ?, transport = ?, notes = ?
+       WHERE id = ?`
+    ).run(
+      d.pbxId,
+      cleanCode,
+      d.name,
+      d.trunkType,
+      effectivePlanId,
+      d.sipHost,
+      d.pilotDid,
+      d.channelCount,
+      d.transport,
+      d.notes,
+      id
+    );
+    logAudit(
+      req.user!.username,
+      'UPDATE_TRUNK_GROUP',
+      'trunk_groups',
+      id,
+      `Updated trunk group ${cleanCode} (${d.name}, ${d.trunkType}, ${d.transport}${d.sipHost ? ` @ ${d.sipHost}` : ''})`
+    );
+  })();
   res.json({ ok: true });
 });
 
@@ -6850,8 +6861,8 @@ apiRouter.delete('/organization/trunk-groups/:id', requireAuth, requireRole('Sys
     db.prepare('UPDATE logical_calls SET trunk_group_id = NULL WHERE trunk_group_id = ?').run(id);
     db.prepare('UPDATE trunks SET trunk_group_id = NULL WHERE trunk_group_id = ?').run(id);
     db.prepare('DELETE FROM trunk_groups WHERE id = ?').run(id);
+    logAudit(req.user!.username, 'DELETE_TRUNK_GROUP', 'trunk_groups', id, `Deleted trunk group ${existing.group_code} (${existing.name})`);
   })();
-  logAudit(req.user!.username, 'DELETE_TRUNK_GROUP', 'trunk_groups', id, `Deleted trunk group ${existing.group_code} (${existing.name})`);
   res.json({ deleted: true });
 });
 
@@ -6861,6 +6872,15 @@ const trunkMutationSchema = z.object({
   trunkIdentifier: z.string().trim().min(1).max(20),
   description: z.string().trim().max(120).optional().default(''),
 });
+
+function syncTrunkGroup(pbxId: number, identifier: string, groupId: number | null) {
+  return db.prepare(`
+    UPDATE logical_calls AS lc SET trunk_group_id = ?
+    WHERE lc.pbx_id = ? AND UPPER(TRIM(lc.trunk_identifier)) = ?
+      AND COALESCE((SELECT status FROM billing_periods WHERE id = lc.billing_period_id), 'open') = 'open'
+      AND ${callIsOpenSql}
+  `).run(groupId, pbxId, identifier.trim().toUpperCase()).changes;
+}
 
 apiRouter.post('/organization/trunks', requireAuth, requireRole('System Administrator'), (req, res) => {
   const parsed = trunkMutationSchema.safeParse(req.body ?? {});
@@ -6899,35 +6919,15 @@ apiRouter.post('/organization/trunks', requireAuth, requireRole('System Administ
       .prepare('INSERT INTO trunks (pbx_id, trunk_group_id, trunk_identifier, description) VALUES (?, ?, ?, ?)')
       .run(d.pbxId, d.trunkGroupId, cleanTrunkId, d.description);
     newId = Number(info.lastInsertRowid);
-    const syncInfo = db
-      .prepare(
-        `UPDATE logical_calls
-         SET trunk_group_id = ?
-         WHERE pbx_id = ?
-           AND UPPER(TRIM(COALESCE(trunk_identifier, ''))) = ?
-           AND id IN (
-             SELECT lc.id FROM logical_calls lc
-             LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
-             WHERE COALESCE(bp.status, 'open') = 'open'
-               AND NOT EXISTS (
-                 SELECT 1 FROM billing_periods bp_lock
-                 WHERE bp_lock.status = 'locked'
-                   AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
-                   AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
-               )
-           )`
-      )
-      .run(d.trunkGroupId, d.pbxId, cleanTrunkId);
-    syncedCalls = syncInfo.changes;
+    syncedCalls = syncTrunkGroup(d.pbxId, cleanTrunkId, d.trunkGroupId);
+    logAudit(
+      req.user!.username,
+      'CREATE_TRUNK',
+      'trunks',
+      newId,
+      `Mapped SMDR trunk "${cleanTrunkId}" to trunk group #${d.trunkGroupId ?? 'Unassigned'} (synced ${syncedCalls} open calls)`
+    );
   })();
-
-  logAudit(
-    req.user!.username,
-    'CREATE_TRUNK',
-    'trunks',
-    newId,
-    `Mapped SMDR trunk "${cleanTrunkId}" to trunk group #${d.trunkGroupId ?? 'Unassigned'} (synced ${syncedCalls} open calls)`
-  );
   res.status(201).json({ id: newId, syncedCalls });
 });
 
@@ -6987,53 +6987,17 @@ apiRouter.put('/organization/trunks/:id', requireAuth, requireRole('System Admin
       id
     );
     if (existing.pbx_id !== d.pbxId || existing.trunk_identifier.trim().toUpperCase() !== cleanTrunkId) {
-      db.prepare(
-        `UPDATE logical_calls
-         SET trunk_group_id = NULL
-         WHERE pbx_id = ?
-           AND UPPER(TRIM(COALESCE(trunk_identifier, ''))) = ?
-           AND id IN (
-             SELECT lc.id FROM logical_calls lc
-             LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
-             WHERE COALESCE(bp.status, 'open') = 'open'
-               AND NOT EXISTS (
-                 SELECT 1 FROM billing_periods bp_lock
-                 WHERE bp_lock.status = 'locked'
-                   AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
-                   AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
-               )
-           )`
-      ).run(existing.pbx_id, existing.trunk_identifier.trim().toUpperCase());
+      syncTrunkGroup(existing.pbx_id, existing.trunk_identifier, null);
     }
-    const syncInfo = db
-      .prepare(
-        `UPDATE logical_calls
-         SET trunk_group_id = ?
-         WHERE pbx_id = ?
-           AND UPPER(TRIM(COALESCE(trunk_identifier, ''))) = ?
-           AND id IN (
-             SELECT lc.id FROM logical_calls lc
-             LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
-             WHERE COALESCE(bp.status, 'open') = 'open'
-               AND NOT EXISTS (
-                 SELECT 1 FROM billing_periods bp_lock
-                 WHERE bp_lock.status = 'locked'
-                   AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
-                   AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
-               )
-           )`
-      )
-      .run(d.trunkGroupId, d.pbxId, cleanTrunkId);
-    syncedCalls = syncInfo.changes;
+    syncedCalls = syncTrunkGroup(d.pbxId, cleanTrunkId, d.trunkGroupId);
+    logAudit(
+      req.user!.username,
+      'UPDATE_TRUNK',
+      'trunks',
+      id,
+      `Updated SMDR trunk "${cleanTrunkId}" -> trunk group #${d.trunkGroupId ?? 'Unassigned'} (synced ${syncedCalls} open calls)`
+    );
   })();
-
-  logAudit(
-    req.user!.username,
-    'UPDATE_TRUNK',
-    'trunks',
-    id,
-    `Updated SMDR trunk "${cleanTrunkId}" -> trunk group #${d.trunkGroupId ?? 'Unassigned'} (synced ${syncedCalls} open calls)`
-  );
   res.json({ ok: true, syncedCalls });
 });
 
@@ -7051,26 +7015,10 @@ apiRouter.delete('/organization/trunks/:id', requireAuth, requireRole('System Ad
     return;
   }
   db.transaction(() => {
-    db.prepare(
-      `UPDATE logical_calls
-       SET trunk_group_id = NULL
-       WHERE pbx_id = ?
-         AND UPPER(TRIM(COALESCE(trunk_identifier, ''))) = ?
-         AND id IN (
-           SELECT lc.id FROM logical_calls lc
-           LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
-           WHERE COALESCE(bp.status, 'open') = 'open'
-             AND NOT EXISTS (
-               SELECT 1 FROM billing_periods bp_lock
-               WHERE bp_lock.status = 'locked'
-                 AND substr(lc.started_at, 1, 10) >= bp_lock.start_date
-                 AND substr(lc.started_at, 1, 10) <= bp_lock.end_date
-             )
-         )`
-    ).run(existing.pbx_id, existing.trunk_identifier.trim().toUpperCase());
+    syncTrunkGroup(existing.pbx_id, existing.trunk_identifier, null);
     db.prepare('DELETE FROM trunks WHERE id = ?').run(id);
+    logAudit(req.user!.username, 'DELETE_TRUNK', 'trunks', id, `Removed SMDR trunk "${existing.trunk_identifier}"`);
   })();
-  logAudit(req.user!.username, 'DELETE_TRUNK', 'trunks', id, `Removed SMDR trunk "${existing.trunk_identifier}"`);
   res.json({ deleted: true });
 });
 
@@ -7127,14 +7075,14 @@ apiRouter.post('/organization/account-codes', requireAuth, requireRole('System A
       .run(cleanCode, d.description, costCenterId, d.billable ? 1 : 0);
     newId = Number(info.lastInsertRowid);
     syncedCalls = syncAccountCenter(cleanCode, null, costCenterId);
+    logAudit(
+      req.user!.username,
+      'CREATE_ACCOUNT_CODE',
+      'account_codes',
+      newId,
+      `Created account code ${cleanCode} (${d.description}, ${d.billable ? 'billable' : 'non-billable'}${syncedCalls > 0 ? `, synced ${syncedCalls} open calls` : ''})`
+    );
   })();
-  logAudit(
-    req.user!.username,
-    'CREATE_ACCOUNT_CODE',
-    'account_codes',
-    newId,
-    `Created account code ${cleanCode} (${d.description}, ${d.billable ? 'billable' : 'non-billable'}${syncedCalls > 0 ? `, synced ${syncedCalls} open calls` : ''})`
-  );
   res.status(201).json({ id: newId, syncedCalls });
 });
 
@@ -7179,14 +7127,14 @@ apiRouter.put('/organization/account-codes/:id', requireAuth, requireRole('Syste
     const renamed = cleanCode.toLowerCase() !== existing.code.trim().toLowerCase();
     if (renamed) syncedCalls += syncAccountCenter(existing.code, existing.cost_center_id, null);
     syncedCalls += syncAccountCenter(cleanCode, renamed ? null : existing.cost_center_id, costCenterId);
+    logAudit(
+      req.user!.username,
+      'UPDATE_ACCOUNT_CODE',
+      'account_codes',
+      id,
+      `Updated account code ${cleanCode} (${d.description}, ${d.billable ? 'billable' : 'non-billable'}${syncedCalls > 0 ? `, synced ${syncedCalls} open calls` : ''})`
+    );
   })();
-  logAudit(
-    req.user!.username,
-    'UPDATE_ACCOUNT_CODE',
-    'account_codes',
-    id,
-    `Updated account code ${cleanCode} (${d.description}, ${d.billable ? 'billable' : 'non-billable'}${syncedCalls > 0 ? `, synced ${syncedCalls} open calls` : ''})`
-  );
   res.json({ ok: true, syncedCalls });
 });
 
@@ -7205,15 +7153,16 @@ apiRouter.delete('/organization/account-codes/:id', requireAuth, requireRole('Sy
   }
   const syncedCalls = db.transaction(() => {
     db.prepare('DELETE FROM account_codes WHERE id = ?').run(id);
-    return syncAccountCenter(existing.code, existing.cost_center_id, null);
+    const syncedCalls = syncAccountCenter(existing.code, existing.cost_center_id, null);
+    logAudit(
+      req.user!.username,
+      'DELETE_ACCOUNT_CODE',
+      'account_codes',
+      id,
+      `Deleted account code ${existing.code} (${existing.description}), synced ${syncedCalls} open calls`
+    );
+    return syncedCalls;
   })();
-  logAudit(
-    req.user!.username,
-    'DELETE_ACCOUNT_CODE',
-    'account_codes',
-    id,
-    `Deleted account code ${existing.code} (${existing.description}), synced ${syncedCalls} open calls`
-  );
   res.json({ deleted: true, syncedCalls });
 });
 
@@ -7230,10 +7179,12 @@ apiRouter.post('/organization/area-codes', requireAuth, requireRole('System Admi
     return;
   }
   const d = parsed.data;
-  db.prepare(
-    "INSERT OR REPLACE INTO area_codes (country, country_code, area_code, area_name, region, subscriber_length, verified, source_reference, status) VALUES ('Philippines', '63', ?, ?, ?, ?, 1, 'Added in Admin', 'active')"
-  ).run(d.areaCode, d.areaName, d.region, d.subscriberLength);
-  logAudit(req.user!.username, 'UPSERT_AREA_CODE', 'area_codes', d.areaCode, `${d.areaName} (${d.subscriberLength} digits)`);
+  db.transaction(() => {
+    db.prepare(
+      "INSERT OR REPLACE INTO area_codes (country, country_code, area_code, area_name, region, subscriber_length, verified, source_reference, status) VALUES ('Philippines', '63', ?, ?, ?, ?, 1, 'Added in Admin', 'active')"
+    ).run(d.areaCode, d.areaName, d.region, d.subscriberLength);
+    logAudit(req.user!.username, 'UPSERT_AREA_CODE', 'area_codes', d.areaCode, `${d.areaName} (${d.subscriberLength} digits)`);
+  })();
   res.status(201).json({ ok: true });
 });
 
@@ -7691,9 +7642,9 @@ apiRouter.post('/organization/departments', requireAuth, requireRole('System Adm
     if (ccCode) {
       db.prepare('INSERT INTO cost_centers (code, name, department_id) VALUES (?, ?, ?)').run(ccCode, d.name, id);
     }
+    logAudit(req.user!.username, 'CREATE_DEPARTMENT', 'departments', id, `Created department ${d.name} (${d.division})`);
     return id;
   })();
-  logAudit(req.user!.username, 'CREATE_DEPARTMENT', 'departments', deptId, `Created department ${d.name} (${d.division})`);
   res.status(201).json({ id: deptId });
 });
 
@@ -7768,8 +7719,8 @@ apiRouter.put('/organization/departments/:id', requireAuth, requireRole('System 
     } else if (d.costCenterCode !== undefined) {
       db.prepare('UPDATE cost_centers SET department_id = NULL WHERE department_id = ?').run(id);
     }
+    logAudit(req.user!.username, 'UPDATE_DEPARTMENT', 'departments', id, `Updated department ${d.name} (${d.division})`);
   })();
-  logAudit(req.user!.username, 'UPDATE_DEPARTMENT', 'departments', id, `Updated department ${d.name} (${d.division})`);
   res.json({ ok: true });
 });
 
@@ -7794,8 +7745,8 @@ apiRouter.delete('/organization/departments/:id', requireAuth, requireRole('Syst
     db.prepare('UPDATE billing_adjustments SET department_id = NULL WHERE department_id = ?').run(id);
     db.prepare('UPDATE cost_centers SET department_id = NULL WHERE department_id = ?').run(id);
     db.prepare('DELETE FROM departments WHERE id = ?').run(id);
+    logAudit(req.user!.username, 'DELETE_DEPARTMENT', 'departments', id, `Deleted department ${existing.name}`);
   })();
-  logAudit(req.user!.username, 'DELETE_DEPARTMENT', 'departments', id, `Deleted department ${existing.name}`);
   res.json({ deleted: true });
 });
 
@@ -7821,11 +7772,14 @@ apiRouter.post('/organization/cost-centers', requireAuth, requireRole('System Ad
     res.status(409).json({ error: `Cost center code "${cleanCode}" already exists.` });
     return;
   }
-  const info = db
-    .prepare('INSERT INTO cost_centers (code, name, department_id) VALUES (?, ?, ?)')
-    .run(cleanCode, d.name, departmentId);
-  const newId = Number(info.lastInsertRowid);
-  logAudit(req.user!.username, 'CREATE_COST_CENTER', 'cost_centers', newId, `Created cost center ${cleanCode} (${d.name})`);
+  const newId = db.transaction(() => {
+    const info = db
+      .prepare('INSERT INTO cost_centers (code, name, department_id) VALUES (?, ?, ?)')
+      .run(cleanCode, d.name, departmentId);
+    const newId = Number(info.lastInsertRowid);
+    logAudit(req.user!.username, 'CREATE_COST_CENTER', 'cost_centers', newId, `Created cost center ${cleanCode} (${d.name})`);
+    return newId;
+  })();
   res.status(201).json({ id: newId });
 });
 
@@ -7860,8 +7814,10 @@ apiRouter.put('/organization/cost-centers/:id', requireAuth, requireRole('System
     res.status(409).json({ error: `Cost center code "${cleanCode}" is already assigned.` });
     return;
   }
-  db.prepare('UPDATE cost_centers SET code = ?, name = ?, department_id = ? WHERE id = ?').run(cleanCode, d.name, departmentId, id);
-  logAudit(req.user!.username, 'UPDATE_COST_CENTER', 'cost_centers', id, `Updated cost center ${cleanCode} (${d.name})`);
+  db.transaction(() => {
+    db.prepare('UPDATE cost_centers SET code = ?, name = ?, department_id = ? WHERE id = ?').run(cleanCode, d.name, departmentId, id);
+    logAudit(req.user!.username, 'UPDATE_COST_CENTER', 'cost_centers', id, `Updated cost center ${cleanCode} (${d.name})`);
+  })();
   res.json({ ok: true });
 });
 
@@ -7882,10 +7838,15 @@ apiRouter.delete('/organization/cost-centers/:id', requireAuth, requireRole('Sys
   db.transaction(() => {
     db.prepare('UPDATE account_codes SET cost_center_id = NULL WHERE cost_center_id = ?').run(id);
     db.prepare('UPDATE employees SET cost_center_id = NULL WHERE cost_center_id = ?').run(id);
-    db.prepare('UPDATE logical_calls SET cost_center_id = NULL WHERE cost_center_id = ?').run(id);
+    // Recompute affected open calls after releasing the deleted mapping.
+    db.prepare(`UPDATE logical_calls AS lc SET cost_center_id = COALESCE(
+        (SELECT cost_center_id FROM account_codes WHERE LOWER(TRIM(code)) = LOWER(NULLIF(TRIM(lc.account_code), ''))
+          ORDER BY id LIMIT 1),
+        (SELECT cost_center_id FROM employees WHERE id = lc.employee_id)
+      ) WHERE lc.cost_center_id = ? AND ${callIsOpenSql}`).run(id);
     db.prepare('DELETE FROM cost_centers WHERE id = ?').run(id);
+    logAudit(req.user!.username, 'DELETE_COST_CENTER', 'cost_centers', id, `Deleted cost center ${existing.code}`);
   })();
-  logAudit(req.user!.username, 'DELETE_COST_CENTER', 'cost_centers', id, `Deleted cost center ${existing.code}`);
   res.json({ deleted: true });
 });
 
