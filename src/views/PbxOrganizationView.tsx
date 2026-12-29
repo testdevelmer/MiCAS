@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Modal } from '../components/ui/Modal.tsx';
-import { apiFetch } from '../lib/api.ts';
+import { ApiError, apiFetch } from '../lib/api.ts';
 import { formatServerTime, parseServerUtcDate } from '../lib/date.ts';
 import { formatEmployeeExtension } from '../lib/formatEmployeeExtension.ts';
 import { useConfirmUnsavedChanges, useUnsavedChanges } from '../lib/unsavedChanges.tsx';
@@ -264,6 +264,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   // PBX master-detail selection & live connection test result
   const [selectedPbxId, setSelectedPbxId] = useState<number | null>(null);
   const [deletingPbx, setDeletingPbx] = useState(false);
+  const [removalBlocked, setRemovalBlocked] = useState(false);
+  const testRequest = useRef<AbortController | null>(null);
   const [testingConnection, setTestingConnection] = useState(false);
   const [lastTest, setLastTest] = useState<{
     endpoint: string;
@@ -606,9 +608,17 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
 
   const pbxBusy = loadingTopology || savingPbx || creatingSitePbx || deletingPbx;
 
+  function clearConnectionTest() {
+    testRequest.current?.abort();
+    testRequest.current = null;
+    setTestingConnection(false);
+    setLastTest(null);
+  }
+
   function leavePbxEditor(action: () => void) {
     if (pbxBusy) return;
     confirmLeave(() => {
+      clearConnectionTest();
       setErrorMsg('');
       setNotice('');
       setConfirmRemovePbxId(null);
@@ -621,18 +631,23 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     });
   }
 
-  const loadSequence = useRef(0);
+  const topologyRequest = useRef<AbortController | null>(null);
+  const [topologyError, setTopologyError] = useState('');
 
   async function loadAll(preferredPbxId?: number | null) {
-    const sequence = ++loadSequence.current;
+    topologyRequest.current?.abort();
+    const controller = new AbortController();
+    topologyRequest.current = controller;
+    const { signal } = controller;
+    setTopologyError('');
     setLoadingTopology(true);
     try {
       const [p, o, t] = await Promise.all([
-        apiFetch<NonNullable<typeof pbxData>>('/api/v1/pbx'),
-        apiFetch<OrgData>('/api/v1/organization'),
-        apiFetch<{ plans: TariffPlanOption[] }>('/api/v1/tariffs'),
+        apiFetch<NonNullable<typeof pbxData>>('/api/v1/pbx', { signal }),
+        apiFetch<OrgData>('/api/v1/organization', { signal }),
+        apiFetch<{ plans: TariffPlanOption[] }>('/api/v1/tariffs', { signal }),
       ]);
-      if (sequence !== loadSequence.current) return;
+      if (signal.aborted) return;
       const previousOrgData = orgDataRef.current;
       orgDataRef.current = o;
       setPbxData(p);
@@ -669,17 +684,29 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
         }));
       }
     } catch (err) {
-      if (sequence !== loadSequence.current) return;
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load topology and organization data');
+      if (signal.aborted) return;
+      // A completed mutation invalidates the old controller and its revision.
+      // Do not let a failed read pair that form with another controller.
+      if (mode === 'pbx' && preferredPbxId !== undefined) {
+        setSelectedPbxId(preferredPbxId);
+        setPbxData(null);
+      }
+      setTopologyError(err instanceof Error ? err.message : 'Unable to load topology and organization data');
+      controller.abort();
     } finally {
-      if (sequence === loadSequence.current) setLoadingTopology(false);
+      if (topologyRequest.current === controller) {
+        topologyRequest.current = null;
+        setLoadingTopology(false);
+      }
     }
   }
 
   useEffect(() => {
     void loadAll();
     return () => {
-      loadSequence.current++;
+      topologyRequest.current?.abort();
+      topologyRequest.current = null;
+      testRequest.current?.abort();
       if (copiedProbeTimerRef.current !== null) window.clearTimeout(copiedProbeTimerRef.current);
     };
   }, []);
@@ -794,17 +821,21 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     }
   }
 
-  async function handleDeletePbx(id: number, name: string) {
+  async function handleDeletePbx({ id, name, configRevision }: PbxController) {
+    if (deletingPbx || removalBlocked) return;
     setDeletingPbx(true);
     setNotice('');
     setErrorMsg('');
     try {
-      await apiFetch(`/api/v1/pbx/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/v1/pbx/${id}`, {
+        method: 'DELETE', body: JSON.stringify({ expectedRevision: configRevision }),
+      });
       setConfirmRemovePbxId(null);
       setNotice(`Removed PBX controller ${name}.`);
       setSelectedPbxId(null);
       await loadAll(null);
     } catch (err) {
+      if (err instanceof ApiError && (err.status === 409 || err.status === 404)) setRemovalBlocked(true);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete PBX controller.');
     } finally {
       setDeletingPbx(false);
@@ -1271,28 +1302,30 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     }
   }
 
-  async function handleTestConnectivity(id: number, name: string, endpoint: string) {
+  async function handleTestConnectivity({ id, name, configRevision }: PbxController, endpoint: string) {
+    testRequest.current?.abort();
+    const controller = new AbortController();
+    testRequest.current = controller;
     setTestingConnection(true);
     setLastTest(null);
     setErrorMsg('');
-    setNotice(`Testing TCP SMDR connection to ${name}...`);
+    setNotice('');
     try {
       const res = await apiFetch<{ reachable: boolean; latencyMs: number; message: string }>(`/api/v1/pbx/${id}/test`, {
-        method: 'POST',
+        method: 'POST', signal: controller.signal,
+        body: JSON.stringify({ expectedRevision: configRevision }),
       });
+      if (controller.signal.aborted) return;
       setLastTest({ pbxId: id, endpoint, ...res, checkedAt: new Date().toISOString() });
-      if (res.reachable) {
-        setErrorMsg('');
-        setNotice(`${name}: ${res.message} (${res.latencyMs}ms)`);
-      } else {
-        setNotice('');
-        setErrorMsg(`${name}: ${res.message} (${res.latencyMs}ms)`);
-      }
     } catch (err) {
-      setNotice('');
-      setErrorMsg(err instanceof Error ? err.message : `Connectivity test failed for ${name}`);
+      if (!controller.signal.aborted) {
+        setErrorMsg(err instanceof Error ? err.message : `Connectivity test failed for ${name}`);
+      }
     } finally {
-      setTestingConnection(false);
+      if (testRequest.current === controller) {
+        testRequest.current = null;
+        setTestingConnection(false);
+      }
     }
   }
 
@@ -1738,22 +1771,23 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     ].some(value => value?.toLowerCase().includes(query)));
   }, [orgData, extensionQuery]);
 
-  if ((!pbxData || !orgData) && errorMsg) {
-    return (
-      <div className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
-        <span>{errorMsg}</span>
-        <button
-          type="button"
-          onClick={() => void loadAll()}
-          className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
-        >
-          Retry
-        </button>
-      </div>
-    );
-  }
+  const topologyFailure = topologyError && (
+    <div role="alert" className="glass-panel rounded-[18px] p-4 text-xs text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-3">
+      <span className="[overflow-wrap:anywhere]">{topologyError}</span>
+      <button type="button" onClick={() => void loadAll()} disabled={loadingTopology}
+        className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium text-strong">
+        Retry
+      </button>
+    </div>
+  );
 
-  if (!pbxData || !orgData) return <div className="text-xs text-slate-600 dark:text-slate-400">Loading topology &amp; directory...</div>;
+  if (!pbxData || !orgData) return (
+    <div className="space-y-3">
+      {notice && <div role="status" className="glass-notice p-3 text-xs">{notice}</div>}
+      {errorMsg && <p role="alert">{errorMsg}</p>}
+      {topologyFailure || <p role="status" className="text-xs text-muted">Loading topology and directory…</p>}
+    </div>
+  );
 
   const profileOptions = pbxData.profiles ?? [
     { code: 'auto', name: 'Auto-Detect (90–207 chars)', recordLength: 0 },
@@ -1764,8 +1798,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     { code: 'standard_90', name: 'Standard SMDR (90 chars)', recordLength: 90 },
   ];
 
-  const selectedPbx =
-    pbxData.controllers.find((c) => c.id === selectedPbxId) ?? pbxData.controllers[0] ?? null;
+  const selectedPbx = selectedSavedPbx;
 
   const endpoint = selectedPbx ? `${selectedPbx.ip_address}:${selectedPbx.smdr_port}` : '';
   const endpointChanged = endpoint !== `${pbxForm.ipAddress.trim()}:${pbxForm.smdrPort}`;
@@ -1985,6 +2018,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
         </div>
       )}
 
+      {topologyFailure}
       {errorMsg && confirmRemovePbxId === null && (
         <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
           {errorMsg}
@@ -2329,7 +2363,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                         <button
                           type="button"
                           disabled={endpointChanged || testingConnection || pbxBusy || !selectedPbx.probeCommand}
-                          onClick={() => handleTestConnectivity(selectedPbx.id, selectedPbx.name, endpoint)}
+                          onClick={() => handleTestConnectivity(selectedPbx, endpoint)}
                           className="glass-btn-secondary px-3.5 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap"
                         >
                           {testingConnection ? 'Testing…' : 'Test connection'}
@@ -2374,7 +2408,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                           type="text"
                           disabled={!canManageInfra}
                           value={pbxForm.ipAddress}
-                          onChange={(e) => setPbxForm({ ...pbxForm, ipAddress: e.target.value })}
+                          onChange={(e) => { clearConnectionTest(); setPbxForm({ ...pbxForm, ipAddress: e.target.value }); }}
                           className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
                         />
                       </label>
@@ -2386,7 +2420,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                           max={65535}
                           disabled={!canManageInfra}
                           value={pbxForm.smdrPort}
-                          onChange={(e) => setPbxForm({ ...pbxForm, smdrPort: e.target.value })}
+                          onChange={(e) => { clearConnectionTest(); setPbxForm({ ...pbxForm, smdrPort: e.target.value }); }}
                           className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
                         />
                       </label>
@@ -2571,15 +2605,16 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                     {!selectedPbx.probeCommand && (
                       <p role="alert">The saved endpoint is invalid. Save a valid IP address or hostname and port before testing.</p>
                     )}
+                    {testingConnection && <p role="status">Testing the saved connection for {selectedPbx.name}…</p>}
                     {/* Live TCP probe result */}
                     {endpointChanged && canManageInfra && (
                       <p role="status">Save the address and port before testing this connection.</p>
                     )}
                     {!endpointChanged && lastTest?.pbxId === selectedPbx.id && lastTest.endpoint === endpoint && (
-                      <div className="glass-subsurface border rounded-[14px] p-3.5 space-y-2">
+                      <div role="status" className="glass-subsurface border rounded-[14px] p-3.5 space-y-2 [overflow-wrap:anywhere]">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-semibold text-slate-900 dark:text-slate-100">
-                            TCP Connectivity Check ({selectedPbx.ip_address}:{selectedPbx.smdr_port})
+                            TCP test · {endpoint} · {formatServerTime(lastTest.checkedAt)}
                           </span>
                           <span
                             className={`font-semibold tabular-nums ${
@@ -2588,7 +2623,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                 : 'text-red-600 dark:text-red-400'
                             }`}
                           >
-                            {lastTest.reachable ? 'Connected' : 'Unreachable'} · {lastTest.latencyMs} ms
+                            {lastTest.reachable ? 'Reachable' : 'Unreachable'} · {lastTest.latencyMs} ms
                           </span>
                         </div>
                         <div className="text-slate-600 dark:text-slate-300">{lastTest.message}</div>
@@ -2633,23 +2668,26 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
 
                         <button type="button" disabled={pbxBusy} onClick={() => {
                           setErrorMsg('');
+                          clearConnectionTest();
+                          setRemovalBlocked(false);
                           setConfirmRemovePbxId(selectedPbx.id);
                         }} className="glass-btn-secondary px-3 py-2 rounded-[9px] text-red-700 dark:text-red-300">
                           Remove controller
                         </button>
                         <Modal open={confirmRemovePbxId === selectedPbx.id} ariaLabelledBy="remove-pbx-title"
-                          panelClassName="p-5 space-y-4 text-sm"
+                          panelClassName="p-5 space-y-4 text-sm overflow-y-auto [overflow-wrap:anywhere]"
                           onClose={() => { if (!deletingPbx) setConfirmRemovePbxId(null); }}>
                           <h2 id="remove-pbx-title" className="text-base font-bold break-words">Remove {selectedPbx.name}?</h2>
+                          <p className="text-xs text-muted">{selectedPbx.site_name} · {endpoint}</p>
                           <p>This permanently deletes the controller, its call records and charges, raw SMDR data,
                             alerts, connection logs, trunks, extensions and assignment history. The enterprise site will remain.</p>
                           <p>To stop receiving calls and keep the history, disable collection instead.</p>
                           {errorMsg && <p role="alert" className="text-red-700 dark:text-red-300">{errorMsg}</p>}
                           <div className="flex flex-wrap justify-end gap-2">
-                            <button type="button" disabled={deletingPbx} onClick={() => setConfirmRemovePbxId(null)}
+                            <button type="button" autoFocus disabled={deletingPbx} onClick={() => setConfirmRemovePbxId(null)}
                               className="glass-btn-secondary px-3 py-2">Cancel</button>
-                            <button type="button" disabled={deletingPbx}
-                              onClick={() => handleDeletePbx(selectedPbx.id, selectedPbx.name)}
+                            <button type="button" disabled={deletingPbx || removalBlocked}
+                              onClick={() => handleDeletePbx(selectedPbx)}
                               className="rounded-xl bg-red-700 text-white font-semibold px-3 py-2 disabled:opacity-60">
                               {deletingPbx ? 'Removing…' : 'Delete controller and data'}
                             </button>
