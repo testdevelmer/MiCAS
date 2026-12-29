@@ -214,3 +214,12 @@ describe('module sub-tabs and call drawer history helpers', () => {
   });
 });
 
+
+it('round-trips a selected exception independently of the call report scope', () => {
+  const calls = { view: 'unknown_extensions' as const, pbxId: 9, extensionNumber: '900',
+    exceptionGroup: { pbxId: 2, extensionNumber: '0012' }, search: '00' };
+  const hash = formatRouteHash({ module: 'calls', siteFilter: 'all', calls });
+  expect(parseRouteHash(hash)?.calls).toEqual(calls);
+  expect(parseRouteHash('#/calls?view=unknown_extensions&exceptionPbx=2')?.calls?.exceptionGroup).toBeUndefined();
+  expect(parseRouteHash('#/calls?view=zero_usage&exceptionPbx=2&exceptionExt=0012')?.calls?.exceptionGroup).toBeUndefined();
+});

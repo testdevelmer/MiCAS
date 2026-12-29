@@ -39,6 +39,7 @@ export type CallsViewMode = NonNullable<CallFilterPreset['view']>;
 // Keep drill-through display labels out of links.
 export interface CallRouteQuery extends Omit<CallFilterPreset,
   'departmentName' | 'periodLabel' | 'trunkLabel' | 'scopeLabel' | 'minCost'> {
+  exceptionGroup?: { pbxId: number; extensionNumber: string };
   exceptionType?: 'missing_directory' | 'unassigned_on_date';
   silenceFilter?: 'genuine' | 'gap';
   page?: number;
@@ -235,6 +236,11 @@ export function parseRouteHash(rawHash: string): RouteState | null {
   if (report === 'trunk_concurrency' && primary && /^(NONE|TG:[1-9]\d*|ID:.+)$/.test(primary)) calls.primaryTrunkKey = primary;
   const tab = params.get('tab');
   if (tab === 'overview' || tab === 'timeline' || tab === 'accounting' || tab === 'raw' || tab === 'fields') calls.defaultDrawerTab = tab;
+  const exceptionPbx = integer(params.get('exceptionPbx'));
+  const exceptionExt = params.get('exceptionExt')?.trim();
+  if (calls.view === 'unknown_extensions' && exceptionPbx && exceptionExt) {
+    calls.exceptionGroup = { pbxId: exceptionPbx, extensionNumber: exceptionExt };
+  }
   const exception = params.get('exception');
   if (exception === 'missing_directory' || exception === 'unassigned_on_date') calls.exceptionType = exception;
   const silence = params.get('silence');
@@ -353,6 +359,10 @@ export function formatRouteHash(state: RouteState): string {
     }
     if (c.extensionNumber !== undefined && c.extensionSource) params.set('extensionSource', c.extensionSource);
     if (c.defaultDrawerTab) params.set('tab', c.defaultDrawerTab);
+    if (c.view === 'unknown_extensions' && c.exceptionGroup) {
+      params.set('exceptionPbx', String(c.exceptionGroup.pbxId));
+      params.set('exceptionExt', c.exceptionGroup.extensionNumber);
+    }
     if (c.exceptionType) params.set('exception', c.exceptionType);
     if (c.silenceFilter) params.set('silence', c.silenceFilter);
     if (c.limit && VALID_LIMITS.has(c.limit) && (c.limit !== 25 || (c.page ?? 1) > 1)) {

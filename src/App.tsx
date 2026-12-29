@@ -960,8 +960,8 @@ function AppShell() {
                     return;
                   }
                   setSiteFilter(site);
-                  if (activeTab === 'calls' && callsRouteQuery?.siteId) {
-                    const next = { ...callsRouteQuery, siteId: undefined, page: undefined };
+                  if (activeTab === 'calls' && (callsRouteQuery?.siteId || callsRouteQuery?.exceptionGroup)) {
+                    const next = { ...callsRouteQuery, siteId: undefined, exceptionGroup: undefined, page: undefined };
                     setCallsRouteQuery(next);
                     setCallFilterPreset(next);
                     setCallsEntry(entry => entry + 1);

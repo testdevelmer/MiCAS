@@ -253,6 +253,7 @@ export function CallRecordsView({
   const isExceptionView = isExtensionView || isTrunkView || viewMode === 'unknown_account_codes';
 
   // Unknown Extensions view state
+  const [exceptionGroup, setExceptionGroup] = useState(initialRouteQuery?.exceptionGroup);
   const [unknownExceptionType, setUnknownExceptionType] = useState<'ALL' | 'missing_directory' | 'unassigned_on_date'>(initialRouteQuery?.exceptionType ?? 'ALL');
   const [unknownCalls, setUnknownCalls] = useState<UnknownExtensionCallRow[]>([]);
   const [unknownSummary, setUnknownSummary] = useState(EMPTY_UNKNOWN_SUMMARY);
@@ -340,6 +341,7 @@ export function CallRecordsView({
     if (viewMode === 'calls' && (pageSize !== 25 || page > 1)) next.limit = pageSize;
     const activePage = viewMode === 'calls' ? page : isExceptionView ? unknownPage : zeroPage;
     if (activePage > 1) next.page = activePage;
+    if (isExtensionView && exceptionGroup) next.exceptionGroup = exceptionGroup;
     if (unknownExceptionType !== 'ALL') next.exceptionType = unknownExceptionType;
     if (zeroSilenceFilter !== 'ALL') next.silenceFilter = zeroSilenceFilter;
     if (departmentId !== null) next.departmentId = departmentId;
@@ -382,7 +384,7 @@ export function CallRecordsView({
     sortDir,
     pageSize,
     page,
-    selectedCallId, unknownPage, zeroPage, unknownExceptionType, zeroSilenceFilter,
+    selectedCallId, unknownPage, zeroPage, exceptionGroup, unknownExceptionType, zeroSilenceFilter,
     departmentId, billingPeriodId, overrideSiteId, pbxId, employeeId, extensionNumber, extensionSource, reportType, trunkKey, primaryTrunkKey, defaultDrawerTab,
     minBaseCostPhp, maxBaseCostPhp, minSubtotalPhp, maxSubtotalPhp, minTotalWithTaxPhp, maxTotalWithTaxPhp,
   ]);
@@ -526,6 +528,10 @@ export function CallRecordsView({
       if (endDate) qs.set('endDate', endDate);
       if (debouncedSearch.trim()) qs.set('search', debouncedSearch.trim());
 
+      if (isExtensionView && exceptionGroup) {
+        qs.set('exceptionPbx', String(exceptionGroup.pbxId));
+        qs.set('exceptionExt', exceptionGroup.extensionNumber);
+      }
       if (!isExtensionView) {
         const res = await apiFetch<{ items: UnknownIdentifier[]; total: number; page: number }>(`/api/v1/calls/exceptions?${qs}`, {
           signal: controller.signal,
@@ -670,6 +676,7 @@ export function CallRecordsView({
     sortDir,
     pageSize,
     unknownExceptionType,
+    exceptionGroup,
     zeroSilenceFilter,
   ]);
 
@@ -687,6 +694,22 @@ export function CallRecordsView({
     setScopeLabel('');
     setDefaultDrawerTab(undefined);
     onClearInitialFilters?.();
+  }
+
+  function resetExceptionFilters() {
+    setSearch('');
+    setDebouncedSearch('');
+    setStartDate('');
+    setEndDate('');
+    setOverrideSiteId(null);
+    if (isExtensionView) {
+      setExceptionGroup(undefined);
+      setUnknownExceptionType('ALL');
+    } else if (viewMode === 'zero_usage') {
+      setDepartmentId(null);
+      setDepartmentName('');
+      setZeroSilenceFilter('ALL');
+    }
   }
 
   function handleResetFilters() {
@@ -721,6 +744,7 @@ export function CallRecordsView({
     setDefaultDrawerTab(undefined);
     setRepeatMin(undefined);
     setAfterHoursOnly(false);
+    setExceptionGroup(undefined);
     setUnknownExceptionType('ALL');
     setZeroSilenceFilter('ALL');
     onClearInitialFilters?.();
@@ -1012,6 +1036,14 @@ export function CallRecordsView({
     return sortDir === 'asc' ? 'ascending' : 'descending';
   }
 
+  const exceptionResultsRef = useRef<HTMLHeadingElement>(null);
+  function filterExceptionGroup({ pbxId, extensionNumber }: UnknownExtensionSummaryItem) {
+    setExceptionGroup({ pbxId, extensionNumber });
+    exceptionResultsRef.current?.focus();
+  }
+
+  const pendingExceptions = loading || search !== debouncedSearch;
+  const hasExceptionFilters = Boolean(search || startDate || endDate || overrideSiteId);
   const scopeTotals = directionSummary[direction as keyof CallDirectionSummary] ?? EMPTY_BUCKET;
   const scopeTotalWithTax = scopeTotals.subscriberChargeCentavos + scopeTotals.taxCentavos;
 
@@ -1026,7 +1058,10 @@ export function CallRecordsView({
               idPrefix="records-mode"
               ariaLabel="Call Records views"
               value={viewMode}
-              onChange={setViewMode}
+              onChange={(mode) => {
+                if (mode !== 'unknown_extensions') setExceptionGroup(undefined);
+                setViewMode(mode);
+              }}
               items={[
                 { id: 'calls', label: 'All Calls' },
                 { id: 'unknown_extensions', label: 'Unknown Extensions' },
@@ -1066,6 +1101,19 @@ export function CallRecordsView({
           </>
         }
       />
+
+      {viewMode !== 'calls' && (overrideSiteId !== null || (viewMode === 'zero_usage' && departmentId !== null)) && (
+        <div className="glass-notice flex flex-wrap items-center gap-2 p-3 text-xs">
+          {overrideSiteId !== null && <button type="button" className="glass-btn-secondary px-2 py-1"
+            onClick={() => setOverrideSiteId(null)}>Clear site #{overrideSiteId}</button>}
+          {viewMode === 'zero_usage' && departmentId !== null && (
+            <button type="button" className="glass-btn-secondary px-2 py-1"
+              onClick={() => { setDepartmentId(null); setDepartmentName(''); }}>
+              Clear department {departmentId === 'unassigned' ? 'Unassigned' : departmentName || `#${departmentId}`}
+            </button>
+          )}
+        </div>
+      )}
 
       {hasDrillScope && viewMode === 'calls' && (
         <div className="glass-notice px-4 py-2.5 text-xs rounded-[14px] flex flex-wrap items-center justify-between gap-3">
@@ -1938,12 +1986,12 @@ export function CallRecordsView({
           className="space-y-4"
         >
           {/* Unknown Extensions Summary Cards */}
-          {isExtensionView && (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+          {isExtensionView && !errorMsg && (
+            <div aria-busy={pendingExceptions} className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 aria-busy:invisible">
               <div className="glass-panel p-4">
                 <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
                   <UserX aria-hidden="true" className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                  <span>Exception Calls</span>
+                  <span>Distinct calls</span>
                 </div>
                 <div className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
                   {unknownSummary.totalCalls.toLocaleString()}
@@ -2016,7 +2064,7 @@ export function CallRecordsView({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 text-slate-600 dark:text-slate-400">
+            <div className="date-range grid w-full grid-cols-[auto_minmax(0,1fr)] sm:flex sm:w-auto items-center gap-1.5 text-slate-600 dark:text-slate-400">
               <span>From</span>
               <input
                 type="date" aria-label="From"
@@ -2033,10 +2081,18 @@ export function CallRecordsView({
               />
             </div>
 
-            {hasFilters && (
+            {isExtensionView && exceptionGroup && (
+              <button type="button" onClick={() => setExceptionGroup(undefined)}
+                className="glass-btn-secondary inline-flex items-center gap-1 px-2 py-1 [overflow-wrap:anywhere]"
+                aria-label={`Clear extension ${exceptionGroup.extensionNumber} on PBX #${exceptionGroup.pbxId}`}>
+                Extension {exceptionGroup.extensionNumber} · PBX #{exceptionGroup.pbxId}
+                <X aria-hidden="true" className="size-3 shrink-0" />
+              </button>
+            )}
+            {(hasExceptionFilters || (isExtensionView && (exceptionGroup || unknownExceptionType !== 'ALL'))) && (
               <button
                 type="button"
-                onClick={handleResetFilters}
+                onClick={resetExceptionFilters}
                 className="glass-btn-secondary px-3 py-1.5 text-xs font-medium whitespace-nowrap"
               >
                 Reset
@@ -2045,14 +2101,14 @@ export function CallRecordsView({
           </div>
 
           {/* Extension Rollup Table */}
-          {isExtensionView && unknownByExtension.length > 0 && (
+          {isExtensionView && !pendingExceptions && unknownByExtension.length > 0 && (
             <div className="glass-panel overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between">
+              <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-1">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Unattributed Extensions Summary
                 </h2>
                 <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  {unknownByExtension.length} extension {unknownByExtension.length === 1 ? 'group' : 'groups'} · Click row to filter calls
+                  {unknownByExtension.length === 50 ? 'Top 50' : unknownByExtension.length} extension {unknownByExtension.length === 1 ? 'group' : 'groups'} · Select an extension to filter
                 </span>
               </div>
               <div tabIndex={0} role="region" aria-label="Unattributed extensions summary table" className="overflow-x-auto max-h-60">
@@ -2064,7 +2120,7 @@ export function CallRecordsView({
                       <th className="text-left px-4 py-2 font-medium">Exception Reason</th>
                       <th className="text-right px-4 py-2 font-medium">Calls</th>
                       <th className="text-right px-4 py-2 font-medium">Talk Time</th>
-                      <th className="text-right px-4 py-2 font-medium">Charge</th>
+                      <th className="text-right px-4 py-2 font-medium">Incl. VAT</th>
                       <th className="text-right px-4 py-2 font-medium">Last Seen</th>
                     </tr>
                   </thead>
@@ -2072,11 +2128,18 @@ export function CallRecordsView({
                     {unknownByExtension.map((grp) => (
                       <tr
                         key={`${grp.pbxId}-${grp.extensionNumber}-${grp.exceptionCode}`}
-                        onClick={() => setSearch(grp.extensionNumber)}
+                        onClick={() => filterExceptionGroup(grp)}
                         className="hover:bg-white/45 dark:hover:bg-white/5 cursor-pointer transition-colors"
                       >
                         <td className="px-4 py-2 font-mono font-semibold text-slate-900 dark:text-slate-100">
-                          {grp.extensionNumber}
+                          <button type="button" className="underline underline-offset-2 rounded focus-visible:outline-2"
+                            aria-label={`Filter extension ${grp.extensionNumber} on ${grp.pbxName}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              filterExceptionGroup(grp);
+                            }}>
+                            {grp.extensionNumber}
+                          </button>
                           {canEditOrganization && (
                             <button type="button" disabled={loading} className="glass-btn-secondary ml-2 px-2 py-1 font-sans"
                               onClick={(e) => {
@@ -2109,7 +2172,7 @@ export function CallRecordsView({
                           {formatDuration(grp.totalDurationSec)}
                         </td>
                         <td className="px-4 py-2 text-right font-mono tabular-nums">
-                          {formatPhp(grp.subscriberChargeCentavos)}
+                          {formatPhp(grp.subscriberChargeCentavos + grp.taxCentavos)}
                         </td>
                         <td className="px-4 py-2 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
                           {formatTimestamp(grp.lastSeenAt)}
@@ -2137,9 +2200,9 @@ export function CallRecordsView({
                     {canMap && <th className="p-3 text-right">Organization</th>}
                   </tr></thead>
                   <tbody className="divide-y divide-[var(--glass-line)]">
-                    {loading || !unknownIdentifiers.length ? (
+                    {pendingExceptions || !unknownIdentifiers.length ? (
                       <tr><td colSpan={6} className="text-center p-6 text-muted">
-                        {loading ? 'Loading…' : errorMsg ? 'Data unavailable' : 'No unknown identifiers in this range.'}
+                        {pendingExceptions ? 'Loading…' : errorMsg ? 'Data unavailable' : 'No unknown identifiers in this range.'}
                       </td></tr>
                     ) : unknownIdentifiers.map((row) => (
                       <tr key={row.pbxId + ':' + row.identifier}>
@@ -2162,12 +2225,12 @@ export function CallRecordsView({
                 </table>
               </div>
             ) : <>
-            <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-1">
+              <h2 ref={exceptionResultsRef} tabIndex={-1} className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Calls from Unknown or Unassigned Extensions
               </h2>
               <span className="text-xs text-slate-500 dark:text-slate-400">
-                Click any call to inspect SMDR & rating trace
+                Select a start time to inspect the call and rating trace
               </span>
             </div>
             <div tabIndex={0} role="region" aria-label="Calls from unknown or unassigned extensions table" className="overflow-x-auto">
@@ -2184,7 +2247,7 @@ export function CallRecordsView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
-                  {loading && unknownCalls.length === 0 ? (
+                  {pendingExceptions ? (
                     [1, 2, 3].map((n) => (
                       <tr key={n}>
                         <td colSpan={7} className="px-4 py-3">
@@ -2195,7 +2258,7 @@ export function CallRecordsView({
                   ) : unknownCalls.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
-                        All calls in the active scope belong to extensions present in the directory with an active assignment on the call date.
+                        {errorMsg ? 'Extension data unavailable.' : 'No extension exceptions match the current filters.'}
                       </td>
                     </tr>
                   ) : (
@@ -2206,7 +2269,14 @@ export function CallRecordsView({
                         className="hover:bg-white/45 dark:hover:bg-white/5 cursor-pointer transition-colors"
                       >
                         <td className="px-4 py-2.5 font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300">
-                          {formatTimestamp(c.started_at)}
+                          <button type="button" className="underline underline-offset-2 rounded focus-visible:outline-2"
+                            aria-label={`Open call #${c.id} for extension ${c.resolved_extension} started ${formatTimestamp(c.started_at)}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setSelectedCallId(c.id);
+                            }}>
+                            {formatTimestamp(c.started_at)}
+                          </button>
                         </td>
                         <td className="px-4 py-2.5 font-mono font-semibold text-slate-900 dark:text-slate-100">
                           {c.resolved_extension}
@@ -2265,9 +2335,9 @@ export function CallRecordsView({
               </table>
             </div>
             </>}
-            <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex flex-wrap gap-2 items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+            <div aria-busy={pendingExceptions} className={errorMsg ? 'hidden' : "aria-busy:invisible px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex flex-wrap gap-2 items-center justify-between text-xs text-slate-600 dark:text-slate-400"}>
               <span className="tabular-nums">
-                Showing {isExtensionView ? unknownCalls.length : unknownIdentifiers.length} of {unknownTotal.toLocaleString()} {isExtensionView ? 'exception call' : 'identifier'}{unknownTotal === 1 ? '' : 's'} · Page {unknownPage} of {unknownTotalPages}
+                Showing {isExtensionView ? unknownCalls.length : unknownIdentifiers.length} of {unknownTotal.toLocaleString()} {isExtensionView ? 'extension exception' : 'identifier'}{unknownTotal === 1 ? '' : 's'} · Page {unknownPage} of {unknownTotalPages}
               </span>
               <div className="flex items-center gap-1.5">
                 <button
@@ -2300,7 +2370,7 @@ export function CallRecordsView({
           className="space-y-4"
         >
           {/* Zero Usage Summary Cards */}
-          {!errorMsg && <div aria-busy={loading} className="grid grid-cols-2 lg:grid-cols-5 gap-3.5 aria-busy:invisible">
+          {!errorMsg && <div aria-busy={pendingExceptions} className="grid grid-cols-2 lg:grid-cols-5 gap-3.5 aria-busy:invisible">
             <div className="glass-panel p-4">
               <div className="text-xs text-slate-600 dark:text-slate-400">Assigned Inventory</div>
               <div className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
@@ -2355,7 +2425,7 @@ export function CallRecordsView({
 
           {/* Site Collection Gap Audit Strip */}
           {!errorMsg && zeroSiteGaps.length > 0 && (
-            <div aria-busy={loading} className="glass-panel overflow-hidden aria-busy:invisible">
+            <div aria-busy={pendingExceptions} className="glass-panel overflow-hidden aria-busy:invisible">
               <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -2469,10 +2539,10 @@ export function CallRecordsView({
               />
             </div>
 
-            {(hasFilters || zeroSilenceFilter !== 'ALL') && (
+            {(hasExceptionFilters || departmentId !== null || zeroSilenceFilter !== 'ALL') && (
               <button
                 type="button"
-                onClick={handleResetFilters}
+                onClick={resetExceptionFilters}
                 className="glass-btn-secondary px-3 py-1.5 text-xs font-medium whitespace-nowrap"
               >
                 Reset
@@ -2496,7 +2566,7 @@ export function CallRecordsView({
                   </tr>
                 </thead>
                 <tbody className="@max-[940px]:block divide-y divide-slate-200/50 dark:divide-white/10">
-                  {loading ? (
+                  {pendingExceptions ? (
                     [1, 2, 3].map((n) => (
                       <tr key={n}>
                         <td colSpan={7} className="px-4 py-3">
@@ -2569,7 +2639,7 @@ export function CallRecordsView({
                 </tbody>
               </table>
             </div>
-            <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex flex-wrap gap-2 items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+            <div aria-busy={pendingExceptions} className={errorMsg ? 'hidden' : "aria-busy:invisible px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex flex-wrap gap-2 items-center justify-between text-xs text-slate-600 dark:text-slate-400"}>
               <span className="tabular-nums">
                 Showing {zeroRows.length} of {zeroTotal.toLocaleString()} zero-usage extensions · Page {zeroPage} of {zeroTotalPages}
               </span>
