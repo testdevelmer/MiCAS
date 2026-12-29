@@ -7,6 +7,13 @@ export function assignmentDay() {
 
 export const activeAssignment = 'ea.effective_from <= @day AND (ea.effective_to IS NULL OR ea.effective_to >= @day)';
 
+// Legacy labels may contain an employee name. Resolve them against the
+// visible assignment, including when reporting on an earlier period.
+export const holderLabelSql = `CASE WHEN EXISTS (
+  SELECT 1 FROM extension_assignments labels JOIN employees e ON e.id = labels.employee_id
+  WHERE labels.extension_id = ext.id AND LOWER(TRIM(ext.label)) = LOWER(TRIM(e.full_name))
+) THEN COALESCE(emp.full_name, ext.extension_number) ELSE ext.label END`;
+
 export function directoryHolders(day: string, scope: { scoped: boolean; departmentId: number | null }) {
   // Select one holder per extension, including the final day of a bounded assignment.
   // The same rows supply the Employees tab, so the two directory views cannot disagree.
@@ -15,10 +22,7 @@ export function directoryHolders(day: string, scope: { scoped: boolean; departme
            p.name AS pbx_name, s.name AS site_name, emp.full_name AS assigned_employee,
            holder.id AS assignment_id, holder.employee_id AS assigned_employee_id,
            holder.effective_from, holder.effective_to,
-           CASE WHEN EXISTS (
-             SELECT 1 FROM extension_assignments labels JOIN employees e ON e.id = labels.employee_id
-             WHERE labels.extension_id = ext.id AND LOWER(TRIM(ext.label)) = LOWER(TRIM(e.full_name))
-           ) THEN COALESCE(emp.full_name, ext.extension_number) ELSE ext.label END AS label,
+           ${holderLabelSql} AS label,
            ${scope.scoped ? '0 AS history_count, NULL AS previous_employee, NULL AS previous_effective_to' : `
            (SELECT COUNT(*) FROM extension_assignments hist
              WHERE hist.extension_id = ext.id AND hist.effective_to < @day) AS history_count,

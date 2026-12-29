@@ -1,7 +1,7 @@
 import { snapshotRevision } from './revision.ts';
 import { BACKUP_LIMIT, IMPORT_LIMIT } from '../lib/upload-limits.ts';
 import { WIZARD_STEPS, ACCEPTANCE_ITEMS, type CommissioningState } from '../lib/commissioning.ts';
-import { activeAssignment, assignmentDay, directoryHolders, setExtensionHolder } from './extension-assignments.ts';
+import { activeAssignment, assignmentDay, directoryHolders, holderLabelSql, setExtensionHolder } from './extension-assignments.ts';
 import { fmtPhpCentavos } from '../lib/charge.ts';
 import { likeLiteral, literalSearch } from './search.ts';
 import { alertDestinationSql, callRuleCountsSql, repeatedDestinationsSql } from './alert-rules.ts';
@@ -1646,6 +1646,15 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
 
     page = Math.min(page, Math.max(1, Math.ceil(total / limit)));
     const offset = (page - 1) * limit;
+    // An unassigned desk has no visible holder on the call date. Its label
+    // and other assignment windows may belong to another department.
+    const directoryLabelSql = deptScope.scoped ? 'NULL' : `(SELECT ext.label FROM extensions ext WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${candExpr} LIMIT 1)`;
+    const otherAssignmentSql = deptScope.scoped ? 'NULL' : `(SELECT e2.full_name || ' (' || ea2.effective_from || ' to ' || COALESCE(ea2.effective_to, 'present') || ')'
+                 FROM extensions ext2
+                 JOIN extension_assignments ea2 ON ea2.extension_id = ext2.id
+                 JOIN employees e2 ON e2.id = ea2.employee_id
+                 WHERE ext2.pbx_id = lc.pbx_id AND TRIM(ext2.extension_number) = ${candExpr}
+                 ORDER BY ea2.effective_from DESC LIMIT 1)`;
     const summaryByExtension = db
       .prepare(
         `${extCandidatesCte}
@@ -1655,7 +1664,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
                 ${candExpr} as extensionNumber,
                 CASE WHEN ${missingDirCond} THEN 'missing_directory' ELSE 'unassigned_on_date' END as exceptionCode,
                 CASE WHEN ${missingDirCond} THEN 'Missing from directory' ELSE 'No active assignment on call date' END as exceptionReason,
-                (SELECT ext.label FROM extensions ext WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${candExpr} LIMIT 1) as directoryLabel,
+                ${directoryLabelSql} as directoryLabel,
                 COUNT(*) as callCount,
                 COALESCE(SUM(lc.total_duration_sec), 0) as totalDurationSec,
                 COALESCE(SUM(lc.subscriber_charge_centavos), 0) as subscriberChargeCentavos,
@@ -1679,13 +1688,8 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
                 ${candExpr} as resolved_extension,
                 CASE WHEN ${missingDirCond} THEN 'missing_directory' ELSE 'unassigned_on_date' END as exception_code,
                 CASE WHEN ${missingDirCond} THEN 'Missing from directory' ELSE 'No active assignment on call date' END as exception_reason,
-                (SELECT ext.label FROM extensions ext WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${candExpr} LIMIT 1) as directory_label,
-                (SELECT e2.full_name || ' (' || ea2.effective_from || ' to ' || COALESCE(ea2.effective_to, 'present') || ')'
-                 FROM extensions ext2
-                 JOIN extension_assignments ea2 ON ea2.extension_id = ext2.id
-                 JOIN employees e2 ON e2.id = ea2.employee_id
-                 WHERE ext2.pbx_id = lc.pbx_id AND TRIM(ext2.extension_number) = ${candExpr}
-                 ORDER BY ea2.effective_from DESC LIMIT 1) as nearest_assignment
+                ${directoryLabelSql} as directory_label,
+                ${otherAssignmentSql} as nearest_assignment
          FROM ext_candidates lc
          JOIN logical_calls logical ON logical.id = lc.call_id
          JOIN pbx_systems p ON p.id = logical.pbx_id
@@ -1877,7 +1881,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
   if (search) {
     const q = literalSearch(search);
     invWhere.push(
-      `(ext.extension_number ${likeLiteral} OR COALESCE(ext.label, '') ${likeLiteral} OR emp.full_name ${likeLiteral} OR COALESCE(d.name, '') ${likeLiteral} OR s.name ${likeLiteral})`
+      `(ext.extension_number ${likeLiteral} OR COALESCE(${holderLabelSql}, '') ${likeLiteral} OR emp.full_name ${likeLiteral} OR COALESCE(d.name, '') ${likeLiteral} OR s.name ${likeLiteral})`
     );
     invParams.push(q, q, q, q, q);
   }
@@ -1923,7 +1927,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
               s.name as siteName,
               s.site_code as siteCode,
               ext.extension_number as extensionNumber,
-              ext.label as extensionLabel,
+              ${holderLabelSql} as extensionLabel,
               ext.extension_type as extensionType,
               emp.id as employeeId,
               emp.employee_code as employeeCode,

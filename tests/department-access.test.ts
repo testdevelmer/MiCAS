@@ -566,3 +566,27 @@ it('validates the action for every selected quarantine row and rolls back on fai
     db.exec('ROLLBACK TO reviewQueue; RELEASE reviewQueue');
   }
 });
+
+it('keeps other assignment windows and former holder labels out of scoped exception results', async () => {
+  db.exec('SAVEPOINT desk_labels');
+  try {
+    const add = db.prepare('INSERT INTO employees(employee_code,full_name,department_id) VALUES (?,?,?)');
+    const past = add.run('A01', 'Former Holder', other).lastInsertRowid;
+    const current = add.run('A02', 'Current Holder', own).lastInsertRowid;
+    const desk = db.prepare("INSERT INTO extensions(pbx_id,extension_number,label) VALUES (1,'7711','Former Holder')").run().lastInsertRowid;
+    const assign = db.prepare('INSERT INTO extension_assignments(extension_id,employee_id,effective_from,effective_to) VALUES (?,?,?,?)');
+    assign.run(desk, past, '2026-01-01', '2026-03-31');
+    db.prepare("UPDATE logical_calls SET extension_number='7711' WHERE id=?").run(ownCall);
+    const path = '/calls/exceptions?view=unknown_extensions&search=7711';
+    expect((await admin.json(path)).items[0].nearest_assignment).toContain('Former Holder');
+    const scoped = await supervisor.json(path);
+    expect(scoped.items[0]).toMatchObject({ nearest_assignment: null, directory_label: null });
+    expect(scoped.summaryByExtension[0].directoryLabel).toBeNull();
+    assign.run(desk, current, '2026-05-01', null);
+    const zero = '/calls/exceptions?view=zero_usage&startDate=2026-05-01&endDate=2026-05-31';
+    expect((await supervisor.json(zero + '&search=Former')).total).toBe(0);
+    expect((await supervisor.json(zero + '&search=7711')).items[0].extensionLabel).toBe('Current Holder');
+  } finally {
+    db.exec('ROLLBACK TO desk_labels; RELEASE desk_labels');
+  }
+});
