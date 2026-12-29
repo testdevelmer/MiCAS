@@ -71,6 +71,15 @@ afterAll(async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+it('loads only site labels for the authenticated workspace filter', async () => {
+  expect((await fetch(base + '/organization/sites')).status).toBe(401);
+  for (const operator of [admin, supervisor]) {
+    const { sites } = await operator.json('/organization');
+    const labels = sites.map(({ id, name }: { id: number; name: string }) => ({ id, name }));
+    expect(await operator.json('/organization/sites')).toEqual({ sites: labels });
+  }
+});
+
 it('rolls back account changes and issues no session if the audit write fails', async () => {
   db.exec('SAVEPOINT account_failure');
   try {

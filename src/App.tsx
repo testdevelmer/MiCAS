@@ -262,6 +262,7 @@ function AppShell() {
   } | null>(null);
   const [siteFilter, setSiteFilter] = useState<string>(() => readStoredSiteFilter());
   siteFilterRef.current = siteFilter;
+  const [siteListStatus, setSiteListStatus] = useState<'loading' | 'ready' | 'failed' | 'retrying'>('loading');
   const [sites, setSites] = useState<Array<{ id: number; name: string }>>([]);
   const [alertBadge, setAlertBadge] = useState<{ user: SessionUser; site: string; count: number } | null>(null);
   const alertsRequest = useRef<AbortController | null>(null);
@@ -320,6 +321,7 @@ function AppShell() {
     setActiveSubTab(undefined);
     setSiteFilter('all');
     setSites([]);
+    setSiteListStatus('loading');
     setCallsRouteQuery(null);
     setCallFilterPreset(null);
     pushedCallDrawerRef.current = false;
@@ -550,17 +552,22 @@ function AppShell() {
     sitesRequest.current?.abort();
     const request = new AbortController();
     sitesRequest.current = request;
-    return apiFetch<{ sites: Array<{ id: number; name: string }> }>('/api/v1/organization', {
-      signal: request.signal,
+    setSiteListStatus(status => status === 'failed' || status === 'retrying' ? 'retrying' : 'loading');
+    return apiFetch<{ sites: Array<{ id: number; name: string }> }>('/api/v1/organization/sites', {
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(15000)]),
     })
       .then((res) => {
         if (request.signal.aborted) return;
+        if (!Array.isArray(res.sites)) throw new Error('Missing site list');
         setSites(res.sites);
+        setSiteListStatus('ready');
         setSiteFilter((prev) =>
           prev === 'all' || res.sites.some((s) => String(s.id) === prev) ? prev : 'all'
         );
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!request.signal.aborted) setSiteListStatus('failed');
+      });
   }, [user]);
 
   const updateAlertBadge = useCallback((count: number) => {
@@ -968,6 +975,9 @@ function AppShell() {
                   }
                 }} aria-label="Global site filter">
                   <option value="all">All sites</option>
+                  {siteFilter !== 'all' && !sites.some(site => String(site.id) === siteFilter) && (
+                    <option value={siteFilter}>Site #{siteFilter}</option>
+                  )}
                   {sites.map((site) => <option key={site.id} value={String(site.id)}>{site.name}</option>)}
                 </select>
               </div>
@@ -983,6 +993,15 @@ function AppShell() {
           </header>
 
           <main id="main" ref={mainContentRef} tabIndex={-1} className="app-content flex-1 flex flex-col focus:outline-none">
+            {(siteListStatus === 'failed' || siteListStatus === 'retrying') && (
+              <div className="glass-notice mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[14px] px-4 py-2 text-xs">
+                <span role="status">Couldn’t refresh site names. The current filter is still applied.</span>
+                <button type="button" className="glass-btn-secondary px-3 py-2 rounded-[11px]"
+                  disabled={siteListStatus === 'retrying'} onClick={() => void loadSites()}>
+                  {siteListStatus === 'retrying' ? 'Refreshing sites…' : 'Retry site list'}
+                </button>
+              </div>
+            )}
             <div key={activeTab} className="ui-view-enter flex-1 flex flex-col min-h-0">
               <ViewErrorBoundary viewKey={activeTab}>
                 <Suspense fallback={<ViewSkeleton />}>

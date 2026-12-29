@@ -179,6 +179,25 @@ def check_ui(page, url, password, layouts=False):
         button("Retry connection").click()
         expect(chart).to_be_visible()
 
+    # A failed site lookup must not display "All sites" for an active site.
+    sites = page.get_by_label("Global site filter")
+    sites.select_option(label="Branch")
+    selected_site = sites.input_value()
+    expect(page).to_have_url(re.compile(r"[?&]site=" + selected_site + r"(&|$)"))
+    page.route("**/organization/sites", lambda route: route.fulfill(status=503, json={"error": "Offline"}), times=1)
+    page.reload()
+    expect(button("Retry site list")).to_be_visible()
+    expect(sites.locator("option:checked")).to_have_text("Site #" + selected_site)
+    resize(320)
+    with page.expect_response("**/organization/sites") as refreshed_sites:
+        button("Retry site list").click()
+    assert all(set(row) == {"id", "name"} for row in refreshed_sites.value.json()["sites"])
+    expect(sites.locator("option:checked")).to_have_text("Branch")
+    expect(button("Retry site list")).to_have_count(0)
+    resize(1440)
+    sites.select_option("all")
+    expect(page).not_to_have_url(re.compile(r"[?&]site="))
+
     navigate("#/admin?tab=backups")
     chooser = page.get_by_label("Choose Backup File")
     expect(chooser).to_be_visible()

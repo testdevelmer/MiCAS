@@ -6469,6 +6469,13 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
 });
 
 // Enterprise & Organization Management
+// The workspace filter uses the same site list as Organization. Loading it
+// should not scan call history for unmapped trunks or fetch employee records.
+apiRouter.get('/organization/sites', requireAuth, (_req, res) => {
+  const sites = db.prepare('SELECT id, name FROM sites ORDER BY id').all();
+  res.json({ sites });
+});
+
 apiRouter.get('/organization', requireAuth, (req, res) => {
   const scope = getDepartmentScope(req.user);
   const deptParams = scope.scoped ? [scope.departmentId] : [];
