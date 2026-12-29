@@ -2039,6 +2039,33 @@ function holdInterruptedRecord(pbxId: number, state: ActiveConnection): void {
   }
 }
 
+// Status and history are independent of capture. A failed telemetry write
+// must not escape a socket callback or prevent the next reconnect.
+function updateCollectorStatus(pbxId: number, connected: boolean) {
+  try {
+    if (connected) {
+      db.prepare("UPDATE pbx_systems SET status = 'connected', last_connected_at = ? WHERE id = ?")
+        .run(new Date().toISOString(), pbxId);
+    } else {
+      db.prepare(`UPDATE pbx_systems SET status = CASE WHEN collection_enabled = 1 THEN 'disconnected'
+        ELSE 'disabled' END WHERE id = ?`).run(pbxId);
+    }
+  } catch (err) {
+    console.error(`[SMDR Collector PBX #${pbxId}] Unable to save status:`, err);
+  }
+}
+
+function recordConnection(pbxId: number, type: 'connected' | 'disconnected', message: string) {
+  updateCollectorStatus(pbxId, type === 'connected');
+  try {
+    db.prepare('INSERT INTO pbx_connection_events (pbx_id, event_type, message) VALUES (?, ?, ?)')
+      .run(pbxId, type, message);
+  } catch (err) {
+    console.error(`[SMDR Collector PBX #${pbxId}] Unable to save connection event:`, err);
+  }
+  notifyCollectorEvent(pbxId, type, message);
+}
+
 class SmdrCollectorManager {
   private connections = new Map<number, ActiveConnection>();
 
@@ -2062,29 +2089,20 @@ class SmdrCollectorManager {
     }
   }
 
-  disconnectController(pbxId: number): void {
+  disconnectController(pbxId: number, options?: { deleted: boolean }): void {
     const conn = this.connections.get(pbxId);
     if (!conn) return;
     conn.stopped = true;
-    holdInterruptedRecord(pbxId, conn);
+    if (!options?.deleted) holdInterruptedRecord(pbxId, conn);
     if (conn.timer) clearTimeout(conn.timer);
     if (conn.socket) conn.socket.destroy();
     this.connections.delete(pbxId);
-    if (db.open) {
-      db.prepare("UPDATE pbx_systems SET status = 'disconnected' WHERE id = ?").run(pbxId);
-    }
+    if (db.open && !options?.deleted) updateCollectorStatus(pbxId, false);
   }
 
   connectController(pbxId: number): void {
     this.disconnectController(pbxId);
     if (!db.open) return;
-    const pbx = db
-      .prepare(
-        'SELECT id, name, ip_address, smdr_port, collection_enabled, initial_reconnect_sec, max_reconnect_sec FROM pbx_systems WHERE id = ?'
-      )
-      .get(pbxId) as PbxRow | undefined;
-    if (!pbx || !pbx.collection_enabled) return;
-
     const state: ActiveConnection = {
       socket: null,
       buffer: '',
@@ -2096,9 +2114,15 @@ class SmdrCollectorManager {
 
     const openSocket = () => {
       if (state.stopped || !db.open) return;
-      const latest = db
-        .prepare('SELECT ip_address, smdr_port, collection_enabled, initial_reconnect_sec, max_reconnect_sec FROM pbx_systems WHERE id = ?')
-        .get(pbxId) as PbxRow | undefined;
+      let latest: PbxRow | undefined;
+      try {
+        latest = db.prepare(`SELECT ip_address, smdr_port, collection_enabled, initial_reconnect_sec, max_reconnect_sec
+          FROM pbx_systems WHERE id = ?`).get(pbxId) as PbxRow | undefined;
+      } catch (err) {
+        console.error(`[SMDR Collector PBX #${pbxId}] Unable to load controller settings:`, err);
+        state.timer = setTimeout(openSocket, 5000);
+        return;
+      }
       if (!latest || !latest.collection_enabled) {
         this.disconnectController(pbxId);
         return;
@@ -2115,16 +2139,7 @@ class SmdrCollectorManager {
           return;
         }
         state.attempt = 0;
-        const now = new Date().toISOString();
-        db.prepare("UPDATE pbx_systems SET status = 'connected', last_connected_at = ? WHERE id = ?").run(
-          now,
-          pbxId
-        );
-        const connMsg = `TCP stream established to ${latest.ip_address}:${latest.smdr_port}`;
-        db.prepare(
-          'INSERT INTO pbx_connection_events (pbx_id, event_type, message) VALUES (?, ?, ?)'
-        ).run(pbxId, 'connected', connMsg);
-        notifyCollectorEvent(pbxId, 'connected', connMsg);
+        recordConnection(pbxId, 'connected', `TCP stream established to ${latest.ip_address}:${latest.smdr_port}`);
       });
 
       const persistLine = (line: string) => {
@@ -2158,11 +2173,7 @@ class SmdrCollectorManager {
 
       const scheduleReconnect = (reason: string) => {
         if (state.stopped || !db.open) return;
-        db.prepare("UPDATE pbx_systems SET status = 'disconnected' WHERE id = ?").run(pbxId);
-        db.prepare(
-          'INSERT INTO pbx_connection_events (pbx_id, event_type, message) VALUES (?, ?, ?)'
-        ).run(pbxId, 'disconnected', reason);
-        notifyCollectorEvent(pbxId, 'disconnected', reason);
+        recordConnection(pbxId, 'disconnected', reason);
 
         const baseDelay = Math.min(
           latest.max_reconnect_sec,
@@ -2185,7 +2196,12 @@ class SmdrCollectorManager {
         scheduleReconnect(closeReason);
       });
 
-      socket.connect(latest.smdr_port, latest.ip_address);
+      try {
+        socket.connect(latest.smdr_port, latest.ip_address);
+      } catch (err) {
+        // A malformed legacy endpoint can throw before Node emits 'error'.
+        socket.destroy(err instanceof Error ? err : new Error('Invalid controller endpoint'));
+      }
     };
 
     openSocket();

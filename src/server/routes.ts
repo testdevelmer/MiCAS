@@ -2559,6 +2559,14 @@ function controllerRevision(row: Record<string, unknown>) {
     row.max_reconnect_sec, row.default_tariff_plan_id, row.collection_enabled]);
 }
 
+function controllerConfig(id: number) {
+  return db.prepare(`SELECT p.*, s.name AS site_name, s.timezone AS site_timezone,
+    s.home_area_code AS site_home_area_code FROM pbx_systems p JOIN sites s ON s.id = p.site_id WHERE p.id = ?`)
+    .get(id) as (Record<string, unknown> & { name: string; ip_address: string; smdr_port: number }) | undefined;
+}
+
+const reviewedController = z.object({ expectedRevision: z.string().length(64).optional() });
+
 apiRouter.get('/pbx', requireAuth, (req, res) => {
   const scope = getDepartmentScope(req.user);
   const deptParams = scope.scoped ? [scope.departmentId] : [];
@@ -2695,21 +2703,25 @@ apiRouter.put('/pbx/:id/tariff-plan', requireAuth, requireRole('Billing Administ
     }
   }
   const { tariffPlanId, expectedPlanId } = parsed.data;
-  const updated = db.prepare(`UPDATE pbx_systems SET default_tariff_plan_id = ?
-    WHERE id = ? AND (? = 1 OR default_tariff_plan_id IS ?)`)
-    .run(tariffPlanId, id, Number(expectedPlanId === undefined), expectedPlanId ?? null);
-  if (!updated.changes) {
+  const saved = db.transaction(() => {
+    const updated = db.prepare(`UPDATE pbx_systems SET default_tariff_plan_id = ?
+      WHERE id = ? AND (? = 1 OR default_tariff_plan_id IS ?)`)
+      .run(tariffPlanId, id, Number(expectedPlanId === undefined), expectedPlanId ?? null);
+    if (!updated.changes) return false;
+    logAudit(req.user!.username, 'UPDATE_PBX_TARIFF_PLAN', 'pbx_system', id, `Assigned tariff plan #${parsed.data.tariffPlanId}`);
+    return true;
+  }).immediate();
+  if (!saved) {
     res.status(409).json({ error: 'The controller tariff changed. Review the latest plan before assigning another.' });
     return;
   }
-  logAudit(req.user!.username, 'UPDATE_PBX_TARIFF_PLAN', 'pbx_system', id, `Assigned tariff plan #${parsed.data.tariffPlanId}`);
   res.json({ ok: true });
 });
 
 apiRouter.post('/pbx', requireAuth, requireRole('System Administrator'), (req, res) => {
   const schema = z.object({
     siteId: z.number().int().positive(),
-    name: z.string().min(2).max(80),
+    name: z.string().trim().min(2).max(80),
     ipAddress: pbxHost,
     smdrPort: z.number().int().min(1).max(65535).default(1752),
     systemId: z.string().trim().min(1).max(10),
@@ -2746,33 +2758,36 @@ apiRouter.post('/pbx', requireAuth, requireRole('System Administrator'), (req, r
   }
   const resolvedHomeAreaCode = d.homeAreaCode || site.home_area_code || '02';
 
-  const info = db
-    .prepare(
-      `INSERT INTO pbx_systems (
-        site_id, name, ip_address, smdr_port, system_id, software_version, parser_profile,
-        collection_enabled, home_area_code, trunk_access_code, digit_input_mode, default_tariff_plan_id,
-        status, smdr_options_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      d.siteId,
-      d.name.trim(),
-      d.ipAddress.trim(),
-      d.smdrPort,
-      d.systemId.trim(),
-      d.softwareVersion.trim(),
-      d.parserProfile,
-      d.collectionEnabled ? 1 : 0,
-      resolvedHomeAreaCode,
-      d.trunkAccessCode.trim(),
-      d.digitInputMode,
-      d.defaultTariffPlanId ?? null,
-      d.collectionEnabled ? 'disconnected' : 'disabled',
-      JSON.stringify(RECOMMENDED_MIVB_SMDR_OPTIONS)
-    );
-  const newId = Number(info.lastInsertRowid);
+  const newId = db.transaction(() => {
+    const info = db
+      .prepare(
+        `INSERT INTO pbx_systems (
+          site_id, name, ip_address, smdr_port, system_id, software_version, parser_profile,
+          collection_enabled, home_area_code, trunk_access_code, digit_input_mode, default_tariff_plan_id,
+          status, smdr_options_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        d.siteId,
+        d.name.trim(),
+        d.ipAddress.trim(),
+        d.smdrPort,
+        d.systemId.trim(),
+        d.softwareVersion.trim(),
+        d.parserProfile,
+        d.collectionEnabled ? 1 : 0,
+        resolvedHomeAreaCode,
+        d.trunkAccessCode.trim(),
+        d.digitInputMode,
+        d.defaultTariffPlanId ?? null,
+        d.collectionEnabled ? 'disconnected' : 'disabled',
+        JSON.stringify(RECOMMENDED_MIVB_SMDR_OPTIONS)
+      );
+    const id = Number(info.lastInsertRowid);
+    logAudit(req.user!.username, 'CREATE_PBX', 'pbx_system', id, `Added controller ${d.name} (${d.ipAddress}:${d.smdrPort}, Area ${resolvedHomeAreaCode})`);
+    return id;
+  })();
   if (d.collectionEnabled) smdrCollector.connectController(newId);
-  logAudit(req.user!.username, 'CREATE_PBX', 'pbx_system', newId, `Added controller ${d.name} (${d.ipAddress}:${d.smdrPort}, Area ${resolvedHomeAreaCode})`);
   res.status(201).json({ id: newId });
 });
 
@@ -2952,9 +2967,7 @@ apiRouter.put('/pbx/:id', requireAuth, requireRole('System Administrator'), (req
 
   const saved = db.transaction(() => {
     if (d.expectedRevision) {
-      const current = db.prepare(`SELECT p.*, s.name AS site_name, s.timezone AS site_timezone,
-        s.home_area_code AS site_home_area_code FROM pbx_systems p JOIN sites s ON s.id = p.site_id WHERE p.id = ?`)
-        .get(id) as Record<string, unknown> | undefined;
+      const current = controllerConfig(id);
       if (!current || d.expectedRevision !== controllerRevision(current)) return false;
     }
     db.prepare(
@@ -2994,6 +3007,10 @@ apiRouter.put('/pbx/:id', requireAuth, requireRole('System Administrator'), (req
         );
       }
     }
+    if (!nextEnabled || !existing.collection_enabled) {
+      db.prepare('UPDATE pbx_systems SET status = ? WHERE id = ?').run(nextEnabled ? 'disconnected' : 'disabled', id);
+    }
+    logAudit(req.user!.username, 'UPDATE_PBX', 'pbx_system', id, `Updated ${nextName} endpoint to ${nextIp}:${nextPort} (Area ${nextHomeArea})`);
     return true;
   }).immediate();
   if (!saved) {
@@ -3010,12 +3027,10 @@ apiRouter.put('/pbx/:id', requireAuth, requireRole('System Administrator'), (req
 
   if (!nextEnabled) {
     smdrCollector.disconnectController(id);
-    db.prepare("UPDATE pbx_systems SET status = 'disabled' WHERE id = ?").run(id);
   } else if (connChanged) {
     smdrCollector.connectController(id);
   }
 
-  logAudit(req.user!.username, 'UPDATE_PBX', 'pbx_system', id, `Updated ${nextName} endpoint to ${nextIp}:${nextPort} (Area ${nextHomeArea})`);
   res.json({ ok: true });
 });
 
@@ -3025,34 +3040,33 @@ apiRouter.delete('/pbx/:id', requireAuth, requireRole('System Administrator'), (
     res.status(400).json({ error: 'Invalid PBX controller ID.' });
     return;
   }
-  const pbx = db.prepare('SELECT id, name FROM pbx_systems WHERE id = ?').get(id) as
-    | { id: number; name: string }
-    | undefined;
-  if (!pbx) {
-    res.status(404).json({ error: 'PBX controller not found' });
+  const reviewed = reviewedController.safeParse(req.body ?? {});
+  if (!reviewed.success) {
+    res.status(400).json({ error: 'Invalid controller revision.' });
     return;
   }
-  const totalCount = (db.prepare('SELECT COUNT(*) as c FROM pbx_systems').get() as { c: number }).c;
-  if (totalCount <= 1) {
-    res.status(409).json({ error: 'Cannot delete the last remaining PBX controller.' });
-    return;
-  }
+  const result = db.transaction(() => {
+    const pbx = controllerConfig(id);
+    if (!pbx) return { status: 404, error: 'PBX controller not found' };
+    if (reviewed.data.expectedRevision && reviewed.data.expectedRevision !== controllerRevision(pbx)) {
+      return { status: 409, error: 'Controller or site settings changed. Refresh and review before removing this controller.' };
+    }
+    if (!db.prepare('SELECT 1 FROM pbx_systems WHERE id != ? LIMIT 1').get(id)) {
+      return { status: 409, error: 'Cannot delete the last remaining PBX controller.' };
+    }
 
-  // Older or cross-month calls can disagree with their assigned period.
-  // Protect both the recorded assignment and the actual start date.
-  const locked = db.prepare(`
-    SELECT bp.period_code FROM logical_calls lc
-    JOIN billing_periods bp ON bp.status = 'locked'
-      AND (bp.id = lc.billing_period_id OR substr(lc.started_at, 1, 10) BETWEEN bp.start_date AND bp.end_date)
-    WHERE lc.pbx_id = ? LIMIT 1
-  `).get(id) as { period_code: string } | undefined;
-  if (locked) {
-    res.status(409).json({ error: `Cannot delete a controller with calls in locked period ${locked.period_code}. Disable collection instead.` });
-    return;
-  }
+    // Older or cross-month calls can disagree with their assigned period.
+    // Protect both the recorded assignment and the actual start date.
+    const locked = db.prepare(`
+      SELECT bp.period_code FROM logical_calls lc
+      JOIN billing_periods bp ON bp.status = 'locked'
+        AND (bp.id = lc.billing_period_id OR substr(lc.started_at, 1, 10) BETWEEN bp.start_date AND bp.end_date)
+      WHERE lc.pbx_id = ? LIMIT 1
+    `).get(id) as { period_code: string } | undefined;
+    if (locked) {
+      return { status: 409, error: `Cannot delete a controller with calls in locked period ${locked.period_code}. Disable collection instead.` };
+    }
 
-  smdrCollector.disconnectController(id);
-  db.transaction(() => {
     db.prepare('DELETE FROM alert_events WHERE pbx_id = ? OR logical_call_id IN (SELECT id FROM logical_calls WHERE pbx_id = ?)').run(id, id);
     db.prepare('DELETE FROM call_legs WHERE pbx_id = ?').run(id);
     db.prepare('DELETE FROM call_charges WHERE logical_call_id IN (SELECT id FROM logical_calls WHERE pbx_id = ?)').run(id);
@@ -3065,8 +3079,15 @@ apiRouter.delete('/pbx/:id', requireAuth, requireRole('System Administrator'), (
     db.prepare('DELETE FROM extension_assignments WHERE extension_id IN (SELECT id FROM extensions WHERE pbx_id = ?)').run(id);
     db.prepare('DELETE FROM extensions WHERE pbx_id = ?').run(id);
     db.prepare('DELETE FROM pbx_systems WHERE id = ?').run(id);
-  })();
-  logAudit(req.user!.username, 'DELETE_PBX', 'pbx_system', id, `Removed PBX controller ${pbx.name}`);
+    logAudit(req.user!.username, 'DELETE_PBX', 'pbx_system', id, `Removed PBX controller ${pbx.name}`);
+    return null;
+  }).immediate();
+  if (result) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  // Leave the live stream untouched if any part of the deletion rolls back.
+  smdrCollector.disconnectController(id, { deleted: true });
   res.json({ deleted: true });
 });
 
@@ -3076,11 +3097,20 @@ apiRouter.post('/pbx/:id/test', requireAuth, requireRole('System Administrator')
     res.status(400).json({ error: 'Invalid PBX controller ID.' });
     return;
   }
-  const pbx = db.prepare('SELECT ip_address, smdr_port FROM pbx_systems WHERE id = ?').get(id) as
-    | { ip_address: string; smdr_port: number }
-    | undefined;
+  const reviewed = reviewedController.safeParse(req.body ?? {});
+  if (!reviewed.success) {
+    res.status(400).json({ error: 'Invalid controller revision.' });
+    return;
+  }
+  const pbx = controllerConfig(id);
   if (!pbx) {
     res.status(404).json({ error: 'Controller not found' });
+    return;
+  }
+  const revision = controllerRevision(pbx);
+  const conflict = () => res.status(409).json({ error: 'Controller settings changed. Refresh before testing the connection.' });
+  if (reviewed.data.expectedRevision && reviewed.data.expectedRevision !== revision) {
+    conflict();
     return;
   }
   const host = pbxHost.safeParse(pbx.ip_address);
@@ -3089,6 +3119,11 @@ apiRouter.post('/pbx/:id/test', requireAuth, requireRole('System Administrator')
     return;
   }
   const result = await testTcpConnectivity(host.data, pbx.smdr_port);
+  const current = controllerConfig(id);
+  if (!current || controllerRevision(current) !== revision) {
+    conflict();
+    return;
+  }
   res.json(result);
 }));
 
@@ -3098,22 +3133,23 @@ apiRouter.post('/pbx/:id/toggle', requireAuth, requireRole('System Administrator
     res.status(400).json({ error: 'Invalid PBX controller ID.' });
     return;
   }
-  const pbx = db.prepare('SELECT id, name, collection_enabled FROM pbx_systems WHERE id = ?').get(id) as
-    | { id: number; name: string; collection_enabled: number }
-    | undefined;
-  if (!pbx) {
+  const nextState = db.transaction(() => {
+    const pbx = db.prepare('SELECT name, collection_enabled FROM pbx_systems WHERE id = ?').get(id) as
+      { name: string; collection_enabled: number } | undefined;
+    if (!pbx) return null;
+    const enabled = !pbx.collection_enabled;
+    db.prepare('UPDATE pbx_systems SET collection_enabled = ?, status = ? WHERE id = ?')
+      .run(Number(enabled), enabled ? 'disconnected' : 'disabled', id);
+    logAudit(req.user!.username, 'TOGGLE_PBX_COLLECTOR', 'pbx_system', id, `${pbx.name} collection ${enabled ? 'enabled' : 'disabled'}`);
+    return enabled;
+  }).immediate();
+  if (nextState === null) {
     res.status(404).json({ error: 'Controller not found' });
     return;
   }
-  const nextState = pbx.collection_enabled ? 0 : 1;
-  db.prepare('UPDATE pbx_systems SET collection_enabled = ? WHERE id = ?').run(nextState, id);
   if (nextState) smdrCollector.connectController(id);
-  else {
-    smdrCollector.disconnectController(id);
-    db.prepare("UPDATE pbx_systems SET status = 'disabled' WHERE id = ?").run(id);
-  }
-  logAudit(req.user!.username, 'TOGGLE_PBX_COLLECTOR', 'pbx_system', id, `${pbx.name} collection ${nextState ? 'enabled' : 'disabled'}`);
-  res.json({ collectionEnabled: Boolean(nextState) });
+  else smdrCollector.disconnectController(id);
+  res.json({ collectionEnabled: nextState });
 });
 
 apiRouter.post('/simulator/burst', requireAuth, requireRole('System Administrator'), (req, res) => {

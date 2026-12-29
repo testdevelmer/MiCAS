@@ -12,6 +12,7 @@ const dataDir = vi.hoisted(() => {
 import { signToken } from '../src/server/auth.ts';
 import { db, initSchema } from '../src/server/db.ts';
 import { apiRouter } from '../src/server/routes.ts';
+import { smdrCollector } from '../src/server/smdr/collector.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 
 let base: string;
@@ -361,4 +362,59 @@ it('rolls back both the directory and open call tags when the mapping audit fail
   expect(db.prepare("SELECT id FROM trunks WHERE trunk_identifier='T77'").get()).toBeUndefined();
   expect(db.prepare("SELECT id FROM account_codes WHERE code='AC77'").get()).toBeUndefined();
   expect(db.prepare("SELECT trunk_group_id,cost_center_id FROM logical_calls WHERE correlation_key='sample'").raw().get()).toEqual([null,null]);
+});
+
+async function getController(id: number) {
+  const res = await fetch(base + '/pbx', { headers: { Authorization: 'Bearer ' + token } });
+  expect(res.status).toBe(200);
+  return (await res.json()).controllers.find((c: { id: number }) => c.id === id);
+}
+
+const settings = { ipAddress: '127.0.0.1', systemId: '089', name: 'Branch', collectionEnabled: false };
+
+it('rejects a stale PBX review for removal and connection testing, but ignores live counters', async () => {
+  expect((await send('/pbx', { ...settings, siteId, name: '   ' })).status).toBe(400);
+  const { id } = await (await send('/pbx', { ...settings, siteId })).json();
+  const path = '/pbx/' + id;
+  const stale = { expectedRevision: (await getController(id)).configRevision };
+  expect((await send(path, { ...stale, name: 'Changed office' }, 'PUT')).status).toBe(200);
+  expect((await send(path + '/test', stale)).status).toBe(409);
+  expect((await send(path, stale, 'DELETE')).status).toBe(409);
+  expect((await send(path, { expectedRevision: '' }, 'DELETE')).status).toBe(400);
+  const reviewed = { expectedRevision: (await getController(id)).configRevision };
+  db.prepare('UPDATE pbx_systems SET records_received=10 WHERE id=?').run(id);
+  expect((await send(path, reviewed, 'DELETE')).status).toBe(200);
+  expect(await getController(id)).toBeUndefined();
+});
+
+it('keeps the controller, sites, history and collector intact when PBX auditing fails', async () => {
+  const { id } = await (await send('/pbx', { ...settings, siteId })).json();
+  const path = '/pbx/' + id;
+  db.prepare("INSERT INTO extensions(pbx_id,extension_number) VALUES (?,'5900')").run(id);
+  const before = await getController(id);
+  const start = vi.spyOn(smdrCollector, 'connectController').mockImplementation(() => {});
+  const stop = vi.spyOn(smdrCollector, 'disconnectController').mockImplementation(() => {});
+  try {
+    db.exec(`CREATE TEMP TRIGGER fail_pbx_audit BEFORE INSERT ON audit_logs
+      BEGIN SELECT RAISE(ABORT,'Audit unavailable'); END;`);
+    const attempts = [
+      () => send('/pbx', { ...settings, siteId, name: 'Duplicate', collectionEnabled: true }),
+      () => send(path, { siteName: 'New office', collectionEnabled: true }, 'PUT'),
+      () => send(path + '/tariff-plan', { tariffPlanId: db.prepare('SELECT id FROM tariff_plans LIMIT 1').pluck().get() }, 'PUT'),
+      () => send(path + '/toggle', {}),
+      () => send(path, { expectedRevision: before.configRevision }, 'DELETE'),
+    ];
+    for (const attempt of attempts) {
+      const response = await attempt();
+      expect(response.status, response.url).toBe(500);
+      expect(await getController(id)).toEqual(before);
+    }
+    expect(db.prepare("SELECT id FROM pbx_systems WHERE name='Duplicate'").get()).toBeUndefined();
+    expect(db.prepare("SELECT id FROM extensions WHERE extension_number='5900'").get()).toBeDefined();
+    expect(start).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+  } finally {
+    start.mockRestore();
+    stop.mockRestore();
+  }
 });

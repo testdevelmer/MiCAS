@@ -461,3 +461,35 @@ it('retains the repeat decision when a period locks before confirmation', () => 
   expect(db.prepare('SELECT COUNT(*) FROM call_legs').pluck().get()).toBe(2);
   expect(dismissQuarantinedOverlapRecords([id]).dismissed).toBe(1);
 });
+
+it('captures records and reconnects even when status or connection history cannot be saved', async () => {
+  const server = net.createServer();
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  const clients: net.Socket[] = [];
+  server.on('connection', client => { clients.push(client); });
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  db.prepare(`UPDATE pbx_systems SET ip_address='127.0.0.1', smdr_port=?, collection_enabled=1,
+    initial_reconnect_sec=1, max_reconnect_sec=5 WHERE id=1`).run(port);
+  try {
+    db.exec(`CREATE TEMP TRIGGER fail_history BEFORE INSERT ON pbx_connection_events
+      BEGIN SELECT RAISE(ABORT, 'history unavailable'); END;
+      CREATE TEMP TRIGGER fail_status BEFORE UPDATE OF status ON pbx_systems
+      BEGIN SELECT RAISE(ABORT, 'status unavailable'); END;`);
+    smdrCollector.connectController(1);
+    await vi.waitFor(() => expect(clients).toHaveLength(1));
+    clients[0].end(a + '\r\n');
+    await vi.waitFor(() => expect(clients).toHaveLength(2), { timeout: 5000 });
+    clients[1].write(b + '\r\n');
+    await vi.waitFor(() => expect(db.prepare('SELECT id FROM call_legs').all()).toHaveLength(2));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('Unable to save status'), expect.anything());
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('Unable to save connection event'), expect.anything());
+  } finally {
+    smdrCollector.stopAll();
+    for (const client of clients) client.destroy();
+    db.exec(`DROP TRIGGER IF EXISTS fail_history; DROP TRIGGER IF EXISTS fail_status;
+      UPDATE pbx_systems SET collection_enabled=0 WHERE id=1`);
+    log.mockRestore();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+}, 10000);
