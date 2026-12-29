@@ -1760,10 +1760,21 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     ].some(value => value?.toLowerCase().includes(query)));
   }, [orgData, extensionQuery]);
 
+  function refreshTopology() {
+    if (mode !== 'pbx' || !pbxData) {
+      void loadAll();
+      return;
+    }
+    leavePbxEditor(() => {
+      setShowAddPbxSite(false);
+      void loadAll();
+    });
+  }
+
   const topologyFailure = topologyError && (
     <div role="alert" className="glass-panel rounded-[18px] p-4 text-xs text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-3">
       <span className="[overflow-wrap:anywhere]">{topologyError}</span>
-      <button type="button" onClick={() => void loadAll()} disabled={loadingTopology}
+      <button type="button" onClick={refreshTopology} disabled={loadingTopology || (mode === 'pbx' && pbxBusy)}
         className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium text-strong">
         Retry
       </button>
@@ -1972,10 +1983,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           <button
             type="button"
             disabled={loadingTopology || (mode === 'pbx' && pbxBusy)}
-            onClick={() => mode === 'pbx' ? leavePbxEditor(() => {
-              setShowAddPbxSite(false);
-              void loadAll();
-            }) : void loadAll()}
+            onClick={refreshTopology}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
             title="Reload topology and collector status"
           >
@@ -2370,6 +2378,34 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                   </div>
 
                   <div className="p-5 space-y-4 text-xs">
+                    {!selectedPbx.probeCommand && (
+                      <p role="alert">The saved endpoint is invalid. Save a valid IP address or hostname and port before testing.</p>
+                    )}
+                    {testingConnection && <p role="status">Testing the saved connection for {selectedPbx.name}…</p>}
+                    {/* Live TCP probe result */}
+                    {endpointChanged && canManageInfra && (
+                      <p role="status">Save the address and port before testing this connection.</p>
+                    )}
+                    {!endpointChanged && lastTest?.pbxId === selectedPbx.id && lastTest.endpoint === endpoint && (
+                      <div role="status" className="glass-subsurface border rounded-[14px] p-3.5 space-y-2 [overflow-wrap:anywhere]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            TCP test · {endpoint} · {formatServerTime(lastTest.checkedAt)}
+                          </span>
+                          <span
+                            className={`font-semibold tabular-nums ${
+                              lastTest.reachable
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-red-600 dark:text-red-400'
+                            }`}
+                          >
+                            {lastTest.reachable ? 'Reachable' : 'Unreachable'} · {lastTest.latencyMs} ms
+                          </span>
+                        </div>
+                        <div className="text-slate-600 dark:text-slate-300">{lastTest.message}</div>
+                      </div>
+                    )}
+
                     <fieldset disabled={pbxBusy} className="min-w-0 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-x-4 gap-y-4">
                       <label className="flex flex-col gap-1">
                         <span className="text-[11px] text-slate-600 dark:text-slate-400">PBX name</span>
@@ -2590,34 +2626,6 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                         </select>
                       </label>
                     </fieldset>
-
-                    {!selectedPbx.probeCommand && (
-                      <p role="alert">The saved endpoint is invalid. Save a valid IP address or hostname and port before testing.</p>
-                    )}
-                    {testingConnection && <p role="status">Testing the saved connection for {selectedPbx.name}…</p>}
-                    {/* Live TCP probe result */}
-                    {endpointChanged && canManageInfra && (
-                      <p role="status">Save the address and port before testing this connection.</p>
-                    )}
-                    {!endpointChanged && lastTest?.pbxId === selectedPbx.id && lastTest.endpoint === endpoint && (
-                      <div role="status" className="glass-subsurface border rounded-[14px] p-3.5 space-y-2 [overflow-wrap:anywhere]">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-semibold text-slate-900 dark:text-slate-100">
-                            TCP test · {endpoint} · {formatServerTime(lastTest.checkedAt)}
-                          </span>
-                          <span
-                            className={`font-semibold tabular-nums ${
-                              lastTest.reachable
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : 'text-red-600 dark:text-red-400'
-                            }`}
-                          >
-                            {lastTest.reachable ? 'Reachable' : 'Unreachable'} · {lastTest.latencyMs} ms
-                          </span>
-                        </div>
-                        <div className="text-slate-600 dark:text-slate-300">{lastTest.message}</div>
-                      </div>
-                    )}
 
                     {/* Controller removal leaves the enterprise site in place. */}
                     {canManageInfra && pbxData.controllers.length > 1 && (

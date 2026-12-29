@@ -1528,6 +1528,20 @@ def check_ui(page, url, password, layouts=False):
     expect(page.get_by_label("IP address or FQDN",exact=True)).to_have_value("127.0.0.1")
     expect(page.get_by_role("alert")).to_have_count(0)
 
+    # A failed manual refresh still leaves a working form. A later retry
+    # must respect edits made since that failure.
+    page.route("**/api/v1/pbx", lambda route: route.fulfill(status=503, json={"error": "Refresh failed"}), times=1)
+    button("Refresh").click()
+    expect(page.get_by_role("alert")).to_contain_text("Refresh failed")
+    port.fill("4532")
+    button("Retry").click()
+    button("Stay on page").click()
+    expect(port).to_have_value("4532")
+    button("Retry").click()
+    button("Discard changes").click()
+    expect(page.get_by_role("alert")).to_have_count(0)
+    expect(port).to_be_enabled()
+
     # Same-controller clicks, refresh and concurrent edits must protect local settings.
     port.fill("4532")
     page.locator("main button[aria-pressed=true]").first.click()
