@@ -1164,55 +1164,62 @@ export async function processDueNotificationDeliveries(limit = 25, signal?: Abor
   return processed;
 }
 
-export async function retryDeliveryManually(deliveryId: number): Promise<NotificationDeliveryRow | null> {
-  const existing = db
-    .prepare('SELECT * FROM notification_deliveries WHERE id = ?')
-    .get(deliveryId) as NotificationDeliveryRow | undefined;
-  if (!existing) return null;
-  if (inFlightDeliveries.has(deliveryId) || existing.status === 'sent') {
-    throw Object.assign(new Error(existing.status === 'sent' ? 'This delivery was already sent.' : 'Delivery is already in progress.'), { status: 409 });
-  }
+export async function retryDeliveryManually(deliveryId: number, username?: string): Promise<NotificationDeliveryRow | null> {
+  const result = db.transaction(() => {
+    const existing = db.prepare('SELECT * FROM notification_deliveries WHERE id = ?')
+      .get(deliveryId) as NotificationDeliveryRow | undefined;
+    if (!existing) return null;
+    if (inFlightDeliveries.has(deliveryId)) return 'Delivery is already in progress.';
+    if (existing.status === 'sent') return 'This delivery was already sent.';
+    // Return conflicts so retirement of a legacy recipient is committed.
+    if (isRetiredDelivery(existing)) {
+      return existing.event_type === 'report' ? 'This recipient was removed from the schedule.' : ALERT_RECIPIENT_REMOVED;
+    }
+    if (existing.channel === 'webhook' && !existing.webhook_id) return 'The original webhook destination is no longer available.';
 
-  if (isRetiredDelivery(existing)) {
-    throw Object.assign(new Error(existing.event_type === 'report' ? 'This recipient was removed from the schedule.' : ALERT_RECIPIENT_REMOVED), { status: 409 });
-  }
-  if (existing.channel === 'webhook' && !existing.webhook_id) {
-    throw Object.assign(new Error('The original webhook destination is no longer available.'), { status: 409 });
-  }
-
-  // Reset attempt allowance for a deliberate operator retry so backoff restarts cleanly.
-  db.prepare(
-    `UPDATE notification_deliveries
-     SET status = 'pending', attempts = 0, next_attempt_at = datetime('now'), updated_at = datetime('now')
-     WHERE id = ?`
-  ).run(deliveryId);
-
+    db.prepare(`UPDATE notification_deliveries
+      SET status='pending', attempts=0, next_attempt_at=datetime('now'), updated_at=datetime('now')
+      WHERE id=?`).run(deliveryId);
+    if (username) logAudit(username, 'RETRY_NOTIFICATION_DELIVERY', 'notification_deliveries', deliveryId,
+      `Requested manual retry of ${existing.channel} delivery #${deliveryId} after ${existing.attempts} attempt(s).`);
+    return true;
+  }).immediate();
+  if (result === null) return null;
+  if (typeof result === 'string') throw Object.assign(new Error(result), { status: 409 });
   return processDeliveryById(deliveryId);
 }
 
-export async function sendTestSmtp(recipient: string): Promise<NotificationDeliveryRow> {
+export async function sendTestSmtp(recipient: string, expectedRevision: string | undefined, username: string): Promise<NotificationDeliveryRow> {
   const normalized = parseEmailList(recipient);
   if (!normalized || normalized.length !== 1) {
-    throw new Error('Provide a single valid recipient email address for the test.');
+    throw new SmtpSettingsError('Provide a single valid recipient email address for the test.');
   }
-  const smtp = getSmtpSettingsInternal();
-  if (!smtp.enabled || !smtp.host || !smtp.fromAddress) {
-    throw new Error('Enable and save SMTP host and From address before sending a test email.');
-  }
-  const id = enqueueDelivery({
-    channel: 'smtp',
-    eventType: 'test',
-    target: normalized[0],
-    subject: '[MiCAS] SMTP Delivery Test',
-    payload: {
+  const id = db.transaction(() => {
+    if (expectedRevision !== undefined && expectedRevision !== getSetting('notif_smtp_revision')) {
+      throw new SmtpSettingsError('SMTP settings changed. Reload and review them before sending a test.', 409);
+    }
+    const smtp = getSmtpSettingsInternal();
+    if (!smtp.enabled || !smtp.host || !smtp.fromAddress) {
+      throw new SmtpSettingsError('Enable and save SMTP host and From address before sending a test email.');
+    }
+    const deliveryId = enqueueDelivery({
+      channel: 'smtp',
       eventType: 'test',
-      severity: 'info',
-      title: 'SMTP Delivery Test',
-      message: 'This is a test message confirming your MiCAS SMTP notification configuration.',
-      occurredAt: new Date().toISOString(),
-    },
-    maxAttempts: 1,
-  });
+      target: normalized[0],
+      subject: '[MiCAS] SMTP Delivery Test',
+      payload: {
+        eventType: 'test',
+        severity: 'info',
+        title: 'SMTP Delivery Test',
+        message: 'This is a test message confirming your MiCAS SMTP notification configuration.',
+        occurredAt: new Date().toISOString(),
+      },
+      maxAttempts: 1,
+    });
+    logAudit(username, 'TEST_SMTP_DELIVERY', 'notification_deliveries', deliveryId,
+      `Requested SMTP test delivery #${deliveryId}.`);
+    return deliveryId;
+  }).immediate();
   return (await processDeliveryById(id)) as NotificationDeliveryRow;
 }
 

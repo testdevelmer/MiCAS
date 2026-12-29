@@ -684,3 +684,45 @@ it('leaves rules and acknowledgements unchanged if the audit write fails', async
     expect(db.prepare('SELECT enabled FROM alert_rules WHERE id=?').pluck().get(rule.id)).toBe(rule.enabled);
   }
 });
+
+it('tests only the reviewed SMTP revision and records the request before handing it to the transport', async () => {
+  const first = saveSmtpSettings(alertMail);
+  const latest = saveSmtpSettings({ ...alertMail, host: 'other.example.invalid' });
+  const audit = () => db.prepare("SELECT entity_id FROM audit_logs WHERE action='TEST_SMTP_DELIVERY'").pluck().all();
+  const smtp = vi.fn(async () => { expect(audit()).toHaveLength(1); });
+  setNotificationTransportsForTest({ smtp });
+  const test = (expectedRevision: string) => fetch(base + '/notifications/smtp/test', {
+    method: 'POST', headers: scheduleHeaders(), body: JSON.stringify({ recipient: 'test@example.invalid', expectedRevision }),
+  });
+  expect((await test('x'.repeat(37))).status).toBe(400);
+  expect((await test(first.revision)).status).toBe(409);
+  expect(smtp).not.toHaveBeenCalled();
+  expect(audit()).toHaveLength(0);
+  expect(db.prepare('SELECT COUNT(*) FROM notification_deliveries').pluck().get()).toBe(0);
+  const sent = await test(latest.revision);
+  expect(sent.status).toBe(200);
+  const {delivery} = await sent.json();
+  expect(delivery).not.toHaveProperty('payload_json');
+  expect(audit().map(Number)).toEqual([delivery.id]);
+  expect(smtp).toHaveBeenCalledTimes(1);
+});
+
+it('rolls back test sends and retry resets if the audit cannot be written', async () => {
+  const settings = saveSmtpSettings(alertMail);
+  const [id] = enqueueEventNotifications(testAlert);
+  db.prepare("UPDATE notification_deliveries SET status='failed', attempts=3 WHERE id=?").run(id);
+  const smtp = vi.fn(async () => {});
+  setNotificationTransportsForTest({ smtp });
+  const snapshot = () => db.prepare('SELECT * FROM notification_deliveries ORDER BY id').all();
+  const before = snapshot();
+  db.exec(`CREATE TEMP TRIGGER stop_delivery_audit BEFORE INSERT ON audit_logs
+    BEGIN SELECT RAISE(ABORT,'internal storage error'); END`);
+  for (const path of ['/smtp/test', '/deliveries/' + id + '/retry']) {
+    const result = await fetch(base + '/notifications' + path, { method: 'POST', headers: scheduleHeaders(),
+      body: JSON.stringify({ recipient: 'test@example.invalid', expectedRevision: settings.revision }) });
+    expect(result.status).toBe(500);
+    expect(await result.text()).not.toContain('internal storage error');
+    expect(snapshot()).toEqual(before);
+  }
+  expect(smtp).not.toHaveBeenCalled();
+});

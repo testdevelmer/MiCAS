@@ -10141,28 +10141,23 @@ apiRouter.post(
   requireAuth,
   requireRole('System Administrator'),
   asyncHandler(async (req, res) => {
-    const schema = z.object({ recipient: z.string().trim().email('Enter a valid test recipient email.') });
-    const parsed = schema.safeParse(req.body);
+    const parsed = smtpSettingsSchema.pick({ expectedRevision: true }).extend({
+      recipient: z.string().trim().email('Enter a valid test recipient email.'),
+    }).safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter a valid test recipient email.' });
       return;
     }
     try {
-      const delivery = await sendTestSmtp(parsed.data.recipient);
-      logAudit(
-        req.user!.username,
-        'TEST_SMTP_DELIVERY',
-        'notification_deliveries',
-        delivery.id,
-        `Test email to ${parsed.data.recipient}: ${delivery.status}${delivery.last_error ? ` (${delivery.last_error})` : ''}`
-      );
+      const delivery = await sendTestSmtp(parsed.data.recipient, parsed.data.expectedRevision, req.user!.username);
       const { payload_json: _payload, ...summary } = delivery;
       res.status(delivery.status === 'sent' ? 200 : 502).json({
         delivery: summary,
         ...(delivery.status !== 'sent' ? { error: delivery.last_error || 'SMTP test delivery failed.' } : {}),
       });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'SMTP test failed.' });
+      if (err instanceof SmtpSettingsError) res.status(err.status).json({ error: err.message });
+      else res.status(500).json({ error: 'Unable to complete the SMTP test. Check the delivery log before trying again.' });
     }
   })
 );
@@ -10296,25 +10291,19 @@ apiRouter.post(
     }
     let delivery;
     try {
-      delivery = await retryDeliveryManually(id);
+      delivery = await retryDeliveryManually(id, req.user!.username);
     } catch (err) {
       if (err instanceof Error && 'status' in err && err.status === 409) {
         res.status(409).json({ error: err.message });
         return;
       }
-      throw err;
+      res.status(500).json({ error: 'Unable to complete the retry. Check the delivery log before trying again.' });
+      return;
     }
     if (!delivery) {
       res.status(404).json({ error: 'Delivery record not found.' });
       return;
     }
-    logAudit(
-      req.user!.username,
-      'RETRY_NOTIFICATION_DELIVERY',
-      'notification_deliveries',
-      id,
-      `Manually retried delivery #${id} (${delivery.channel} -> ${delivery.target}): ${delivery.status}`
-    );
     const { payload_json: _payload, ...summary } = delivery;
     res.json({ delivery: summary });
   })
