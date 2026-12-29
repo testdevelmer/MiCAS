@@ -153,6 +153,14 @@ When reviewing a carrier CSV, check the skipped-row count and sample errors befo
 
 Review previously issued statements for periods with multiple cost centers or unassigned calls. The upgrade does not regenerate past exports. Check your published tariff versions if a draft was saved against a live start date before the upgrade. A new draft now leaves the published rules and charge references intact. The latest published version covering the call date takes precedence, with the newest version ID breaking same-date ties.
 
+### Updating tariff integrations
+
+Use **Set Default** on the replacement plan to switch the enterprise fallback in one transaction. If a save succeeds but the page cannot reload, choose **Refresh tariff plans** to fetch the saved data without repeating the change.
+
+For integrations under `/api/v1`, direct writes to `/tariffs/patterns` and `/tariffs/patterns/:id` now require a draft with no recorded charges. Submit a new version through `POST /tariffs/versions` to change published rates. A plan created with `seedDefaultRules: false` starts with an empty draft. Add rules and publish the draft before making that plan the default.
+
+Billing administrators should pass the plan’s `revision` from `GET /tariffs` as `expectedRevision` in the JSON body of `PUT` or `DELETE /tariffs/plans/:id`. An HTTP 409 means the write was rejected. Review the error and the current plan before retrying. Older clients that omit this field receive no concurrent-change check on these two operations.
+
 ### Recovering interrupted SMDR captures
 
 At startup MiCAS checks pending disk captures before reconnecting to PBX controllers. It recovers entries associated with the current database and checks for existing records before posting. Incomplete imports, interrupted TCP fragments and potential duplicate charges go to **SMDR Inspector → Quarantine** for review.
