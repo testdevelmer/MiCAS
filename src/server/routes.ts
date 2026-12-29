@@ -3659,10 +3659,9 @@ apiRouter.get('/tariffs', requireAuth, (req, res) => {
     .prepare(
       `SELECT lc.destination_type, COUNT(*) as count
        FROM logical_calls lc
-       LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
        WHERE lc.direction = 'OUTBOUND'
          AND lc.billing_status = 'RATED'
-         AND COALESCE(bp.status, 'open') = 'open'
+         AND ${callIsOpenSql}
          ${scope.scoped ? 'AND lc.department_id = ?' : ''}
        GROUP BY lc.destination_type`
     )
@@ -3680,7 +3679,7 @@ apiRouter.get('/tariffs', requireAuth, (req, res) => {
 
 apiRouter.post('/tariffs/plans', requireAuth, requireRole('Billing Administrator'), (req, res) => {
   const schema = z.object({
-    name: z.string().min(2).max(80),
+    name: z.string().trim().min(2).max(80),
     description: z.string().max(240).default(''),
     localCallsFree: z.boolean().default(true),
     taxPercent: z.number().int().min(0).max(50).default(12),
@@ -3705,9 +3704,13 @@ apiRouter.post('/tariffs/plans', requireAuth, requireRole('Billing Administrator
     res.status(400).json({ error: 'Effective-to date must be on or after effective-from date' });
     return;
   }
-  const dupPlan = db.prepare('SELECT id FROM tariff_plans WHERE name = ?').get(d.name.trim());
+  const dupPlan = db.prepare('SELECT id FROM tariff_plans WHERE TRIM(name) = ? COLLATE NOCASE').get(d.name.trim());
   if (dupPlan) {
     res.status(409).json({ error: `Tariff plan "${d.name.trim()}" already exists.` });
+    return;
+  }
+  if (d.isDefault && !d.seedDefaultRules) {
+    res.status(409).json({ error: 'Publish rates before making this plan the enterprise default.' });
     return;
   }
   const planId = db.transaction(() => {
@@ -3722,9 +3725,9 @@ apiRouter.post('/tariffs/plans', requireAuth, requireRole('Billing Administrator
     const id = Number(info.lastInsertRowid);
     const rvInfo = db
       .prepare(
-        "INSERT INTO rate_versions (tariff_plan_id, version_name, effective_from, effective_to, is_active, status) VALUES (?, 'Initial Effective Tariff v1', ?, ?, 0, 'published')"
+        "INSERT INTO rate_versions (tariff_plan_id, version_name, effective_from, effective_to, is_active, status) VALUES (?, 'Initial Effective Tariff v1', ?, ?, 0, ?)"
       )
-      .run(id, initialEffectiveFrom, initialEffectiveTo);
+      .run(id, initialEffectiveFrom, initialEffectiveTo, d.seedDefaultRules ? 'published' : 'draft');
     const rvId = Number(rvInfo.lastInsertRowid);
 
     if (d.seedDefaultRules) {
@@ -3754,7 +3757,7 @@ apiRouter.put('/tariffs/plans/:id', requireAuth, requireRole('Billing Administra
     return;
   }
   const schema = z.object({
-    name: z.string().min(2).max(80).optional(),
+    name: z.string().trim().min(2).max(80).optional(),
     description: z.string().max(240).optional(),
     localCallsFree: z.boolean().optional(),
     taxPercent: z.number().int().min(0).max(50).optional(),
@@ -3773,9 +3776,18 @@ apiRouter.put('/tariffs/plans/:id', requireAuth, requireRole('Billing Administra
     return;
   }
   const d = parsed.data;
-  const trimmedName = d.name?.trim();
+  if (existing.is_default && d.isDefault === false) {
+    res.status(409).json({ error: 'Set another plan as default to replace the enterprise default.' });
+    return;
+  }
+  if (d.isDefault && !db.prepare(`SELECT 1 FROM rate_versions rv JOIN digit_patterns dp ON dp.rate_version_id = rv.id
+      WHERE rv.tariff_plan_id = ? AND COALESCE(rv.status, 'published') = 'published' LIMIT 1`).get(id)) {
+    res.status(409).json({ error: 'Publish rates before making this plan the enterprise default.' });
+    return;
+  }
+  const trimmedName = d.name;
   if (trimmedName) {
-    const duplicate = db.prepare('SELECT id FROM tariff_plans WHERE name = ? AND id != ?').get(trimmedName, id);
+    const duplicate = db.prepare('SELECT id FROM tariff_plans WHERE TRIM(name) = ? COLLATE NOCASE AND id != ?').get(trimmedName, id);
     if (duplicate) {
       res.status(409).json({ error: `Tariff plan "${trimmedName}" already exists.` });
       return;
@@ -3844,12 +3856,24 @@ apiRouter.delete('/tariffs/plans/:id', requireAuth, requireRole('Billing Adminis
   res.json({ deleted: true });
 });
 
+// Published rules and older drafts referenced by recorded calls are billing history.
+// Check both foreign keys because legacy charges may contain only one of them.
+function draftWriteError(versionId: number) {
+  const version = db.prepare('SELECT status FROM rate_versions WHERE id = ?').get(versionId) as { status: string | null } | undefined;
+  if (!version) return { status: 404, error: 'Rate version not found' };
+  if (version.status !== 'draft') return { status: 409, error: 'Published rates cannot be edited here. Save a new tariff version.' };
+  if (db.prepare(`SELECT 1 FROM call_charges WHERE rate_version_id = ?
+      OR digit_pattern_id IN (SELECT id FROM digit_patterns WHERE rate_version_id = ?) LIMIT 1`).get(versionId, versionId)) {
+    return { status: 409, error: 'Recorded charges use this draft. Save a new version to preserve billing history.' };
+  }
+}
+
 apiRouter.post('/tariffs/patterns', requireAuth, requireRole('Billing Administrator'), (req, res) => {
   const schema = z.object({
     rateVersionId: z.number().int().positive(),
-    rateName: z.string().min(2).max(80),
+    rateName: z.string().trim().min(2).max(80),
     callType: z.enum(['LOCAL', 'NDD', 'MOBILE', 'IDD', 'TOLL_FREE']),
-    pattern: z.string().min(1).max(60),
+    pattern: z.string().trim().min(1).max(60),
     priority: z.number().int().min(1).max(999).default(25),
     initialChargePhp: z.number().min(0),
     initialIntervalSec: z.number().int().min(1),
@@ -3870,17 +3894,15 @@ apiRouter.post('/tariffs/patterns', requireAuth, requireRole('Billing Administra
     return;
   }
   const d = parsed.data;
-  if (!db.prepare('SELECT id FROM rate_versions WHERE id = ?').get(d.rateVersionId)) {
-    res.status(404).json({ error: 'Rate version not found' });
-    return;
-  }
   const cleanPattern = d.pattern.trim();
   const regexCheck = isSafeRegexPattern(cleanPattern);
   if (!regexCheck.ok) {
     res.status(400).json({ error: regexCheck.error || 'Invalid digit pattern' });
     return;
   }
-  const id = db.transaction(() => {
+  const result = db.transaction(() => {
+    const conflict = draftWriteError(d.rateVersionId);
+    if (conflict) return conflict;
     const info = db
       .prepare(
         `INSERT INTO digit_patterns (
@@ -3909,9 +3931,10 @@ apiRouter.post('/tariffs/patterns', requireAuth, requireRole('Billing Administra
         d.enabled ? 1 : 0
       );
     logAudit(req.user!.username, 'CREATE_TARIFF_PATTERN', 'digit_patterns', Number(info.lastInsertRowid), `Created tariff ${d.rateName} (${d.callType})`);
-    return Number(info.lastInsertRowid);
-  })();
-  res.status(201).json({ id });
+    return { id: Number(info.lastInsertRowid) };
+  }).immediate();
+  if ('error' in result) res.status(result.status).json({ error: result.error });
+  else res.status(201).json(result);
 });
 
 apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Administrator'), (req, res) => {
@@ -3921,9 +3944,9 @@ apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Adminis
     return;
   }
   const schema = z.object({
-    rateName: z.string().min(2).max(80).optional(),
+    rateName: z.string().trim().min(2).max(80).optional(),
     callType: z.enum(['LOCAL', 'NDD', 'MOBILE', 'IDD', 'TOLL_FREE']).optional(),
-    pattern: z.string().min(1).max(60).optional(),
+    pattern: z.string().trim().min(1).max(60).optional(),
     priority: z.number().int().min(1).max(999).optional(),
     initialChargePhp: z.number().min(0).optional(),
     initialIntervalSec: z.number().int().min(1).optional(),
@@ -3946,6 +3969,7 @@ apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Adminis
   const existing = db.prepare('SELECT * FROM digit_patterns WHERE id = ?').get(id) as
     | {
         id: number;
+        rate_version_id: number;
         rate_name: string;
         call_type: string;
         pattern: string;
@@ -3976,7 +4000,9 @@ apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Adminis
       return;
     }
   }
-  db.transaction(() => {
+  const conflict = db.transaction(() => {
+    const blocked = draftWriteError(existing.rate_version_id);
+    if (blocked) return blocked;
     db.prepare(
       `UPDATE digit_patterns
        SET rate_name = ?, call_type = ?, pattern = ?, priority = ?,
@@ -4005,8 +4031,9 @@ apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Adminis
       id
     );
     logAudit(req.user!.username, 'UPDATE_TARIFF_PATTERN', 'digit_patterns', id, `Updated rule ${d.rateName ?? existing.rate_name}`);
-  })();
-  res.json({ ok: true });
+  }).immediate();
+  if (conflict) res.status(conflict.status).json({ error: conflict.error });
+  else res.json({ ok: true });
 });
 
 apiRouter.delete('/tariffs/patterns/:id', requireAuth, requireRole('Billing Administrator'), (req, res) => {
@@ -4015,22 +4042,22 @@ apiRouter.delete('/tariffs/patterns/:id', requireAuth, requireRole('Billing Admi
     res.status(400).json({ error: 'Invalid tariff rule ID' });
     return;
   }
-  if (!db.prepare('SELECT id FROM digit_patterns WHERE id = ?').get(id)) {
-    res.status(404).json({ error: 'Tariff rule not found' });
-    return;
-  }
-  db.transaction(() => {
-    db.prepare('UPDATE call_charges SET digit_pattern_id = NULL WHERE digit_pattern_id = ?').run(id);
+  const conflict = db.transaction(() => {
+    const versionId = db.prepare('SELECT rate_version_id FROM digit_patterns WHERE id = ?').pluck().get(id) as number | undefined;
+    if (!versionId) return { status: 404, error: 'Tariff rule not found' };
+    const blocked = draftWriteError(versionId);
+    if (blocked) return blocked;
     db.prepare('DELETE FROM digit_patterns WHERE id = ?').run(id);
     logAudit(req.user!.username, 'DELETE_TARIFF_PATTERN', 'digit_patterns', id, `Deleted tariff rule #${id}`);
-  })();
-  res.json({ deleted: true });
+  }).immediate();
+  if (conflict) res.status(conflict.status).json({ error: conflict.error });
+  else res.json({ deleted: true });
 });
 
 const draftPatternInputSchema = z.object({
-  rateName: z.string().min(2).max(80),
+  rateName: z.string().trim().min(2).max(80),
   callType: z.enum(['LOCAL', 'NDD', 'MOBILE', 'IDD', 'TOLL_FREE']),
-  pattern: z.string().min(1).max(60),
+  pattern: z.string().trim().min(1).max(60),
   priority: z.number().int().min(1).max(999).default(25),
   initialChargeCentavos: z.number().int().min(0),
   initialIntervalSec: z.number().int().min(1),
@@ -4410,13 +4437,14 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
       return false;
     }
     if (draft) {
+      const conflict = draftWriteError(draft.id);
+      if (conflict) return conflict.error;
       replaced = true;
       versionId = draft.id;
       versionName = draft.version_name;
       db.prepare(
         "UPDATE rate_versions SET effective_to = ?, status = ?, note = ?, created_by = ?, created_at = datetime('now') WHERE id = ?"
       ).run(effectiveTo, status, note || 'Tariff update', req.user!.username, versionId);
-      db.prepare('UPDATE call_charges SET digit_pattern_id = NULL WHERE digit_pattern_id IN (SELECT id FROM digit_patterns WHERE rate_version_id = ?)').run(versionId);
       db.prepare('DELETE FROM digit_patterns WHERE rate_version_id = ?').run(versionId);
     } else {
       const cnt = (
@@ -4474,8 +4502,8 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
     );
     return true;
   }).immediate();
-  if (!saved) {
-    res.status(409).json({ error: draftConflict });
+  if (saved !== true) {
+    res.status(409).json({ error: saved || draftConflict });
     return;
   }
   res.status(201).json({ ok: true, versionId, versionName, status, effectiveTo, replaced, rerated });
@@ -4543,6 +4571,11 @@ apiRouter.post('/tariffs/versions/:id/publish', requireAuth, requireRole('Billin
   const published = db.transaction(() => {
     const expected = publish.data.expectedDraftRevision;
     if (expected !== undefined && expected !== currentDraftRevision(versionId)) return false;
+    const conflict = draftWriteError(versionId);
+    if (conflict) return conflict.error;
+    if (!db.prepare('SELECT 1 FROM digit_patterns WHERE rate_version_id = ?').get(versionId)) {
+      return 'Add at least one rule before publishing this draft.';
+    }
     if (!db.prepare("UPDATE rate_versions SET status = 'published' WHERE id = ? AND status = 'draft'").run(versionId).changes) return false;
     refreshActiveRateVersionForPlan(versionRow.tariff_plan_id, todayIso);
     rerated = reRateOpenCallsForVersion(versionRow.tariff_plan_id, versionId, versionRow.effective_from, versionRow.effective_to);
@@ -4555,8 +4588,8 @@ apiRouter.post('/tariffs/versions/:id/publish', requireAuth, requireRole('Billin
     );
     return true;
   }).immediate();
-  if (!published) {
-    res.status(409).json({ error: draftConflict });
+  if (published !== true) {
+    res.status(409).json({ error: published || draftConflict });
     return;
   }
 

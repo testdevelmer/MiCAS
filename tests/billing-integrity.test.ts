@@ -907,3 +907,68 @@ it('leaves billing, pricing and open calls unchanged when audit records cannot b
     expect(snapshot(), url).toEqual(original);
   }
 });
+
+function tariffWrite(method: string, path: string, body?: object) {
+  return fetch(base + '/tariffs/' + path, {
+    method, headers: { Authorization: 'Bearer ' + admin, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+}
+
+it('counts open rated calls by date and by period link within the viewer scope', async () => {
+  call('visible');
+  call('other', null);
+  const locked = call('locked-by-date');
+  db.exec("INSERT INTO billing_periods(period_code,start_date,end_date,status) VALUES ('2026-01','2026-01-01','2026-01-31','locked')");
+  db.prepare("UPDATE logical_calls SET billing_period_id=NULL, started_at='2026-01-31T23:59:00Z' WHERE id=?").run(locked);
+  db.prepare("UPDATE logical_calls SET billing_period_id=(SELECT id FROM billing_periods WHERE status='locked') WHERE id=?").run(call('locked-by-link'));
+  expect((await request('/tariffs')).ratedCallCounts).toEqual({ MOBILE: 2 });
+  expect((await request('/tariffs', undefined, supervisor)).ratedCallCounts).toEqual({ MOBILE: 1 });
+});
+
+const mobileRule = { rateName: 'Mobile', callType: 'MOBILE', pattern: '^09', initialChargePhp: 5,
+  initialIntervalSec: 60, subsequentChargePhp: 5, subsequentIntervalSec: 60 };
+
+it.each(['published', 'draft version', 'draft pattern'])('retains billing evidence for a %s through all rule mutations', async kind => {
+  const payload = { ...proposedVersion('2026-03-01'), status: kind === 'published' ? 'published' : 'draft' };
+  const { versionId } = await saveVersion(payload);
+  const id = db.prepare('SELECT id FROM digit_patterns WHERE rate_version_id=?').pluck().get(versionId);
+  const change = () => tariffWrite('PUT', 'patterns/' + id, { rateName: 'Different' });
+  if (kind === 'published') expect((await change()).status).toBe(409);
+  const links = { rate_version_id: kind === 'draft version' ? versionId : null, digit_pattern_id: kind === 'draft version' ? null : id };
+  db.prepare("INSERT INTO call_charges(logical_call_id,rate_version_id,digit_pattern_id,trace_json) VALUES (?,?,?,'{}')")
+    .run(call('preserved'), links.rate_version_id, links.digit_pattern_id);
+  expect((await tariffWrite('POST', 'patterns', { ...mobileRule, rateVersionId: versionId })).status).toBe(409);
+  expect((await change()).status).toBe(409);
+  expect((await tariffWrite('DELETE', 'patterns/' + id)).status).toBe(409);
+  if (kind !== 'published') {
+    expect((await tariffWrite('POST', 'versions', payload)).status).toBe(409);
+    expect((await tariffWrite('POST', 'versions/' + versionId + '/publish')).status).toBe(409);
+  }
+  expect(db.prepare('SELECT rate_name FROM digit_patterns WHERE id=?').pluck().get(id)).toBe('New mobile');
+  expect(db.prepare('SELECT rate_version_id,digit_pattern_id FROM call_charges').get()).toEqual(links);
+});
+
+it('keeps a default while an unseeded plan is populated, published and promoted', async () => {
+  const original = db.prepare('SELECT id FROM tariff_plans WHERE is_default=1').pluck().get();
+  expect((await tariffWrite('PUT', 'plans/' + original, { isDefault: false })).status).toBe(409);
+  expect((await tariffWrite('POST', 'plans', { name: '  x ' })).status).toBe(400);
+  expect((await tariffWrite('PUT', 'plans/' + original, { name: '   ' })).status).toBe(400);
+  const created = await tariffWrite('POST', 'plans', { name: ' Zero VAT ', taxPercent: 0, seedDefaultRules: false });
+  expect(created.status).toBe(201);
+  const { id } = await created.json();
+  expect((await tariffWrite('POST', 'plans', { name: 'zero vat' })).status).toBe(409);
+  const promote = () => tariffWrite('PUT', 'plans/' + id, { isDefault: true });
+  const rateVersionId = db.prepare('SELECT id FROM rate_versions WHERE tariff_plan_id=?').pluck().get(id);
+  const publish = () => tariffWrite('POST', 'versions/' + rateVersionId + '/publish');
+  expect((await promote()).status).toBe(409);
+  expect((await publish()).status).toBe(409);
+  const add = () => tariffWrite('POST', 'patterns', { ...mobileRule, rateVersionId });
+  const first = await (await add()).json();
+  expect((await tariffWrite('PUT', 'patterns/' + first.id, { rateName: 'Mobile test' })).status).toBe(200);
+  expect((await tariffWrite('DELETE', 'patterns/' + first.id)).status).toBe(200);
+  expect((await add()).status).toBe(201);
+  expect(db.prepare('SELECT id FROM tariff_plans WHERE is_default=1').pluck().all()).toEqual([original]);
+  expect((await publish()).status).toBe(200);
+  expect((await promote()).status).toBe(200);
+  expect(db.prepare('SELECT id FROM tariff_plans WHERE is_default=1').pluck().all()).toEqual([id]);
+});
