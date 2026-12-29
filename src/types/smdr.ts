@@ -164,6 +164,7 @@ export interface UnknownExtensionSummaryItem {
   callCount: number;
   totalDurationSec: number;
   subscriberChargeCentavos: number;
+  taxCentavos: number;
   lastSeenAt: string;
 }
 

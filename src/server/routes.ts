@@ -1550,12 +1550,12 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     const extCandidatesCte = `
       WITH ext_candidates AS (
         SELECT lc.id as call_id, lc.pbx_id, lc.site_id, lc.department_id, lc.started_at,
-               lc.total_duration_sec, lc.subscriber_charge_centavos, lc.calling_party, lc.called_party,
+               lc.total_duration_sec, lc.subscriber_charge_centavos, lc.tax_centavos, lc.calling_party, lc.called_party,
                lc.dialed_digits, lc.direction, ${callExtExpr} as candidate_ext
         FROM logical_calls lc
         UNION ALL
         SELECT lc.id as call_id, lc.pbx_id, lc.site_id, lc.department_id, lc.started_at,
-               lc.total_duration_sec, lc.subscriber_charge_centavos, lc.calling_party, lc.called_party,
+               lc.total_duration_sec, lc.subscriber_charge_centavos, lc.tax_centavos, lc.calling_party, lc.called_party,
                lc.dialed_digits, lc.direction, TRIM(lc.called_party) as candidate_ext
         FROM logical_calls lc
         WHERE lc.direction = 'INTERNAL'
@@ -1572,6 +1572,17 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     ];
     const baseParams: unknown[] = [];
 
+    // Keep a selected summary row separate from the free-text filter.
+    if (req.query.exceptionPbx !== undefined || req.query.exceptionExt !== undefined) {
+      const controller = parsePositiveInt(req.query.exceptionPbx);
+      const number = typeof req.query.exceptionExt === 'string' ? req.query.exceptionExt.trim() : '';
+      if (!controller || !number) {
+        res.status(400).json({ error: 'Select both a PBX and an extension for the exception group.' });
+        return;
+      }
+      baseWhere.push('lc.pbx_id = ?', `${candExpr} = ?`);
+      baseParams.push(controller, number);
+    }
     if (siteId) {
       baseWhere.push('lc.site_id = ?');
       baseParams.push(siteId);
@@ -1581,8 +1592,8 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
       baseParams.push(startDate);
     }
     if (endDate) {
-      baseWhere.push('lc.started_at <= ?');
-      baseParams.push(`${endDate}T23:59:59Z`);
+      baseWhere.push("lc.started_at < date(?, '+1 day')");
+      baseParams.push(endDate);
     }
     if (search) {
       const q = literalSearch(search);
@@ -1601,49 +1612,41 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     }
 
     const missingDirCond = `NOT EXISTS (SELECT 1 FROM extensions ext WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${candExpr})`;
-    const unassignedOnDateCond = `EXISTS (SELECT 1 FROM extensions ext WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${candExpr}) AND NOT EXISTS (SELECT 1 FROM extensions ext JOIN extension_assignments ea ON ea.extension_id = ext.id WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${candExpr} AND ea.effective_from <= substr(lc.started_at, 1, 10) AND (ea.effective_to IS NULL OR ea.effective_to >= substr(lc.started_at, 1, 10)))`;
-
-    const allUnknownCond = `(${missingDirCond} OR (${unassignedOnDateCond}))`;
+    const allUnknownCond = `NOT EXISTS (
+      SELECT 1 FROM extensions ext JOIN extension_assignments ea ON ea.extension_id = ext.id
+      WHERE ext.pbx_id = lc.pbx_id AND TRIM(ext.extension_number) = ${candExpr}
+        AND ea.effective_from <= substr(lc.started_at, 1, 10)
+        AND (ea.effective_to IS NULL OR ea.effective_to >= substr(lc.started_at, 1, 10)))`;
     const baseWhereSql = [...baseWhere, allUnknownCond].join(' AND ');
 
-    const aggRow = db
-      .prepare(
-        `${extCandidatesCte}
-         SELECT COUNT(*) as totalCalls,
-                COALESCE(SUM(CASE WHEN ${missingDirCond} THEN 1 ELSE 0 END), 0) as missingDirectoryCalls,
-                COALESCE(SUM(CASE WHEN ${missingDirCond} THEN 0 ELSE 1 END), 0) as unassignedOnDateCalls,
-                COUNT(DISTINCT lc.pbx_id || ':' || ${candExpr}) as distinctExtensions
+    // An internal call may have two affected desks. Count it once per
+    // summary metric, while retaining both actionable rows for pagination.
+    const aggRow = db.prepare(
+      `${extCandidatesCte}, exceptions AS MATERIALIZED (
+         SELECT lc.call_id, lc.pbx_id, ${candExpr} AS number, ${missingDirCond} AS missing
          FROM ext_candidates lc
          JOIN pbx_systems p ON p.id = lc.pbx_id
-         WHERE ${baseWhereSql}`
-      )
-      .get(...baseParams) as {
+         WHERE ${baseWhereSql}
+       )
+       SELECT COUNT(DISTINCT call_id) AS totalCalls,
+              COUNT(DISTINCT call_id) FILTER (WHERE missing) AS missingDirectoryCalls,
+              COUNT(DISTINCT call_id) FILTER (WHERE NOT missing) AS unassignedOnDateCalls,
+              COUNT(DISTINCT pbx_id || ':' || number) AS distinctExtensions,
+              COUNT(*) AS rows, COUNT(*) FILTER (WHERE missing) AS missingRows
+       FROM exceptions`
+    ).get(...baseParams) as {
       totalCalls: number;
       missingDirectoryCalls: number;
       unassignedOnDateCalls: number;
       distinctExtensions: number;
+      rows: number;
+      missingRows: number;
     };
 
-    const filterCond =
-      exceptionType === 'missing_directory'
-        ? missingDirCond
-        : exceptionType === 'unassigned_on_date'
-          ? unassignedOnDateCond
-          : allUnknownCond;
-    const whereSql = [...baseWhere, filterCond].join(' AND ');
-
-    const total = (
-      db
-        .prepare(
-          `${extCandidatesCte}
-           SELECT COUNT(*) as cnt
-           FROM ext_candidates lc
-           JOIN pbx_systems p ON p.id = lc.pbx_id
-           WHERE ${whereSql}`
-        )
-        .get(...baseParams) as { cnt: number }
-    ).cnt;
-
+    const total = exceptionType === 'missing_directory' ? aggRow.missingRows
+      : exceptionType === 'unassigned_on_date' ? aggRow.rows - aggRow.missingRows : aggRow.rows;
+    const whereSql = exceptionType === 'ALL' ? baseWhereSql
+      : `${baseWhereSql} AND ${exceptionType === 'missing_directory' ? '' : 'NOT '}(${missingDirCond})`;
     page = Math.min(page, Math.max(1, Math.ceil(total / limit)));
     const offset = (page - 1) * limit;
     // An unassigned desk has no visible holder on the call date. Its label
@@ -1668,13 +1671,14 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
                 COUNT(*) as callCount,
                 COALESCE(SUM(lc.total_duration_sec), 0) as totalDurationSec,
                 COALESCE(SUM(lc.subscriber_charge_centavos), 0) as subscriberChargeCentavos,
+                COALESCE(SUM(lc.tax_centavos), 0) as taxCentavos,
                 MAX(lc.started_at) as lastSeenAt
          FROM ext_candidates lc
          JOIN pbx_systems p ON p.id = lc.pbx_id
          JOIN sites s ON s.id = lc.site_id
          WHERE ${whereSql}
          GROUP BY lc.pbx_id, ${candExpr}, exceptionCode
-         ORDER BY callCount DESC, lastSeenAt DESC
+         ORDER BY callCount DESC, lastSeenAt DESC, pbxId, extensionNumber
          LIMIT 50`
       )
       .all(...baseParams);
@@ -1698,7 +1702,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
          LEFT JOIN departments d ON d.id = logical.department_id
          LEFT JOIN trunk_groups tg ON tg.id = logical.trunk_group_id
          WHERE ${whereSql}
-         ORDER BY logical.started_at DESC, logical.id DESC
+         ORDER BY logical.started_at DESC, logical.id DESC, ${candExpr}
          LIMIT ? OFFSET ?`
       )
       .all(...baseParams, limit, offset);

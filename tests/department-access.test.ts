@@ -590,3 +590,35 @@ it('keeps other assignment windows and former holder labels out of scoped except
     db.exec('ROLLBACK TO desk_labels; RELEASE desk_labels');
   }
 });
+
+it('counts a two-desk exception once and drills into the exact PBX and extension with VAT', async () => {
+  db.exec('SAVEPOINT two_desks');
+  try {
+    const pbx = db.prepare("INSERT INTO pbx_systems(name,site_id,ip_address,system_id,collection_enabled) VALUES ('Second',1,'192.0.2.7','007',0)").run().lastInsertRowid;
+    db.prepare(`UPDATE logical_calls SET direction='INTERNAL', calling_party='055', called_party='0550',
+      subscriber_charge_centavos=100, tax_centavos=12 WHERE id=?`).run(ownCall);
+    db.prepare("UPDATE logical_calls SET pbx_id=?, calling_party='055' WHERE id=?").run(pbx, otherCall);
+    const path = '/calls/exceptions?view=unknown_extensions';
+    const scoped = await supervisor.json(path);
+    expect(scoped.summary).toEqual({ totalCalls: 1, missingDirectoryCalls: 1, unassignedOnDateCalls: 0, distinctExtensions: 2 });
+    expect(scoped.total).toBe(2);
+    expect(scoped.items.map((r: { resolved_extension: string }) => r.resolved_extension)).toEqual(['055','0550']);
+    expect((await admin.json(path + '&search=055')).total).toBe(3);
+    const exact = await admin.json(path + '&exceptionPbx=1&exceptionExt=055');
+    expect(exact.total).toBe(1);
+    expect(exact.summaryByExtension).toMatchObject([{ extensionNumber: '055', pbxId: 1, subscriberChargeCentavos: 100, taxCentavos: 12 }]);
+    expect(exact.items).toMatchObject([{ id: ownCall, resolved_extension: '055' }]);
+    db.prepare("INSERT INTO extensions(pbx_id,extension_number) VALUES (1,'0550')").run();
+    for (const [type, number] of [['missing_directory','055'], ['unassigned_on_date','0550']]) {
+      const result = await supervisor.json(path + '&exceptionType=' + type);
+      expect(result.summary).toMatchObject({ totalCalls: 1, missingDirectoryCalls: 1, unassignedOnDateCalls: 1 });
+      expect(result.total).toBe(1);
+      expect(result.items).toMatchObject([{ resolved_extension: number }]);
+    }
+    for (const bad of ['exceptionPbx=1', 'exceptionExt=055', 'exceptionPbx=0&exceptionExt=055']) {
+      expect((await admin.request(path + '&' + bad)).status).toBe(400);
+    }
+  } finally {
+    db.exec('ROLLBACK TO two_desks; RELEASE two_desks');
+  }
+});
