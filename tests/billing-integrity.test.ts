@@ -12,6 +12,7 @@ import { signToken } from '../src/server/auth.ts';
 import { db, initSchema } from '../src/server/db.ts';
 import { apiRouter } from '../src/server/routes.ts';
 import { seedInitialData } from '../src/server/seed.ts';
+import { currentPublishedVersionIds, resolvePublishedRateVersionForDate } from '../src/server/smdr/tariffs.ts';
 import { ingestRawSmdrLine } from '../src/server/smdr/collector.ts';
 import { encodeFixedWidthRecord } from '../src/server/smdr/profiles.ts';
 
@@ -971,4 +972,44 @@ it('keeps a default while an unseeded plan is populated, published and promoted'
   expect((await publish()).status).toBe(200);
   expect((await promote()).status).toBe(200);
   expect(db.prepare('SELECT id FROM tariff_plans WHERE is_default=1').pluck().all()).toEqual([id]);
+});
+
+it('matches active tariff lookup per plan across gaps, inclusive boundaries, drafts and same-day replacements', async () => {
+  const { id } = await (await tariffWrite('POST', 'plans', { name: 'Branch', effectiveFrom: '2026-03-01', effectiveTo: '2026-03-31' })).json();
+  const version = { ...proposedVersion('2026-03-01'), tariffPlanId: id, effectiveTo: '2026-03-15' };
+  await saveVersion(version);
+  await saveVersion({ ...version, status: 'draft' });
+  const plans = db.prepare('SELECT id FROM tariff_plans ORDER BY id').pluck().all() as number[];
+  for (const date of ['2026-02-28', '2026-03-01', '2026-03-15', '2026-03-16', '2026-03-31', '2026-04-01']) {
+    expect(currentPublishedVersionIds(date)).toEqual(plans.map(plan => resolvePublishedRateVersionForDate(plan, date)?.id).filter(Boolean));
+  }
+});
+
+it('compares plan history, settings and controller and trunk assignments at write time', async () => {
+  const { id } = await (await tariffWrite('POST', 'plans', { name: 'Temporary plan' })).json();
+  const read = async (token = admin) => (await request('/tariffs', undefined, token)).plans.find((p: { id: number }) => p.id === id);
+  expect(await read(supervisor)).not.toHaveProperty('assignedControllers');
+  const path = 'plans/' + id;
+  const remove = (expectedRevision: string) => tariffWrite('DELETE', path, { expectedRevision });
+  const initial = await read();
+  expect(initial.revision).toHaveLength(64);
+  expect((await tariffWrite('PUT', path, { localCallsFree: false, expectedRevision: initial.revision })).status).toBe(200);
+  expect((await tariffWrite('PUT', path, { isDefault: true, expectedRevision: initial.revision })).status).toBe(409);
+  const settings = await read();
+  const { versionId } = await saveVersion({ ...proposedVersion('2026-03-01'), tariffPlanId: id, status: 'draft' });
+  expect((await remove(settings.revision)).status).toBe(409);
+  const draft = await read();
+  db.prepare('UPDATE digit_patterns SET priority=99 WHERE rate_version_id=?').run(versionId);
+  expect((await remove(draft.revision)).status).toBe(409);
+  const changed = await read();
+  db.prepare('UPDATE pbx_systems SET default_tariff_plan_id=? WHERE id=?').run(id, pbx);
+  expect((await remove(changed.revision)).status).toBe(409);
+  const assigned = await read();
+  db.prepare("INSERT INTO trunk_groups (pbx_id,group_code,name,tariff_plan_id) VALUES (?,'A','Assigned',?)").run(pbx, id);
+  expect((await remove(assigned.revision)).status).toBe(409);
+  const reviewed = await read();
+  expect(reviewed).toMatchObject({ assignedControllers: 1, assignedTrunks: 1 });
+  expect((await remove(reviewed.revision)).status).toBe(200);
+  expect(await read()).toBeUndefined();
+  expect(db.pragma('foreign_key_check')).toEqual([]);
 });

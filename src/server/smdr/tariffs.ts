@@ -198,13 +198,14 @@ export function resolveCurrentActivePublishedRateVersion(
 }
 
 export function currentPublishedVersionIds(todayIso: string = getBusinessTodayIso()): number[] {
-  const plans = db.prepare('SELECT id FROM tariff_plans').all() as Array<{ id: number }>;
-  const ids: number[] = [];
-  for (const plan of plans) {
-    const active = resolveCurrentActivePublishedRateVersion(plan.id, todayIso);
-    if (active) ids.push(active.id);
-  }
-  return ids;
+  // Same inclusive dates and same-day tie break as resolvePublishedRateVersionForDate.
+  return db.prepare(`SELECT id FROM (
+    SELECT id, tariff_plan_id,
+           ROW_NUMBER() OVER (PARTITION BY tariff_plan_id ORDER BY effective_from DESC, id DESC) AS position
+    FROM rate_versions
+    WHERE COALESCE(status, 'published') = 'published'
+      AND effective_from <= ? AND (effective_to IS NULL OR effective_to >= ?)
+  ) WHERE position = 1 ORDER BY tariff_plan_id`).pluck().all(todayIso, todayIso) as number[];
 }
 
 export function loadPatternsForRateVersion(rateVersionId: number): RatingPatternRule[] {

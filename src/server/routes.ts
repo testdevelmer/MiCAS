@@ -3607,7 +3607,7 @@ apiRouter.get(
 // created_at only has second precision. Include the actual rules so a second
 // editor cannot unknowingly replace or publish prices they have never seen.
 function draftRevision(version: object, patterns: unknown[]) {
-  return crypto.createHash('sha256').update(JSON.stringify([version, patterns])).digest('hex');
+  return snapshotRevision([version, patterns]);
 }
 
 function currentDraftRevision(id: number) {
@@ -3619,24 +3619,72 @@ function currentDraftRevision(id: number) {
 
 const draftConflict = 'This draft changed or was published elsewhere. Reload Tariff Plans and review the latest version.';
 
-// Carrier-Neutral Tariff Plans, Outbound Rules & Billing Periods
-apiRouter.get('/tariffs', requireAuth, (req, res) => {
-  const scope = getDepartmentScope(req.user);
-  const deptParams = scope.scoped ? [scope.departmentId] : [];
-  const plans = db.prepare('SELECT * FROM tariff_plans ORDER BY is_default DESC, id ASC').all();
-  const activeIds = new Set(currentPublishedVersionIds());
-  const patterns = db.prepare('SELECT * FROM digit_patterns ORDER BY call_type, priority DESC, id ASC').all() as Array<{ rate_version_id: number }>;
+// The confirmation and the write must cover the same plan, including changes
+// to its rules and assignments. Group the catalog once for the list response.
+function tariffCatalog(withRevisions: boolean, planId?: number) {
+  const args = planId ? [planId] : [];
+  const rows = db.prepare(`SELECT * FROM tariff_plans ${planId ? 'WHERE id = ?' : ''}
+    ORDER BY is_default DESC, id ASC`).all(...args) as Array<{ id: number }>;
+  const versions = db.prepare(`SELECT * FROM rate_versions ${planId ? 'WHERE tariff_plan_id = ?' : ''}
+    ORDER BY effective_from DESC, id DESC`).all(...args) as Array<{ id: number; tariff_plan_id: number; status: string }>;
+  const patterns = db.prepare(`SELECT * FROM digit_patterns
+    ${planId ? 'WHERE rate_version_id IN (SELECT id FROM rate_versions WHERE tariff_plan_id = ?)' : ''}
+    ORDER BY call_type, priority DESC, id ASC`).all(...args) as Array<{ rate_version_id: number }>;
   const byVersion = new Map<number, typeof patterns>();
   for (const rule of patterns) {
     const rules = byVersion.get(rule.rate_version_id) ?? [];
     rules.push(rule);
     byVersion.set(rule.rate_version_id, rules);
   }
-  const versions = (db.prepare('SELECT * FROM rate_versions ORDER BY effective_from DESC, id DESC').all() as Array<{ id: number; status: string }>)
-    .map((v) => ({
-      ...v, is_active: Number(activeIds.has(v.id)),
-      draftRevision: v.status === 'draft' ? draftRevision(v, byVersion.get(v.id) ?? []) : undefined,
-    }));
+  if (!withRevisions) return { plans: rows, versions, patterns, byVersion };
+
+  const histories = new Map<number, string[]>();
+  for (const v of versions) {
+    const history = histories.get(v.tariff_plan_id) ?? [];
+    history.push(draftRevision(v, byVersion.get(v.id) ?? []));
+    histories.set(v.tariff_plan_id, history);
+  }
+  const assignments = new Map<number, { pbx: number[]; trunk: number[] }>();
+  const links = db.prepare(`SELECT * FROM (
+      SELECT default_tariff_plan_id AS plan, 'pbx' AS kind, id FROM pbx_systems
+      UNION ALL SELECT tariff_plan_id, 'trunk', id FROM trunk_groups
+    ) WHERE plan ${planId ? '= ?' : 'IS NOT NULL'} ORDER BY kind, id`).all(...args) as
+    Array<{ plan: number; kind: 'pbx' | 'trunk'; id: number }>;
+  for (const link of links) {
+    const ids = assignments.get(link.plan) ?? { pbx: [], trunk: [] };
+    ids[link.kind].push(link.id);
+    assignments.set(link.plan, ids);
+  }
+  const defaultId = db.prepare('SELECT id FROM tariff_plans WHERE is_default = 1 ORDER BY id LIMIT 1').pluck().get();
+  const plans = rows.map(plan => {
+    const links = assignments.get(plan.id);
+    return {
+      ...plan, assignedControllers: links?.pbx.length ?? 0, assignedTrunks: links?.trunk.length ?? 0,
+      revision: snapshotRevision([plan, defaultId, histories.get(plan.id), links]),
+    };
+  });
+  return { plans, versions, patterns, byVersion };
+}
+
+const planConflict = 'Tariff settings, rates or assignments changed. Refresh tariff plans and review the changes.';
+
+function planChanged(id: number, expected?: string) {
+  if (expected === undefined) return false; // Older clients omit the precondition.
+  const current = tariffCatalog(true, id).plans[0];
+  return !current || !('revision' in current) || current.revision !== expected;
+}
+
+// Carrier-Neutral Tariff Plans, Outbound Rules & Billing Periods
+apiRouter.get('/tariffs', requireAuth, (req, res) => {
+  const scope = getDepartmentScope(req.user);
+  const deptParams = scope.scoped ? [scope.departmentId] : [];
+  const canEdit = req.user?.role === 'Super Administrator' || req.user?.role === 'Billing Administrator';
+  const { plans, versions: savedVersions, patterns, byVersion } = tariffCatalog(canEdit);
+  const activeIds = new Set(currentPublishedVersionIds());
+  const versions = savedVersions.map(v => ({
+    ...v, is_active: Number(activeIds.has(v.id)),
+    draftRevision: v.status === 'draft' ? draftRevision(v, byVersion.get(v.id) ?? []) : undefined,
+  }));
   const periods = db.prepare('SELECT * FROM billing_periods ORDER BY period_code DESC').all();
   const adjustments = db
     .prepare(
@@ -3762,6 +3810,7 @@ apiRouter.put('/tariffs/plans/:id', requireAuth, requireRole('Billing Administra
     localCallsFree: z.boolean().optional(),
     taxPercent: z.number().int().min(0).max(50).optional(),
     isDefault: z.boolean().optional(),
+    expectedRevision: z.string().length(64).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -3793,7 +3842,8 @@ apiRouter.put('/tariffs/plans/:id', requireAuth, requireRole('Billing Administra
       return;
     }
   }
-  db.transaction(() => {
+  const updated = db.transaction(() => {
+    if (planChanged(id, d.expectedRevision)) return false;
     if (d.isDefault) {
       db.prepare('UPDATE tariff_plans SET is_default = 0').run();
     }
@@ -3810,14 +3860,21 @@ apiRouter.put('/tariffs/plans/:id', requireAuth, requireRole('Billing Administra
       id
     );
     logAudit(req.user!.username, 'UPDATE_TARIFF_PLAN', 'tariff_plans', id, `Updated tariff plan #${id}`);
-  })();
-  res.json({ ok: true });
+    return true;
+  }).immediate();
+  if (!updated) res.status(409).json({ error: planConflict });
+  else res.json({ ok: true });
 });
 
 apiRouter.delete('/tariffs/plans/:id', requireAuth, requireRole('Billing Administrator'), (req, res) => {
   const id = parsePositiveInt(req.params.id);
   if (!id) {
     res.status(400).json({ error: 'Invalid tariff plan ID' });
+    return;
+  }
+  const parsed = z.object({ expectedRevision: z.string().length(64).optional() }).safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid tariff plan revision.' });
     return;
   }
   const plan = db.prepare('SELECT id, name, is_default FROM tariff_plans WHERE id = ?').get(id) as
@@ -3834,6 +3891,7 @@ apiRouter.delete('/tariffs/plans/:id', requireAuth, requireRole('Billing Adminis
   // Deleting a plan cascades to all versions and patterns. Preserve the
   // rating trail even for older charges that only reference one of the three.
   const deleted = db.transaction(() => {
+    if (planChanged(id, parsed.data.expectedRevision)) return planConflict;
     const used = db.prepare(`
       SELECT 1 FROM call_charges
       WHERE tariff_plan_id = @id
@@ -3842,15 +3900,15 @@ apiRouter.delete('/tariffs/plans/:id', requireAuth, requireRole('Billing Adminis
              JOIN rate_versions rv ON rv.id = dp.rate_version_id WHERE rv.tariff_plan_id = @id)
       LIMIT 1
     `).get({ id });
-    if (used) return false;
+    if (used) return 'Recorded call charges use this plan. Keep it for billing history and assign a different plan for future calls.';
     db.prepare('UPDATE pbx_systems SET default_tariff_plan_id = NULL WHERE default_tariff_plan_id = ?').run(id);
     db.prepare('UPDATE trunk_groups SET tariff_plan_id = NULL WHERE tariff_plan_id = ?').run(id);
     db.prepare('DELETE FROM tariff_plans WHERE id = ?').run(id);
     logAudit(req.user!.username, 'DELETE_TARIFF_PLAN', 'tariff_plans', id, `Deleted tariff plan ${plan.name}`);
     return true;
-  })();
-  if (!deleted) {
-    res.status(409).json({ error: 'Recorded call charges use this plan. Keep it for billing history and assign a different plan for future calls.' });
+  }).immediate();
+  if (deleted !== true) {
+    res.status(409).json({ error: deleted });
     return;
   }
   res.json({ deleted: true });
