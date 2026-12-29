@@ -569,6 +569,7 @@ function initializeSchema(db: Database.Database): void {
     );
 
     CREATE INDEX IF NOT EXISTS idx_alert_events_call_rule ON alert_events(logical_call_id, alert_rule_id);
+    CREATE INDEX IF NOT EXISTS idx_alert_events_feed ON alert_events(acknowledged, id DESC);
 
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

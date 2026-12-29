@@ -237,12 +237,18 @@ function getAlertEventScope(siteId: number | null, departmentScope: ReturnType<t
   return { conditions, params };
 }
 
+// Counts and bulk acknowledgement only need the joins used by the current
+// scope. The event list also needs the PBX name for display.
+function alertEventSource(siteId: number | null, departmentScoped: boolean, includePbxName = false) {
+  return `FROM alert_events ae
+    ${siteId || includePbxName ? 'LEFT JOIN pbx_systems p ON p.id = ae.pbx_id' : ''}
+    ${siteId || departmentScoped ? 'LEFT JOIN logical_calls lc ON lc.id = ae.logical_call_id' : ''}`;
+}
+
 function countOpenAlerts(siteId: number | null, departmentScope: ReturnType<typeof getDepartmentScope>) {
   const { conditions, params } = getAlertEventScope(siteId, departmentScope);
   const row = db.prepare(
-    `SELECT COUNT(*) as count FROM alert_events ae
-     LEFT JOIN logical_calls lc ON lc.id = ae.logical_call_id
-     LEFT JOIN pbx_systems p ON p.id = ae.pbx_id
+    `SELECT COUNT(*) as count ${alertEventSource(siteId, departmentScope.scoped)}
      WHERE ${['ae.acknowledged = 0', ...conditions].join(' AND ')}`
   ).get(...params) as { count: number };
   return row.count;
@@ -8903,13 +8909,10 @@ apiRouter.get('/alerts', requireAuth, (req, res) => {
   const { rules, departmentSpend } = includeRules === '1'
     ? readAlertRuleStats(siteId, deptScope) : { rules: [], departmentSpend: undefined };
   const { conditions: eventConds, params: eventParams } = getAlertEventScope(siteId, deptScope);
-  const source = `FROM alert_events ae
-    LEFT JOIN pbx_systems p ON p.id = ae.pbx_id
-    LEFT JOIN logical_calls lc ON lc.id = ae.logical_call_id
-    WHERE ${eventConds.join(' AND ') || '1=1'}`;
+  const where = `WHERE ${eventConds.join(' AND ') || '1=1'}`;
   const { count, open, throughId } = db.prepare(`
     SELECT COUNT(*) AS count, COUNT(*) FILTER (WHERE ae.acknowledged = 0) AS open,
-           MAX(ae.id) AS throughId ${source}
+           MAX(ae.id) AS throughId ${alertEventSource(siteId, deptScope.scoped)} ${where}
   `).get(...eventParams) as { count: number; open: number; throughId: number | null };
   const total = status === 'open' ? open : status === 'ack' ? count - open : count;
   const pages = Math.max(1, Math.ceil(total / 100));
@@ -8925,7 +8928,8 @@ apiRouter.get('/alerts', requireAuth, (req, res) => {
         ('long_duration_sec','high_cost_centavos','idd_call','after_hours','unrated_call')) THEN ae.details
       ELSE 'Review call #' || ae.logical_call_id || ' for details within your department.'
     END AS details` : 'ae.*';
-  const events = db.prepare(`SELECT ${eventFields}, p.name AS pbx_name ${source}${filter}
+  const events = db.prepare(`SELECT ${eventFields}, p.name AS pbx_name
+    ${alertEventSource(siteId, deptScope.scoped, true)} ${where}${filter}
     ORDER BY ae.acknowledged ASC, ae.id DESC LIMIT 100 OFFSET ?`)
     .all(...eventParams, ...(filter ? [status === 'ack' ? 1 : 0] : []), (page - 1) * 100);
 
@@ -9016,9 +9020,7 @@ apiRouter.post(
       const info = db.prepare(`
         UPDATE alert_events SET acknowledged = 1, acknowledged_by = ?, acknowledged_at = datetime('now')
         WHERE id IN (
-          SELECT ae.id FROM alert_events ae
-          LEFT JOIN logical_calls lc ON lc.id = ae.logical_call_id
-          LEFT JOIN pbx_systems p ON p.id = ae.pbx_id
+          SELECT ae.id ${alertEventSource(siteId, deptScope.scoped)}
           WHERE ${['ae.acknowledged = 0', ...conditions].join(' AND ')}
         )`).run(req.user!.username, ...params);
 

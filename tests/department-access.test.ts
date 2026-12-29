@@ -237,7 +237,14 @@ it('pages the full alert feed per department and preserves the original acknowle
     const oldId = Number(add.run(ownCall, 1).lastInsertRowid);
     const firstId = Number(add.run(ownCall, 0).lastInsertRowid);
     for (let i = 0; i < 104; i++) add.run(ownCall, 0);
-    add.run(otherCall, 0);
+    const newestId = Number(add.run(otherCall, 0).lastInsertRowid);
+    const all = await admin.json('/alerts?includeRules=0');
+    expect(all.pagination).toMatchObject({ total: 107, open: 106, throughId: newestId });
+    expect(all.events[0]).toMatchObject({ id: newestId, acknowledged: 0, pbx_name: expect.any(String) });
+    const tail = await admin.json('/alerts?includeRules=0&page=2');
+    expect(tail.events.slice(-2)).toMatchObject([{ id: firstId, acknowledged: 0 }, { id: oldId, acknowledged: 1 }]);
+    expect(await admin.json('/alerts/count')).toEqual({ openAlerts: 106 });
+    expect(await supervisor.json('/alerts/count')).toEqual({ openAlerts: 105 });
     const first = await supervisor.json('/alerts?siteId=1&status=open');
     expect(first.events).toHaveLength(100);
     const feed = await supervisor.json('/alerts?siteId=1&status=open&includeRules=0');
