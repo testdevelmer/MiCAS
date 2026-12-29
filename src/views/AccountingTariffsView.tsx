@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { apiFetch, formatPhp } from '../lib/api.ts';
+import { ApiError, apiFetch, formatPhp } from '../lib/api.ts';
 import { localIsoDate, localYearMonth, parseServerUtcDate } from '../lib/date.ts';
 import type { CallFilterPreset, UserRole } from '../types/smdr.ts';
 import {
@@ -30,6 +30,9 @@ import { isSafeRegexPattern } from '../lib/regex-safety.ts';
 import { useConfirmUnsavedChanges, useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 
 interface TariffPlan {
+  revision?: string;
+  assignedControllers?: number;
+  assignedTrunks?: number;
   id: number;
   name: string;
   description: string;
@@ -608,7 +611,6 @@ export function AccountingTariffsView({
   const documentTheme = useDocumentTheme();
   const chartTheme = getChartTheme(documentTheme.dark, documentTheme.accentHue);
   const planDrafts = useRef(new Map<number, {
-    dirty: boolean;
     patterns: DraftTariffRule[];
     key: string;
     versionId: number | null;
@@ -678,6 +680,11 @@ export function AccountingTariffsView({
 
   // New Tariff Plan form state
   const [showNewPlanForm, setShowNewPlanForm] = useState(false);
+  const [planAction, setPlanAction] = useState('');
+  const planWrite = useRef(false);
+  const [refreshFailure, setRefreshFailure] = useState<{
+    message: string; planId?: number | null; versionId?: number;
+  } | null>(null);
   const [planName, setPlanName] = useState('');
   const [planDesc, setPlanDesc] = useState('');
   const [planTax, setPlanTax] = useState('12');
@@ -759,15 +766,15 @@ export function AccountingTariffsView({
   const baseVersionPatterns = data?.patterns.filter(p => p.rate_version_id === baseVersionId).map(patternToDraft) ?? [];
   const tarDirty = JSON.stringify(draftPatterns.map(versionRule)) !== JSON.stringify(baseVersionPatterns.map(versionRule))
     || versionEffectiveFrom !== initialFields.from || versionEffectiveTo !== initialFields.to || versionNote !== initialFields.note;
-  const otherDraftDirty = data?.plans.some(plan => planDrafts.current.get(plan.id)?.dirty) ?? false;
-  useUnsavedChanges(mode === 'tariffs' && canManageTariffs && (tarDirty || otherDraftDirty), 'tariff-draft-editor');
+  const otherDraftDirty = data?.plans.some(plan => planDrafts.current.has(plan.id)) ?? false;
+  const newPlanDirty = Boolean(planName || planDesc || planTax !== '12' || !planLocalFree || planDefault);
+  useUnsavedChanges(mode === 'tariffs' && canManageTariffs && (tarDirty || otherDraftDirty || newPlanDirty), 'tariff-draft-editor');
 
 
   // Keep unfinished edits scoped to this plan while navigating the tariff editor.
   function switchPlan(res: TariffData, id: number | null) {
-    if (selectedPlanId && res.plans.some(plan => plan.id === selectedPlanId)) {
+    if (tarDirty && selectedPlanId && res.plans.some(plan => plan.id === selectedPlanId)) {
       planDrafts.current.set(selectedPlanId, {
-        dirty: tarDirty,
         patterns: draftPatterns, key: selectedDraftKey, versionId: baseVersionId, initial: initialFields,
         from: versionEffectiveFrom, to: versionEffectiveTo, note: versionNote,
       });
@@ -796,6 +803,7 @@ export function AccountingTariffsView({
       const res = await apiFetch<TariffData>('/api/v1/tariffs', { signal: controller.signal });
       if (controller.signal.aborted) return;
       if (!Array.isArray(res.departments)) throw new Error('Department choices unavailable. Refresh billing data to continue.');
+      setRefreshFailure(null);
       setData(res);
       setTrendsVersion(version => version + 1);
       const resolvedPlanId =
@@ -808,6 +816,15 @@ export function AccountingTariffsView({
         switchPlan(res, resolvedPlanId);
       } else if (reloadVersion) {
         hydrateDraftFromVersion(res, resolvedPlanId, reloadVersion);
+      } else if (mode === 'tariffs' && !tarDirty && baseVersionId) {
+        // Keep the selected class on a routine refresh. Re-read changed prices
+        // only if the operator has no edits of their own.
+        const latest = res.versions.find(v => v.id === baseVersionId);
+        const rules = res.patterns.filter(p => p.rate_version_id === baseVersionId).map(patternToDraft);
+        if (!latest || latest.draftRevision !== initialFields.revision
+          || JSON.stringify(rules.map(versionRule)) !== JSON.stringify(baseVersionPatterns.map(versionRule))) {
+          hydrateDraftFromVersion(res, resolvedPlanId, baseVersionId);
+        }
       }
 
       setClsHomeArea((prev) => prev || res.pbxDefaults?.home_area_code || '02');
@@ -819,7 +836,9 @@ export function AccountingTariffsView({
       });
     } catch (err) {
       if (controller.signal.aborted) return;
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load tariff and billing configuration');
+      const message = err instanceof Error ? err.message : 'Unable to load tariff and billing configuration';
+      if (data && mode === 'tariffs') setRefreshFailure({ message, planId: preferredPlanId, versionId: reloadVersion });
+      else setErrorMsg(message);
     }
   }
 
@@ -1123,84 +1142,80 @@ export function AccountingTariffsView({
     }
   }
 
-  async function handleCreatePlan(e: FormEvent) {
-    e.preventDefault();
+  function resetNewPlan() {
+    setPlanName('');
+    setPlanDesc('');
+    setPlanTax('12');
+    setPlanLocalFree(true);
+    setPlanDefault(false);
+    setShowNewPlanForm(false);
+  }
+
+  async function runPlanAction(label: string, action: () => Promise<void>) {
+    if (planWrite.current || savingVersion || rerating) return;
+    planWrite.current = true;
+    setPlanAction(label);
     setNotice('');
     setErrorMsg('');
     try {
+      await action();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update tariff plans.');
+    } finally {
+      planWrite.current = false;
+      setPlanAction('');
+    }
+  }
+
+  function handleCreatePlan(e: FormEvent) {
+    e.preventDefault();
+    if (planName.trim().length < 2) {
+      setErrorMsg('Enter a tariff plan name with at least two characters.');
+      document.getElementById('new-plan-name')?.focus();
+      return;
+    }
+    void runPlanAction('Creating tariff plan…', async () => {
       const res = await apiFetch<{ id: number }>('/api/v1/tariffs/plans', {
         method: 'POST',
         body: JSON.stringify({
-          name: planName,
-          description: planDesc,
-          taxPercent: planTax.trim() === '' || Number.isNaN(Number(planTax)) ? 12 : Number(planTax),
-          localCallsFree: planLocalFree,
-          isDefault: planDefault,
-          seedDefaultRules: true,
+          name: planName.trim(), description: planDesc.trim(), taxPercent: Number(planTax),
+          localCallsFree: planLocalFree, isDefault: planDefault, seedDefaultRules: true,
         }),
       });
-      setPlanName('');
-      setPlanDesc('');
-      setPlanTax('12');
-      setPlanLocalFree(true);
-      setPlanDefault(false);
-      setShowNewPlanForm(false);
-      setNotice('New carrier-neutral Tariff Plan created with starter NDD, Mobile, IDD, and Local rules.');
+      resetNewPlan();
+      setNotice('Tariff plan created with starter NDD, Mobile, IDD and Local rules.');
       await loadData(res.id);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to create tariff plan');
-    }
+    });
   }
 
-  async function handleTogglePlanLocalFree(plan: TariffPlan, nextFree: boolean) {
-    setNotice('');
-    setErrorMsg('');
-    try {
-      await apiFetch(`/api/v1/tariffs/plans/${plan.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ localCallsFree: nextFree }),
-      });
-      setNotice(
-        nextFree
-          ? `"${plan.name}" now includes Local calls free (₱0.00).`
-          : `"${plan.name}" now bills Local calls using active Local tariff rules.`
-      );
-      await loadData(plan.id);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to update local billing policy');
-    }
-  }
-
-  async function handleSetDefaultPlan(planId: number) {
-    setNotice('');
-    setErrorMsg('');
-    try {
-      await apiFetch(`/api/v1/tariffs/plans/${planId}`, {
-        method: 'PUT',
-        body: JSON.stringify({ isDefault: true }),
-      });
-      setNotice('Default enterprise Tariff Plan updated.');
-      await loadData(planId);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to update default tariff plan');
-    }
-  }
-
-  async function handleDeletePlan(plan: TariffPlan) {
+  function changePlan(plan: TariffPlan, update: { localCallsFree: boolean } | { isDefault: true } | 'delete') {
+    if (update !== 'delete' && 'localCallsFree' in update && Boolean(plan.local_calls_free) === update.localCallsFree) return;
     setConfirmDeletePlan(false);
-    setNotice('');
-    setErrorMsg('');
-    try {
-      await apiFetch(`/api/v1/tariffs/plans/${plan.id}`, { method: 'DELETE' });
-      setNotice(`Deleted Tariff Plan "${plan.name}".`);
-      await loadData(null);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete plan');
-    }
+    void runPlanAction(update === 'delete' ? 'Deleting tariff plan…' : 'Updating tariff plan…', async () => {
+      if (!plan.revision) throw new Error('Reload Tariff Plans to review the current plan before changing it.');
+      try {
+        await apiFetch(`/api/v1/tariffs/plans/${plan.id}`, {
+          method: update === 'delete' ? 'DELETE' : 'PUT',
+          body: JSON.stringify({ expectedRevision: plan.revision, ...(update === 'delete' ? {} : update) }),
+        });
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
+          setRefreshFailure({ message: err.message, planId: plan.id });
+          return;
+        }
+        throw err;
+      }
+      if (update === 'delete') setNotice(`Deleted tariff plan “${plan.name}”.`);
+      else if ('isDefault' in update) setNotice(`“${plan.name}” is now the enterprise default.`);
+      else setNotice(update.localCallsFree
+        ? `“${plan.name}” now includes Local calls free (₱0.00).`
+        : `“${plan.name}” now bills Local calls using active Local tariff rules.`);
+      await loadData(update === 'delete' ? null : plan.id);
+    });
   }
 
   async function handleSaveNewVersion(versionStatus: 'published' | 'draft' = 'published') {
-    if (!selectedPlan || draftPatterns.length === 0) return;
+    if (savingVersion || planWrite.current || !selectedPlan || draftPatterns.length === 0) return;
     setNotice('');
     setErrorMsg('');
     const effFrom = versionEffectiveFrom.trim();
@@ -1254,7 +1269,7 @@ export function AccountingTariffsView({
   }
 
   async function handlePublishDraftVersion(version: RateVersion) {
-    if (!selectedPlan || !initialFields.revision || tarDirty || !editingDraft) return;
+    if (savingVersion || planWrite.current || !selectedPlan || !initialFields.revision || tarDirty || !editingDraft) return;
     setVersionError('');
     setNotice('');
     setErrorMsg('');
@@ -1285,7 +1300,7 @@ export function AccountingTariffsView({
       setErrorMsg('Enter a code starting with 0, an area name, and 6 to 8 subscriber digits.');
       return;
     }
-    try {
+    await runPlanAction('Saving area code…', async () => {
       await apiFetch('/api/v1/organization/area-codes', {
         method: 'POST',
         body: JSON.stringify({
@@ -1300,13 +1315,29 @@ export function AccountingTariffsView({
       setAreaSearch('');
       setNotice(`Added Philippine area code ${code} (${name}) to database.`);
       await loadData(selectedPlanId);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save area code');
-    }
+    });
   }
 
   function updateDraftRule(draftKey: string, patch: Partial<DraftTariffRule>) {
     setDraftPatterns((prev) => prev.map((r) => (r.draftKey === draftKey ? { ...r, ...patch } : r)));
+  }
+
+  // A successful write must never be retried just because the subsequent GET failed.
+  if (refreshFailure) {
+    return (
+      <section className="glass-panel rounded-[18px] p-5 space-y-3 text-sm break-words">
+        <h1 className="font-semibold">Refresh tariff plans to continue</h1>
+        {notice && <p role="status">{notice}</p>}
+        <p role="alert" className="text-red-800 dark:text-red-200">{refreshFailure.message}</p>
+        <button type="button" className="glass-btn-secondary px-3 py-2" disabled={Boolean(planAction)}
+          onClick={() => void runPlanAction('Refreshing…', async () => {
+            setNotice(notice);
+            await loadData(refreshFailure.planId, refreshFailure.versionId);
+          })}>
+          {planAction || 'Refresh tariff plans'}
+        </button>
+      </section>
+    );
   }
 
   if (!data && errorMsg) {
@@ -1516,8 +1547,11 @@ export function AccountingTariffsView({
         periodAdjustments.length > 0)
   );
 
+  const busy = savingVersion || locking || Boolean(planAction) || (mode === 'tariffs' && rerating);
   return (
-    <div className="space-y-5" aria-busy={savingVersion || locking} inert={savingVersion || locking}>
+    <>
+    {planAction && <p role="status" className="glass-notice px-4 py-2 text-xs rounded-[14px]">{planAction}</p>}
+    <div className="space-y-5" aria-busy={busy} inert={busy}>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
@@ -1584,7 +1618,7 @@ export function AccountingTariffsView({
                 >
                   {data.plans.map((p) => (
                     <option key={p.id} value={String(p.id)}>
-                      {p.name} {p.is_default ? '(Default)' : ''}{planDrafts.current.get(p.id)?.dirty ? ' · Unsaved' : ''}
+                      {p.name} {p.is_default ? '(Default)' : ''}{planDrafts.current.has(p.id) ? ' · Unsaved' : ''}
                     </option>
                   ))}
                 </select>
@@ -1592,11 +1626,12 @@ export function AccountingTariffsView({
               {canManageTariffs && (
                 <button
                   type="button"
+                  aria-expanded={showNewPlanForm}
                   onClick={() => setShowNewPlanForm((s) => !s)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
                 >
                   <Plus aria-hidden="true" className="w-3.5 h-3.5" />
-                  <span>New Plan</span>
+                  <span>{showNewPlanForm ? 'Hide form' : newPlanDirty ? 'Resume new plan' : 'New Plan'}</span>
                 </button>
               )}
               {canRerate && openPeriod?.status === 'open' && (
@@ -2568,7 +2603,7 @@ export function AccountingTariffsView({
                     <button
                       type="button"
                       aria-pressed={Boolean(selectedPlan.local_calls_free)}
-                      onClick={() => handleTogglePlanLocalFree(selectedPlan, true)}
+                      onClick={() => changePlan(selectedPlan, { localCallsFree: true })}
                       className="glass-seg-btn text-slate-700 dark:text-slate-300"
                     >
                       Local: Free in Plan
@@ -2576,7 +2611,7 @@ export function AccountingTariffsView({
                     <button
                       type="button"
                       aria-pressed={!selectedPlan.local_calls_free}
-                      onClick={() => handleTogglePlanLocalFree(selectedPlan, false)}
+                      onClick={() => changePlan(selectedPlan, { localCallsFree: false })}
                       className="glass-seg-btn text-slate-700 dark:text-slate-300"
                     >
                       Local: Bill by Rules
@@ -2591,33 +2626,40 @@ export function AccountingTariffsView({
                   <>
                     <button
                       type="button"
-                      onClick={() => handleSetDefaultPlan(selectedPlan.id)}
+                      onClick={() => changePlan(selectedPlan, { isDefault: true })}
                       className="glass-btn-secondary px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
                     >
                       Set Default
                     </button>
-                    {confirmDeletePlan ? (
-                      <div role="group" aria-label="Confirm tariff plan deletion" className="flex flex-wrap items-center gap-2 max-w-full">
-                        <span className="break-words min-w-0">Delete {selectedPlan.name}, its versions and PBX and trunk assignments?</span>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeletePlan(true)}
+                      className="glass-btn-secondary p-2 text-slate-500 hover:text-red-600 rounded-[11px]"
+                      aria-label="Delete tariff plan"
+                      title="Delete tariff plan"
+                    >
+                      <Trash2 aria-hidden="true" className="w-4 h-4" />
+                    </button>
+                    <Modal open={confirmDeletePlan} onClose={() => setConfirmDeletePlan(false)}
+                      ariaLabelledBy="delete-plan-title" size="sm" panelClassName="p-5 space-y-4 overflow-y-auto text-sm">
+                      <h2 className="font-semibold break-words" id="delete-plan-title">Delete “{selectedPlan.name}”?</h2>
+                      <p>This removes all versions and clears the following assignments. This cannot be undone.</p>
+                      <dl className="grid grid-cols-[1fr_auto] gap-2 tabular-nums">
+                        <dt>Tariff versions</dt><dd>{planVersions.length}</dd>
+                        <dt>PBX systems</dt><dd>{selectedPlan.assignedControllers}</dd>
+                        <dt>Trunk groups</dt><dd>{selectedPlan.assignedTrunks}</dd>
+                      </dl>
+                      {tarDirty && <p className="text-amber-800 dark:text-amber-200">Unsaved edits to this plan will also be lost.</p>}
+                      <div className="flex flex-wrap justify-end gap-2">
                         <button type="button" className="glass-btn-secondary px-3 py-2" onClick={() => setConfirmDeletePlan(false)}>
                           Cancel
                         </button>
                         <button type="button" className="glass-btn-secondary px-3 py-2 text-red-700 dark:text-red-300"
-                          onClick={() => handleDeletePlan(selectedPlan)}>
+                          onClick={() => changePlan(selectedPlan, 'delete')}>
                           Delete plan
                         </button>
                       </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeletePlan(true)}
-                        className="glass-btn-secondary p-1.5 text-slate-500 hover:text-red-600 rounded-[11px]"
-                        aria-label="Delete tariff plan"
-                        title="Delete tariff plan"
-                      >
-                        <Trash2 aria-hidden="true" className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                    </Modal>
                   </>
                 )}
               </div>
@@ -2626,7 +2668,7 @@ export function AccountingTariffsView({
 
           {/* Optional Create New Tariff Plan Form */}
           {showNewPlanForm && canManageTariffs && (
-            <form onSubmit={handleCreatePlan} className="glass-panel rounded-[18px] p-5 space-y-4">
+            <form onSubmit={handleCreatePlan} aria-label="Create tariff plan" className="glass-panel rounded-[18px] p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Create Carrier-Neutral Tariff Plan
@@ -2642,8 +2684,9 @@ export function AccountingTariffsView({
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1">Tariff Plan Name</label>
+                  <label htmlFor="new-plan-name" className="block text-slate-600 dark:text-slate-400 mb-1">Tariff Plan Name</label>
                   <input
+                    id="new-plan-name" autoFocus minLength={2} maxLength={80}
                     type="text"
                     required
                     placeholder="e.g. Executive SIP Outbound Plan"
@@ -2653,8 +2696,9 @@ export function AccountingTariffsView({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1">Description</label>
+                  <label htmlFor="new-plan-desc" className="block text-slate-600 dark:text-slate-400 mb-1">Description</label>
                   <input
+                    id="new-plan-desc" maxLength={240}
                     type="text"
                     placeholder="Outbound NDD, Mobile, IDD rate schedule"
                     value={planDesc}
@@ -2663,8 +2707,9 @@ export function AccountingTariffsView({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-600 dark:text-slate-400 mb-1">Default VAT (%)</label>
+                  <label htmlFor="new-plan-tax" className="block text-slate-600 dark:text-slate-400 mb-1">Default VAT (%)</label>
                   <input
+                    id="new-plan-tax" required step={1}
                     type="number"
                     min={0}
                     max={50}
@@ -2685,6 +2730,11 @@ export function AccountingTariffsView({
                     <span>Set as Enterprise Default Plan</span>
                   </label>
                 </div>
+                {newPlanDirty && (
+                  <button type="button" onClick={() => { resetNewPlan(); setErrorMsg(''); }} className="glass-btn-secondary px-3 py-2">
+                    Discard new plan
+                  </button>
+                )}
                 <button type="submit" className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[11px] font-semibold">
                   <Check aria-hidden="true" className="w-3.5 h-3.5" />
                   <span>Save Tariff Plan</span>
@@ -2869,9 +2919,7 @@ export function AccountingTariffsView({
                           return (
                             <tr
                               key={r.draftKey}
-                              tabIndex={0}
                               onClick={() => setSelectedDraftKey(r.draftKey)}
-                              onKeyDown={(e) => e.key === 'Enter' && setSelectedDraftKey(r.draftKey)}
                               className={`cursor-pointer ${
                                 isSelected ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--glass-hover)]'
                               }`}
@@ -2886,7 +2934,11 @@ export function AccountingTariffsView({
                               </td>
                               <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">
                                 <div className="inline-flex items-center gap-2">
-                                  <span>{r.rate_name}</span>
+                                  <button type="button" aria-pressed={isSelected}
+                                    className="rounded-md text-left font-medium underline-offset-4 hover:underline focus-visible:underline"
+                                    onClick={event => { event.stopPropagation(); setSelectedDraftKey(r.draftKey); }}>
+                                    {r.rate_name}
+                                  </button>
                                   <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
                                     ({r.pattern})
                                   </span>
@@ -3037,7 +3089,7 @@ export function AccountingTariffsView({
                           {canManageTariffs && (
                             <button
                               type="button"
-                              onClick={() => handleTogglePlanLocalFree(selectedPlan, !selectedPlan.local_calls_free)}
+                              onClick={() => changePlan(selectedPlan, { localCallsFree: !selectedPlan.local_calls_free })}
                               className="glass-btn-secondary px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
                             >
                               {selectedPlan.local_calls_free ? 'Charge by rules' : 'Make free in plan'}
@@ -4235,6 +4287,7 @@ export function AccountingTariffsView({
         </div>
       )}
     </div>
+    </>
   );
 }
 
