@@ -10268,11 +10268,19 @@ apiRouter.get(
   requireAuth,
   requireRole('System Administrator', 'Billing Administrator', 'Auditor'),
   (req, res) => {
-    const status = typeof req.query.status === 'string' ? req.query.status : undefined;
-    const channel = typeof req.query.channel === 'string' ? req.query.channel : undefined;
-    const eventType = typeof req.query.eventType === 'string' ? req.query.eventType : undefined;
-    const page = Math.max(1, parsePositiveInt(req.query.page) ?? 1);
-    const pageSize = Math.min(200, Math.max(1, parsePositiveInt(req.query.pageSize) ?? 25));
+    const filters = z.object({
+      status: z.enum(['all', 'pending', 'retrying', 'sent', 'failed']).optional(),
+      channel: z.enum(['all', 'smtp', 'sendmail', 'webhook']).optional(),
+      eventType: z.enum(['all', 'report', 'alert', 'collector', 'test']).optional(),
+    }).safeParse(req.query);
+    const page = req.query.page === undefined ? 1 : parsePositiveInt(req.query.page);
+    const size = req.query.pageSize === undefined ? 25 : parsePositiveInt(req.query.pageSize);
+    if (!filters.success || !page || !size) {
+      res.status(400).json({ error: 'Invalid delivery status, channel, event type or page.' });
+      return;
+    }
+    const { status, channel, eventType } = filters.data;
+    const pageSize = Math.min(200, size);
     const offset = (page - 1) * pageSize;
     const result = listNotificationDeliveries({ status, channel, eventType, limit: pageSize, offset });
     res.json({ ...result, page: Math.min(page, Math.max(1, Math.ceil(result.total / pageSize))), pageSize });

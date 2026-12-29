@@ -47,6 +47,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
   const [errorMsg, setErrorMsg] = useState('');
   const [notice, setNotice] = useState('');
   const pageSize = 15;
+  const feedback = useRef<HTMLDivElement>(null);
   const requestRef = useRef<AbortController | null>(null);
   const [refresh, setRefresh] = useState(0);
 
@@ -90,8 +91,14 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
     return () => requestRef.current?.abort();
   }, [loadDeliveries, refreshKey, refresh]);
 
+  useEffect(() => {
+    if (!feedback.current || document.activeElement !== document.body) return;
+    feedback.current.focus({ preventScroll: true });
+    feedback.current.scrollIntoView({ block: 'nearest' });
+  }, [notice, errorMsg]);
+
   async function handleRetry(id: number) {
-    if (retryingId !== null) return;
+    if (retryingId !== null || loading) return;
     setErrorMsg('');
     setNotice('');
     setRetryingId(id);
@@ -105,7 +112,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
           : `Retry attempted for #${id}: ${res.delivery.status}${res.delivery.last_error ? ` (${res.delivery.last_error})` : ''}.`
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Manual retry failed.');
+      setErrorMsg(`Delivery #${id} — ${err instanceof Error ? err.message : 'Manual retry failed.'}`);
     } finally {
       setRetryingId(null);
       if (onRetry) onRetry();
@@ -147,7 +154,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
       </div>
 
       {(notice || errorMsg) && (
-        <div className="px-4 pt-3 space-y-2">
+        <div ref={feedback} tabIndex={-1} className="px-4 pt-3 space-y-2 scroll-mt-24 [overflow-wrap:anywhere]">
           {notice && <div role="status" className="glass-notice px-3 py-1.5 rounded-[10px] text-slate-900 dark:text-slate-100">{notice}</div>}
           {errorMsg && (
             <div role="alert" className="px-3 py-1.5 rounded-[10px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200">
@@ -220,7 +227,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
         )}
       </div>
 
-      <div tabIndex={0} role="region" aria-label="Delivery attempts table" className="overflow-x-auto">
+      <div tabIndex={0} role="region" aria-label="Delivery attempts table" aria-busy={loading} className="overflow-x-auto">
         <table className="w-full text-xs @max-[760px]:block" aria-label="Delivery attempts">
           <thead className="@max-[760px]:sr-only glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)]">
             <tr>
@@ -233,10 +240,10 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
             </tr>
           </thead>
           <tbody className="@max-[760px]:block divide-y divide-[var(--glass-line)]">
-            {loading && items.length === 0 ? (
+            {loading ? (
               <tr>
                 <td colSpan={canRetry ? 6 : 5} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
-                  Loading delivery log…
+                  <span role="status">Loading delivery log…</span>
                 </td>
               </tr>
             ) : loadError ? (
@@ -279,7 +286,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
                       {item.response_code ? ` (HTTP ${item.response_code})` : ''}
                     </div>
                     {item.last_error && (
-                      <div className="text-[11px] text-red-700 dark:text-red-300 mt-0.5 break-words">
+                      <div className="text-[11px] text-red-700 dark:text-red-300 mt-0.5 [overflow-wrap:anywhere]">
                         {item.last_error}
                       </div>
                     )}
@@ -294,6 +301,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
                       {item.status !== 'sent' && !item.retired_at && (item.channel !== 'webhook' || item.webhook_id) && (
                         <button
                           type="button"
+                          aria-label={`${retryingId === item.id ? 'Retrying' : 'Retry'} delivery #${item.id} to ${item.target}`}
                           disabled={retryingId !== null || loading}
                           onClick={() => void handleRetry(item.id)}
                           className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] text-[11px] font-medium"
@@ -311,7 +319,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
         </table>
       </div>
 
-      {total > pageSize && (
+      {!loading && total > pageSize && (
         <div className="px-4 py-2.5 border-t border-[var(--glass-line)] flex flex-wrap gap-2 items-center justify-between text-slate-600 dark:text-slate-400">
           <span>
             Showing {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total}

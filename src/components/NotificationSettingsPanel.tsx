@@ -43,6 +43,8 @@ const EVENT_OPTIONS: Array<{ key: 'alert' | 'collector' | 'report'; label: strin
 
 export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: NotificationSettingsPanelProps) {
   const smtpFormId = useId();
+  const smtpFeedback = useRef<HTMLDivElement>(null);
+  const [smtpStale, setSmtpStale] = useState(false);
   const [settingsError, setSettingsError] = useState('');
   const [smtp, setSmtp] = useState<SmtpConfig | null>(null);
   const [webhooks, setWebhooks] = useState<WebhookItem[]>([]);
@@ -116,10 +118,11 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
 
   const smtpBusy = savingSmtp || testingSmtp || reloadingSmtp;
   const webhookBusy = reloadingWh || savingWh || testingWhId !== null || deletingWhId !== null;
-  const canTestSmtp = canEdit && !smtpBusy && smtp?.enabled && !smtpDirty && !!testEmail.trim();
+  const canTestSmtp = canEdit && !smtpBusy && !smtpStale && smtp?.enabled && !smtpDirty && !!testEmail.trim();
 
   const applySmtp = useCallback((config: SmtpConfig) => {
     setSmtp(config);
+    setSmtpStale(false);
     setSmtpEnabled(config.enabled);
     setSmtpHost(config.host);
     setSmtpPort(String(config.port));
@@ -167,7 +170,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
 
   async function handleSaveSmtp(e: FormEvent) {
     e.preventDefault();
-    if (!smtp || smtpBusy) return;
+    if (!smtp || smtpBusy || smtpStale || !smtpDirty) return;
     setNotice('');
     setErrorMsg('');
     const portNum = Number(smtpPort.trim());
@@ -196,6 +199,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
       setNotice('SMTP notification settings saved.');
       onDeliveryActivity?.();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) setSmtpStale(true);
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save SMTP settings.');
     } finally {
       setSavingSmtp(false);
@@ -203,27 +207,34 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
   }
 
   async function handleTestSmtp() {
-    if (testingSmtp) return;
-    if (!testEmail.trim()) {
-      setErrorMsg('Enter a test recipient email address.');
-      return;
-    }
+    if (!smtp || !canTestSmtp) return;
+    const recipient = testEmail.trim();
     setNotice('');
     setErrorMsg('');
     setTestingSmtp(true);
     try {
       await apiFetch('/api/v1/notifications/smtp/test', {
         method: 'POST',
-        body: JSON.stringify({ recipient: testEmail.trim() }),
+        body: JSON.stringify({ recipient, expectedRevision: smtp.revision }),
       });
-      setNotice(`Test email accepted by SMTP server for ${testEmail.trim()}.`);
+      setNotice(`Test email accepted by SMTP server for ${recipient}.`);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) setSmtpStale(true);
       setErrorMsg(err instanceof Error ? err.message : 'SMTP test delivery failed.');
     } finally {
       setTestingSmtp(false);
       onDeliveryActivity?.();
     }
   }
+
+  useEffect(() => {
+    const feedback = smtpFeedback.current;
+    if (!feedback?.getClientRects().length) return;
+    // A slow send may complete after the operator moves to another editor.
+    if (document.activeElement !== document.body && !feedback.parentElement?.contains(document.activeElement)) return;
+    feedback.focus({ preventScroll: true });
+    feedback.scrollIntoView({ block: 'nearest' });
+  }, [notice, errorMsg]);
 
   useEffect(() => {
     if (!webhookError && !webhookNotice) return;
@@ -397,27 +408,6 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
 
   return (
     <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
-      {(notice || errorMsg) && (
-        <div className="space-y-2">
-          {notice && (
-            <div className="glass-notice px-4 py-2 text-xs rounded-[12px] text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2">
-              <span role="status">{notice}</span>
-              <button type="button" aria-label="Dismiss notice" onClick={() => setNotice('')} className="text-slate-500">
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          )}
-          {errorMsg && (
-            <div className="px-4 py-2 text-xs rounded-[12px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200 flex items-center justify-between gap-2">
-              <span role="alert">{errorMsg}</span>
-              <button type="button" aria-label="Dismiss error" onClick={() => setErrorMsg('')} className="text-red-700 dark:text-red-300">
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
       <div className="grid grid-cols-1 gap-5">
         {/* Direct SMTP Settings */}
         <div className="@container min-w-0 glass-panel rounded-[18px] p-5 space-y-4 text-xs">
@@ -581,13 +571,36 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
             </fieldset>
           </form>
 
+          {(notice || errorMsg) && (
+            <div ref={smtpFeedback} tabIndex={-1} className="space-y-2 scroll-mt-24 rounded-[12px]">
+              {notice && (
+                <div className="glass-notice px-4 py-2 text-xs rounded-[12px] text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2">
+                  <span role="status">{notice}</span>
+                  <button type="button" aria-label="Dismiss notice" onClick={() => setNotice('')} className="text-slate-500">
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+              {errorMsg && (
+                <div className="px-4 py-2 text-xs rounded-[12px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200 flex items-center justify-between gap-2">
+                  <span role="alert">{errorMsg}</span>
+                  <button type="button" aria-label="Dismiss error" onClick={() => setErrorMsg('')} className="text-red-700 dark:text-red-300">
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {canEdit && (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--glass-line)]">
-              {smtpDirty && (
+              {(smtpDirty || smtpStale) && (
                 <div className="flex w-full flex-wrap items-center justify-between gap-2">
-                  <span role="status" className="app-muted">Save SMTP changes before sending a test.</span>
+                  <span role="status" className="app-muted">{smtpStale
+                    ? 'Review the latest SMTP settings before continuing.'
+                    : 'Save SMTP changes before sending a test.'}</span>
                   <button type="button" disabled={smtpBusy} onClick={reloadSmtp} className="glass-btn-secondary px-3 py-2">
-                    {reloadingSmtp ? 'Reloading…' : 'Discard SMTP edits and reload'}
+                    {reloadingSmtp ? 'Reloading…' : smtpDirty ? 'Discard SMTP edits and reload' : 'Reload SMTP settings'}
                   </button>
                 </div>
               )}
@@ -602,6 +615,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                 <input
                   type="email"
                   required
+                  disabled={smtpBusy}
                   aria-label="Test recipient email"
                   placeholder="Test recipient email"
                   value={testEmail}
@@ -620,7 +634,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
               <button
                 type="submit"
                 form={smtpFormId}
-                disabled={smtpBusy || !smtpDirty}
+                disabled={smtpBusy || smtpStale || !smtpDirty}
                 className="glass-btn-primary px-3.5 py-1.5 rounded-[10px] font-semibold disabled:opacity-60"
               >
                 {savingSmtp ? 'Saving…' : 'Save SMTP'}

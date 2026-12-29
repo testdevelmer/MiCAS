@@ -726,3 +726,12 @@ it('rolls back test sends and retry resets if the audit cannot be written', asyn
   }
   expect(smtp).not.toHaveBeenCalled();
 });
+
+it('rejects ambiguous delivery filters instead of returning unrelated rows', async () => {
+  queueMail('queued@example.invalid');
+  const list = (query: string) => fetch(base + '/notifications/deliveries?' + query, {headers: scheduleHeaders()});
+  for (const query of ['status=sent&status=failed', 'status=unknown', 'channel=email', 'eventType=invalid', 'page=0', 'pageSize=1.5']) {
+    expect((await list(query)).status, query).toBe(400);
+  }
+  expect(await (await list('channel=all&status=all&eventType=all&page=9')).json()).toMatchObject({ total: 1, page: 1 });
+});
