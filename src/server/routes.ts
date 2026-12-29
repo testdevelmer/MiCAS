@@ -8915,7 +8915,17 @@ apiRouter.get('/alerts', requireAuth, (req, res) => {
   const pages = Math.max(1, Math.ceil(total / 100));
   const page = Math.min(requestedPage, pages);
   const filter = status === 'all' ? '' : ' AND ae.acknowledged = ?';
-  const events = db.prepare(`SELECT ae.*, p.name AS pbx_name ${source}${filter}
+  // Stored aggregate messages describe the entire PBX or the department at
+  // ingestion. A call can move departments later. Keep the event and drill-down
+  // without returning those totals (including for retired or unknown rules).
+  const eventFields = deptScope.scoped ? `ae.id, ae.alert_rule_id, ae.pbx_id, ae.logical_call_id,
+    ae.severity, ae.title, ae.acknowledged, ae.acknowledged_by, ae.acknowledged_at, ae.created_at,
+    CASE
+      WHEN ae.alert_rule_id IN (SELECT id FROM alert_rules WHERE rule_type IN
+        ('long_duration_sec','high_cost_centavos','idd_call','after_hours','unrated_call')) THEN ae.details
+      ELSE 'Review call #' || ae.logical_call_id || ' for details within your department.'
+    END AS details` : 'ae.*';
+  const events = db.prepare(`SELECT ${eventFields}, p.name AS pbx_name ${source}${filter}
     ORDER BY ae.acknowledged ASC, ae.id DESC LIMIT 100 OFFSET ?`)
     .all(...eventParams, ...(filter ? [status === 'ack' ? 1 : 0] : []), (page - 1) * 100);
 

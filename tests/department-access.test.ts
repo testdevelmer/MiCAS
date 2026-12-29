@@ -631,3 +631,28 @@ it('counts a two-desk exception once and drills into the exact PBX and extension
     db.exec('ROLLBACK TO two_desks; RELEASE two_desks');
   }
 });
+
+it('keeps historical spend and PBX-wide alert counts out of reassigned department feeds', async () => {
+  db.exec('SAVEPOINT moved_alerts');
+  try {
+    const insert = db.prepare(`INSERT INTO alert_events(alert_rule_id,logical_call_id,severity,title,details)
+      SELECT id,?,'warning',name,? FROM alert_rules WHERE rule_type=?`);
+    insert.run(otherCall, 'Former team reached PHP 9500', 'dept_spend_limit');
+    insert.run(otherCall, 'Destination called 312 times', 'repeated_destination');
+    insert.run(otherCall, 'Call duration 900s', 'long_duration_sec');
+    db.prepare('UPDATE logical_calls SET department_id=? WHERE id=?').run(own, otherCall);
+    for (const suffix of ['', '?includeRules=0&status=open']) {
+      const { events } = await supervisor.json('/alerts' + suffix);
+      const details = events.filter((e: { logical_call_id: number }) => e.logical_call_id === otherCall)
+        .map((e: { details: string }) => e.details);
+      expect(details).toContain('Call duration 900s');
+      expect(details).toContain('Review call #' + otherCall + ' for details within your department.');
+      expect(JSON.stringify(events)).not.toMatch(/Former team|312 times/);
+    }
+    const full = await admin.json('/alerts');
+    expect(full.events).toContainEqual(expect.objectContaining({ details: 'Former team reached PHP 9500' }));
+    expect(full.events).toContainEqual(expect.objectContaining({ details: 'Destination called 312 times' }));
+  } finally {
+    db.exec('ROLLBACK TO moved_alerts; RELEASE moved_alerts');
+  }
+});
