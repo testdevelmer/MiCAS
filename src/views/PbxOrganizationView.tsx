@@ -1,3 +1,4 @@
+import { PbxCoverage, type CoverageDay } from '../components/PbxCoverage.tsx';
 import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
 import { ExtensionHistory } from '../components/ExtensionHistory.tsx';
 import { isDepartmentScopedRole } from '../lib/permissions.ts';
@@ -69,19 +70,7 @@ interface PbxController {
   last_connected_at?: string | null;
 }
 
-interface CoverageDay {
-  date: string;
-  hours: Array<{ hour: number; state: 'ok' | 'gap' | 'none'; count: number }>;
-}
-
-const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-function formatCoverageDayLabel(isoDate: string): string {
-  const dt = new Date(`${isoDate}T00:00:00Z`);
-  if (Number.isNaN(dt.getTime())) return isoDate.slice(5);
-  return `${WEEKDAY_NAMES[dt.getUTCDay()]} ${dt.getUTCDate()}`;
-}
 
 function formatSinceShort(iso?: string | null): string {
   const dt = parseServerUtcDate(iso);
@@ -2698,76 +2687,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                   </div>
                 </section>
 
-                {/* Data coverage, last 7 days */}
                 {pbxData.coverage?.[selectedPbx.id] && (
-                  <section className="glass-panel rounded-[18px] overflow-hidden">
-                    <div className="px-5 py-4 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                          Data coverage, last 7 days
-                        </h2>
-                        <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                          Real-time SMDR is not kept on the PBX after delivery, so gaps cannot be recovered by reconnecting.
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 dark:text-slate-400">
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-[2px] bg-emerald-600 dark:bg-emerald-500 inline-block" />
-                          <span>Records flowing</span>
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-[2px] bg-red-600 dark:bg-red-500 inline-block" />
-                          <span>Gap</span>
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-[2px] bg-slate-200/80 dark:bg-slate-800/80 border border-[var(--glass-line)] inline-block" />
-                          <span>No data</span>
-                        </span>
-                      </div>
-                    </div>
-
-                    <div tabIndex={0} role="region" aria-label="Hourly SMDR coverage matrix" className="p-5 overflow-x-auto">
-                      <div className="min-w-[540px] space-y-1.5">
-                        {pbxData.coverage[selectedPbx.id]
-                          .slice()
-                          .reverse()
-                          .map((day) => (
-                            <div
-                              key={day.date}
-                              className="grid grid-cols-[56px_repeat(24,minmax(0,1fr))] gap-[3px] items-center"
-                            >
-                              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                                {formatCoverageDayLabel(day.date)}
-                              </span>
-                              {day.hours.map((h) => (
-                                <div
-                                  key={h.hour}
-                                  title={`${formatCoverageDayLabel(day.date)} ${String(h.hour).padStart(2, '0')}:00 — ${h.count} calls (${h.state === 'ok' ? 'Records flowing' : h.state === 'gap' ? 'Gap' : 'No data'})`}
-                                  className={`h-3.5 rounded-[2px] ${
-                                    h.state === 'ok'
-                                      ? 'bg-emerald-600/85 dark:bg-emerald-500/80'
-                                      : h.state === 'gap'
-                                        ? 'bg-red-600/85 dark:bg-red-500/80'
-                                        : 'bg-slate-200/75 dark:bg-slate-800/70'
-                                  }`}
-                                />
-                              ))}
-                            </div>
-                          ))}
-                        <div className="grid grid-cols-[56px_repeat(24,minmax(0,1fr))] gap-[3px] items-center pt-1">
-                          <span />
-                          {Array.from({ length: 24 }, (_unused, hour) => (
-                            <span
-                              key={hour}
-                              className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400"
-                            >
-                              {hour % 6 === 0 ? String(hour).padStart(2, '0') : ''}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  </section>
+                  <PbxCoverage days={pbxData.coverage[selectedPbx.id]} />
                 )}
               </div>
             )

@@ -1478,6 +1478,56 @@ def check_ui(page, url, password, layouts=False):
     expect(button("Export CSV")).to_be_enabled()
     button("PBX Systems").click()
     port = page.get_by_label("SMDR port", exact=True)
+    # Hourly coverage must be readable by keyboard and touch, including on small screens.
+    matrix = page.get_by_role("region", name="Hourly SMDR coverage matrix")
+    expect(matrix.get_by_role("button")).to_have_count(168)
+    active_hour = matrix.locator('button[tabindex="0"]')
+    expect(active_hour).to_have_count(1)
+    active_hour.focus()
+    page.keyboard.press("End")
+    expect(active_hour).to_have_accessible_name(re.compile("23:00"))
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("ArrowLeft")
+    expect(active_hour).to_be_focused()
+    expect(active_hour).to_have_accessible_name(re.compile("22:00"))
+    resize(320)
+    matrix.get_by_role("button").nth(8).click()
+    expect(page.locator("output").filter(has_text="08:00")).to_be_visible()
+    resize(1440)
+
+    # A pending result belongs to the controller where the test started.
+    probes = []
+    page.route("**/pbx/*/test", lambda route: probes.append(route), times=1)
+    with page.expect_request("**/pbx/*/test") as check:
+        button("Test connection").click()
+    assert check.value.post_data_json["expectedRevision"]
+    branch = page.get_by_role("button", name=re.compile("^Test controller"))
+    branch.click()
+    expect(button("Test connection")).to_be_enabled()
+    probes[0].fulfill(json={"reachable":True,"latencyMs":5,"message":"Previous result"})
+    expect(page.get_by_text("Previous result", exact=False)).to_have_count(0)
+
+    # Confirm against the reviewed revision. A committed deletion followed by
+    # an offline refresh must never put this form under the first controller.
+    button("Remove controller").click()
+    remove = page.get_by_role("dialog", name="Remove Test controller?")
+    expect(remove).to_contain_text("192.0.2.10")
+    page.set_viewport_size({"width":320,"height":260})
+    panel = remove.locator(".ui-dialog-panel")
+    expect(panel).to_have_css("overflow-y", "auto")
+    delete = remove.get_by_role("button", name="Delete controller and data")
+    page.route("**/api/v1/pbx/*", lambda route:route.fulfill(status=200,json={"deleted":True}),times=1)
+    page.route("**/api/v1/pbx", lambda route:route.fulfill(status=503,json={"error":"Topology unavailable"}),times=1)
+    with page.expect_request(lambda req: req.method == "DELETE") as removal:
+        delete.click()
+    assert removal.value.post_data_json["expectedRevision"]
+    expect(page.get_by_role("alert")).to_contain_text("Topology unavailable")
+    expect(button("Save changes")).to_have_count(0)
+    resize(1440)
+    button("Retry").click()
+    expect(page.get_by_label("IP address or FQDN",exact=True)).to_have_value("127.0.0.1")
+    expect(page.get_by_role("alert")).to_have_count(0)
+
     # Same-controller clicks, refresh and concurrent edits must protect local settings.
     port.fill("4532")
     page.locator("main button[aria-pressed=true]").first.click()
