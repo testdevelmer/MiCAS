@@ -389,18 +389,55 @@ def check_ui(page, url, password, layouts=False):
     recipient.fill("unfinished")
     expect(button("Send Test")).to_be_disabled()
     # Test delivery has its own validation. An incomplete address cannot block the settings form.
+    resize(320)
     button("Save SMTP").click()
-    expect(page.get_by_text("SMTP notification settings saved.", exact=True)).to_be_visible()
+    smtp_saved = page.get_by_text("SMTP notification settings saved.", exact=True)
+    expect(smtp_saved).to_be_in_viewport()
     expect(recipient).to_have_value("unfinished")
+    resize(1440)
+
+    # A test must use the reviewed configuration. Disable it from another session
+    # before letting the request reach the disposable server. No email goes out.
+    smtp_form = page.get_by_role("form", name="SMTP settings")
+    smtp_form.get_by_label("From address").fill("test@example.invalid")
+    smtp_form.get_by_label("Enabled", exact=True).check()
+    with page.expect_response("**/notifications/smtp") as saved_smtp:
+        button("Save SMTP").click()
+    reviewed = saved_smtp.value.json()["smtp"]
+    recipient.fill("test@example.invalid")
+    pending_test = []
+    page.route("**/notifications/smtp/test", lambda route: pending_test.append(route), times=1)
+    with page.expect_request("**/notifications/smtp/test"):
+        button("Send Test").click()
+    expect(recipient).to_be_disabled()
+    expect(button("Sending…")).to_be_disabled()
+    assert pending_test[0].request.post_data_json["expectedRevision"] == reviewed["revision"]
+    assert page.request.put(url + "/api/v1/notifications/smtp", headers=headers, data={
+        **reviewed, "expectedRevision": reviewed["revision"], "enabled": False,
+    }).ok
+    with page.expect_response("**/notifications/smtp/test") as stale_test:
+        pending_test[0].continue_()
+    assert stale_test.value.status == 409
+    expect(page.get_by_role("alert")).to_contain_text("SMTP settings changed")
+    expect(button("Send Test")).to_be_disabled()
+    button("Reload SMTP settings").click()
+    expect(smtp_form.get_by_label("Enabled", exact=True)).not_to_be_checked()
+    expect(recipient).to_have_value("test@example.invalid")
+    expect(recipient).to_be_enabled()
     page.get_by_role("tab", name="Delivery Log & Retries").click()
     expect(page.get_by_text("Notification delivery log & retries", exact=True)).to_be_visible()
     expect(smtp).to_be_hidden()
     log = page.get_by_role("region", name="Notification delivery log")
     expect(log.get_by_text("Monthly call report")).to_be_visible()
-    log.get_by_label("Filter delivery status").select_option("failed")
+    pending_log = []
+    page.route("**/notifications/deliveries?*", lambda route: pending_log.append(route), times=1)
+    with page.expect_request("**/notifications/deliveries?*"):
+        log.get_by_label("Filter delivery status").select_option("failed")
+    expect(log.get_by_text("Loading delivery log…")).to_be_visible()
     expect(log.get_by_text("Monthly call report")).to_have_count(0)
+    pending_log[0].continue_()
     expect(log.get_by_role("status")).to_contain_text("0 sent · 0 queued · 1 failed")
-    expect(log.get_by_role("button", name="Retry", exact=True)).to_have_count(0)
+    expect(log.get_by_role("button", name=re.compile("^Retry"))).to_have_count(0)
     resize(320)
     assert log.evaluate("el => el.scrollWidth <= el.clientWidth")
     assert log.locator("table").evaluate("t => t.parentElement.scrollWidth <= t.parentElement.clientWidth")
@@ -425,6 +462,20 @@ def check_ui(page, url, password, layouts=False):
     expect(page.locator("dialog")).to_be_hidden()
     page.go_back()
     expect(page.get_by_text("105 open alerts").first).to_be_visible()
+
+    # A manual refresh must update the site-scoped badge even when a different
+    # operator acknowledged the event. Per-event controls need distinct names.
+    expect(button("Open alerts (105)")).to_be_visible()
+    feed = page.request.get(url + "/api/v1/alerts?includeRules=0&status=open").json()["events"]
+    first, second = feed[:2]
+    assert page.request.post(url + "/api/v1/alerts/" + str(first["id"]) + "/acknowledge", headers=headers).ok
+    button("Refresh alerts").click()
+    expect(button("Open alerts (104)")).to_be_visible()
+    ack = button(f"Acknowledge alert #{second['id']} — {second['title']}")
+    ack.press("Enter")
+    expect(button("Open alerts (103)")).to_be_visible()
+    expect(ack).to_have_count(0)
+    expect(page.get_by_text(f"Alert #{second['id']} acknowledged.", exact=True)).to_be_visible()
 
     page.get_by_role("tab", name="Call Accounting Rules").click()
     high = page.get_by_role("group", name="High-cost call", exact=True)

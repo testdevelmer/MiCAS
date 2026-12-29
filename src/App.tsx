@@ -602,7 +602,7 @@ function AppShell() {
   }, [loadSites]);
 
   useEffect(() => {
-    if (activeTab !== 'dashboard') void refreshOpenAlerts();
+    if (activeTab !== 'dashboard' && activeTab !== 'alerts') void refreshOpenAlerts();
     return () => alertsRequest.current?.abort();
   }, [refreshOpenAlerts, activeTab]);
 
@@ -1085,7 +1085,7 @@ function AppShell() {
                 userRole={user.role}
                 routeTab={activeSubTab}
                 onRouteTabChange={handleModuleSubTabChange}
-                onAlertsChanged={refreshOpenAlerts}
+                onAlertCount={updateAlertBadge}
                 onNavigateCalls={(preset) => navigateToModule('calls', preset)}
               />
             )}

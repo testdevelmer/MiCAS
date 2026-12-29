@@ -105,7 +105,7 @@ export interface ReportsAlertsViewProps {
   userRole?: UserRole;
   routeTab?: string;
   onRouteTabChange?: (tab: string) => void;
-  onAlertsChanged?: () => void;
+  onAlertCount?: (count: number) => void;
   onNavigateCalls?: (preset: CallFilterPreset) => void;
 }
 
@@ -178,7 +178,7 @@ export function ReportsAlertsView({
   userRole,
   routeTab,
   onRouteTabChange,
-  onAlertsChanged,
+  onAlertCount,
   onNavigateCalls,
 }: ReportsAlertsViewProps) {
   const canAckAlerts =
@@ -560,6 +560,7 @@ export function ReportsAlertsView({
     apiFetch<typeof alerts>(`/api/v1/alerts?${qs}`, { signal: controller.signal }).then(res => {
       if (seq !== alertRequest.current || controller.signal.aborted) return;
       setAlerts(res);
+      if (res.pagination) onAlertCount?.(res.pagination.open);
       setAlertPage(res.pagination?.page ?? 1);
     }).catch(err => {
       if (controller.signal.aborted || seq !== alertRequest.current) return;
@@ -569,7 +570,7 @@ export function ReportsAlertsView({
       if (!controller.signal.aborted && seq === alertRequest.current) setLoadingAlerts(false);
     });
     return () => controller.abort();
-  }, [mode, numericSiteId, alertFilter, alertPage, refreshAlerts, includeRules]);
+  }, [mode, numericSiteId, alertFilter, alertPage, refreshAlerts, includeRules, onAlertCount]);
 
   useEffect(() => {
     setNotice('');
@@ -715,11 +716,12 @@ export function ReportsAlertsView({
   async function handleAckAlert(id: number) {
     if (ackingAlertId !== null || ackingAll) return;
     setAckingAlertId(id);
+    setNotice('');
     setErrorMsg('');
     try {
       await apiFetch(`/api/v1/alerts/${id}/acknowledge`, { method: 'POST' });
+      setNotice(`Alert #${id} acknowledged.`);
       loadAlerts();
-      onAlertsChanged?.();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to acknowledge alert');
     } finally {
@@ -742,10 +744,9 @@ export function ReportsAlertsView({
       setNotice(
         res.updated > 0
           ? `Acknowledged ${res.updated} open alert${res.updated === 1 ? '' : 's'}.`
-          : 'No open alerts remaining.'
+          : 'All alerts in this selection were already acknowledged.'
       );
       loadAlerts();
-      onAlertsChanged?.();
     } catch (err) {
       setConfirmAckAll(null);
       setErrorMsg(err instanceof Error ? err.message : 'Failed to acknowledge open alerts');
@@ -881,7 +882,10 @@ export function ReportsAlertsView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={alertTab === 'delivery' ? () => setDeliveryRefreshKey((k) => k + 1) : loadAlerts}
+              onClick={() => {
+                if (alertTab === 'delivery') setDeliveryRefreshKey(k => k + 1);
+                loadAlerts();
+              }}
               className="glass-btn-secondary p-2 rounded-[11px] shrink-0"
               title="Refresh alerts"
               aria-label="Refresh alerts"
@@ -1023,6 +1027,7 @@ export function ReportsAlertsView({
                             <button
                               type="button"
                               disabled={ackingAlertId !== null || ackingAll}
+                              aria-label={`${ackingAlertId === ev.id ? 'Acknowledging' : 'Acknowledge'} alert #${ev.id} — ${ev.title}`}
                               onClick={() => handleAckAlert(ev.id)}
                               className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-60"
                             >
