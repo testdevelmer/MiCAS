@@ -3,6 +3,11 @@ import fs from 'node:fs';
 import http from 'node:http';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// Keep hostname validation active without depending on an external DNS resolver.
+vi.mock('node:dns/promises', () => ({
+  default: { lookup: async () => [{ address: '93.184.216.34', family: 4 }] },
+}));
+
 const testDataDir = vi.hoisted(() => {
   const dir = `/tmp/micas-pass37-vitest-${process.pid}-${Date.now()}`;
   process.env.SMDR_DATA_DIR = dir;
@@ -121,6 +126,17 @@ describe('Audit Pass 37 regressions', () => {
 
     await expect(sendTestWebhook(999999, undefined, 'p37admin')).rejects.toMatchObject({ status: 404 });
     await expect(sendTestWebhook(created.id, '0'.repeat(64), 'p37admin')).rejects.toMatchObject({ status: 409 });
+
+    db.exec(`CREATE TEMP TRIGGER reject_hook_audit BEFORE INSERT ON audit_logs
+      WHEN NEW.action = 'UPDATE_NOTIFICATION_WEBHOOK'
+      BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`);
+    await expect(updateWebhook(created.id, {
+      name: 'Must roll back', url: 'https://example.com/webhook', format: 'json', events: ['alert'],
+      enabled: false, expectedRevision: created.revision,
+    }, 'p37admin')).rejects.toThrow('audit unavailable');
+    expect(db.prepare('SELECT name, enabled FROM notification_webhooks WHERE id=?').get(created.id))
+      .toEqual({ name: 'Pass 37 Hook', enabled: 1 });
+    db.exec('DROP TRIGGER reject_hook_audit');
 
     const updated = await updateWebhook(
       created.id,
