@@ -9075,13 +9075,15 @@ function readAlertSnapshot(siteId: number | null, deptScope: ReturnType<typeof g
   // Below the upper ID, global events can only be acknowledged or removed.
   // In filtered feeds, calls can also move in or out without changing counts.
   // Include ordered IDs and their state there to catch equal-size swaps.
-  const membership = siteId || deptScope.scoped
-    ? 'group_concat(CASE WHEN ae.acknowledged = 0 THEN ae.id ELSE -ae.id END ORDER BY ae.id)'
-    : 'NULL';
+  // Order the input by the primary key so SQLite can stream the IDs
+  // without building a second temporary index for the aggregate.
+  const filtered = siteId !== null || deptScope.scoped;
+  const membership = filtered ? 'group_concat(CASE WHEN acknowledged = 0 THEN id ELSE -id END)' : 'NULL';
   const { count, open, throughId, members } = db.prepare(`
-    SELECT COUNT(*) AS count, COUNT(*) FILTER (WHERE ae.acknowledged = 0) AS open,
-           MAX(ae.id) AS throughId, ${membership} AS members
-    ${alertEventSource(siteId, deptScope.scoped)} ${where}
+    SELECT COUNT(*) AS count, COUNT(*) FILTER (WHERE acknowledged = 0) AS open,
+           MAX(id) AS throughId, ${membership} AS members
+    FROM (SELECT ae.id, ae.acknowledged ${alertEventSource(siteId, deptScope.scoped)}
+          ${where} ${filtered ? 'ORDER BY ae.id' : ''})
   `).get(...params) as { count: number; open: number; throughId: number | null; members: string | null };
   const revision = snapshotRevision([siteId, deptScope, throughId, count, open, members]);
   return { count, open, throughId, revision, where, params };
