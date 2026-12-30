@@ -715,3 +715,75 @@ it('keeps historical spend and PBX-wide alert counts out of reassigned departmen
     db.exec('ROLLBACK TO moved_alerts; RELEASE moved_alerts');
   }
 });
+
+it('rejects a stale activation after reassignment and preserves the access audit', async () => {
+  db.exec('SAVEPOINT activation');
+  try {
+    const operator = user('Supervisor', other);
+    const path = '/admin/users/' + operator.id;
+    const read = async () => (await admin.json('/admin/overview?includeAudit=0')).users.find((u: { id: number }) => u.id === operator.id);
+    const set = (active: boolean, expectedRevision: string) => admin.request(path + '/toggle', { active, expectedRevision }, 'PATCH');
+    const original = await read();
+    expect((await set(false, original.accessRevision)).status).toBe(200);
+    const disabled = await read();
+    expect((await set(false, original.accessRevision)).status).toBe(200);
+    expect((await admin.request(path + '/department', {
+      departmentId: own, expectedRevision: disabled.accessRevision, expectedDepartmentId: other,
+    }, 'PATCH')).status).toBe(200);
+    expect((await set(true, disabled.accessRevision)).status).toBe(409);
+    const assigned = await read();
+    expect(assigned).toMatchObject({ active: 0, department_id: own });
+    expect((await set(true, assigned.accessRevision)).status).toBe(200);
+    expect((await operator.request('/auth/me')).status).toBe(401);
+    expect(db.prepare("SELECT COUNT(*) FROM audit_logs WHERE action='TOGGLE_USER_ACTIVE' AND entity_id=?")
+      .pluck().get(String(operator.id))).toBe(2);
+  } finally {
+    db.exec('ROLLBACK TO activation; RELEASE activation');
+  }
+});
+
+it('checks the reviewed destination on account creation and department assignment', async () => {
+  db.exec('SAVEPOINT department_review');
+  try {
+    db.prepare("UPDATE sites SET name='Access branch' WHERE id=(SELECT site_id FROM departments WHERE id=?)").run(other);
+    const view = await admin.json('/admin/overview?includeAudit=0');
+    expect(view.auditLogs).toEqual([]);
+    expect((await admin.request('/admin/overview?includeAudit=maybe')).status).toBe(400);
+    const dept = view.departments.find((d: { id: number }) => d.id === other);
+    expect(dept.site_name).toBe('Access branch');
+    expect(dept.revision).toMatch(/^[a-f0-9]{64}$/);
+    const selection = { departmentId: other, expectedDepartmentRevision: dept.revision };
+    const operator = user('Supervisor', other);
+    const path = '/admin/users/' + operator.id + '/department';
+    expect((await admin.request(path, { departmentId: own }, 'PATCH')).status).toBe(200);
+    db.prepare("UPDATE departments SET name='Renamed' WHERE id=?").run(other);
+    expect((await admin.request(path, selection, 'PATCH')).status).toBe(409);
+    const create = { ...selection, username: 'branch-user', fullName: 'Branch Test', role: 'Supervisor',
+      email: 'branch@example.invalid', password: 'FixturePassword10' };
+    expect((await admin.request('/admin/users', create)).status).toBe(409);
+    expect(db.prepare("SELECT id FROM users WHERE username='branch-user'").get()).toBeUndefined();
+    expect(db.prepare('SELECT department_id FROM users WHERE id=?').pluck().get(operator.id)).toBe(own);
+    const updated = await admin.json('/admin/overview');
+    const revised = updated.departments.find((d: { id: number }) => d.id === other);
+    expect((await admin.request('/admin/users', { ...create, expectedDepartmentRevision: revised.revision })).status).toBe(201);
+  } finally {
+    db.exec('ROLLBACK TO department_review; RELEASE department_review');
+  }
+});
+
+it.each(['sites', 'departments'])('revokes affected sessions when deleting from %s', async kind => {
+  db.exec('SAVEPOINT revoke_department');
+  try {
+    const site = db.prepare("INSERT INTO sites(enterprise_id,name,site_code) VALUES (1,'Old branch','OLDB')").run().lastInsertRowid;
+    const dept = Number(db.prepare("INSERT INTO departments(site_id,name) VALUES (?,'Old')").run(site).lastInsertRowid);
+    const operator = user('Supervisor', dept);
+    expect((await operator.request('/auth/me')).status).toBe(200);
+    const path = '/organization/' + kind + '/' + (kind === 'sites' ? site : dept);
+    expect((await admin.request(path, undefined, 'DELETE')).status).toBe(200);
+    expect((await operator.request('/auth/me')).status).toBe(401);
+    expect(db.prepare('SELECT department_id FROM users WHERE id=?').pluck().get(operator.id)).toBeNull();
+    expect((await admin.request('/auth/me')).status).toBe(200);
+  } finally {
+    db.exec('ROLLBACK TO revoke_department; RELEASE revoke_department');
+  }
+});

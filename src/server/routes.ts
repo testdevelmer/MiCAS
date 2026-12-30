@@ -6880,7 +6880,7 @@ apiRouter.delete('/organization/sites/:id', requireAuth, requireRole('System Adm
   }
   if (blocksLockedDeletion(res, 'site', id)) return;
   db.transaction(() => {
-    db.prepare('UPDATE users SET department_id = NULL WHERE department_id IN (SELECT id FROM departments WHERE site_id = ?)').run(id);
+    db.prepare('UPDATE users SET department_id = NULL, token_version = token_version + 1 WHERE department_id IN (SELECT id FROM departments WHERE site_id = ?)').run(id);
     db.prepare(
       'UPDATE account_codes SET cost_center_id = NULL WHERE cost_center_id IN (SELECT id FROM cost_centers WHERE department_id IN (SELECT id FROM departments WHERE site_id = ?))'
     ).run(id);
@@ -7981,7 +7981,7 @@ apiRouter.delete('/organization/departments/:id', requireAuth, requireRole('Syst
   }
   if (blocksLockedDeletion(res, 'department', id)) return;
   db.transaction(() => {
-    db.prepare('UPDATE users SET department_id = NULL WHERE department_id = ?').run(id);
+    db.prepare('UPDATE users SET department_id = NULL, token_version = token_version + 1 WHERE department_id = ?').run(id);
     db.prepare('UPDATE employees SET department_id = NULL WHERE department_id = ?').run(id);
     db.prepare('UPDATE logical_calls SET department_id = NULL WHERE department_id = ?').run(id);
     db.prepare('UPDATE billing_adjustments SET department_id = NULL WHERE department_id = ?').run(id);
@@ -9208,15 +9208,33 @@ apiRouter.post(
 );
 
 // Administration, Users, Backups & Native Linux Deployment Console
-apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator', 'Auditor'), (_req, res) => {
+const accessDepartmentSql = `SELECT d.id, d.name, d.division, d.site_id, s.name AS site_name
+  FROM departments d LEFT JOIN sites s ON s.id = d.site_id`;
+const reviewedRevision = z.string().regex(/^[a-f0-9]{64}$/).optional();
+
+function checkAccessDepartment(id: number, expected?: string) {
+  const department = db.prepare(accessDepartmentSql + ' WHERE d.id = ?').get(id);
+  if (!department) return { status: 404, error: 'Selected department not found.' };
+  if (expected !== undefined && expected !== snapshotRevision(department)) {
+    return { status: 409, error: 'Selected department changed. Review its site and name before continuing.' };
+  }
+}
+
+apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator', 'Auditor'), (req, res) => {
+  const { includeAudit = '1' } = req.query;
+  if (includeAudit !== '1' && includeAudit !== '0') {
+    res.status(400).json({ error: 'Invalid audit history option.' });
+    return;
+  }
   const accounts = db.prepare(`SELECT id, username, full_name, email, role, department_id, active,
     last_login_at, password_changed_at, created_at, token_version FROM users ORDER BY id`).all() as AccountVersion[];
   const users = accounts.map(({ token_version, ...user }) => ({
     ...user,
     accessRevision: accessRevision({ ...user, token_version }),
   }));
-  const departments = db.prepare('SELECT id, name, division FROM departments ORDER BY name').all();
-  const auditLogs = db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 80').all();
+  const departments = db.prepare<[], Record<string, unknown>>(accessDepartmentSql + ' ORDER BY d.name, s.name, d.id')
+    .all().map(row => ({ ...row, revision: snapshotRevision(row) }));
+  const auditLogs = includeAudit === '1' ? db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 80').all() : [];
   const retentionPolicy = getDataRetentionPolicy();
   const archives = listArchiveFiles();
   const backups = fs.existsSync(BACKUPS_DIR)
@@ -9349,6 +9367,7 @@ apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), 
       'Employee',
     ]),
     departmentId: z.number().int().positive().nullable().optional(),
+    expectedDepartmentRevision: reviewedRevision,
     password: z.string().min(8).max(128),
   });
   const parsed = schema.safeParse(req.body);
@@ -9365,66 +9384,59 @@ apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), 
     res.status(400).json({ error: `Please assign a department for ${d.role} accounts.` });
     return;
   }
-  if (d.departmentId !== undefined && d.departmentId !== null) {
-    if (!db.prepare('SELECT id FROM departments WHERE id = ?').get(d.departmentId)) {
-      res.status(404).json({ error: 'Selected department not found.' });
-      return;
-    }
-  }
   const hash = hashPassword(d.password);
-  const id = db.transaction(() => {
+  const result = db.transaction(() => {
+    if (d.departmentId) {
+      const conflict = checkAccessDepartment(d.departmentId, d.expectedDepartmentRevision);
+      if (conflict) return conflict;
+    }
     const info = db.prepare(
       'INSERT INTO users (username, full_name, email, role, department_id, password_hash, active) VALUES (?, ?, ?, ?, ?, ?, 1)'
     ).run(d.username, d.fullName, d.email, d.role, d.departmentId ?? null, hash);
     const id = Number(info.lastInsertRowid);
     logAudit(req.user!.username, 'CREATE_USER', 'users', id, `Created ${d.username} with role ${d.role}`);
-    return id;
-  })();
-  res.status(201).json({ id });
+    return { id };
+  }).immediate();
+  if ('error' in result) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.status(201).json(result);
 });
 
 apiRouter.patch('/admin/users/:id/department', requireAuth, requireRole('Super Administrator'), (req, res) => {
   const id = parsePositiveInt(req.params.id);
   const parsed = z.object({
     departmentId: z.number().int().positive(),
+    expectedRevision: reviewedRevision,
+    expectedDepartmentRevision: reviewedRevision,
     expectedDepartmentId: z.number().int().positive().nullable().optional(),
   }).strict().safeParse(req.body);
   if (!id || !parsed.success) {
     res.status(400).json({ error: 'A valid operator and department are required.' });
     return;
   }
-  const target = db.prepare('SELECT username, role, department_id FROM users WHERE id = ?').get(id) as
-    { username: string; role: UserRole; department_id: number | null } | undefined;
-  if (!target) {
-    res.status(404).json({ error: 'Operator account not found.' });
-    return;
-  }
-  if (!isDepartmentScopedRole(target.role)) {
-    res.status(400).json({ error: 'This role has enterprise-wide access.' });
-    return;
-  }
-  const { departmentId, expectedDepartmentId } = parsed.data;
-  if (expectedDepartmentId !== undefined && target.department_id !== expectedDepartmentId) {
-    res.status(409).json({ error: 'Department assignment changed. Review the latest assignment before saving again.' });
-    return;
-  }
-  if (!db.prepare('SELECT id FROM departments WHERE id = ?').get(departmentId)) {
-    res.status(404).json({ error: 'Selected department not found.' });
-    return;
-  }
-  if (target.department_id !== departmentId) {
-    const saved = db.transaction(() => {
-      const update = db.prepare('UPDATE users SET department_id = ?, token_version = token_version + 1 WHERE id = ? AND department_id IS ?')
-        .run(departmentId, id, target.department_id);
-      if (!update.changes) return false;
+  const { departmentId, expectedDepartmentId, expectedDepartmentRevision, expectedRevision } = parsed.data;
+  const conflict = db.transaction(() => {
+    const target = db.prepare('SELECT id, username, role, department_id, token_version FROM users WHERE id = ?').get(id) as
+      (AccountVersion & { role: UserRole; department_id: number | null }) | undefined;
+    if (!target) return { status: 404, error: 'Operator account not found.' };
+    if (!isDepartmentScopedRole(target.role)) return { status: 400, error: 'This role has enterprise-wide access.' };
+    if ((expectedDepartmentId !== undefined && target.department_id !== expectedDepartmentId) ||
+        (expectedRevision && expectedRevision !== accessRevision(target))) {
+      return { status: 409, error: 'Account changed. Review the latest assignment before saving again.' };
+    }
+    const problem = checkAccessDepartment(departmentId, expectedDepartmentRevision);
+    if (problem) return problem;
+    if (target.department_id !== departmentId) {
+      db.prepare('UPDATE users SET department_id = ?, token_version = token_version + 1 WHERE id = ?').run(departmentId, id);
       logAudit(req.user!.username, 'ASSIGN_USER_DEPARTMENT', 'users', id,
         `${target.username} department changed from ${target.department_id ?? 'unassigned'} to ${departmentId}`);
-      return true;
-    }).immediate();
-    if (!saved) {
-      res.status(409).json({ error: 'Department assignment changed. Review the latest assignment before saving again.' });
-      return;
     }
+  }).immediate();
+  if (conflict) {
+    res.status(conflict.status).json({ error: conflict.error });
+    return;
   }
   res.json({ departmentId });
 });
@@ -9435,37 +9447,35 @@ apiRouter.patch('/admin/users/:id/toggle', requireAuth, requireRole('Super Admin
     res.status(400).json({ error: 'Invalid user ID' });
     return;
   }
-  const target = db.prepare('SELECT id, username, role, active FROM users WHERE id = ?').get(id) as
-    | { id: number; username: string; role: string; active: number }
-    | undefined;
-  if (!target) {
-    res.status(404).json({ error: 'Operator account not found' });
-    return;
-  }
-  if (req.user && req.user.id === target.id) {
+  if (req.user!.id === id) {
     res.status(409).json({ error: 'You cannot deactivate your own active administrator session.' });
     return;
   }
   // Inverting the stored flag can restore access after a duplicate deactivation.
-  const parsed = z.object({ active: z.boolean() }).strict().safeParse(req.body);
+  const parsed = z.object({ active: z.boolean(), expectedRevision: reviewedRevision }).strict().safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Specify the desired active status. Refresh the page and try again.' });
     return;
   }
-  const { active } = parsed.data;
-  const saved = db.transaction(() => {
-    const changed = db.prepare(`UPDATE users SET active = ?, token_version = token_version + 1
-      WHERE id = ? AND active != ? AND (? = 1 OR role != 'Super Administrator'
-        OR EXISTS (SELECT 1 FROM users WHERE role = 'Super Administrator' AND active = 1 AND id != ?))`)
-      .run(Number(active), id, Number(active), Number(active), id);
-    if (!changed.changes) {
-      return Boolean(db.prepare('SELECT 1 FROM users WHERE id = ? AND active = ?').get(id, Number(active)));
+  const { active, expectedRevision } = parsed.data;
+  const conflict = db.transaction(() => {
+    const target = db.prepare('SELECT id, username, role, active, token_version FROM users WHERE id = ?').get(id) as
+      (AccountVersion & { role: UserRole; active: number }) | undefined;
+    if (!target) return { status: 404, error: 'Operator account not found.' };
+    // Repeating a completed action is safe and must not revoke another session.
+    if (Boolean(target.active) === active) return;
+    if (expectedRevision && expectedRevision !== accessRevision(target)) {
+      return { status: 409, error: 'Account changed. Review the current access settings before trying again.' };
     }
+    if (!active && target.role === 'Super Administrator' &&
+        !db.prepare("SELECT 1 FROM users WHERE role='Super Administrator' AND active=1 AND id!=?").get(id)) {
+      return { status: 409, error: 'Cannot deactivate the last active Super Administrator account.' };
+    }
+    db.prepare('UPDATE users SET active = ?, token_version = token_version + 1 WHERE id = ?').run(Number(active), id);
     logAudit(req.user!.username, 'TOGGLE_USER_ACTIVE', 'users', id, `${target.username} ${active ? 'activated' : 'deactivated'}`);
-    return true;
   }).immediate();
-  if (!saved) {
-    res.status(409).json({ error: 'Cannot deactivate the last active Super Administrator account.' });
+  if (conflict) {
+    res.status(conflict.status).json({ error: conflict.error });
     return;
   }
   res.json({ active });
