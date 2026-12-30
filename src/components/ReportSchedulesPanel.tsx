@@ -1,7 +1,7 @@
 import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 import { Plus, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { apiDownload, apiFetch, formatTimestamp } from '../lib/api.ts';
+import { ApiError, apiDownload, apiFetch, formatTimestamp, newRequestKey } from '../lib/api.ts';
 import type { ReportScheduleRun, ReportSettings, SavedReport } from '../types/smdr.ts';
 
 export interface ReportSchedule {
@@ -158,6 +158,8 @@ export function ReportSchedulesPanel({
   const hasDraft = Boolean(newRecipients || preset !== 'monthly' || name !== monthly ||
     frequency !== 'monthly' || format !== 'pdf');
   useUnsavedChanges(hasDraft || editing?.draft !== editing?.recipients, 'schedule-recipients');
+  const pendingRuns = useRef(new Map<number, { key: string; revision: string }>());
+  const changing = useRef(false);
   const [busy, setBusy] = useState<number>();
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -184,7 +186,8 @@ export function ReportSchedulesPanel({
   }
 
   async function change(id: number, task: () => Promise<string | { error: string }>) {
-    if (waiting) return;
+    if (waiting || changing.current) return;
+    changing.current = true;
     setBusy(id);
     setError('');
     setMessage('');
@@ -199,7 +202,10 @@ export function ReportSchedulesPanel({
     // failures separate so they cannot hide the result of the mutation.
     try {
       await reload();
+    } catch {
+      setError('Could not refresh schedules. Check the run history before trying again.');
     } finally {
+      changing.current = false;
       setBusy(undefined);
     }
   }
@@ -247,16 +253,31 @@ export function ReportSchedulesPanel({
 
   function run(schedule: ReportSchedule) {
     void change(schedule.id, async () => {
-      const result = await apiFetch<Pick<ReportScheduleRun, 'status' | 'error'>>(
-        `/api/v1/reports/schedules/${schedule.id}/run`, {
-          method: 'POST', body: JSON.stringify({ expectedRecipients: schedule.recipients, expectedRevision: schedule.revision }),
+      const prior = pendingRuns.current.get(schedule.id);
+      const requestKey = prior?.revision === schedule.revision ? prior.key : newRequestKey();
+      pendingRuns.current.set(schedule.id, { key: requestKey, revision: schedule.revision });
+      let result: Pick<ReportScheduleRun, 'status' | 'error'> & { replayed?: boolean };
+      try {
+        result = await apiFetch<typeof result>(`/api/v1/reports/schedules/${schedule.id}/run`, {
+          method: 'POST', body: JSON.stringify({ requestKey, expectedRecipients: schedule.recipients,
+            expectedRevision: schedule.revision }),
         });
+      } catch (err) {
+        if (err instanceof ApiError && err.status < 500 && err.status !== 408) {
+          pendingRuns.current.delete(schedule.id);
+          throw err;
+        }
+        setHistoryId(schedule.id);
+        onDeliveryActivity();
+        return { error: `Could not confirm “${schedule.name}”. Retry this run to check its result without sending twice.` };
+      }
+      if (result.status !== 'running' && result.status !== 'exported') pendingRuns.current.delete(schedule.id);
       setHistoryId(schedule.id);
       onDeliveryActivity();
       if (result.status === 'failed' || result.status === 'interrupted') {
         return { error: `“${schedule.name}” failed. ${result.error || 'Check the run history.'}` };
       }
-      return `“${schedule.name}” · ${runLabels[result.status] ?? result.status}`;
+      return `“${schedule.name}” · ${runLabels[result.status] ?? result.status}${result.replayed ? " · Existing run retrieved" : ""}`;
     });
   }
 
@@ -364,7 +385,9 @@ export function ReportSchedulesPanel({
                 <button type="button" className={button} disabled={waiting || editing?.id === s.id || (s.invalid_settings && !s.enabled)}
                   onClick={() => update(s, { enabled: !s.enabled })}>{s.enabled ? 'Pause' : 'Resume'}</button>
                 <button type="button" className={button} disabled={waiting || editing?.id === s.id || s.invalid_settings}
-                  onClick={() => run(s)}>Run now</button>
+                  onClick={() => run(s)}>
+                  {pendingRuns.current.get(s.id)?.revision === s.revision ? 'Retry run' : 'Run now'}
+                </button>
               </> : <button type="button" className={button} disabled={waiting || editing?.id === s.id || s.invalid_settings}
                 onClick={() => update(s, { activateExecution: true, enabled: true })}>Enable runs</button>}
             </div>

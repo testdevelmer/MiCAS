@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { ApiError, apiFetch, formatPhp } from '../lib/api.ts';
+import { ApiError, apiFetch, formatPhp, newRequestKey } from '../lib/api.ts';
 import { localIsoDate, localYearMonth, parseServerUtcDate } from '../lib/date.ts';
 import type { CallFilterPreset, UserRole } from '../types/smdr.ts';
 import {
@@ -1110,8 +1110,7 @@ export function AccountingTariffsView({
       const payload = JSON.stringify(data);
       const prior = adjustmentRetries.current.get(id);
       // Keep the same key until the server confirms this draft, even across period switches.
-      const requestKey = prior?.payload === payload ? prior.key :
-        Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+      const requestKey = prior?.payload === payload ? prior.key : newRequestKey();
       adjustmentRetries.current.set(id, { payload, key: requestKey });
       const receipt = await apiFetch<{ replayed?: boolean }>('/api/v1/accounting/adjustments', {
         method: 'POST', body: JSON.stringify({ ...data, requestKey }),

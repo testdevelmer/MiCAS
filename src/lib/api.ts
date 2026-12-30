@@ -2,6 +2,11 @@ let sessionGeneration = 0;
 let memoryToken: string | null = null;
 let unauthorizedHandler: (() => void) | null = null;
 
+// getRandomValues also works on installations served over a local HTTP network.
+export function newRequestKey(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 export function setAuthToken(token: string | null): void {
   // A cookie-only session and a signed-out workspace both have a null token.
   sessionGeneration++;

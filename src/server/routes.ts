@@ -8751,6 +8751,10 @@ apiRouter.get('/reports/schedules/:id/runs', requireAuth, manageReportSchedules,
     res.status(400).json({ error: 'Invalid report schedule ID.' });
     return;
   }
+  if (!getReportSchedule(id)) {
+    res.status(404).json({ error: 'Report schedule not found.' });
+    return;
+  }
   const rows = db.prepare(`SELECT runs.*, jobs.file_name FROM report_schedule_runs runs
     LEFT JOIN report_jobs jobs ON jobs.id = runs.job_id
     WHERE runs.schedule_id = ? ORDER BY runs.id DESC LIMIT 100`)
@@ -8791,6 +8795,7 @@ apiRouter.post('/reports/schedules/:id/run', requireAuth, manageReportSchedules,
     return;
   }
   const input = z.object({
+    requestKey: z.string().regex(/^[a-f0-9]{32}$/).optional(),
     expectedRecipients: z.string().optional(),
     expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   }).safeParse(req.body ?? {});
@@ -8798,8 +8803,26 @@ apiRouter.post('/reports/schedules/:id/run', requireAuth, manageReportSchedules,
     res.status(400).json({ error: 'Invalid schedule run request.' });
     return;
   }
-  const runId = await runReportSchedule(id, true, new Date(), { ...input.data, requestedBy: req.user!.username });
+  const { requestKey, ...review } = input.data;
+  // Reuse the scheduler's unique (schedule_id, run_key) claim. A lost HTTP
+  // response must not submit the same message to the transport twice.
+  const manualKey = requestKey ? 'manual:' + snapshotRevision([req.user!.id, requestKey]) : undefined;
+  const runId = await runReportSchedule(id, true, new Date(), { ...review, manualKey, requestedBy: req.user!.username });
   if (!runId) {
+    if (manualKey) {
+      const previous = db.prepare(`SELECT id AS runId, status, error, finished_at FROM report_schedule_runs
+        WHERE schedule_id = ? AND run_key = ?`).get(id, manualKey) as
+        { runId: number; status: string; error: string | null; finished_at: string | null } | undefined;
+      if (previous) {
+        const { finished_at, ...receipt } = previous;
+        res.status(finished_at ? 200 : 202).json({ ...receipt, replayed: true });
+        return;
+      }
+    }
+    if (!getReportSchedule(id)) {
+      res.status(404).json({ error: 'Report schedule not found.' });
+      return;
+    }
     if (db.prepare('SELECT 1 FROM report_schedule_runs WHERE schedule_id = ? AND finished_at IS NULL').get(id)) {
       res.status(409).json({ error: 'A run for this schedule is already in progress.' });
       return;

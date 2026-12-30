@@ -1100,7 +1100,17 @@ def check_ui(page, url, password, layouts=False):
     expect(panel.get_by_role("alert")).to_contain_text("Schedule settings changed")
     expect(schedule).to_contain_text("monthly")
     assert page.request.get(schedule_api + "/runs", headers=headers).json()["runs"] == []
+    # Lose the receipt only after the real scheduler commits its export.
+    def lose_run_receipt(route):
+        assert route.fetch().status == 201
+        route.fulfill(status=502, body="Gateway unavailable")
+    page.route(schedule_api + "/run", lose_run_receipt, times=1)
     schedule.get_by_role("button", name="Run now").click()
+    expect(panel.get_by_role("alert")).to_contain_text("without sending twice")
+    with page.expect_response(schedule_api + "/run") as recovered:
+        schedule.get_by_role("button", name="Retry run").click()
+    assert recovered.value.status == 200 and recovered.value.json()["replayed"]
+    assert len(page.request.get(schedule_api + "/runs", headers=headers).json()["runs"]) == 1
     expect(panel.get_by_role("status").first).to_contain_text("Export only")
     history = schedule.get_by_role("region", name="Run history")
     expect(history).to_contain_text("Export only · Mail not configured")

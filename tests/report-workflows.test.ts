@@ -691,3 +691,42 @@ it('rolls back schedule edits, manual runs and export files when audit logging f
   expect(db.prepare("SELECT username FROM audit_logs WHERE action='GENERATE_REPORT' AND entity_id=?")
     .pluck().get(String(jobId))).toBe('report-test');
 });
+
+it('replays a lost manual receipt without submitting mail, exporting or auditing twice', async () => {
+  const { id } = await (await post('/reports/schedules', {
+    name: 'Receipt test', reportType: 'daily_usage', frequency: 'daily', format: 'csv',
+    recipients: 'receipt@example.invalid', enabled: false, activateExecution: true,
+  })).json();
+  const url = '/reports/schedules/' + id + '/run';
+  const mail = path.join(dataDir, 'receipt.log');
+  const transport = path.join(dataDir, 'capture-receipts');
+  fs.writeFileSync(transport, '#!/bin/sh\ncat >> "$MICAS_TEST_TRANSPORT_LOG"\n', { mode: 0o700 });
+  vi.stubEnv('SMDR_REPORT_SENDMAIL', transport);
+  vi.stubEnv('SMDR_REPORT_FROM', 'micas@example.invalid');
+  vi.stubEnv('MICAS_TEST_TRANSPORT_LOG', mail);
+  try {
+    const request = { requestKey: 'ab'.repeat(16) };
+    const first = await post(url, request);
+    expect(first.status).toBe(201);
+    const receipt = await first.json();
+    expect(receipt.status).toBe('completed');
+    const retry = await post(url, request);
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual({ ...receipt, replayed: true });
+    expect((await post(url, { requestKey: 'invalid' })).status).toBe(400);
+    expect((await post(url, { ...request, expectedRecipients: 'old@example.invalid' })).status).toBe(409);
+    expect(fs.readFileSync(mail, 'utf8').match(/^To: receipt@example.invalid/gm)).toHaveLength(1);
+    expect(db.prepare('SELECT job_id FROM report_schedule_runs WHERE schedule_id=?').all(id)).toHaveLength(1);
+    expect(db.prepare("SELECT id FROM audit_logs WHERE action='RUN_REPORT_SCHEDULE' AND entity_id=?").all(String(id))).toHaveLength(1);
+    expect((await post(url, { requestKey: 'cd'.repeat(16) })).status).toBe(201);
+    expect(fs.readFileSync(mail, 'utf8').match(/^To: receipt@example.invalid/gm)).toHaveLength(2);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it('reports missing schedules consistently for manual runs and history', async () => {
+  const missing = '/reports/schedules/999999';
+  expect((await fetch(base + missing + '/runs', { headers })).status).toBe(404);
+  expect((await post(missing + '/run', {})).status).toBe(404);
+});

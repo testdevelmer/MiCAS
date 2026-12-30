@@ -183,6 +183,7 @@ interface ScheduleReview {
   expectedRecipients?: string;
   expectedRevision?: string;
   requestedBy?: string;
+  manualKey?: string;
 }
 
 export function runReportSchedule(
@@ -192,7 +193,7 @@ export function runReportSchedule(
 }
 
 async function executeReportSchedule(
-  scheduleId: number, manual: boolean, now: Date, { expectedRecipients, expectedRevision, requestedBy }: ScheduleReview,
+  scheduleId: number, manual: boolean, now: Date, { expectedRecipients, expectedRevision, requestedBy, manualKey }: ScheduleReview,
 ) {
   const schedule = getReportSchedule(scheduleId);
   if (!schedule) return null;
@@ -222,7 +223,7 @@ async function executeReportSchedule(
   if (!manual && activated && activated > period.dueAt) return null;
   // Older automatic runs used just the start date. Two cadences can share
   // that date, so honor legacy claims only for exactly the same period.
-  const runKey = manual ? randomUUID() : `${period.startDate}/${period.endDate}`;
+  const runKey = manual ? (manualKey ?? randomUUID()) : `${period.startDate}/${period.endDate}`;
   if (!manual && db.prepare(`SELECT 1 FROM report_schedule_runs
     WHERE schedule_id = ? AND run_key IN (?, ?) AND end_date = ?`)
     .get(schedule.id, runKey, period.startDate, period.endDate)) return null;
