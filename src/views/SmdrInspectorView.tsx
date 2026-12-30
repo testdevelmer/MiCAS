@@ -320,7 +320,7 @@ export function SmdrInspectorView({
         docTop += node.offsetTop;
         node = node.offsetParent as HTMLElement | null;
       }
-      const nextHeight = Math.max(320, Math.floor(targetBottom - docTop));
+      const nextHeight = Math.max(420, Math.floor(targetBottom - docTop));
       el.style.setProperty('--raw-panel-height', `${nextHeight}px`);
     };
 
@@ -640,7 +640,7 @@ export function SmdrInspectorView({
       {subTab === 'raw' && dataReady && (
         <div
           ref={rawGridRef}
-          className="grid grid-cols-1 lg:grid-cols-12 gap-4 ui-view-enter lg:h-[var(--raw-panel-height)] lg:min-h-[320px] lg:-mb-[14px]"
+          className="grid grid-cols-1 lg:grid-cols-12 gap-4 ui-view-enter lg:h-[var(--raw-panel-height)] lg:min-h-[420px] lg:-mb-[14px]"
         >
           <div className="lg:col-span-4 glass-panel rounded-[18px] overflow-hidden flex flex-col min-h-0">
             <div className="px-4 py-3 border-b border-[var(--glass-line)] flex items-center justify-between shrink-0">
@@ -671,10 +671,10 @@ export function SmdrInspectorView({
                       }`}
                     >
                       <div className="flex items-center justify-between font-mono text-[11px] text-slate-600 dark:text-slate-400">
-                        <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        <span className="min-w-0 [overflow-wrap:anywhere] font-semibold text-slate-900 dark:text-slate-100">
                           #{r.id} · {r.pbx_name}
                         </span>
-                        <span>{r.record_length} chars</span>
+                        <span className="shrink-0 ml-2">{r.record_length} chars</span>
                       </div>
                       <div className="text-[11px] font-mono truncate text-slate-700 dark:text-slate-300">
                         {r.raw_text}
@@ -686,7 +686,7 @@ export function SmdrInspectorView({
             </div>
           </div>
 
-          <div className="lg:col-span-8 min-w-0 glass-panel rounded-[18px] p-5 flex flex-col gap-4 min-h-0">
+          <div className="lg:col-span-8 min-w-0 glass-panel rounded-[18px] p-5 flex flex-col gap-4 min-h-0 lg:overflow-y-auto">
             {!selectedRaw ? (
               <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">
                 Select a raw SMDR capture from the left to inspect its byte-level field breakdown.
@@ -695,7 +695,7 @@ export function SmdrInspectorView({
               <>
                 <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
                   <div>
-                    <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    <h2 className="text-sm [overflow-wrap:anywhere] font-semibold text-slate-900 dark:text-slate-100">
                       Capture #{selectedRaw.id} · {selectedRaw.pbx_name} ({selectedRaw.record_length} chars)
                     </h2>
                     <div className="text-xs text-slate-600 dark:text-slate-400 font-mono mt-0.5">
@@ -781,7 +781,7 @@ export function SmdrInspectorView({
                 })()}
 
                 {inspectSpec && (
-                  <div tabIndex={0} role="region" aria-label="SMDR extracted field slices table" className="overflow-x-auto overflow-y-auto max-h-72 lg:max-h-none lg:flex-1 min-h-0">
+                  <div tabIndex={0} role="region" aria-label="SMDR extracted field slices table" className="overflow-x-auto overflow-y-auto max-h-72 lg:max-h-none lg:flex-1 lg:min-h-36">
                     <table className="w-full text-xs">
                       <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b sticky top-0">
                         <tr>
@@ -950,7 +950,7 @@ export function SmdrInspectorView({
                 return (
                   <div key={err.id} className="p-4 space-y-2 [overflow-wrap:anywhere]">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="font-semibold">
+                      <div className="font-semibold [overflow-wrap:anywhere]">
                         {err.pbx_name} · {err.error_code} · Length {err.record_length} chars
                         {err.import_year ? ` · Import Year ${err.import_year}` : ''}
                         {err.import_start_date && err.import_end_date
@@ -1303,7 +1303,7 @@ export function SmdrInspectorView({
             <h2 id="overlap-decision-title" className="font-semibold">
               {decision.post ? 'Post a repeat call?' : 'Dismiss this duplicate?'}
             </h2>
-            <p>{decision.item.pbx_name} · Capture #{decision.item.raw_record_id}</p>
+            <p className="[overflow-wrap:anywhere]">{decision.item.pbx_name} · Capture #{decision.item.raw_record_id}</p>
             <p className="text-xs">{decision.item.error_message}</p>
             {decision.post ? (
               <p>This may add another charge. The saved date and parser profile apply, regardless of the retry controls.</p>

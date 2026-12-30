@@ -1793,6 +1793,37 @@ def check_ui(page, url, password, layouts=False):
     live_pbx = page.get_by_label("PBX controller", exact=True)
     expect(live_pbx).to_contain_text("Test controller")
     expect(live_pbx.locator("option")).to_have_count(2)
+    live = page.get_by_role("region", name="Live verification")
+    button("Pause").click()
+    with page.expect_response("**/smdr/stream?*") as filtered:
+        live_pbx.select_option(label="Test controller")
+    assert "includeStorage=0" in filtered.value.url
+    selected_id = live_pbx.input_value()
+    expect(live).to_contain_text("No captures match")
+    page.route("**/smdr/stream?*", lambda route: route.fulfill(
+        status=503, json={"error": "Collector unavailable"}), times=1)
+    button("Refresh").click()
+    expect(live.get_by_role("alert")).to_contain_text("last successful update")
+    def without_controller(route):
+        data = route.fetch().json()
+        data["controllers"] = []
+        route.fulfill(json=data)
+    page.route("**/smdr/stream?*", without_controller, times=1)
+    button("Refresh").click()
+    expect(live_pbx.locator("option:checked")).to_have_text("Unavailable controller")
+    expect(live_pbx).to_have_value(selected_id)
+    expect(live.get_by_role("alert")).to_have_count(0)
+    def long_controller(route):
+        data = route.fetch().json()
+        data["controllers"][0]["name"] = "W" * 70
+        route.fulfill(json=data)
+    page.route("**/smdr/stream?*", long_controller, times=1)
+    live_pbx.select_option("all")
+    connections = live.get_by_role("list", name="Collector connections")
+    expect(connections).to_contain_text("W" * 70)
+    resize(320)
+    assert connections.evaluate("el => el.scrollWidth <= el.clientWidth")
+    resize(1440)
     page.get_by_role("tab", name="Raw vs Parsed").click()
     expect(page.get_by_text("No raw SMDR captures recorded yet.")).to_be_visible()
     page.get_by_role("tab", name="Import Capture").click()

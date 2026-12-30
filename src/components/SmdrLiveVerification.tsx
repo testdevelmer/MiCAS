@@ -86,6 +86,8 @@ function CaptureResult({ capture }: { capture: SmdrLiveCapture }) {
   );
 }
 
+const LIVE_LIMIT = 35;
+
 export function SmdrLiveVerification({
   siteFilter, refreshKey, canManageSmdr, burstSending, onEmitBurst,
 }: {
@@ -100,9 +102,10 @@ export function SmdrLiveVerification({
   const [pbxId, setPbxId] = useState('all');
   const [source, setSource] = useState('tcp');
   const [running, setRunning] = useState(true);
-  const [error, setError] = useState('');
+  const [failure, setFailure] = useState<{ filterKey: string; message: string } | null>(null);
   const lastSnapshot = useRef('');
   const filterKey = `${siteFilter}:${pbxId}:${source}`;
+  const error = failure?.filterKey === filterKey ? failure.message : '';
 
   useEffect(() => {
     setPbxId('all');
@@ -110,7 +113,7 @@ export function SmdrLiveVerification({
   }, [siteFilter]);
 
   useEffect(() => {
-    const query = new URLSearchParams({ limit: '35', pbxId, source });
+    const query = new URLSearchParams({ limit: String(LIVE_LIMIT), pbxId, source, includeStorage: '0' });
     if (siteFilter !== 'all') query.set('siteId', siteFilter);
     const requestKey = `${query}:${refreshKey}`;
     if (!running && lastSnapshot.current === requestKey) return;
@@ -125,14 +128,20 @@ export function SmdrLiveVerification({
         consecutiveErrors = 0;
         lastSnapshot.current = requestKey;
         setSnapshot({ filterKey, siteFilter, data: next });
-        setSelectedCapture((selected) => selected && selected.filterKey === filterKey
-          ? { filterKey, line: next.lines.find((line) => line.id === selected.line.id) ?? selected.line }
-          : null);
-        setError('');
+        setSelectedCapture(selected => {
+          if (!selected || selected.filterKey !== filterKey ||
+              !next.controllers.some(c => c.id === selected.line.pbx_id)) return null;
+          const current = next.lines.find(line => line.id === selected.line.id);
+          if (current) return { filterKey, line: current };
+          // A burst can push the pinned line out of the window. A shorter
+          // result or a missing line inside the window means it is gone.
+          return next.lines.length === LIVE_LIMIT && selected.line.id < next.lines[0].id ? selected : null;
+        });
+        setFailure(null);
       } catch (err) {
         if (!request.signal.aborted) {
           consecutiveErrors += 1;
-          setError(err instanceof Error ? err.message : 'Unable to load live captures.');
+          setFailure({ filterKey, message: err instanceof Error ? err.message : 'Unable to load live captures.' });
         }
       } finally {
         if (!request.signal.aborted && running) {
@@ -155,23 +164,26 @@ export function SmdrLiveVerification({
   const visibleControllers = pbxId === 'all' ? controllers : controllers.filter((c) => String(c.id) === pbxId);
   const lines = snapshot?.filterKey === filterKey ? snapshot.data.lines : null;
   const activeSelectedCapture = selectedCapture?.filterKey === filterKey ? selectedCapture.line : null;
-  const capture = activeSelectedCapture ?? lines?.at(-1);
+  const unavailable = pbxId !== 'all' && !visibleControllers.length;
+  const capture = unavailable ? null : activeSelectedCapture ?? lines?.at(-1);
+  const outsideWindow = activeSelectedCapture && !lines?.some(line => line.id === activeSelectedCapture.id);
   const emptyMessage = !lines
     ? (error ? null : 'Waiting for collector status and captures…')
+    : unavailable ? 'This controller is no longer available in this site selection. Choose another controller or All controllers.'
     : controllers.length ? 'No captures match this controller and source.' : 'No PBX controllers in this site selection.';
   const configuredProfile = controllers.find((controller) => controller.id === capture?.pbx_id)?.parser_profile;
   const profileMismatch = capture?.parsed?.recordType === 'call' && capture.detected_profile &&
     configuredProfile && configuredProfile !== 'auto' && configuredProfile !== capture.detected_profile;
 
   return (
-    <section aria-label="Live verification" className="glass-panel min-w-0 rounded-[18px] overflow-hidden ui-view-enter">
+    <section aria-label="Live verification" className="glass-panel min-w-0 rounded-[18px] overflow-hidden [overflow-wrap:anywhere] ui-view-enter">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--glass-line)] p-4">
         <div>
           <h2 className="flex items-center gap-2 text-sm font-semibold">
             <Terminal aria-hidden="true" className="h-4 w-4 text-[var(--dashboard-accent)]" /> Live verification
           </h2>
           <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
-            {running ? 'Updating every 2 seconds' : 'Updates paused'}
+            {!running ? 'Updates paused' : error ? 'Retrying connection…' : 'Updating every 2 seconds'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -180,6 +192,7 @@ export function SmdrLiveVerification({
             setSelectedCapture(null);
           }} className="glass-input max-w-52 rounded-[11px] px-2.5 py-1.5">
             <option value="all">All controllers</option>
+            {unavailable && <option value={pbxId} disabled>Unavailable controller</option>}
             {controllers.map((controller) => (
               <option key={controller.id} value={controller.id}>{controller.name}</option>
             ))}
@@ -208,7 +221,9 @@ export function SmdrLiveVerification({
         </div>
       </div>
 
-      {error && <p role="alert" className="px-4 pt-3 text-xs text-red-700 dark:text-red-300">Updates failed. {error}</p>}
+      {error && <p role="alert" className="px-4 pt-3 text-xs text-red-700 dark:text-red-300">
+        Updates failed. {error} {lines && 'Showing the last successful update.'} {running ? 'Retrying automatically.' : 'Choose Refresh to retry.'}
+      </p>}
       <div className="space-y-4 p-4">
         {visibleControllers.length > 0 && (
           <ul aria-label="Collector connections" className="grid max-h-64 gap-2 overflow-y-auto md:grid-cols-2">
@@ -272,6 +287,11 @@ export function SmdrLiveVerification({
                   {formatTimestamp(capture.received_at)} UTC · {capture.source_type} · {capture.record_length} characters
                   {' · '}Profile {capture.detected_profile ?? 'unmatched'}
                 </p>
+                {outsideWindow && (
+                  <p role="status" className="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                    Pinned snapshot outside the latest {LIVE_LIMIT} captures. Choose Follow latest to return to live results.
+                  </p>
+                )}
                 {profileMismatch && (
                   <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
                     Detected profile differs from the current controller setting ({configuredProfile}).
