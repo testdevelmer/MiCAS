@@ -745,6 +745,7 @@ def check_ui(page, url, password, layouts=False):
     expect(assigned).to_have_value("")
     depts = assigned.locator("option").evaluate_all("options => options.map(o => o.value).filter(Boolean)")
     assert len(depts) >= 3
+    expect(assigned.locator("option").nth(1)).to_contain_text(" · #" + depts[0])
     resize(320)
     account_form = page.get_by_role("form", name="Create operator account")
     expect(account_form.get_by_label("Username")).to_have_attribute("maxlength", "40")
@@ -762,16 +763,23 @@ def check_ui(page, url, password, layouts=False):
     with page.expect_response("**/admin/users/*/department") as changed:
         department.locator("..").get_by_role("button", name="Save").click()
     assert changed.value.ok and changed.value.request.post_data_json["expectedDepartmentId"] == int(depts[0])
+    assert len(changed.value.request.post_data_json["expectedDepartmentRevision"]) == 64
+    assert len(changed.value.request.post_data_json["expectedRevision"]) == 64
     expect(department).to_be_enabled()
     expect(assigned).to_have_value("")
     expect(department).to_have_value(depts[1])
     resize(1440)
     expect(department).to_have_value(depts[1])
     user_row = page.get_by_role("row").filter(has_text="scopecheck")
+    page.route("**/admin/overview?*", lambda route: route.fulfill(status=503, json={"error": "Overview offline"}), times=1)
     user_row.get_by_role("button", name="Deactivate").click()
     with page.expect_response("**/admin/users/*/toggle") as disabled:
         button("Deactivate user").click()
-    assert disabled.value.ok and disabled.value.request.post_data_json == {"active": False}
+    assert disabled.value.ok and disabled.value.request.post_data_json["active"] is False
+    assert len(disabled.value.request.post_data_json["expectedRevision"]) == 64
+    expect(page.get_by_text("Showing the last loaded account details.", exact=False)).to_be_visible()
+    expect(user_row.get_by_role("button", name="Deactivate")).to_be_disabled()
+    button("Retry overview").click()
     user_row.get_by_role("button", name="Activate", exact=True).click()
     expect(user_row.get_by_role("button", name="Deactivate")).to_be_enabled()
     # A second admin changes the same operator while the first is editing.

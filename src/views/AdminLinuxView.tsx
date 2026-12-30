@@ -103,14 +103,9 @@ interface AdminOverview {
     id: number;
     name: string;
     division: string;
-  }>;
-  auditLogs: Array<{
-    id: number;
-    username: string;
-    action: string;
-    entity_type: string;
-    details: string;
-    created_at: string;
+    site_id: number | null;
+    site_name: string | null;
+    revision: string;
   }>;
   backups: Array<{
     fileName: string;
@@ -169,6 +164,12 @@ const preferenceLabels: Record<keyof UserAppearance, string> = {
 type DefaultChanges = UserAppearance & { phoneSoundEnabled?: boolean };
 
 type Operator = AdminOverview['users'][number];
+type AccessDepartment = NonNullable<AdminOverview['departments']>[number];
+
+function departmentLabel(dept: AccessDepartment) {
+  const site = dept.site_name?.trim() || (dept.site_id ? `Site #${dept.site_id}` : 'No site');
+  return `${dept.name} · ${site} · #${dept.id}`;
+}
 
 interface AdminLinuxViewProps {
   currentUserId: number;
@@ -242,7 +243,14 @@ export function AdminLinuxView({
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<UserRole>('Billing Administrator');
-  const [departmentId, setDepartmentId] = useState('');
+  const [newDepartment, setNewDepartment] = useState<AccessDepartment>();
+  const departmentId = newDepartment ? String(newDepartment.id) : '';
+  const departmentsById = new Map((data?.departments ?? []).map(d => [d.id, d]));
+  const newDepartmentStale = !!newDepartment && newDepartment.revision !== departmentsById.get(newDepartment.id)?.revision;
+  function departmentName(id?: number | null) {
+    const department = id && departmentsById.get(id);
+    return department ? departmentLabel(department) : id ? 'Unavailable' : 'Unassigned';
+  }
   const [password, setPassword] = useState('');
 
   // Backup & Restore state
@@ -255,7 +263,7 @@ export function AdminLinuxView({
   const [createError, setCreateError] = useState('');
   const [assigningDeptUserId, setAssigningDeptUserId] = useState<number | null>(null);
   const [togglingUserId, setTogglingUserId] = useState<number | null>(null);
-  const [confirmDeactivateUser, setConfirmDeactivateUser] = useState<{ id: number; username: string; fullName: string } | null>(null);
+  const [confirmDeactivateUser, setConfirmDeactivateUser] = useState<Operator | null>(null);
   const [downloadingFreshBackup, setDownloadingFreshBackup] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -299,6 +307,9 @@ export function AdminLinuxView({
   const [guidelineSearch, setGuidelineSearch] = useState('');
 
   const overviewRequest = useRef(0);
+  const overviewAbort = useRef<AbortController | null>(null);
+  const [overviewError, setOverviewError] = useState('');
+  const [overviewLoading, setOverviewLoading] = useState(false);
   const [retentionEdited, setRetentionEdited] = useState(false);
   const retentionRevision = useRef(0);
   const retentionConflict = Boolean(data && draftRevision !== data.retentionRevision);
@@ -328,29 +339,26 @@ export function AdminLinuxView({
     setRetentionNotice('');
   }
 
-  const [departmentDrafts, setDepartmentDrafts] = useState<Record<number, { original: number | null; value: string }>>({});
-  const changingAccess = assigningDeptUserId !== null || togglingUserId !== null;
+  const [departmentDrafts, setDepartmentDrafts] = useState<Record<number, { original: number | null; department: AccessDepartment; accessRevision: string }>>({});
+  const changingAccess = overviewLoading || !!overviewError || assigningDeptUserId !== null || togglingUserId !== null;
   useUnsavedChanges(Boolean(username || fullName || email || password || departmentId || resetNewPassword || resetConfirmPassword ||
     Object.keys(departmentDrafts).length || retentionEdited), 'admin-drafts');
 
   async function loadOverview() {
     const request = ++overviewRequest.current;
+    overviewAbort.current?.abort();
+    const controller = new AbortController();
+    overviewAbort.current = controller;
+    setOverviewLoading(true);
     const policyRevision = retentionRevision.current;
     const revision = themeRevision.current;
     try {
       // A preview scans historical records and disk captures. Only calculate it on request.
-      const res = await apiFetch<AdminOverview>('/api/v1/admin/overview');
+      const res = await apiFetch<AdminOverview>('/api/v1/admin/overview?includeAudit=0', { signal: controller.signal });
       if (request !== overviewRequest.current) return;
+      setOverviewError('');
       setData(res);
-      setDepartmentDrafts(drafts => {
-        const next = { ...drafts };
-        for (const operator of res.users) {
-          const draft = drafts[operator.id];
-          // A refresh can discover a concurrent assignment. Preserve an unresolved choice.
-          if (draft && draft.value === String(operator.department_id ?? '')) delete next[operator.id];
-        }
-        return next;
-      });
+      // Preserve drafts until a successful save or an explicit conflict resolution.
       setArchives(res.archives ?? []);
       if (policyRevision === retentionRevision.current) {
         if (!retentionEdited) {
@@ -367,7 +375,9 @@ export function AdminLinuxView({
         onThemeChange(lastSavedTheme.current);
       }
     } catch (err) {
-      if (request === overviewRequest.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to load administration panel');
+      if (request === overviewRequest.current) setOverviewError(err instanceof Error ? err.message : 'Unable to load administration panel');
+    } finally {
+      if (request === overviewRequest.current) setOverviewLoading(false);
     }
   }
 
@@ -388,6 +398,7 @@ export function AdminLinuxView({
     void loadOverview();
     return () => {
       overviewRequest.current++;
+      overviewAbort.current?.abort();
       window.clearTimeout(themeTimer.current);
       themeRequest.current?.abort();
       pendingTheme.current = null;
@@ -527,7 +538,7 @@ export function AdminLinuxView({
 
   async function handleCreateUser(e: FormEvent) {
     e.preventDefault();
-    if (creatingUser) return;
+    if (creatingUser || changingAccess || newDepartmentStale) return;
     setNotice('');
     setErrorMsg('');
     setCreateError('');
@@ -545,7 +556,8 @@ export function AdminLinuxView({
           fullName,
           email,
           role,
-          departmentId: requiresDepartment && departmentId ? Number(departmentId) : null,
+          departmentId: requiresDepartment ? newDepartment?.id : null,
+          expectedDepartmentRevision: requiresDepartment ? newDepartment?.revision : undefined,
           password,
         }),
       });
@@ -553,11 +565,12 @@ export function AdminLinuxView({
       setFullName('');
       setEmail('');
       setPassword('');
-      setDepartmentId('');
+      setNewDepartment(undefined);
       setNotice('Operator account created.');
       void loadOverview();
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : 'Failed to create operator account');
+      if (requiresDepartment && err instanceof ApiError && [404, 409].includes(err.status)) await loadOverview();
     } finally {
       setCreatingUser(false);
     }
@@ -566,30 +579,32 @@ export function AdminLinuxView({
   function departmentForm(operator: Operator) {
     const { id, username, department_id } = operator;
     const draft = departmentDrafts[id];
-    const selected = draft?.value ?? String(department_id ?? '');
-    const conflict = draft && draft.original !== (department_id ?? null);
-    if (conflict) {
-      const departmentName = (value: number | null) =>
-        data?.departments?.find(dept => dept.id === value)?.name ?? (value ? 'Unavailable' : 'Unassigned');
+    const selected = String(draft?.department.id ?? department_id ?? '');
+    const proposed = departmentsById.get(Number(selected));
+    if (draft && (draft.original !== (department_id ?? null) || draft.accessRevision !== operator.accessRevision ||
+        draft.department.revision !== proposed?.revision)) {
       return (
-        <div className="mt-1 text-xs whitespace-normal break-words space-y-1">
-          <p role="alert">Department changed to <strong>{departmentName(department_id ?? null)}</strong>.
-            Your selection was <strong>{departmentName(Number(selected))}</strong>.</p>
+        <div className="mt-1 text-xs whitespace-normal [overflow-wrap:anywhere] space-y-1">
+          <p role="alert">Access details changed. Current department <strong>{departmentName(department_id)}</strong>.
+            Your selection was <strong>{departmentLabel(draft.department)}</strong>.
+            {proposed ? ` Latest option is ${departmentLabel(proposed)}.` : ' That department is no longer available.'}</p>
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={changingAccess} className="underline" onClick={() => {
               const next = { ...departmentDrafts };
               delete next[id];
               setDepartmentDrafts(next);
             }}>Use latest</button>
-            <button type="button" disabled={changingAccess} className="underline" onClick={() => {
-              setDepartmentDrafts({ ...departmentDrafts, [id]: { ...draft, original: department_id ?? null } });
+            <button type="button" disabled={changingAccess || !proposed} className="underline disabled:opacity-50" onClick={() => {
+              if (proposed) setDepartmentDrafts({ ...departmentDrafts, [id]: {
+                department: proposed, original: department_id ?? null, accessRevision: operator.accessRevision,
+              } });
             }}>Keep my selection</button>
           </div>
         </div>
       );
     }
     return (
-      <form onSubmit={event => assignDepartment(event, operator)} className="mt-1 flex items-center gap-2">
+      <form onSubmit={event => assignDepartment(event, operator)} className="mt-1 flex flex-wrap items-center gap-2">
         <select
           required
           name="department"
@@ -597,20 +612,22 @@ export function AdminLinuxView({
           value={selected}
           onChange={event => {
             const next = { ...departmentDrafts };
-            if (event.target.value === String(department_id ?? '')) delete next[id];
-            else next[id] = { value: event.target.value, original: department_id ?? null };
+            const department = departmentsById.get(Number(event.target.value));
+            if (!department || department.id === department_id) delete next[id];
+            else next[id] = { department, original: department_id ?? null, accessRevision: operator.accessRevision };
             setDepartmentDrafts(next);
           }}
           aria-label={`Department for ${username}`}
           className="glass-input rounded-lg px-2 py-1 flex-1 min-w-0 md:max-w-44"
         >
           <option value="">Assign department</option>
-          {data?.departments?.map(dept => <option key={dept.id} value={dept.id}>{dept.name}</option>)}
+          {data?.departments?.map(dept => <option key={dept.id} value={dept.id}>{departmentLabel(dept)}</option>)}
         </select>
         <button type="submit" disabled={changingAccess || !selected || selected === String(department_id ?? '')}
           className="text-[var(--dashboard-accent)] hover:underline shrink-0 disabled:opacity-50">
           {assigningDeptUserId === id ? 'Saving...' : 'Save'}
         </button>
+        {proposed && <span className="basis-full whitespace-normal [overflow-wrap:anywhere]">{departmentLabel(proposed)}</span>}
       </form>
     );
   }
@@ -620,14 +637,16 @@ export function AdminLinuxView({
     event.preventDefault();
     if (changingAccess) return;
     const draft = departmentDrafts[id];
-    if (!draft?.value) return;
-    const departmentId = Number(draft.value);
+    if (!draft) return;
     setAssigningDeptUserId(id);
     setNotice('');
     setErrorMsg('');
     try {
       await apiFetch(`/api/v1/admin/users/${id}/department`, {
-        method: 'PATCH', body: JSON.stringify({ departmentId, expectedDepartmentId: draft.original }),
+        method: 'PATCH', body: JSON.stringify({
+          departmentId: draft.department.id, expectedDepartmentId: draft.original,
+          expectedRevision: draft.accessRevision, expectedDepartmentRevision: draft.department.revision,
+        }),
       });
       setDepartmentDrafts(prev => {
         const next = { ...prev };
@@ -644,13 +663,13 @@ export function AdminLinuxView({
   }
 
   function activationControl(operator: Operator) {
-    const { id, username, active } = operator;
+    const { id, active } = operator;
     if (id === currentUserId) return <span className="text-slate-600 dark:text-slate-400">Your account</span>;
     return (
       <button type="button" disabled={changingAccess}
         onClick={() => {
-          if (active) setConfirmDeactivateUser({ id, username, fullName: operator.full_name });
-          else void setOperatorActive(id, username, true);
+          if (active) setConfirmDeactivateUser(operator);
+          else void setOperatorActive(operator, true);
         }}
         className={`text-xs font-medium hover:underline disabled:opacity-50 ${active
           ? 'text-red-700 dark:text-red-400' : 'text-emerald-700 dark:text-emerald-400'}`}
@@ -660,14 +679,14 @@ export function AdminLinuxView({
     );
   }
 
-  async function setOperatorActive(id: number, targetUsername: string, active: boolean) {
+  async function setOperatorActive({ id, username: targetUsername, accessRevision }: Operator, active: boolean) {
     if (changingAccess || id === currentUserId) return;
     setTogglingUserId(id);
     setNotice('');
     setErrorMsg('');
     try {
       const res = await apiFetch<{ active: boolean }>(`/api/v1/admin/users/${id}/toggle`, {
-        method: 'PATCH', body: JSON.stringify({ active }),
+        method: 'PATCH', body: JSON.stringify({ active, expectedRevision: accessRevision }),
       });
       setNotice(`Operator "${targetUsername}" is now ${res.active ? 'active' : 'inactive'}.`);
     } catch (err) {
@@ -710,7 +729,7 @@ export function AdminLinuxView({
 
   async function handleResetUserPassword(e: FormEvent) {
     e.preventDefault();
-    if (!resetTarget || resetSaving || resetConflict) return;
+    if (changingAccess || !resetTarget || resetSaving || resetConflict) return;
     setNotice('');
     setResetError('');
     if (resetNewPassword.length < 8) {
@@ -889,12 +908,13 @@ export function AdminLinuxView({
 
   const estimatedGiB = ((dailyRecords * 30 * retentionMonths * kbPerRecord * 1024) / 1073741824).toFixed(1);
 
-  if (!data && errorMsg) {
+  if (!data && overviewError) {
     return (
       <div role="alert" className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
-        <span>{errorMsg}</span>
+        <span>{overviewError}</span>
         <button
           type="button"
+          disabled={overviewLoading}
           onClick={loadOverview}
           className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
         >
@@ -904,7 +924,7 @@ export function AdminLinuxView({
     );
   }
 
-  if (!data) return <div className="text-xs text-slate-600 dark:text-slate-400">Loading administration panel...</div>;
+  if (!data) return <div role="status" className="text-xs text-slate-600 dark:text-slate-400">Loading administration panel...</div>;
 
   return (
     <div className="space-y-5">
@@ -952,6 +972,15 @@ export function AdminLinuxView({
         </div>
       )}
 
+      {overviewError && (
+        <div role="alert" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] flex flex-wrap items-center gap-2">
+          <span>Showing the last loaded account details. {overviewError}</span>
+          <button type="button" disabled={overviewLoading} onClick={loadOverview} className="glass-btn-secondary px-3 py-1.5 rounded-[11px]">
+            {overviewLoading ? 'Refreshing…' : 'Retry overview'}
+          </button>
+        </div>
+      )}
+
       {errorMsg && (
         <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
           {errorMsg}
@@ -987,7 +1016,7 @@ export function AdminLinuxView({
                     departmentForm(u)
                   ) : (
                     <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                      Department: {data.departments?.find((d) => d.id === u.department_id)?.name ?? 'Unassigned'}
+                      Department: {departmentName(u.department_id)}
                     </div>
                   ))}
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
@@ -1025,7 +1054,7 @@ export function AdminLinuxView({
                         {isDepartmentScopedRole(u.role) && (isSuperAdmin ? (
                           departmentForm(u)
                         ) : (
-                          <div>{data.departments?.find((d) => d.id === u.department_id)?.name ?? 'Unassigned'}</div>
+                          <div>{departmentName(u.department_id)}</div>
                         ))}
                       </td>
                       <td className="px-4 py-2 font-mono text-slate-600 dark:text-slate-400 tabular-nums whitespace-nowrap">
@@ -1104,7 +1133,7 @@ export function AdminLinuxView({
                   <select
                     disabled={creatingUser}
                     value={role}
-                    onChange={(e) => { setRole(e.target.value as UserRole); setDepartmentId(''); }}
+                    onChange={(e) => { setRole(e.target.value as UserRole); setNewDepartment(undefined); }}
                     className="glass-input w-full min-w-0 px-2.5 py-1.5 rounded-[11px]"
                   >
                     <option value="Super Administrator">Super Administrator</option>
@@ -1123,17 +1152,22 @@ export function AdminLinuxView({
                     <select
                       required
                       disabled={creatingUser}
-                      value={departmentId}
-                      onChange={(e) => setDepartmentId(e.target.value)}
+                      value={newDepartmentStale ? '' : departmentId}
+                      onChange={(e) => {
+                        setNewDepartment(departmentsById.get(Number(e.target.value)));
+                        setCreateError('');
+                      }}
                       className="glass-input w-full min-w-0 px-2.5 py-1.5 rounded-[11px]"
                     >
                       <option value="">Select department</option>
                       {(data.departments ?? []).map((dept) => (
                         <option key={dept.id} value={String(dept.id)}>
-                          {dept.name}
+                          {departmentLabel(dept)}
                         </option>
                       ))}
                     </select>
+                    {newDepartmentStale && <span role="alert">Department changed. Select the department again.</span>}
+                    {newDepartment && !newDepartmentStale && <span className="[overflow-wrap:anywhere]">{departmentLabel(newDepartment)}</span>}
                   </label>
                 )}
                 <label className="grid min-w-0 gap-1">
@@ -1152,7 +1186,7 @@ export function AdminLinuxView({
                 </label>
                 <button
                   type="submit"
-                  disabled={creatingUser}
+                  disabled={creatingUser || changingAccess || newDepartmentStale}
                   className="glass-btn-primary inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                 >
                   <UserPlus aria-hidden="true" className="w-3.5 h-3.5" />
@@ -2314,7 +2348,7 @@ export function AdminLinuxView({
               className="glass-btn-secondary px-3 py-2 rounded-[11px] font-medium">
               {resetConflict ? 'Close' : 'Cancel'}
             </button>
-            <button type="submit" disabled={resetSaving || resetConflict}
+            <button type="submit" disabled={changingAccess || resetSaving || resetConflict}
               className="glass-btn-primary px-3 py-2 rounded-[11px] font-semibold disabled:opacity-60">
               {resetSaving ? 'Resetting...' : 'Apply Password Reset'}
             </button>
@@ -2334,7 +2368,7 @@ export function AdminLinuxView({
             Deactivate operator account?
           </h2>
           <p className="text-xs text-slate-600 dark:text-slate-300 mt-1.5 leading-relaxed">
-            Deactivate <strong>{confirmDeactivateUser?.fullName || confirmDeactivateUser?.username}</strong>{' '}
+            Deactivate <strong>{confirmDeactivateUser?.full_name || confirmDeactivateUser?.username}</strong>{' '}
             (<span className="font-mono">{confirmDeactivateUser?.username}</span>)? They will lose access immediately
             until reactivated.
           </p>
@@ -2351,9 +2385,9 @@ export function AdminLinuxView({
           </button>
           <button
             type="button"
-            disabled={togglingUserId !== null}
+            disabled={changingAccess}
             onClick={() => {
-              if (confirmDeactivateUser) void setOperatorActive(confirmDeactivateUser.id, confirmDeactivateUser.username, false);
+              if (confirmDeactivateUser) void setOperatorActive(confirmDeactivateUser, false);
             }}
             className="px-3 py-1.5 rounded-[10px] text-xs font-medium bg-red-600 text-white hover:bg-red-700 disabled:opacity-60"
           >
