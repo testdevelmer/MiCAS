@@ -8516,7 +8516,26 @@ function isDepartmentReport(filtersJson: string, departmentId: number | null): b
   }
 }
 
-apiRouter.get('/reports/catalog', requireAuth, (req, res) => {
+// Database snapshots contain job metadata, but the files live separately.
+// Check only authorized rows, and recheck at download time.
+async function reportFilePath(name: string | null): Promise<string | null> {
+  if (!name || name !== path.basename(name) || name.includes('\\') || name.startsWith('.')) return null;
+  const file = path.resolve(REPORTS_DIR, name);
+  if (path.dirname(file) !== REPORTS_DIR) return null;
+  try {
+    return (await fs.promises.lstat(file)).isFile() ? file : null;
+  } catch {
+    return null;
+  }
+}
+
+async function withReportAvailability<T extends { file_name: string | null }>(rows: T[]) {
+  return Promise.all(rows.map(async row => ({
+    ...row, file_available: Boolean(await reportFilePath(row.file_name)),
+  })));
+}
+
+apiRouter.get('/reports/catalog', requireAuth, asyncHandler(async (req, res) => {
   const deptScope = getDepartmentScope(req.user);
   // Limit the visible archive after applying the same scope as downloads.
   const jobs = [];
@@ -8526,7 +8545,7 @@ apiRouter.get('/reports/catalog', requireAuth, (req, res) => {
     const recent = (deptScope.scoped
       ? db.prepare(`SELECT * FROM report_jobs WHERE ${REPORT_JOB_DEPARTMENT_SQL} = ? ORDER BY id DESC`).iterate(deptScope.departmentId)
       : db.prepare('SELECT * FROM report_jobs ORDER BY id DESC LIMIT 30').iterate()
-    ) as Iterable<{ filters_json: string }>;
+    ) as Iterable<{ filters_json: string; file_name: string | null }>;
     for (const job of recent) {
       if (deptScope.scoped && !isDepartmentReport(job.filters_json, deptScope.departmentId)) continue;
       jobs.push(job);
@@ -8547,10 +8566,10 @@ apiRouter.get('/reports/catalog', requireAuth, (req, res) => {
     groupOptions: REPORT_GROUP_OPTIONS,
     sites,
     departments,
-    jobs,
+    jobs: await withReportAvailability(jobs),
     schedules,
   });
-});
+}));
 
 // Older clients submit blank selectors and string IDs. Normalize them once
 // so previews, drill-downs and downloads all validate the same filters.
@@ -8744,7 +8763,7 @@ apiRouter.put('/reports/schedules/:id', requireAuth, manageReportSchedules, (req
   res.json({ ok: true, enabled });
 });
 
-apiRouter.get('/reports/schedules/:id/runs', requireAuth, manageReportSchedules, (req, res) => {
+apiRouter.get('/reports/schedules/:id/runs', requireAuth, manageReportSchedules, asyncHandler(async (req, res) => {
   const id = parsePositiveInt(req.params.id);
   if (!id) {
     res.status(400).json({ error: 'Invalid report schedule ID.' });
@@ -8757,7 +8776,7 @@ apiRouter.get('/reports/schedules/:id/runs', requireAuth, manageReportSchedules,
   const rows = db.prepare(`SELECT runs.*, jobs.file_name FROM report_schedule_runs runs
     LEFT JOIN report_jobs jobs ON jobs.id = runs.job_id
     WHERE runs.schedule_id = ? ORDER BY runs.id DESC LIMIT 100`)
-    .all(id) as Array<{ delivery_json: string; [key: string]: unknown }>;
+    .all(id) as Array<{ delivery_json: string; file_name: string | null; [key: string]: unknown }>;
   // The run stores the initial submission. The outbox tracks later automatic and manual attempts.
   const outcomes = db.prepare(`SELECT source_id, target, status, last_error, updated_at
     FROM notification_deliveries WHERE channel = 'smtp' AND event_type = 'report'
@@ -8766,7 +8785,7 @@ apiRouter.get('/reports/schedules/:id/runs', requireAuth, manageReportSchedules,
       source_id: string; target: string; status: string; last_error: string | null; updated_at: string;
     }>;
   const latest = new Map(outcomes.map(item => [`${item.source_id}:${item.target}`, item]));
-  res.json({ runs: rows.map(({ delivery_json, ...row }) => {
+  const runs = rows.map(({ delivery_json, ...row }) => {
     let deliveries: Array<{ recipient: string; status: string }> = [];
     try {
       const parsed = JSON.parse(delivery_json || '[]');
@@ -8784,8 +8803,9 @@ apiRouter.get('/reports/schedules/:id/runs', requireAuth, manageReportSchedules,
     const mailResult = ['completed', 'retrying', 'unconfigured'].includes(String(row.status)) ||
       (row.status === 'failed' && String(row.error).startsWith('Mail submission failed for '));
     return { ...row, ...(mailResult && deliveries.length ? scheduleMailOutcome(deliveries) : {}), deliveries };
-  }) });
-});
+  });
+  res.json({ runs: await withReportAvailability(runs) });
+}));
 
 apiRouter.post('/reports/schedules/:id/run', requireAuth, manageReportSchedules, asyncHandler(async (req, res) => {
   const id = parsePositiveInt(req.params.id);
@@ -8835,7 +8855,7 @@ apiRouter.post('/reports/schedules/:id/run', requireAuth, manageReportSchedules,
   res.status(201).json({ runId, ...outcome });
 }));
 
-apiRouter.get('/reports/:id/download', requireAuth, (req, res) => {
+apiRouter.get('/reports/:id/download', requireAuth, asyncHandler(async (req, res) => {
   const id = parsePositiveInt(req.params.id);
   if (!id) {
     res.status(400).json({ error: 'Invalid report job ID' });
@@ -8853,13 +8873,13 @@ apiRouter.get('/reports/:id/download', requireAuth, (req, res) => {
     res.status(403).json({ error: 'Insufficient permissions for this report artifact.' });
     return;
   }
-  const safePath = path.resolve(REPORTS_DIR, path.basename(job.file_name));
-  if (!isRegularFileInside(REPORTS_DIR, safePath)) {
+  const safePath = await reportFilePath(job.file_name);
+  if (!safePath) {
     res.status(404).json({ error: 'Report file missing' });
     return;
   }
-  res.download(safePath, path.basename(job.file_name));
-});
+  res.download(safePath, job.file_name);
+}));
 
 // Alerts
 apiRouter.get('/alerts/count', requireAuth, (req, res) => {

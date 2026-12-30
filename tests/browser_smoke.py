@@ -1115,7 +1115,13 @@ def check_ui(page, url, password, layouts=False):
     history = schedule.get_by_role("region", name="Run history")
     expect(history).to_contain_text("Export only · Mail not configured")
     expect(history).to_contain_text(address)
-    expect(history.get_by_role("button", name="Download export")).to_be_visible()
+    history_export = history.get_by_role("button", name="Download export")
+    expect(history_export).to_be_visible()
+    page.route("**/reports/*/download", lambda route: route.fulfill(
+        status=404, json={"error": "Report file missing"}), times=1)
+    history_export.click()
+    expect(history.get_by_text("Export file unavailable")).to_be_visible()
+    expect(history_export).to_have_count(0)
     assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
     page.route("**/reports/schedules/*/runs", lambda route: route.fulfill(
         status=503, json={"error": "History offline"}), times=1)

@@ -102,19 +102,23 @@ function RunHistory({ id, refreshKey }: { id: number; refreshKey: number }) {
                   <p>{run.start_date} to {run.end_date}</p>
                   <p className="app-muted">Started {formatTimestamp(run.started_at)} UTC</p>
                 </div>
-                {run.job_id && (
+                {run.job_id && !run.file_available && <span className="app-muted">Export file unavailable</span>}
+                {run.job_id && run.file_available && (
                   <button
                     type="button"
                     className={button}
-                    disabled={downloadingRunId === run.id}
+                    disabled={downloadingRunId !== null}
                     onClick={() => {
-                      if (downloadingRunId === run.id) return;
+                      if (downloadingRunId !== null) return;
                       const reqKey = activeKeyRef.current;
                       setDownloadError('');
                       setDownloadingRunId(run.id);
                       apiDownload(`/api/v1/reports/${run.job_id}/download`, run.file_name || 'scheduled-report')
                         .catch(err => {
                           if (activeKeyRef.current === reqKey) {
+                            if (err instanceof ApiError && err.status === 404) {
+                              setRuns(rows => rows?.map(row => row.id === run.id ? { ...row, file_available: false } : row));
+                            }
                             setDownloadError(err instanceof Error ? err.message : 'Unable to download export.');
                           }
                         })

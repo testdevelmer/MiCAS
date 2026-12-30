@@ -734,3 +734,31 @@ it('reports missing schedules consistently for manual runs and history', async (
   expect((await fetch(base + missing + '/runs', { headers })).status).toBe(404);
   expect((await post(missing + '/run', {})).status).toBe(404);
 });
+
+it('keeps unavailable exports in archive and history without offering a download', async () => {
+  const { id } = await (await post('/reports/schedules', {
+    name: 'Archived report', reportType: 'daily_usage', frequency: 'daily', format: 'csv',
+    recipients: 'archive@example.invalid', enabled: false, activateExecution: true,
+  })).json();
+  const fileName = 'restored_report.csv';
+  const jobId = db.prepare(`INSERT INTO report_jobs (report_type, format, filters_json, file_name, generated_by)
+    VALUES ('daily_usage', 'csv', '{}', ?, 'archive')`).run(fileName).lastInsertRowid;
+  db.prepare(`INSERT INTO report_schedule_runs (schedule_id, run_key, start_date, end_date, job_id, status, finished_at)
+    VALUES (?, 'restored', '2026-01-01', '2026-01-01', ?, 'completed', datetime('now'))`).run(id, jobId);
+  const check = async (available: boolean) => {
+    const catalog = await (await fetch(base + '/reports/catalog', { headers })).json();
+    const history = await (await fetch(base + '/reports/schedules/' + id + '/runs', { headers })).json();
+    expect(catalog.jobs[0]).toMatchObject({ id: jobId, file_name: fileName, file_available: available });
+    expect(history.runs[0]).toMatchObject({ job_id: jobId, file_name: fileName, file_available: available });
+    const response = await fetch(base + '/reports/' + jobId + '/download', { headers });
+    expect(response.status).toBe(available ? 200 : 404);
+    if (available) expect(await response.text()).toBe('Report content');
+  };
+  await check(false);
+  const file = path.join(REPORTS_DIR, fileName);
+  fs.writeFileSync(file, 'Report content');
+  await check(true);
+  fs.renameSync(file, file + '.old');
+  fs.symlinkSync(file + '.old', file);
+  await check(false);
+});

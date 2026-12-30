@@ -61,6 +61,7 @@ interface ReportJob {
   report_type: string;
   format: string;
   file_name: string | null;
+  file_available: boolean;
   row_count: number;
   generated_by: string;
   created_at: string;
@@ -597,7 +598,14 @@ export function ReportsAlertsView({
       await apiDownload(`/api/v1/reports/${file.jobId}/download`, file.fileName);
       if (!archive) setNotice(`Downloaded ${file.fileName}.`);
     } catch (err) {
-      setDownloadFailure({ file, archive, message: err instanceof Error ? err.message : 'Download failed.' });
+      if (err instanceof ApiError && err.status === 404) {
+        setJobs(current => current.map(job => job.id === file.jobId ? { ...job, file_available: false } : job));
+        const message = 'Export file unavailable. Generate a new export or restore the original file.';
+        if (archive) setDownloadFailure({ file, archive, message });
+        else setErrorMsg(message);
+      } else {
+        setDownloadFailure({ file, archive, message: err instanceof Error ? err.message : 'Download failed.' });
+      }
     } finally {
       setDownloading(undefined);
     }
@@ -1309,6 +1317,7 @@ export function ReportsAlertsView({
     startDate || endDate || departmentFilter || directionFilter || destinationFilter || trunkFilter || searchFilter.trim()
   );
 
+  const availableFiles = jobs.filter(job => job.file_available).length;
   const previewRows = preview?.rows.length;
   // Usage and cost rows are projected from combined in the same order. Keep
   // their drill filters even when all identifying columns have been hidden.
@@ -2234,7 +2243,7 @@ export function ReportsAlertsView({
             <div className="px-4 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold">Export archive</h2>
               {!catalogError && !catalogLoading && <span className="text-[11px] app-muted tabular-nums">
-                {jobs.length} {jobs.length === 1 ? 'file' : 'files'}
+                {availableFiles} {availableFiles === 1 ? 'file' : 'files'} available
               </span>}
             </div>
             {downloadFailure?.archive && <p role="alert" className="px-4 py-2 text-xs text-red-700 dark:text-red-300">
@@ -2253,10 +2262,11 @@ export function ReportsAlertsView({
               {jobs.map(j => (
                 <div key={j.id} className="px-4 py-3 flex flex-col @min-[440px]:flex-row @min-[440px]:items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="font-mono font-medium">{j.file_name || 'File unavailable'}</p>
+                    <p className="font-mono font-medium">{j.file_name || `Report #${j.id}`}</p>
                     <p className="app-muted tabular-nums">{j.row_count} rows · {j.format.toUpperCase()} · {j.generated_by} · {formatServerTime(j.created_at)}</p>
                   </div>
-                  {j.file_name && <button type="button" disabled={exporting} aria-label={`Download ${j.file_name}`}
+                  {!j.file_available && <span className="app-muted shrink-0">Export file unavailable</span>}
+                  {j.file_available && j.file_name && <button type="button" disabled={exporting} aria-label={`Download ${j.file_name}`}
                     onClick={() => j.file_name && void downloadFile({ jobId: j.id, fileName: j.file_name }, true)}
                     className="glass-btn-secondary px-3 py-2 rounded-[10px] shrink-0 disabled:opacity-60">
                     {downloading === j.id ? 'Downloading…' : 'Download'}
