@@ -8596,6 +8596,9 @@ async function withReportAvailability<T extends { file_name: string | null }>(ro
   })));
 }
 
+const accessDepartmentSql = `SELECT d.id, d.name, d.division, d.site_id, s.name AS site_name
+  FROM departments d LEFT JOIN sites s ON s.id = d.site_id`;
+
 apiRouter.get('/reports/catalog', requireAuth, asyncHandler(async (req, res) => {
   const deptScope = getDepartmentScope(req.user);
   // Limit the visible archive after applying the same scope as downloads.
@@ -8619,9 +8622,9 @@ apiRouter.get('/reports/catalog', requireAuth, asyncHandler(async (req, res) => 
   const sites = db.prepare('SELECT id, name, site_code FROM sites ORDER BY id ASC').all();
   const departments = deptScope.scoped
     ? deptScope.departmentId
-      ? db.prepare('SELECT id, name, division FROM departments WHERE id = ? ORDER BY name ASC').all(deptScope.departmentId)
+      ? db.prepare(accessDepartmentSql + ' WHERE d.id = ?').all(deptScope.departmentId)
       : []
-    : db.prepare('SELECT id, name, division FROM departments ORDER BY name ASC').all();
+    : db.prepare(accessDepartmentSql + ' ORDER BY d.name, s.name, d.id').all();
   res.json({
     catalog: REPORT_CATALOG,
     groupOptions: REPORT_GROUP_OPTIONS,
@@ -9215,8 +9218,6 @@ apiRouter.post(
 );
 
 // Administration, Users, Backups & Native Linux Deployment Console
-const accessDepartmentSql = `SELECT d.id, d.name, d.division, d.site_id, s.name AS site_name
-  FROM departments d LEFT JOIN sites s ON s.id = d.site_id`;
 const reviewedRevision = z.string().regex(/^[a-f0-9]{64}$/).optional();
 
 function checkAccessDepartment(id: number, expected?: string) {

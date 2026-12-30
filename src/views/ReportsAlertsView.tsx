@@ -1,3 +1,4 @@
+import { departmentLabel, type DepartmentOption } from '../lib/departmentLabel.ts';
 import { useClipboardFeedback } from '../lib/useClipboardFeedback.ts';
 import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
@@ -44,12 +45,6 @@ interface ReportSiteOption {
   id: number;
   name: string;
   site_code: string;
-}
-
-interface ReportDepartmentOption {
-  id: number;
-  name: string;
-  division: string;
 }
 
 interface ExportFile {
@@ -200,7 +195,7 @@ export function ReportsAlertsView({
   const [catalog, setCatalog] = useState<ReportItem[]>([]);
   const [groupOptions, setGroupOptions] = useState<ReportGroupOption[]>([]);
   const [reportSites, setReportSites] = useState<ReportSiteOption[]>([]);
-  const [departments, setDepartments] = useState<ReportDepartmentOption[]>([]);
+  const [departments, setDepartments] = useState<DepartmentOption[]>([]);
   const [jobs, setJobs] = useState<ReportJob[]>([]);
   const [catalogError, setCatalogError] = useState('');
   const [catalogLoading, setCatalogLoading] = useState(true);
@@ -431,7 +426,7 @@ export function ReportsAlertsView({
       catalog: ReportItem[];
       groupOptions?: ReportGroupOption[];
       sites?: ReportSiteOption[];
-      departments?: ReportDepartmentOption[];
+      departments?: DepartmentOption[];
       jobs: ReportJob[];
       schedules?: ReportSchedule[];
     }>('/api/v1/reports/catalog', { signal }).then(res => {
@@ -1327,6 +1322,8 @@ export function ReportsAlertsView({
     tierFilter === 'ALL' ? catalog : catalog.filter((item) => item.priority === tierFilter);
   const currentDef = catalog.find((item) => item.id === selectedReport);
   const tierDisplay: Record<string, string> = { P0: 'Core', P1: 'Standard', P2: 'Advanced' };
+  const selectedDepartment = departments.find(d => d.id === Number(departmentFilter));
+  const missingDepartment = !!departmentFilter && departmentFilter !== 'unassigned' && !selectedDepartment;
   const currentSiteLabel = reportSiteId === undefined
     ? 'all sites'
     : reportSites.find((site) => site.id === reportSiteId)?.name ?? `Site #${reportSiteId}`;
@@ -1729,9 +1726,10 @@ export function ReportsAlertsView({
                   />
                 </label>
 
-                <label className="flex flex-col gap-1">
+                <label className="flex min-w-0 flex-col gap-1">
                   <span className="text-[11px] text-slate-600 dark:text-slate-400">Department</span>
                   <select
+                    title={selectedDepartment && departmentLabel(selectedDepartment)}
                     value={departmentFilter}
                     onChange={e => setDepartmentFilter(e.target.value)}
                     className="glass-input px-2.5 py-1.5 rounded-[11px]"
@@ -1740,11 +1738,10 @@ export function ReportsAlertsView({
                     {!isDepartmentScopedRole(userRole) && (
                       <option value="unassigned">Unassigned</option>
                     )}
-                    {departments.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.name}
-                      </option>
-                    ))}
+                    {missingDepartment && <option value={departmentFilter} disabled>
+                      {catalogLoading ? 'Loading department…' : `Unavailable department #${departmentFilter}`}
+                    </option>}
+                    {departments.map(d => <option key={d.id} value={d.id}>{departmentLabel(d)}</option>)}
                   </select>
                 </label>
 

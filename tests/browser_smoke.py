@@ -1109,6 +1109,7 @@ def check_ui(page, url, password, layouts=False):
     assert created.value.post_data_json["filters"]["siteId"] == branch
     schedule = panel.get_by_role("article", name="Branch weekly")
     expect(schedule).to_contain_text("Branch · All departments")
+    expect(panel.get_by_role("button", name="Add schedule")).to_be_focused()
     # Another administrator changed the recipients while this editor was open.
     schedule_id = created.value.response().json()["id"]
     schedule_api = url + "/api/v1/reports/schedules/" + str(schedule_id)
@@ -1129,6 +1130,7 @@ def check_ui(page, url, password, layouts=False):
     expect(draft).to_be_focused()
     expect(schedule.get_by_role("button", name="Save recipients")).to_be_enabled()
     schedule.get_by_role("button", name="Cancel").click()
+    expect(schedule.get_by_role("button", name="Edit recipients")).to_be_focused()
     assert page.request.put(schedule_api, headers=headers, data={"recipients": "latest@example.invalid"}).ok
     schedule.get_by_role("button", name="Run now").click()
     expect(schedule.get_by_text("latest@example.invalid", exact=True)).to_be_visible()
@@ -1183,9 +1185,11 @@ def check_ui(page, url, password, layouts=False):
         status=503, json={"error": "History offline"}), times=1)
     history.get_by_role("button", name="Refresh history").click()
     expect(history.get_by_role("alert")).to_contain_text("History offline")
+    expect(history.get_by_role("button", name="Retry history")).to_be_focused()
     expect(history.get_by_text("No recorded runs.")).to_have_count(0)
     history.get_by_role("button", name="Retry history").click()
     expect(history).to_contain_text("Mail not configured")
+    expect(history.get_by_role("button", name="Refresh history")).to_be_focused()
     schedule.get_by_role("button", name="Close history").click()
     resize(1440)
     page.route("**/reports/saved", lambda route: route.fulfill(

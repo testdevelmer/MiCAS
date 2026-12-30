@@ -1,3 +1,4 @@
+import { departmentLabel } from '../lib/departmentLabel.ts';
 import { BACKUP_LIMIT, uploadLimitMessage } from '../lib/upload-limits.ts';
 import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
 import { WIZARD_STEPS, ACCEPTANCE_ITEMS, type CommissioningState } from '../lib/commissioning.ts';
@@ -165,11 +166,6 @@ type DefaultChanges = UserAppearance & { phoneSoundEnabled?: boolean };
 
 type Operator = AdminOverview['users'][number];
 type AccessDepartment = NonNullable<AdminOverview['departments']>[number];
-
-function departmentLabel(dept: AccessDepartment) {
-  const site = dept.site_name?.trim() || (dept.site_id ? `Site #${dept.site_id}` : 'No site');
-  return `${dept.name} · ${site} · #${dept.id}`;
-}
 
 interface AdminLinuxViewProps {
   currentUserId: number;

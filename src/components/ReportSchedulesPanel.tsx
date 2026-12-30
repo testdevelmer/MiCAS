@@ -1,3 +1,4 @@
+import { departmentLabel, type DepartmentOption } from '../lib/departmentLabel.ts';
 import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 import { Plus, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -26,7 +27,7 @@ interface Props {
   schedules: ReportSchedule[];
   catalogError: string;
   sites: { id: number; name: string }[];
-  departments: { id: number; name: string }[];
+  departments: DepartmentOption[];
   siteId?: number;
   reportType: string;
   reportName: string;
@@ -86,10 +87,11 @@ function RunHistory({ id, refreshKey }: { id: number; refreshKey: number }) {
     <section aria-label="Run history" className="glass-subsurface rounded-xl p-3 space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold">Run history</h3>
-        <button type="button" className={button} disabled={!runs && !error} onClick={() => setVersion(v => v + 1)}>
+        <button type="button" className={button} aria-disabled={!runs && !error} onClick={() => { if (runs || error) setVersion(v => v + 1); }}>
           <RefreshCw aria-hidden="true" className={`inline size-3 mr-1 ${!runs && !error ? 'animate-spin' : ''}`} />{error ? 'Retry history' : 'Refresh history'}
         </button>
       </div>
+      {runs && <span className="sr-only" role="status">{runs.length} scheduled runs loaded.</span>}
       {error ? <p className={errorStyle} role="alert">{error}</p> :
         !runs ? <p role="status">Loading run history…</p> :
         !runs.length ? <p>No recorded runs.</p> :
@@ -150,6 +152,9 @@ export function ReportSchedulesPanel({
   schedules, catalogError, sites, departments, siteId, reportType, reportName, current, saved, refreshKey, reload, onDeliveryActivity,
 }: Props) {
   const [adding, setAdding] = useState(false);
+  const addTrigger = useRef<HTMLButtonElement>(null);
+  const editTrigger = useRef<HTMLButtonElement | null>(null);
+  const restoreFocus = useRef<HTMLButtonElement | null>(null);
   const [preset, setPreset] = useState('monthly');
   const [name, setName] = useState(monthly);
   const [frequency, setFrequency] = useState('monthly');
@@ -169,6 +174,18 @@ export function ReportSchedulesPanel({
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const waiting = busy !== undefined || Boolean(catalogError);
+  useEffect(() => {
+    if (waiting || !restoreFocus.current) return;
+    const target = restoreFocus.current;
+    restoreFocus.current = null;
+    if (document.activeElement === document.body) target.focus();
+  }, [waiting, editing, adding]);
+
+  function closeRecipients() {
+    restoreFocus.current = editTrigger.current;
+    setEditing(undefined);
+  }
+
   function sourceFor(value: string) {
     const selected = saved.find(item => 'saved:' + item.id === value);
     const source = value === 'current' ? current : value.startsWith('saved:') ? selected?.filters :
@@ -181,6 +198,10 @@ export function ReportSchedulesPanel({
       signature: source ? JSON.stringify([template, settings]) : undefined };
   }
   const { selected, settings, template, signature } = sourceFor(preset);
+  const missingScope = settings && (
+    (settings.siteId !== undefined && !sites.some(site => site.id === settings.siteId)) ||
+    (typeof settings.departmentId === 'number' && !departments.some(dept => dept.id === settings.departmentId))
+  );
   const needsReview = settings && signature !== reviewed;
   const creation = { name: name.trim(), reportType: template, filters: settings, frequency,
     activateExecution: true, format, recipients: newRecipients.trim(), enabled: true };
@@ -189,8 +210,9 @@ export function ReportSchedulesPanel({
 
   function scope(site?: number | null, department?: ReportSettings['departmentId'] | null) {
     const location = site ? sites.find(s => s.id === site)?.name ?? `Site #${site}` : 'All sites';
+    const option = departments.find(d => d.id === department);
     const team = department === 'unassigned' ? 'Unassigned' : department
-      ? departments.find(d => d.id === department)?.name ?? `Department #${department}` : 'All departments';
+      ? (option ? departmentLabel(option) : `Unavailable department #${department}`) : 'All departments';
     return location + ' · ' + team;
   }
 
@@ -221,7 +243,7 @@ export function ReportSchedulesPanel({
 
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!settings || needsReview || changedAfterSave) return;
+    if (!settings || missingScope || needsReview || changedAfterSave) return;
     void change(0, async () => {
       const requestKey = unconfirmed?.key ?? newRequestKey();
       let receipt: { id: number; replayed?: boolean };
@@ -235,6 +257,7 @@ export function ReportSchedulesPanel({
         return { error: 'Save unconfirmed. Retry this save to check the result without creating a duplicate schedule.' };
       }
       setUnconfirmed(undefined);
+      restoreFocus.current = addTrigger.current;
       setAdding(false);
       setNewRecipients('');
       setFormat('pdf');
@@ -260,7 +283,7 @@ export function ReportSchedulesPanel({
         method: 'PUT', body: JSON.stringify({ ...changes, expectedRecipients, expectedRevision: schedule.revision }),
       });
       if (changes.recipients !== undefined) {
-        setEditing(undefined);
+        closeRecipients();
         onDeliveryActivity();
         return `Updated recipients for “${schedule.name}”.`;
       }
@@ -308,7 +331,7 @@ export function ReportSchedulesPanel({
           <h2 className="text-sm font-semibold">Scheduled reports</h2>
           <p className="app-muted">Runs at 06:00 in the enterprise time zone for the previous completed period.</p>
         </div>
-        <button type="button" className={button} disabled={waiting} aria-expanded={adding} onClick={() => {
+        <button type="button" ref={addTrigger} className={button} disabled={waiting} aria-expanded={adding} onClick={() => {
           if (!adding && !hasDraft) setReviewed(signature);
           setAdding(!adding);
         }}>
@@ -363,17 +386,20 @@ export function ReportSchedulesPanel({
           <div className="flex flex-wrap gap-3 items-center justify-between @min-[450px]:col-span-2">
             <p aria-live="polite" className="flex-1 min-w-32">{settings ? scope(settings.siteId, settings.departmentId) :
               preset === 'current' ? 'A valid preview is required.' : 'Choose an available saved report.'}</p>
-            <button type="submit" className={primary} disabled={!settings || needsReview || changedAfterSave || name.trim().length < 2}>
+            <button type="submit" className={primary} disabled={!settings || missingScope || needsReview || changedAfterSave || name.trim().length < 2}>
               {busy === 0 ? 'Saving…' : unconfirmed && !changedAfterSave ? 'Retry save' : 'Save schedule'}
             </button>
           </div>
+          {missingScope && <p role="alert" className={errorStyle + ' col-span-full'}>
+            This site or department is unavailable. Choose another report or update the filters.
+          </p>}
           {changedAfterSave && <div className="col-span-full flex flex-wrap items-center gap-2">
             <p role="alert">The earlier save may have succeeded. Check the schedule list before saving a different draft.</p>
             <button type="button" className={button} onClick={() => { setUnconfirmed(undefined); setError(''); }}>
               Treat as new schedule
             </button>
           </div>}
-          {needsReview && <div className="col-span-full flex flex-wrap items-center gap-2">
+          {!missingScope && needsReview && <div className="col-span-full flex flex-wrap items-center gap-2">
             <p role="alert">Report settings changed. Check the recipients before using {preset === 'current' ? reportName : name} for {scope(settings.siteId, settings.departmentId)}.</p>
             <button type="button" className={button} onClick={() => setReviewed(signature)}>Use updated settings</button>
           </div>}
@@ -406,7 +432,10 @@ export function ReportSchedulesPanel({
                 {historyId === s.id ? 'Close history' : 'History'}
               </button>
               <button type="button" className={button} disabled={waiting || editing !== undefined}
-                onClick={() => setEditing({ id: s.id, recipients: s.recipients, draft: s.recipients, revision: s.revision })}>Edit recipients</button>
+                onClick={event => {
+                  editTrigger.current = event.currentTarget;
+                  setEditing({ id: s.id, recipients: s.recipients, draft: s.recipients, revision: s.revision });
+                }}>Edit recipients</button>
               {s.configured ? <>
                 <button type="button" className={button} disabled={waiting || editing?.id === s.id || (s.invalid_settings && !s.enabled)}
                   onClick={() => update(s, { enabled: !s.enabled })}>{s.enabled ? 'Pause' : 'Resume'}</button>
@@ -438,7 +467,7 @@ export function ReportSchedulesPanel({
             </div>}
             <div className="flex gap-2 flex-wrap">
               <button type="submit" className={primary} disabled={waiting || editing.revision !== s.revision}>Save recipients</button>
-              <button type="button" className={button} disabled={busy !== undefined} onClick={() => setEditing(undefined)}>Cancel</button>
+              <button type="button" className={button} disabled={busy !== undefined} onClick={closeRecipients}>Cancel</button>
             </div>
           </form>}
           {historyId === s.id && <RunHistory id={s.id} refreshKey={refreshKey} />}
