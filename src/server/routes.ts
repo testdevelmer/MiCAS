@@ -4862,9 +4862,10 @@ apiRouter.post('/accounting/periods/:id/lock', requireAuth, requireRole('Billing
     ).run(id, period.start_date, period.end_date);
     const reconNote = summary.unreconciledPeriod
       ? ' (no carrier invoice reconciled)'
-      : summary.openDiscrepancyCount || summary.disputedCount || summary.skippedCount || summary.unknownSkippedBatches
+      : summary.openDiscrepancyCount || summary.disputedCount || summary.skippedCount || summary.unknownSkippedBatches || summary.changedItems || summary.unreviewedCalls
         ? ` (warning: ${summary.openDiscrepancyCount} open, ${summary.disputedCount} disputed reconciliation item(s), ` +
-          `${summary.skippedCount} skipped CSV row(s), ${summary.unknownSkippedBatches} batch(es) with unknown skipped count)`
+          `${summary.skippedCount} skipped CSV row(s), ${summary.unknownSkippedBatches} batch(es) with unknown skipped count, ` +
+          `${summary.unreviewedCalls} unreviewed call(s), ${summary.changedItems} changed item(s))`
         : ' (carrier reconciliation clean)';
     logAudit(
       req.user!.username,

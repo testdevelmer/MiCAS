@@ -721,3 +721,50 @@ it('migrates an older batch without inventing a zero skipped count or losing its
   expect(summary.unknownSkippedBatches).toBe(1);
   expect((await readQueue(url)).items).toEqual(original.items);
 });
+
+it('rejects foreign currency amounts, headers and mixed currency invoices before writing any rows', async () => {
+  expect(parseMoneyToCentavos('$9.50')).toBeNull();
+  expect(parseMoneyToCentavos('USD 9.50')).toBeNull();
+  for (const [charge, amount, currency] of [
+    ['Amount', 'USD 3.00', ''], ['Amount (USD)', '3.00', ''], ['Amount', '3.00', 'EUR'], ['Amount', '$3.00', ''],
+  ]) {
+    const csv = [`Timestamp,Called,Duration,${charge},Currency`,
+      '2026-11-01 10:00,09175550111,20,3.00,PHP', `2026-11-01 11:00,09175550112,20,${amount},${currency}`].join('\n');
+    const response = await fetch(base + '/accounting/reconciliation/invoices', {
+      method: 'POST', headers: reviewHeaders(), body: makeCsvForm(csv, 'currency.csv', {
+        billingPeriodId: String(periodId), providerName: 'Test', invoiceNumber: 'Currency',
+        mapping: JSON.stringify({ startedAtColumn: 'Timestamp', calledNumberColumn: 'Called',
+          durationColumn: 'Duration', chargeColumn: charge }),
+      }),
+    });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toContain('Philippine pesos');
+  }
+  expect(db.prepare('SELECT COUNT(*) FROM carrier_invoices').pluck().get()).toBe(0);
+});
+
+it('warns about late and rerated calls until matching is refreshed, excluding next-period calls', async () => {
+  const original = { key: 'rated', startedAt: '2026-11-01T10:00:00Z', calledParty: '09175550111',
+    durationSec: 20, baseCostCentavos: 300, subscriberChargeCentavos: 400 };
+  const call = insertCall(original);
+  const url = await reconcileLines(['2026-11-01 10:00,09175550111,20,3.00,One,,']);
+  const initial = (await readInvoiceSummary()).summary;
+  expect(initial).toMatchObject({ changedItems: 0, unreviewedCalls: 0, matchedCount: 1 });
+  for (const [key, startedAt] of [['late', '2026-11-30T23:59:59Z'], ['next', '2026-12-01T00:00:00Z']]) {
+    const id = insertCall({ ...original, key, startedAt });
+    db.prepare('UPDATE logical_calls SET billing_period_id=NULL WHERE id=?').run(id);
+  }
+  const late = (await readInvoiceSummary()).summary;
+  expect(late.unreviewedCalls).toBe(1);
+  expect(late.revision).not.toBe(initial.revision);
+  db.prepare('UPDATE logical_calls SET base_cost_centavos=700 WHERE id=?').run(call);
+  expect((await readInvoiceSummary()).summary).toMatchObject({ changedItems: 1, unreviewedCalls: 1 });
+  expect((await fetch(url + '/rerun', { method: 'POST', headers: billingHeaders(), body: JSON.stringify(toleranceBody) })).status).toBe(200);
+  expect((await readInvoiceSummary()).summary).toMatchObject({ changedItems: 0, unreviewedCalls: 0, smdrTotalCentavos: 1000 });
+  db.prepare('DELETE FROM logical_calls WHERE id=?').run(call);
+  expect((await readInvoiceSummary()).summary.changedItems).toBe(1);
+  const lock = await fetch(base + '/accounting/periods/' + periodId + '/lock', { method: 'POST', headers: billingHeaders() });
+  expect(lock.status).toBe(200);
+  expect(db.prepare("SELECT details FROM audit_logs WHERE action='LOCK_BILLING_PERIOD' ORDER BY id DESC LIMIT 1").pluck().get())
+    .toContain('1 changed item');
+});

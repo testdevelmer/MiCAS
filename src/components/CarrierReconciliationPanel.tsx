@@ -24,6 +24,8 @@ export interface CarrierInvoiceSummary {
   invoiceCount: number;
   skippedCount: number;
   unknownSkippedBatches: number;
+  unreviewedCalls: number;
+  changedItems: number;
   matchedCount: number;
   varianceCount: number;
   carrierOnlyCount: number;
@@ -38,8 +40,11 @@ export interface CarrierInvoiceSummary {
 }
 
 export function invoiceCoverageWarning(summary: CarrierInvoiceSummary) {
-  const { skippedCount, unknownSkippedBatches } = summary;
+  const { skippedCount, unknownSkippedBatches, unreviewedCalls, changedItems } = summary;
   return [
+    unreviewedCalls && `${unreviewedCalls.toLocaleString()} ${unreviewedCalls === 1 ? 'call is' : 'calls are'} missing from reconciliation.`,
+    changedItems && `${changedItems.toLocaleString()} reviewed ${changedItems === 1 ? 'item has' : 'items have'} changed or missing call data.`,
+    (unreviewedCalls || changedItems) && 'Re-run matching before locking to update the totals.',
     skippedCount && `${skippedCount.toLocaleString()} CSV ${skippedCount === 1 ? 'row was' : 'rows were'} skipped and excluded from this period’s totals.`,
     unknownSkippedBatches && `Skipped row counts are unavailable for ${unknownSkippedBatches} older ${unknownSkippedBatches === 1 ? 'invoice' : 'invoices'}.`,
   ].filter(Boolean).join(' ');
@@ -943,7 +948,7 @@ export function CarrierReconciliationPanel({
                 </label>
 
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Charge / Amount column *</span>
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400">Charge / Amount column (PHP) *</span>
                   <select
                     required
                     value={chargeColumn}

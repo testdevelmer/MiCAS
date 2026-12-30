@@ -451,6 +451,7 @@ function initializeSchema(db: Database.Database): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_logical_calls_started ON logical_calls(started_at);
+    CREATE INDEX IF NOT EXISTS idx_logical_calls_period_start ON logical_calls(billing_period_id, started_at);
     CREATE INDEX IF NOT EXISTS idx_logical_calls_ext ON logical_calls(extension_number);
     CREATE INDEX IF NOT EXISTS idx_logical_calls_dir ON logical_calls(direction, destination_type);
     CREATE INDEX IF NOT EXISTS idx_logical_calls_callid ON logical_calls(call_identifier);

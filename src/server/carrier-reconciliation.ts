@@ -86,6 +86,8 @@ export interface PeriodReconciliationSummary {
   invoiceCount: number;
   skippedCount: number;
   unknownSkippedBatches: number;
+  unreviewedCalls: number;
+  changedItems: number;
   revision: string;
   matchedCount: number;
   varianceCount: number;
@@ -357,7 +359,7 @@ export function parseMoneyToCentavos(raw: string): number | null {
     hasSign = true;
     text = text.slice(1).trim();
   }
-  text = text.replace(/^(PHP|Php|php|₱|\$|USD)\s*/i, '').trim();
+  text = text.replace(/^(PHP|₱)\s*/i, '').trim();
   if (text.startsWith('-') || text.startsWith('+')) {
     if (hasSign) return null;
     negative = text.startsWith('-');
@@ -372,6 +374,11 @@ export function parseMoneyToCentavos(raw: string): number | null {
 export function computeCsvChecksum(csvText: string): string {
   return crypto.createHash('sha256').update(csvText.replace(/\r\n/g, '\n').trim(), 'utf8').digest('hex');
 }
+
+// Carrier amounts are stored in PHP centavos. Never combine currencies or
+// silently drop foreign rows from an otherwise valid invoice.
+const foreignCurrency = /[$€£¥₹₩]|(?:^|[^a-z])(?:USD|EUR|GBP|JPY|CNY|HKD|SGD|AUD|CAD|INR|KRW)(?![a-z])/i;
+const currencyError = 'Invoice charges must be in Philippine pesos (PHP). Convert foreign amounts before uploading.';
 
 export function parseCarrierInvoiceLines(
   parsed: ParsedCarrierCsv,
@@ -399,6 +406,8 @@ export function parseCarrierInvoiceLines(
   if (durationIdx < 0) throw new Error('Map the Duration column.');
   if (chargeIdx < 0) throw new Error('Map the Charge / Amount column.');
 
+  if (foreignCurrency.test(mapping.chargeColumn)) throw new Error(currencyError);
+  const currencyIdx = parsed.headers.findIndex(h => /^(?:currency(?:[ _-]?code)?|ccy)$/i.test(h));
   const required = [calledIdx, durationIdx, chargeIdx, ...(startedIdx >= 0 ? [startedIdx] : [dateIdx, timeIdx])];
   if (new Set(required).size !== required.length) {
     throw new Error('Use different columns for timestamp, called number, duration and charge.');
@@ -447,6 +456,10 @@ export function parseCarrierInvoiceLines(
     }
 
     const chargeRaw = r[chargeIdx] ?? '';
+    const currency = r[currencyIdx]?.trim();
+    if (foreignCurrency.test(chargeRaw) || (currency && !/^(?:PHP|₱|Philippine pesos?)$/i.test(currency))) {
+      throw new Error(`Line ${lineNumber}: ${currencyError}`);
+    }
     const chargeCentavos = parseMoneyToCentavos(chargeRaw);
     if (chargeCentavos === null) {
       skippedErrors.push(`Line ${lineNumber}: invalid amount "${chargeRaw}"`);
@@ -679,7 +692,8 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
          AND lc.outcome = 'ANSWERED'
          AND (
            lc.billing_period_id = ?
-           OR (substr(lc.started_at, 1, 10) >= date(?, '-1 day') AND substr(lc.started_at, 1, 10) <= date(?, '+1 day'))
+           OR (lc.started_at >= COALESCE(date(?, '-1 day'), '')
+               AND lc.started_at < COALESCE(date(?, '+2 days'), '9999-12-31Z'))
          )`
     )
     .all(period.id, period.start_date, period.end_date) as Array<
@@ -967,6 +981,35 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
   return db.prepare('SELECT * FROM carrier_invoices WHERE id = ?').get(invoiceId) as CarrierInvoiceRow;
 }
 
+// Each invoice is matched separately. A new call is missing only when it
+// appears in no batch, but every stale cost still needs a fresh review.
+// Locked periods retain historical snapshots even after call retention.
+function reconciliationChanges(periodId: number) {
+  const period = db.prepare("SELECT start_date, end_date FROM billing_periods WHERE id=? AND status='open'")
+    .get(periodId) as { start_date: string; end_date: string } | undefined;
+  if (!period) return { unreviewedCalls: 0, changedItems: 0 };
+  const changedItems = db.prepare(`
+    SELECT COUNT(*) FROM carrier_invoices ci
+    JOIN carrier_reconciliation_items ri ON ri.invoice_id=ci.id
+    LEFT JOIN logical_calls lc ON lc.id=ri.logical_call_id
+    WHERE ci.billing_period_id=? AND ri.match_status!='carrier_only'
+      AND (lc.id IS NULL OR lc.base_cost_centavos!=ri.smdr_base_cost_centavos
+        OR lc.outcome!='ANSWERED' OR lc.direction='INTERNAL')`).pluck().get(periodId) as number;
+  // Mirror the inclusion rules for unmatched SMDR calls, excluding boundary padding.
+  const unreviewedCalls = db.prepare(`
+    SELECT COUNT(*) FROM logical_calls lc
+    WHERE (lc.billing_period_id=? OR (lc.billing_period_id IS NULL AND lc.started_at>=?
+      AND lc.started_at<COALESCE(date(?, '+1 day'), '9999-12-31Z')))
+      AND lc.direction!='INTERNAL' AND lc.outcome='ANSWERED'
+      AND ((lc.billing_status='RATED' AND lc.base_cost_centavos>0)
+        OR (lc.direction='OUTBOUND' AND lc.billing_status='UNRATED'))
+      AND NOT EXISTS (
+        SELECT 1 FROM carrier_reconciliation_items ri JOIN carrier_invoices ci ON ci.id=ri.invoice_id
+        WHERE ri.logical_call_id=lc.id AND ci.billing_period_id=?
+      )`).pluck().get(periodId, period.start_date, period.end_date, periodId) as number;
+  return { unreviewedCalls, changedItems };
+}
+
 export function getPeriodReconciliationSummary(
   periodId: number, invoices = listPeriodCarrierInvoices(periodId)
 ): PeriodReconciliationSummary {
@@ -1002,7 +1045,8 @@ export function getPeriodReconciliationSummary(
       GROUP BY COALESCE(ri.logical_call_id, -ri.id)
     )`).pluck().get(periodId) as number;
 
-  const summary = { ...totals, smdrTotalCentavos, varianceTotalCentavos: totals.carrierTotalCentavos - smdrTotalCentavos };
+  const changes = invoices.length ? reconciliationChanges(periodId) : { unreviewedCalls: 0, changedItems: 0 };
+  const summary = { ...totals, ...changes, smdrTotalCentavos, varianceTotalCentavos: totals.carrierTotalCentavos - smdrTotalCentavos };
   // A note, a replacement invoice or a new matching run may leave every total unchanged.
   const revision = snapshotRevision([summary, invoices.map(i => [i.id, i.review_version])]);
   return { ...summary, revision };
