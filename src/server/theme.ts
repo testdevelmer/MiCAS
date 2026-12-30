@@ -142,7 +142,9 @@ export function saveUiThemeSettings(
   };
 
   const upsert = db.prepare(
-    "INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))"
+    `INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+     WHERE system_settings.value IS NOT excluded.value`
   );
   db.transaction(() => {
     upsert.run('ui_design_style', next.designStyle);

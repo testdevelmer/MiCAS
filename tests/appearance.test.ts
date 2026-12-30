@@ -40,8 +40,8 @@ async function login(username: string) {
   });
   expect(res.status).toBe(200);
   const { token, user } = await res.json();
-  const request = (path: string, body?: object) => fetch(base + path, {
-    method: body ? 'PUT' : 'GET', body: JSON.stringify(body),
+  const request = (path: string, body?: object, method = body ? 'PUT' : 'GET') => fetch(base + path, {
+    method, body: JSON.stringify(body),
     headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
   });
   return { request, user };
@@ -77,4 +77,49 @@ it('keeps personal changes isolated, validates settings, and restores shared def
   expect(getUiThemeSettings()).toEqual(initial);
   expect((await operator.request(path, {})).status).toBe(200);
   expect((await login('operator')).user.appearance).toEqual({});
+});
+
+it('rolls back workspace defaults if the audit entry fails', async () => {
+  const owner = await login('owner');
+  const initial = getUiThemeSettings();
+  db.exec(`CREATE TEMP TRIGGER fail_theme BEFORE INSERT ON audit_logs WHEN NEW.action = 'UPDATE_UI_THEME'
+    BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`);
+  try {
+    const response = await owner.request('/system/theme', { phoneSoundEnabled: !initial.phoneSoundEnabled });
+    expect(response.status).toBe(500);
+    expect(getUiThemeSettings()).toEqual(initial);
+  } finally {
+    db.exec('DROP TRIGGER fail_theme');
+  }
+});
+
+it('rejects empty or stale workspace writes before mutating or logging', async () => {
+  const owner = await login('owner');
+  const path = '/system/theme';
+  const { colorMode, accentHue, glassBlurPx, glassTintPct, phoneSoundEnabled } = getUiThemeSettings();
+  const expectedDefaults = { colorMode, accentHue, glassBlurPx, glassTintPct, phoneSoundEnabled };
+  const count = () => db.prepare("SELECT COUNT(*) FROM audit_logs WHERE action = 'UPDATE_UI_THEME'").pluck().get();
+  const before = count();
+  for (const invalid of [{}, { accent: 'teal' }, { expectedDefaults }, { colorMode, expectedDefaults: {} }]) {
+    expect((await owner.request(path, invalid)).status).toBe(400);
+  }
+  expect((await owner.request(path, { expectedDefaults, phoneSoundEnabled: !phoneSoundEnabled })).status).toBe(200);
+  expect((await owner.request(path, { expectedDefaults, ...expectedDefaults })).status).toBe(409);
+  expect(getUiThemeSettings().phoneSoundEnabled).toBe(!phoneSoundEnabled);
+  expect(count()).toBe(Number(before) + 1);
+});
+
+it('merges quick mode changes and rejects stale personal saves and resets', async () => {
+  const { request } = await login('operator');
+  const path = '/me/appearance';
+  const appearance = { accentHue: 'wooden', glassBlurPx: 11 };
+  expect((await request(path, appearance)).status).toBe(200);
+  expect((await request(path, {}, 'PATCH')).status).toBe(400);
+  expect((await request(path, { colorMode: 'dark', accentHue: 'sky' }, 'PATCH')).status).toBe(400);
+  const updated = { ...appearance, colorMode: 'dark' };
+  expect((await (await request(path, { colorMode: 'dark' }, 'PATCH')).json()).appearance).toEqual(updated);
+  expect((await request(path, { expectedAppearance: appearance, accentHue: 'teal' })).status).toBe(409);
+  expect((await request(path, { expectedAppearance: {} })).status).toBe(409);
+  expect((await (await request('/auth/me')).json()).user.appearance).toEqual(updated);
+  expect((await (await request(path, { expectedAppearance: updated })).json()).appearance).toEqual({});
 });

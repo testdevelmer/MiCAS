@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { snapshotRevision } from './revision.ts';
 import { BACKUP_LIMIT, IMPORT_LIMIT } from '../lib/upload-limits.ts';
 import { WIZARD_STEPS, ACCEPTANCE_ITEMS, type CommissioningState } from '../lib/commissioning.ts';
@@ -369,25 +370,44 @@ apiRouter.get('/system/theme', (_req, res) => {
   res.json(getUiThemeSettings());
 });
 
+const workspaceFields = appearanceSchema.extend({ phoneSoundEnabled: z.boolean().optional() });
+const workspaceUpdate = workspaceFields.extend({
+  designStyle: z.literal('glass').optional(),
+  expectedDefaults: workspaceFields.required().optional(),
+});
+
 apiRouter.put('/system/theme', requireAuth, requireRole('System Administrator'), (req, res) => {
-  const schema = z.object({
-    ...appearanceSchema.shape,
-    designStyle: z.literal('glass').optional(),
-    phoneSoundEnabled: z.boolean().optional(),
-  });
-  const parsed = schema.safeParse(req.body);
+  const parsed = workspaceUpdate.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid UI theme settings', issues: parsed.error.issues });
     return;
   }
-  const updated = saveUiThemeSettings(parsed.data);
-  logAudit(
-    req.user!.username,
-    'UPDATE_UI_THEME',
-    'system_settings',
-    'ui_theme',
-    `Style=${updated.designStyle}, Mode=${updated.colorMode}, Blur=${updated.glassBlurPx}px, Tint=${updated.glassTintPct}%, Accent=${updated.accentHue}, PhoneSound=${updated.phoneSoundEnabled ? 'on' : 'off'}`
-  );
+  const { expectedDefaults, ...changes } = parsed.data;
+  if (!Object.keys(changes).length) {
+    res.status(400).json({ error: 'Choose a workspace setting to save.' });
+    return;
+  }
+  const updated = db.transaction(() => {
+    // Settings timestamps have second precision. Compare the actual editable values.
+    if (expectedDefaults) {
+      const current = getUiThemeSettings();
+      const keys = Object.keys(expectedDefaults) as (keyof typeof expectedDefaults)[];
+      if (keys.some(key => expectedDefaults[key] !== current[key])) return null;
+    }
+    const next = saveUiThemeSettings(changes);
+    logAudit(
+      req.user!.username,
+      'UPDATE_UI_THEME',
+      'system_settings',
+      'ui_theme',
+      `Style=${next.designStyle}, Mode=${next.colorMode}, Blur=${next.glassBlurPx}px, Tint=${next.glassTintPct}%, Accent=${next.accentHue}, PhoneSound=${next.phoneSoundEnabled ? 'on' : 'off'}`
+    );
+    return next;
+  }).immediate();
+  if (!updated) {
+    res.status(409).json({ error: 'Workspace defaults changed elsewhere. Review the latest settings before saving.' });
+    return;
+  }
   res.json({ uiTheme: updated });
 });
 
@@ -629,14 +649,42 @@ apiRouter.get('/auth/me', requireAuth, (req, res) => {
   res.json({ user: { ...req.user, appearance: getUserAppearance(req.user!.id) } });
 });
 
+const personalUpdate = appearanceSchema.extend({ expectedAppearance: appearanceSchema.optional() });
+const quickMode = appearanceSchema.pick({ colorMode: true }).required();
+
+apiRouter.patch('/me/appearance', requireAuth, (req, res) => {
+  const parsed = quickMode.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Choose light or dark mode.' });
+    return;
+  }
+  const userId = req.user!.id;
+  const appearance = db.transaction(() => {
+    const next = { ...getUserAppearance(userId), ...parsed.data };
+    saveUserAppearance(userId, next);
+    return next;
+  }).immediate();
+  res.json({ appearance, uiTheme: getUiThemeSettings() });
+});
+
 apiRouter.put('/me/appearance', requireAuth, (req, res) => {
-  const parsed = appearanceSchema.safeParse(req.body);
+  const parsed = personalUpdate.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid personal appearance settings.' });
     return;
   }
-  saveUserAppearance(req.user!.id, parsed.data);
-  res.json({ appearance: parsed.data, uiTheme: getUiThemeSettings() });
+  const { expectedAppearance, ...appearance } = parsed.data;
+  const userId = req.user!.id;
+  const saved = db.transaction(() => {
+    if (expectedAppearance && !isDeepStrictEqual(expectedAppearance, getUserAppearance(userId))) return false;
+    saveUserAppearance(userId, appearance);
+    return true;
+  }).immediate();
+  if (!saved) {
+    res.status(409).json({ error: 'Your appearance changed elsewhere. Reload your saved preferences before editing.' });
+    return;
+  }
+  res.json({ appearance, uiTheme: getUiThemeSettings() });
 });
 
 type AccountVersion = { id: number; username: string; token_version: number };
