@@ -29,7 +29,7 @@ export function seedInitialData(): void {
     for (const a of DEFAULT_PH_AREA_CODES) {
       syncAreaCode.run(a.countryCode, a.areaCode, a.areaName, a.region ?? a.areaName, a.subscriberLength, a.status);
     }
-  })();
+  }).immediate();
 
   const enterpriseCount = (db.prepare('SELECT COUNT(*) as c FROM enterprises').get() as { c: number }).c;
   if (enterpriseCount > 0) return;
@@ -134,5 +134,5 @@ export function seedInitialData(): void {
     db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_glass_tint', '78')").run();
     db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_accent_hue', 'burgundy')").run();
     db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('ui_phone_sound_enabled', '1')").run();
-  })();
+  }).immediate();
 }

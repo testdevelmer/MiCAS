@@ -886,7 +886,7 @@ function migrateRawImportFields(db: Database.Database): void {
         }
       }
     }
-  })();
+  }).immediate();
 }
 
 function migrateCallLegRetention(db: Database.Database): void {
@@ -901,7 +901,7 @@ function migrateCallLegRetention(db: Database.Database): void {
       ALTER TABLE call_legs_independent RENAME TO call_legs;
       ${CALL_LEGS_INDEXES}
     `);
-  })();
+  }).immediate();
 }
 
 function migrateUserSecurityFields(db: Database.Database): void {
@@ -1071,7 +1071,7 @@ function migrateToCarrierNeutralTariffs(db: Database.Database): void {
       `);
 
       db.exec('DROP TABLE IF EXISTS carrier_plans; DROP TABLE IF EXISTS carriers;');
-    })();
+    }).immediate();
   } finally {
     db.pragma('foreign_keys = ON');
   }
@@ -1126,7 +1126,7 @@ function migrateToSingleHqTopology(db: Database.Database): void {
 
     db.prepare("UPDATE trunk_groups SET name = 'Inter-Office SIP Tie Trunk' WHERE name = 'MNL-CEB SIP Tie Trunk'").run();
     db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('single_hq_topology_migrated', '1')").run();
-  })();
+  }).immediate();
 }
 
 function migrateUiThemeDefaults(db: Database.Database): void {
@@ -1145,7 +1145,7 @@ function migrateUiThemeDefaults(db: Database.Database): void {
     if (tableExists(db, 'user_appearance')) {
       db.prepare("UPDATE user_appearance SET settings_json = json_set(settings_json, '$.accentHue', 'purple') WHERE json_extract(settings_json, '$.accentHue') = 'indigo'").run();
     }
-  })();
+  }).immediate();
 }
 
 function migrateTariffVersioningFields(db: Database.Database): void {
@@ -1265,7 +1265,7 @@ function migrateAlertRuleDefaults(db: Database.Database): void {
         insertStmt.run(name, ruleType, threshold, severity, enabled, description);
       }
     }
-  })();
+  }).immediate();
 }
 
 const REQUIRED_BACKUP_TABLES = ['enterprises', 'sites', 'pbx_systems', 'users', 'logical_calls', 'alert_rules'];

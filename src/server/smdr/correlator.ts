@@ -643,7 +643,7 @@ export function processAndCorrelateParsedLeg(params: {
       );
 
     return { logicalCallId, legId: Number(legInsert.lastInsertRowid) };
-  })();
+  }).immediate();
 }
 
 function isAfterHoursIso(startedAtIso: string): boolean {

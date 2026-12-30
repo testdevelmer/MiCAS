@@ -1625,7 +1625,7 @@ export function reprocessQuarantinedRecords(
             groupCheck.errorMessage,
             errRow.id
           );
-        })();
+        }).immediate();
         stillFailing++;
         continue;
       }
@@ -1941,7 +1941,7 @@ export function reprocessQuarantinedRecords(
           parsed.errorMessage ?? 'SMDR record could not be parsed.',
           errRow.id
         );
-      })();
+      }).immediate();
       stillFailing++;
     }
   }

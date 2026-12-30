@@ -962,7 +962,7 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
       varianceTotalCentavos,
       invoiceId
     );
-  })();
+  }).immediate();
 
   return db.prepare('SELECT * FROM carrier_invoices WHERE id = ?').get(invoiceId) as CarrierInvoiceRow;
 }
