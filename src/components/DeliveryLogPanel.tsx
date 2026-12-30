@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch, formatTimestamp } from '../lib/api.ts';
 
 interface DeliveryItem {
+  revision: string;
+  manual_retries: number;
   id: number;
   webhook_id: number | null;
   channel: 'smtp' | 'sendmail' | 'webhook';
@@ -97,14 +99,15 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
     feedback.current.scrollIntoView({ block: 'nearest' });
   }, [notice, errorMsg]);
 
-  async function handleRetry(id: number) {
+  async function handleRetry({ id, revision }: DeliveryItem) {
     if (retryingId !== null || loading) return;
     setErrorMsg('');
     setNotice('');
     setRetryingId(id);
     try {
-      const res = await apiFetch<{ delivery: DeliveryItem }>(`/api/v1/notifications/deliveries/${id}/retry`, {
+      const res = await apiFetch<{ delivery: Pick<DeliveryItem, 'status' | 'last_error'> }>(`/api/v1/notifications/deliveries/${id}/retry`, {
         method: 'POST',
+        body: JSON.stringify({ expectedRevision: revision }),
       });
       setNotice(
         res.delivery.status === 'sent'
@@ -130,7 +133,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
             Notification delivery log &amp; retries
           </h2>
           <p className="text-xs text-slate-600 dark:text-slate-400">
-            Email and webhook deliveries. Counts reflect all pages matching your filters. Tests run once.
+            Deliveries across all sites. Counts include all matching pages. Manual retries restart the attempt count.
           </p>
         </div>
 
@@ -279,6 +282,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
                   </td>
                   <td className="@max-[760px]:col-start-2 @max-[760px]:row-start-2 px-3 py-2 text-center font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300">
                     <span className="@min-[760px]:hidden">Attempts </span>{item.attempts}/{item.max_attempts}
+                    {item.manual_retries > 0 && <div className="text-[11px]">Manual retries {item.manual_retries}</div>}
                   </td>
                   <td className="px-3 py-2 max-w-xs">
                     <div className={`font-semibold capitalize ${STATUS_STYLE[item.status]}`}>
@@ -303,7 +307,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
                           type="button"
                           aria-label={`${retryingId === item.id ? 'Retrying' : 'Retry'} delivery #${item.id} to ${item.target}`}
                           disabled={retryingId !== null || loading}
-                          onClick={() => void handleRetry(item.id)}
+                          onClick={() => void handleRetry(item)}
                           className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] text-[11px] font-medium"
                         >
                           <RotateCcw className="w-3 h-3" aria-hidden="true" />

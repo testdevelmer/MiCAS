@@ -79,6 +79,7 @@ export interface NotificationDeliveryRow {
   status: DeliveryStatus;
   attempts: number;
   max_attempts: number;
+  manual_retries: number;
   next_attempt_at: string;
   last_error: string | null;
   response_code: number | null;
@@ -1189,13 +1190,23 @@ export async function processDueNotificationDeliveries(limit = 25, signal?: Abor
   return processed;
 }
 
-export async function retryDeliveryManually(deliveryId: number, username?: string): Promise<NotificationDeliveryRow | null> {
+type DeliverySummary = Omit<NotificationDeliveryRow, 'payload_json'>;
+
+function deliveryRevision(row: DeliverySummary) {
+  return snapshotRevision([row.id, row.channel, row.event_type, row.target, row.webhook_id, row.source_id,
+    row.status, row.attempts, row.manual_retries, row.max_attempts, row.next_attempt_at, row.updated_at, row.retired_at]);
+}
+
+export async function retryDeliveryManually(deliveryId: number, username?: string, expectedRevision?: string): Promise<NotificationDeliveryRow | null> {
   const result = db.transaction(() => {
     const existing = db.prepare('SELECT * FROM notification_deliveries WHERE id = ?')
       .get(deliveryId) as NotificationDeliveryRow | undefined;
     if (!existing) return null;
     if (inFlightDeliveries.has(deliveryId)) return 'Delivery is already in progress.';
     if (existing.status === 'sent') return 'This delivery was already sent.';
+    if (expectedRevision !== undefined && expectedRevision !== deliveryRevision(existing)) {
+      return 'Delivery changed. Review the latest attempt before retrying.';
+    }
     // Return conflicts so retirement of a legacy recipient is committed.
     if (isRetiredDelivery(existing)) {
       if (existing.retired_at) return existing.last_error || 'This delivery is no longer eligible for retry.';
@@ -1204,7 +1215,8 @@ export async function retryDeliveryManually(deliveryId: number, username?: strin
     if (existing.channel === 'webhook' && !existing.webhook_id) return 'The original webhook destination is no longer available.';
 
     db.prepare(`UPDATE notification_deliveries
-      SET status='pending', attempts=0, next_attempt_at=datetime('now'), updated_at=datetime('now')
+      SET status='pending', attempts=0, manual_retries=manual_retries+1,
+          last_error=NULL, response_code=NULL, next_attempt_at=datetime('now'), updated_at=datetime('now')
       WHERE id=?`).run(deliveryId);
     if (username) logAudit(username, 'RETRY_NOTIFICATION_DELIVERY', 'notification_deliveries', deliveryId,
       `Requested manual retry of ${existing.channel} delivery #${deliveryId} after ${existing.attempts} attempt(s).`);
@@ -1283,7 +1295,7 @@ export function listNotificationDeliveries(opts: {
   eventType?: string;
   limit?: number;
   offset?: number;
-}): { items: Omit<NotificationDeliveryRow, 'payload_json'>[]; total: number; counts: Record<DeliveryStatus, number> } {
+}): { items: (DeliverySummary & { revision: string })[]; total: number; counts: Record<DeliveryStatus, number> } {
   const conditions: string[] = [];
   const params: Array<string | number> = [];
 
@@ -1309,16 +1321,16 @@ export function listNotificationDeliveries(opts: {
   const offset = Math.min(Math.max(0, opts.offset ?? 0), Math.max(0, Math.ceil(total / limit) - 1) * limit);
   const items = db.prepare(`
     SELECT id, channel, webhook_id, event_type, source_id, target, subject, attachment_filename,
-           status, attempts, max_attempts, next_attempt_at, last_error, response_code, created_at, updated_at, sent_at, retired_at
+           status, attempts, max_attempts, manual_retries, next_attempt_at, last_error, response_code, created_at, updated_at, sent_at, retired_at
     FROM notification_deliveries ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?
-  `).all(...params, limit, offset) as Omit<NotificationDeliveryRow, 'payload_json'>[];
+  `).all(...params, limit, offset) as DeliverySummary[];
 
   const counts: Record<DeliveryStatus, number> = { pending: 0, retrying: 0, sent: 0, failed: 0 };
   for (const r of countRows) {
     if (r.status in counts) counts[r.status] = r.c;
   }
 
-  return { items, total, counts };
+  return { items: items.map(item => ({ ...item, revision: deliveryRevision(item) })), total, counts };
 }
 
 export function isSmtpEnabled(): boolean {

@@ -723,6 +723,7 @@ function initializeSchema(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_notification_deliveries_source ON notification_deliveries(source_id);
     CREATE INDEX IF NOT EXISTS idx_notification_deliveries_queue ON notification_deliveries(status, next_attempt_at);
+    CREATE INDEX IF NOT EXISTS idx_notification_channel_event ON notification_deliveries(channel, event_type, id DESC);
     CREATE INDEX IF NOT EXISTS idx_notification_deliveries_created ON notification_deliveries(created_at DESC);
   `);
 
@@ -742,6 +743,10 @@ function initializeSchema(db: Database.Database): void {
   }
   if (!hasColumn(db, 'carrier_invoices', 'review_version')) {
     db.exec('ALTER TABLE carrier_invoices ADD COLUMN review_version INTEGER NOT NULL DEFAULT 0');
+  }
+  // Manual retries reset attempts and can reproduce the same outcome within a second.
+  if (!hasColumn(db, 'notification_deliveries', 'manual_retries')) {
+    db.exec('ALTER TABLE notification_deliveries ADD COLUMN manual_retries INTEGER NOT NULL DEFAULT 0');
   }
   if (!hasColumn(db, 'notification_deliveries', 'retired_at')) {
     db.exec('ALTER TABLE notification_deliveries ADD COLUMN retired_at TEXT');

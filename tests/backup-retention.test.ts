@@ -175,6 +175,7 @@ it('restores a legacy snapshot over orphaned data and preserves schedule setting
   candidate.exec(`
     ALTER TABLE report_schedule_settings DROP COLUMN configured;
     ALTER TABLE notification_deliveries DROP COLUMN retired_at;
+    ALTER TABLE notification_deliveries DROP COLUMN manual_retries;
     INSERT INTO notification_deliveries(channel, event_type, target, subject, payload_json, status)
       VALUES ('smtp','alert','ops@example.invalid','Previous delivery','{}','sent');
     INSERT INTO report_schedules (name, report_type, frequency, recipients)
@@ -194,8 +195,8 @@ it('restores a legacy snapshot over orphaned data and preserves schedule setting
   expect(fs.existsSync(path.join(BACKUPS_DIR, preRestoreFileName))).toBe(true);
   expect(db.pragma('foreign_key_check')).toEqual([]);
   expect(spoolScope).not.toBe(scope);
-  expect(db.prepare("SELECT status, retired_at FROM notification_deliveries WHERE subject='Previous delivery'").get())
-    .toEqual({status:'sent', retired_at:null});
+  expect(db.prepare("SELECT status, retired_at, manual_retries FROM notification_deliveries WHERE subject='Previous delivery'").get())
+    .toEqual({status:'sent', retired_at:null, manual_retries:0});
   expect(db.prepare('SELECT configured, filters_json FROM report_schedule_settings').get())
     .toEqual({ configured: 1, filters_json: '{"siteId":1}' });
 });

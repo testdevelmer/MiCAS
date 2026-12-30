@@ -10439,9 +10439,14 @@ apiRouter.post(
       res.status(400).json({ error: 'Invalid delivery ID.' });
       return;
     }
+    const review = z.object({ expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional() }).safeParse(req.body ?? {});
+    if (!review.success) {
+      res.status(400).json({ error: 'Invalid delivery revision.' });
+      return;
+    }
     let delivery;
     try {
-      delivery = await retryDeliveryManually(id, req.user!.username);
+      delivery = await retryDeliveryManually(id, req.user!.username, review.data.expectedRevision);
     } catch (err) {
       if (err instanceof Error && 'status' in err && err.status === 409) {
         res.status(409).json({ error: err.message });

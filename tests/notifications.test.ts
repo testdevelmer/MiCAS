@@ -717,9 +717,13 @@ it('rolls back test sends and retry resets if the audit cannot be written', asyn
   const before = snapshot();
   db.exec(`CREATE TEMP TRIGGER stop_delivery_audit BEFORE INSERT ON audit_logs
     BEGIN SELECT RAISE(ABORT,'internal storage error'); END`);
-  for (const path of ['/smtp/test', '/deliveries/' + id + '/retry']) {
+  const log = await (await fetch(base + '/notifications/deliveries', { headers: scheduleHeaders() })).json();
+  for (const [path, body] of [
+    ['/smtp/test', { recipient: 'test@example.invalid', expectedRevision: settings.revision }],
+    ['/deliveries/' + id + '/retry', { expectedRevision: log.items.find((row: { id: number }) => row.id === id).revision }],
+  ] as const) {
     const result = await fetch(base + '/notifications' + path, { method: 'POST', headers: scheduleHeaders(),
-      body: JSON.stringify({ recipient: 'test@example.invalid', expectedRevision: settings.revision }) });
+      body: JSON.stringify(body) });
     expect(result.status).toBe(500);
     expect(await result.text()).not.toContain('internal storage error');
     expect(snapshot()).toEqual(before);
@@ -789,4 +793,28 @@ it('does not expose installation paths when a scheduled attachment is gone', asy
   expect(result?.last_error).toContain('Report attachment unavailable');
   expect(result?.last_error).not.toContain(dir);
   expect(smtp).not.toHaveBeenCalled();
+});
+
+it('refuses stale retries after automatic attempts and repeated identical manual failures', async () => {
+  const id = queueMail('team@example.invalid');
+  const smtp = vi.fn(async () => { throw new Error('Mail temporarily unavailable'); });
+  setNotificationTransportsForTest({ smtp });
+  const latest = async () => (await (await fetch(base + '/notifications/deliveries', { headers: scheduleHeaders() })).json()).items[0];
+  const retry = (expectedRevision: string) => fetch(base + '/notifications/deliveries/' + id + '/retry', {
+    method: 'POST', headers: scheduleHeaders(), body: JSON.stringify({ expectedRevision }),
+  });
+  const pending = await latest();
+  expect(pending.revision).toMatch(/^[a-f0-9]{64}$/);
+  expect((await retry('invalid')).status).toBe(400);
+  await processDueNotificationDeliveries();
+  expect((await retry(pending.revision)).status).toBe(409);
+  const automatic = await latest();
+  expect(automatic).toMatchObject({ status: 'retrying', attempts: 1, manual_retries: 0 });
+  expect((await retry(automatic.revision)).status).toBe(200);
+  const manual = await latest();
+  expect(manual).toMatchObject({ status: 'retrying', attempts: 1, manual_retries: 1 });
+  expect((await retry(automatic.revision)).status).toBe(409);
+  expect(await latest()).toEqual(manual);
+  expect(smtp).toHaveBeenCalledTimes(2);
+  expect(db.prepare("SELECT COUNT(*) FROM audit_logs WHERE action='RETRY_NOTIFICATION_DELIVERY'").pluck().get()).toBe(1);
 });
