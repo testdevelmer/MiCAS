@@ -273,13 +273,14 @@ function AppShell() {
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   // Administration edits the shared theme. Only the toolbar changes the browser preference.
   const [workspaceTheme, setWorkspaceTheme] = useState(DEFAULT_CLIENT_UI_THEME);
+  const [workspacePreview, setWorkspacePreview] = useState<UiThemeSettings | null>(null);
   const [localColorMode, setLocalColorMode] = useState(() => readStoredColorMode());
   const [preferences, setPreferences] = useState<UserAppearance>({});
   const [appearanceOriginal, setAppearanceOriginal] = useState<UserAppearance | null>(null);
   const loginMode = localColorMode ?? (authStatus?.uiTheme ? workspaceTheme.colorMode : (readSystemColorMode() ?? workspaceTheme.colorMode));
   const activeTheme = useMemo(() => user
-    ? normalizeUiTheme(preferences, workspaceTheme)
-    : { ...workspaceTheme, colorMode: loginMode }, [user, preferences, workspaceTheme, loginMode]);
+    ? normalizeUiTheme(preferences, workspacePreview ?? workspaceTheme)
+    : { ...workspaceTheme, colorMode: loginMode }, [user, preferences, workspaceTheme, workspacePreview, loginMode]);
   const [transitionMode, setTransitionMode] = useState<AuthTransitionMode>('none');
   const [originRect, setOriginRect] = useState<TouchscreenRect | null>(null);
   const [skipLoginBoot, setSkipLoginBoot] = useState(false);
@@ -340,6 +341,7 @@ function AppShell() {
 
     setPreferences({});
     setAppearanceOriginal(null);
+    setWorkspacePreview(null);
     setUser(null);
     setOriginRect(null);
     setSkipLoginBoot(true);
@@ -1103,7 +1105,8 @@ function AppShell() {
             {activeTab === 'admin' && (
               <AdminLinuxView
                 currentUserId={user.id}
-                uiTheme={workspaceTheme}
+                uiTheme={workspacePreview ?? workspaceTheme}
+                onThemePreview={setWorkspacePreview}
                 preferences={appearanceOriginal ?? preferences}
                 onPreviewDefaults={() => {
                   setAppearanceOriginal(preferences);

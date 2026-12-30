@@ -676,11 +676,26 @@ def check_ui(page, url, password, layouts=False):
     assert personal.value.json()["appearance"] == {"accentHue": "purple", "glassTintPct": 92}
     expect(appearance).to_be_hidden()
 
+    # A stale modal can cancel back to the new settings. A quick toggle must
+    # preserve a palette another tab changed after that cancellation.
+    account_style = url + "/api/v1/me/appearance"
+    palette.click()
+    appearance.get_by_role("button", name="Wooden").click()
+    assert page.request.put(account_style, headers=headers, data={"accentHue": "teal"}).ok
+    with page.expect_response("**/me/appearance") as stale_style:
+        appearance.get_by_role("button", name="Save changes").click()
+    assert stale_style.value.status == 409
+    expect(appearance.get_by_role("alert")).to_contain_text("changed elsewhere")
+    expect(root).to_have_attribute("data-accent-hue", "wooden")
+    appearance.get_by_role("button", name="Cancel").click()
+    expect(root).to_have_attribute("data-accent-hue", "teal")
+    assert page.request.put(account_style, headers=headers, data={"accentHue": "purple", "glassTintPct": 92}).ok
     # The toolbar shortcut updates just the account's mode.
     toggle = page.get_by_role("button", name=re.compile(r"^Switch to (dark|light) mode$"))
     expect(toggle).to_have_attribute("title", "Switch to dark mode")
     with page.expect_response(lambda r: r.url.endswith("/me/appearance")) as quick:
         toggle.click()
+    assert quick.value.request.method == "PATCH"
     assert quick.value.json()["appearance"] == {"colorMode": "dark", "accentHue": "purple", "glassTintPct": 92}
     expect(toggle).to_have_attribute("title", "Switch to light mode")
     button("Administration").click()
@@ -920,7 +935,25 @@ def check_ui(page, url, password, layouts=False):
     appearance.get_by_role("button", name="Cancel").click()
     expect(root).to_have_attribute("data-accent-hue", "purple")
     expect(root).to_have_css("--glass-tint", "0.92")
+    # A full save from a stale tab cannot clobber another operator's defaults.
+    shared_style = url + "/api/v1/system/theme"
+    assert page.request.put(shared_style, headers=headers, data={"accentHue": "teal"}).ok
+    with page.expect_response(lambda r: r.url == shared_style and r.request.method == "PUT") as stale_defaults:
+        button("Save Theme to Server").click()
+    assert stale_defaults.value.status == 409
+    expect(page.get_by_text("Workspace defaults changed elsewhere.", exact=False)).to_be_visible()
+    expect(button("Teal")).to_have_attribute("aria-pressed", "true")
+    with page.expect_response(lambda r: r.url == shared_style and r.request.method == "PUT"):
+        button("Burgundy").click()
+    expect(button("Save Theme to Server")).to_be_enabled()
     blur = page.get_by_label("Backdrop blur")
+    blur.focus()
+    with page.expect_response(lambda r: r.url == shared_style and r.request.method == "PUT") as interrupted:
+        page.keyboard.down("ArrowRight")
+        page.keyboard.press("Tab")
+        page.keyboard.up("ArrowRight")
+    assert interrupted.value.json()["uiTheme"]["glassBlurPx"] == 21
+    expect(blur).to_have_value("21")
     blur.press("Home")
     with page.expect_response(lambda r: r.url.endswith("/system/theme") and r.request.method == "PUT"
                               and r.request.post_data_json.get("glassBlurPx") == 9) as changed:

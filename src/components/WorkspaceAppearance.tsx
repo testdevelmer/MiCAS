@@ -1,6 +1,6 @@
 import { Check, Moon, Palette, RotateCcw, Sun, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { apiFetch } from '../lib/api.ts';
+import { ApiError, apiFetch } from '../lib/api.ts';
 import { getAccentHex, normalizeUiTheme } from '../lib/theme.ts';
 import { UI_ACCENT_HUES, type UiAccentHue, type UiThemeSettings, type UserAppearance } from '../types/smdr.ts';
 import { Modal } from './ui/Modal.tsx';
@@ -39,7 +39,7 @@ export function GlassControls({ theme, disabled, onChange, onCommit }: {
   theme: UiThemeSettings;
   disabled: boolean;
   onChange: (change: UserAppearance) => void;
-  onCommit?: (change: UserAppearance) => void;
+  onCommit?: () => void;
 }) {
   return (
     <div className="grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))' }}>
@@ -52,10 +52,10 @@ export function GlassControls({ theme, disabled, onChange, onCommit }: {
           <input type="range" min={min} max={max} step={1} disabled={disabled} value={theme[field]}
             aria-label={label} aria-valuetext={theme[field] + unit}
             onChange={event => onChange({ [field]: event.currentTarget.valueAsNumber })}
-            onPointerUp={event => onCommit?.({ [field]: event.currentTarget.valueAsNumber })}
+            onPointerUp={onCommit} onBlur={onCommit} onPointerCancel={onCommit}
             onKeyUp={event => {
               if (event.key.startsWith('Arrow') || ['Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
-                onCommit?.({ [field]: event.currentTarget.valueAsNumber });
+                onCommit?.();
               }
             }}
             className="w-full accent-[var(--accent-primary)] disabled:opacity-60" />
@@ -98,7 +98,9 @@ export function WorkspaceAppearance({ theme, preferences, original, setOriginal,
     onPreview(next);
     try {
       const result = await apiFetch<{ appearance: UserAppearance; uiTheme: UiThemeSettings }>('/api/v1/me/appearance', {
-        method: 'PUT', body: JSON.stringify(next), signal: controller.signal,
+        method: open ? 'PUT' : 'PATCH',
+        body: JSON.stringify(open ? { ...next, expectedAppearance: original } : { colorMode: next.colorMode }),
+        signal: controller.signal,
       });
       if (controller.signal.aborted) return;
       onPreview(result.appearance);
@@ -108,7 +110,18 @@ export function WorkspaceAppearance({ theme, preferences, original, setOriginal,
     } catch (err) {
       if (controller.signal.aborted) return;
       const message = err instanceof Error ? err.message : 'Could not save your appearance.';
-      if (open) setError(message);
+      if (open && err instanceof ApiError && err.status === 409) {
+        try {
+          const latest = await apiFetch<{ user: { appearance: UserAppearance } }>('/api/v1/auth/me', {
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted) return;
+          setOriginal(latest.user.appearance);
+          setError('Your appearance changed elsewhere. Cancel to use the latest settings or save again to replace them with this preview.');
+        } catch {
+          if (!controller.signal.aborted) setError('Could not refresh your saved preferences. Your preview is still here. Try again.');
+        }
+      } else if (open) setError(message);
       else {
         onPreview(preferences);
         toast.error(message);

@@ -178,6 +178,7 @@ interface AdminLinuxViewProps {
   userRole?: UserRole;
   routeTab?: string;
   onRouteTabChange?: (tab: string) => void;
+  onThemePreview: (preview: UiThemeSettings | null) => void;
   onThemeChange: (next: UiThemeSettings) => void;
   onDatabaseRestored?: (collectorsStarted: boolean) => void;
   onOpenAuditLogs?: () => void;
@@ -190,7 +191,7 @@ export function AdminLinuxView({
   userRole,
   routeTab,
   onRouteTabChange,
-  onThemeChange,
+  onThemeChange, onThemePreview,
   onDatabaseRestored,
 }: AdminLinuxViewProps) {
   const isAuditor = userRole === 'Auditor';
@@ -218,10 +219,17 @@ export function AdminLinuxView({
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [themeSaving, setThemeSaving] = useState(false);
+  const [refreshingTheme, setRefreshingTheme] = useState(false);
   const [themeStatus, setThemeStatus] = useState('');
   const lastSavedTheme = useRef(uiTheme);
   const themeRevision = useRef(0);
-  const themeWrites = useRef(Promise.resolve());
+  const themeRequest = useRef<AbortController | null>(null);
+  const pendingTheme = useRef<DefaultChanges | null>(null);
+  const themeTimer = useRef<number | undefined>(undefined);
+  useUnsavedChanges(themeSaving, 'workspace-defaults');
+  useEffect(() => {
+    if (!themeSaving) lastSavedTheme.current = uiTheme;
+  }, [themeSaving, uiTheme]);
   const overrides = (Object.keys(preferences) as (keyof UserAppearance)[]).map(key => preferenceLabels[key]);
 
   // Storage estimator
@@ -378,7 +386,13 @@ export function AdminLinuxView({
 
   useEffect(() => {
     void loadOverview();
-    return () => { overviewRequest.current++; };
+    return () => {
+      overviewRequest.current++;
+      window.clearTimeout(themeTimer.current);
+      themeRequest.current?.abort();
+      pendingTheme.current = null;
+      onThemePreview(null);
+    };
   }, []);
 
   useEffect(() => {
@@ -387,29 +401,64 @@ export function AdminLinuxView({
     }
   }, [subTab]);
 
-  // Keep the controls responsive while writing changes in input order. A slow response
-  // must not roll back a newer edit or cause the focused slider to lose keyboard input.
-  function persistTheme(changes: DefaultChanges) {
-    const revision = ++themeRevision.current;
+  // Keep at most one request and one merged set of newer edits. Acknowledging
+  // an earlier slider value must not replace the live preview during a drag.
+  function persistTheme(changes: DefaultChanges, sliding = false) {
+    themeRevision.current++;
+    pendingTheme.current = { ...pendingTheme.current, ...changes };
     setThemeSaving(true);
     setThemeStatus('');
-    onThemeChange({ ...uiTheme, ...changes });
-    themeWrites.current = themeWrites.current.then(async () => {
+    onThemePreview({ ...uiTheme, ...pendingTheme.current });
+    window.clearTimeout(themeTimer.current);
+    if (sliding) themeTimer.current = window.setTimeout(flushTheme, 350);
+    else flushTheme();
+  }
+
+  function flushTheme() {
+    window.clearTimeout(themeTimer.current);
+    themeTimer.current = undefined;
+    if (!pendingTheme.current || themeRequest.current) return;
+    const changes = pendingTheme.current;
+    pendingTheme.current = null;
+    const controller = new AbortController();
+    themeRequest.current = controller;
+    const { signal } = controller;
+    const { colorMode, accentHue, glassBlurPx, glassTintPct, phoneSoundEnabled } = lastSavedTheme.current;
+    const expectedDefaults = { colorMode, accentHue, glassBlurPx, glassTintPct, phoneSoundEnabled };
+    void apiFetch<{ uiTheme: UiThemeSettings }>('/api/v1/system/theme', {
+      method: 'PUT', signal, body: JSON.stringify({ ...changes, expectedDefaults }),
+    }).then(result => {
+      if (signal.aborted) return;
+      lastSavedTheme.current = normalizeUiTheme(result.uiTheme);
+      onThemeChange(lastSavedTheme.current);
+      if (!pendingTheme.current) setThemeStatus('Workspace defaults saved.');
+    }).catch(async err => {
+      if (signal.aborted) return;
+      // A failed response can also mean the write committed. Re-read the server
+      // before accepting another edit, dropping queued edits based on stale data.
+      pendingTheme.current = null;
+      setRefreshingTheme(true);
       try {
-        const result = await apiFetch<{ uiTheme: UiThemeSettings }>('/api/v1/system/theme', {
-          method: 'PUT', body: JSON.stringify(changes),
-        });
-        lastSavedTheme.current = normalizeUiTheme(result.uiTheme);
-        if (themeRevision.current === revision) setThemeStatus('Workspace defaults saved.');
-      } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Unable to save workspace defaults.');
-        if (themeRevision.current === revision) setThemeStatus('Could not save. Previous defaults restored.');
-      } finally {
-        if (themeRevision.current === revision) {
-          onThemeChange(lastSavedTheme.current);
-          setThemeSaving(false);
-        }
+        const latest = await apiFetch<UiThemeSettings>('/api/v1/system/theme', { signal });
+        if (signal.aborted) return;
+        lastSavedTheme.current = normalizeUiTheme(latest);
+        onThemeChange(lastSavedTheme.current);
+        setThemeStatus(err instanceof ApiError && err.status === 409
+          ? 'Workspace defaults changed elsewhere. Latest settings loaded. Review them before editing again.'
+          : 'Save could not be confirmed. Latest settings loaded. Review your changes.');
+      } catch {
+        if (!signal.aborted) setThemeStatus('Could not save or reload workspace defaults. Refresh before trying again.');
       }
+    }).finally(() => {
+      if (signal.aborted) return;
+      themeRequest.current = null;
+      setRefreshingTheme(false);
+      if (pendingTheme.current) {
+        if (themeTimer.current === undefined) flushTheme();
+        return;
+      }
+      onThemePreview(null);
+      setThemeSaving(false);
     });
   }
 
@@ -1292,7 +1341,7 @@ export function AdminLinuxView({
                 </button>
               </div>
             )}
-            <p role="status" className="text-xs app-muted">{themeSaving ? 'Saving workspace defaults…' : themeStatus}</p>
+            <p role="status" className="text-xs app-muted">{refreshingTheme ? 'Reloading workspace defaults…' : themeSaving ? 'Saving workspace defaults…' : themeStatus}</p>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
               <div>
@@ -1308,7 +1357,7 @@ export function AdminLinuxView({
                       key={id}
                       type="button"
                       aria-pressed={uiTheme.colorMode === id}
-                      disabled={isAuditor}
+                      disabled={isAuditor || refreshingTheme}
                       onClick={() => persistTheme({ colorMode: id })}
                       className="glass-seg-btn flex-1 text-slate-700 dark:text-slate-300 disabled:opacity-60"
                     >
@@ -1331,7 +1380,7 @@ export function AdminLinuxView({
                       key={label}
                       type="button"
                       aria-pressed={uiTheme.phoneSoundEnabled === enabled}
-                      disabled={isAuditor}
+                      disabled={isAuditor || refreshingTheme}
                       onClick={() => persistTheme({ phoneSoundEnabled: enabled })}
                       className="glass-seg-btn flex-1 text-slate-700 dark:text-slate-300 disabled:opacity-60"
                     >
@@ -1343,13 +1392,13 @@ export function AdminLinuxView({
 
               <div className="md:col-span-2">
                 <div className="app-muted mb-1.5 font-medium">Default accent palette</div>
-                <AccentPicker value={uiTheme.accentHue} disabled={isAuditor}
+                <AccentPicker value={uiTheme.accentHue} disabled={isAuditor || refreshingTheme}
                   onChange={accentHue => persistTheme({ accentHue })} />
               </div>
             </div>
-            <GlassControls theme={uiTheme} disabled={isAuditor}
-              onChange={patch => onThemeChange({ ...uiTheme, ...patch })}
-              onCommit={persistTheme} />
+            <GlassControls theme={uiTheme} disabled={isAuditor || refreshingTheme}
+              onChange={patch => persistTheme(patch, true)}
+              onCommit={flushTheme} />
           </div>
         </div>
       )}
