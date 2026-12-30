@@ -424,11 +424,40 @@ def check_ui(page, url, password, layouts=False):
     expect(smtp_form.get_by_label("Enabled", exact=True)).not_to_be_checked()
     expect(recipient).to_have_value("test@example.invalid")
     expect(recipient).to_be_enabled()
-    page.get_by_role("tab", name="Delivery Log & Retries").click()
+    with page.expect_response("**/alerts/count*") as delivery_count:
+        page.get_by_role("tab", name="Delivery Log & Retries").click()
+    assert delivery_count.value.json()["openAlerts"] == 105
     expect(page.get_by_text("Notification delivery log & retries", exact=True)).to_be_visible()
     expect(smtp).to_be_hidden()
     log = page.get_by_role("region", name="Notification delivery log")
     expect(log.get_by_text("Monthly call report")).to_be_visible()
+    expect(log).to_contain_text("across all sites")
+    # Model a large queue and an attempt that changed while its page was open.
+    def delivery_pages(route):
+        data = route.fetch().json()
+        page_number = int(parse_qs(urlsplit(route.request.url).query)["page"][0])
+        item = dict(data["items"][0], channel="smtp", status="failed", target="ops@example.invalid",
+                    manual_retries=2, subject="Queued report", last_error="offline", revision="a"*64)
+        ids = range(16, 1, -1) if page_number == 1 else [1]
+        route.fulfill(json=dict(data, page=page_number, total=16, items=[dict(item, id=i) for i in ids],
+                                counts=dict(sent=0, pending=0, retrying=0, failed=16)))
+    page.route("**/notifications/deliveries?*", delivery_pages, times=2)
+    log.get_by_role("button", name="Refresh", exact=True).click()
+    navigation = log.get_by_role("navigation", name="Delivery pages")
+    navigation.get_by_role("button", name="Next").press("Enter")
+    expect(navigation).to_contain_text("16–16 of 16")
+    expect(log.get_by_role("region", name="Delivery attempts table")).to_be_focused()
+    expect(log).to_contain_text("Manual retries 2")
+    resize(320)
+    assert log.locator("table").evaluate("t => t.parentElement.scrollWidth <= t.parentElement.clientWidth")
+    page.route("**/notifications/deliveries/*/retry", lambda route: route.fulfill(
+        status=409, json={"error":"Delivery changed. Review the latest attempt before retrying."}), times=1)
+    with page.expect_request("**/notifications/deliveries/*/retry") as retry_delivery:
+        log.get_by_role("button", name="Retry delivery #1 to ops@example.invalid").click()
+    assert retry_delivery.value.post_data_json == {"expectedRevision":"a"*64}
+    expect(log.get_by_role("alert")).to_contain_text("Delivery changed")
+    expect(log.get_by_text("Monthly call report")).to_be_visible()
+    resize(1440)
     pending_log = []
     page.route("**/notifications/deliveries?*", lambda route: pending_log.append(route), times=1)
     with page.expect_request("**/notifications/deliveries?*"):
@@ -475,6 +504,7 @@ def check_ui(page, url, password, layouts=False):
     ack.press("Enter")
     expect(button("Open alerts (103)")).to_be_visible()
     expect(ack).to_have_count(0)
+    expect(page.get_by_role("button", name=re.compile("^Acknowledge alert #")).first).to_be_focused()
     expect(page.get_by_text(f"Alert #{second['id']} acknowledged.", exact=True)).to_be_visible()
 
     page.get_by_role("tab", name="Call Accounting Rules").click()

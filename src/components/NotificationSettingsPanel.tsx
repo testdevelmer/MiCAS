@@ -421,7 +421,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                     Direct SMTP Delivery
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                    Send scheduled reports, alert events, and PBX collector alerts directly over SMTP with automatic retries.
+                    SMTP settings apply to scheduled reports, alert events, and PBX collector alerts across all sites.
                   </p>
                 </div>
               </div>
@@ -653,7 +653,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                   Webhook Endpoints
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  Push HMAC-signed JSON, Slack, or Microsoft Teams alerts on critical events and report deliveries.
+                  Endpoints receive selected events across all sites. Choose JSON, Slack, or Teams and optionally sign requests.
                 </p>
               </div>
             </div>

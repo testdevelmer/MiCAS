@@ -355,7 +355,7 @@ const MODULE_GUIDE: Array<{
     keyActions: [
       'Tune thresholds (in PHP, Minutes, or Call Count) and enable/disable rules for High-Cost, Long Duration, IDD, After-Hours, Repeated Destination, and Department Spend Limit.',
       'Configure Direct SMTP Delivery and HMAC-signed JSON, Slack, or Microsoft Teams webhook endpoints (with encrypted secret storage or server env variables) for alert events, PBX collector alerts, and scheduled reports.',
-      'Monitor the Delivery Log & Retries tab (up to 3 automatic exponential-backoff retries plus manual Retry), and jump directly from any alert to matching Call Records.',
+      'Delivery Log & Retries covers all sites. A standard delivery gets up to three attempts including the initial send. Tests run once. Manual Retry restarts the attempt count.',
       'Acknowledge individual events or use Acknowledge all open (scoped to the selected site when a site filter is active). Confirmation dialogs close immediately on error so any error banner is visible right away.',
       'Unsaved SMTP and Webhook configuration changes prompt “Discard unsaved changes?” before navigating to another module.',
     ],

@@ -266,6 +266,13 @@ export function ReportsAlertsView({
     }
   };
   const includeRules = alertTab === 'rules';
+  const deliveryOnly = alertTab === 'delivery';
+  const [feedVisited, setFeedVisited] = useState(false);
+  const [openAlertCount, setOpenAlertCount] = useState<number>();
+  const focusAfterAck = useRef<number | null>(null);
+  useEffect(() => {
+    if (mode === 'alerts' && alertTab === 'feed') setFeedVisited(true);
+  }, [mode, alertTab]);
   const [alertFilter, setAlertFilter] = useState<'all' | 'open' | 'ack'>('all');
   const [alertPage, setAlertPage] = useState(1);
   const [loadingAlerts, setLoadingAlerts] = useState(true);
@@ -550,23 +557,49 @@ export function ReportsAlertsView({
     setLoadingAlerts(true);
     setAlertLoadError('');
     setErrorMsg('');
-    const qs = new URLSearchParams({ status: alertFilter, page: String(alertPage) });
-    if (!includeRules) qs.set('includeRules', '0');
+    const qs = new URLSearchParams();
     if (numericSiteId) qs.set('siteId', String(numericSiteId));
-    apiFetch<typeof alerts>(`/api/v1/alerts?${qs}`, { signal: controller.signal }).then(res => {
+    const fetchAlerts = async () => {
+      if (deliveryOnly) {
+        const { openAlerts } = await apiFetch<{ openAlerts: number }>(`/api/v1/alerts/count?${qs}`, { signal: controller.signal });
+        return { open: openAlerts };
+      }
+      qs.set('status', alertFilter);
+      qs.set('page', String(alertPage));
+      if (!includeRules) qs.set('includeRules', '0');
+      const result = await apiFetch<typeof alerts>(`/api/v1/alerts?${qs}`, { signal: controller.signal });
+      return { open: result.pagination?.open, result };
+    };
+    fetchAlerts().then(({ open, result }) => {
       if (seq !== alertRequest.current || controller.signal.aborted) return;
-      setAlerts(res);
-      if (res.pagination) onAlertCount?.(res.pagination.open);
-      setAlertPage(res.pagination?.page ?? 1);
+      setOpenAlertCount(open);
+      if (open !== undefined) onAlertCount?.(open);
+      if (result) {
+        setAlerts(result);
+        setAlertPage(result.pagination?.page ?? 1);
+      }
     }).catch(err => {
       if (controller.signal.aborted || seq !== alertRequest.current) return;
+      setOpenAlertCount(undefined);
       setAlerts({ rules: [], events: [] });
       setAlertLoadError(err instanceof Error ? err.message : 'Unable to load alerts');
     }).finally(() => {
       if (!controller.signal.aborted && seq === alertRequest.current) setLoadingAlerts(false);
     });
     return () => controller.abort();
-  }, [mode, numericSiteId, alertFilter, alertPage, refreshAlerts, includeRules, onAlertCount]);
+  }, [mode, numericSiteId, alertFilter, alertPage, refreshAlerts, includeRules, deliveryOnly, onAlertCount]);
+
+  useLayoutEffect(() => {
+    const index = focusAfterAck.current;
+    if (index === null) return;
+    focusAfterAck.current = null;
+    if (alertTab !== 'feed' || document.activeElement !== document.body) return;
+    const feed = alertFeedRef.current;
+    const actions = feed?.querySelectorAll<HTMLButtonElement>('[data-ack-alert]');
+    const next = actions?.[index] ?? actions?.[index - 1] ?? feed;
+    next?.focus({ preventScroll: true });
+    next?.scrollIntoView({ block: 'nearest' });
+  }, [alerts, alertTab]);
 
   useEffect(() => {
     setNotice('');
@@ -708,11 +741,13 @@ export function ReportsAlertsView({
 
   async function handleAckAlert(id: number) {
     if (ackingAlertId !== null || ackingAll) return;
+    const position = alerts.events.filter(event => !event.acknowledged).findIndex(event => event.id === id);
     setAckingAlertId(id);
     setNotice('');
     setErrorMsg('');
     try {
       await apiFetch(`/api/v1/alerts/${id}/acknowledge`, { method: 'POST' });
+      if (position >= 0) focusAfterAck.current = position;
       setNotice(`Alert #${id} acknowledged.`);
       loadAlerts();
     } catch (err) {
@@ -848,7 +883,7 @@ export function ReportsAlertsView({
   }
 
   if (mode === 'alerts') {
-    const openCount = alerts.pagination?.open ?? 0;
+    const openCount = openAlertCount ?? 0;
     const filteredEvents = alerts.events;
     const pagination = alerts.pagination;
     const goToAlertPage = (page: number) => {
@@ -868,7 +903,7 @@ export function ReportsAlertsView({
           <div>
             <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Alerts</h1>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-              {pagination ? `${openCount} open ${openCount === 1 ? 'alert needs' : 'alerts need'} attention` :
+              {openAlertCount !== undefined ? `${openCount} open ${openCount === 1 ? 'alert needs' : 'alerts need'} attention` :
                 loadingAlerts ? 'Loading alerts…' : 'Alert count unavailable'} · Rules evaluate completed SMDR records
             </p>
           </div>
@@ -939,7 +974,7 @@ export function ReportsAlertsView({
         {/* Keep unfinished SMTP and webhook edits when switching tabs. */}
         <div {...tabPanelProps('alerts', 'feed')} hidden={alertTab !== 'feed'} className="@container">
           <div className={canViewDeliveries ? 'grid items-start gap-5 @min-[900px]:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]' : ''}>
-            <div ref={alertFeedRef} tabIndex={-1} aria-busy={loadingAlerts} className="min-w-0 break-words space-y-4 ui-view-enter scroll-mt-24">
+            <div ref={alertFeedRef} role="region" aria-label="Alert events" tabIndex={-1} aria-busy={loadingAlerts} className="min-w-0 break-words space-y-4 ui-view-enter scroll-mt-24">
               <div className="glass-panel rounded-[18px] overflow-hidden">
                 <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -1020,6 +1055,7 @@ export function ReportsAlertsView({
                             <button
                               type="button"
                               disabled={ackingAlertId !== null || ackingAll}
+                              data-ack-alert={ev.id}
                               aria-label={`${ackingAlertId === ev.id ? 'Acknowledging' : 'Acknowledge'} alert #${ev.id} — ${ev.title}`}
                               onClick={() => handleAckAlert(ev.id)}
                               className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-60"
@@ -1051,7 +1087,7 @@ export function ReportsAlertsView({
                 block a call in progress.
               </div>
             </div>
-            {canViewDeliveries && (
+            {canViewDeliveries && (feedVisited || alertTab === 'feed') && (
               <NotificationSettingsPanel
                 canEdit={!userRole || userRole === 'Super Administrator' || userRole === 'System Administrator'}
                 onDeliveryActivity={() => setDeliveryRefreshKey((k) => k + 1)}
@@ -1066,7 +1102,9 @@ export function ReportsAlertsView({
         )}
         {includeRules && alerts.departmentSpend && (
           <div {...tabPanelProps('alerts', 'rules')} key="rules" className="space-y-5 ui-view-enter">
-            {/* Call Accounting Rules Grid */}
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Rule settings apply to all sites. Counts and department spending reflect your current selection.
+            </p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {gridRules.map((r) => {
                 const matches = r.matchingCount ?? 0;

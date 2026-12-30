@@ -50,6 +50,13 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
   const [notice, setNotice] = useState('');
   const pageSize = 15;
   const feedback = useRef<HTMLDivElement>(null);
+  const tableRegion = useRef<HTMLDivElement>(null);
+
+  function goToPage(next: number) {
+    setPage(next);
+    tableRegion.current?.focus({ preventScroll: true });
+    tableRegion.current?.scrollIntoView({ block: 'start' });
+  }
   const requestRef = useRef<AbortController | null>(null);
   const [refresh, setRefresh] = useState(0);
 
@@ -230,7 +237,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
         )}
       </div>
 
-      <div tabIndex={0} role="region" aria-label="Delivery attempts table" aria-busy={loading} className="overflow-x-auto">
+      <div ref={tableRegion} tabIndex={0} role="region" aria-label="Delivery attempts table" aria-busy={loading} className="overflow-x-auto scroll-mt-24">
         <table className="w-full text-xs @max-[760px]:block" aria-label="Delivery attempts">
           <thead className="@max-[760px]:sr-only glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)]">
             <tr>
@@ -324,7 +331,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
       </div>
 
       {!loading && total > pageSize && (
-        <div className="px-4 py-2.5 border-t border-[var(--glass-line)] flex flex-wrap gap-2 items-center justify-between text-slate-600 dark:text-slate-400">
+        <nav aria-label="Delivery pages" className="px-4 py-2.5 border-t border-[var(--glass-line)] flex flex-wrap gap-2 items-center justify-between text-slate-600 dark:text-slate-400">
           <span>
             Showing {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total}
           </span>
@@ -332,7 +339,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
             <button
               type="button"
               disabled={loading || page <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              onClick={() => goToPage(page - 1)}
               className="glass-btn-secondary px-2.5 py-1 rounded-[8px] disabled:opacity-50"
             >
               Previous
@@ -343,13 +350,13 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
             <button
               type="button"
               disabled={loading || page >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              onClick={() => goToPage(page + 1)}
               className="glass-btn-secondary px-2.5 py-1 rounded-[8px] disabled:opacity-50"
             >
               Next
             </button>
           </div>
-        </div>
+        </nav>
       )}
     </section>
   );
