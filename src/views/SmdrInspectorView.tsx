@@ -26,6 +26,7 @@ interface QuarantinePage {
 }
 
 interface QuarantineError {
+  revision: string;
   id: number;
   raw_record_id: number;
   pbx_id: number;
@@ -69,6 +70,8 @@ interface ProfileSpec {
 }
 
 interface ControllerOption {
+  configRevision: string;
+  parser_profile: string;
   id: number;
   name: string;
   home_area_code: string;
@@ -396,7 +399,8 @@ export function SmdrInspectorView({
     return { ok: true, payload: {} };
   }
 
-  const canImport = dataReady && !busy && controllers.some(c => String(c.id) === importPbxId);
+  const destination = controllers.find(c => String(c.id) === importPbxId);
+  const canImport = dataReady && !busy && !!destination;
 
   async function submitImport(file?: File) {
     if (!canImport) return;
@@ -411,7 +415,7 @@ export function SmdrInspectorView({
       setErrorMsg(scope.error);
       return;
     }
-    const target = { pbxId: Number(importPbxId), siteId, ...scope.payload };
+    const target = { pbxId: destination.id, expectedRevision: destination.configRevision, siteId, ...scope.payload };
     const fields = new FormData();
     if (file) {
       for (const [key, value] of Object.entries(target)) {
@@ -446,6 +450,12 @@ export function SmdrInspectorView({
     }
   }
 
+  function reviewedSelection(errorIds: number[]) {
+    const selected = new Set(errorIds);
+    const expectedRevisions = Object.fromEntries(errors.filter(e => selected.has(e.id)).map(e => [e.id, e.revision]));
+    return { errorIds, siteId, expectedRevisions };
+  }
+
   async function handleReprocess(errorIds: number[], acceptOverlapDuplicate = false) {
     if (!dataReady || busy || !errorIds.length) return;
     setNotice('');
@@ -461,7 +471,7 @@ export function SmdrInspectorView({
       const res = await apiFetch<{ resolved: number; stillFailing: number }>('/api/v1/smdr/reprocess', {
         method: 'POST',
         body: JSON.stringify({
-          errorIds, siteId, acceptOverlapDuplicate,
+          ...reviewedSelection(errorIds), acceptOverlapDuplicate,
           overrideProfileCode: acceptOverlapDuplicate ? undefined : reprocessProfile,
           ...scope.payload,
         }),
@@ -487,7 +497,7 @@ export function SmdrInspectorView({
     try {
       const res = await apiFetch<{ dismissed: number; skipped: number }>('/api/v1/smdr/quarantine/dismiss', {
         method: 'POST',
-        body: JSON.stringify({ errorIds: [errId], siteId }),
+        body: JSON.stringify(reviewedSelection([errId])),
       });
       setNotice(res.dismissed ? 'Dismissed duplicate without posting.' : 'This duplicate has already been reviewed.');
       setRevision(n => n + 1);
@@ -1116,7 +1126,7 @@ export function SmdrInspectorView({
                 <option value="">{controllers.length ? 'Select a PBX controller' : 'No controllers at this site'}</option>
                 {controllers.map((c) => (
                   <option key={c.id} value={String(c.id)}>
-                    {c.name} · {c.site_name} (Area {c.home_area_code})
+                    {c.name} · {c.site_name} (Area {c.home_area_code}) · {c.parser_profile}
                   </option>
                 ))}
               </select>

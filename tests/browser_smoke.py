@@ -1811,8 +1811,16 @@ def check_ui(page, url, password, layouts=False):
     expect(page.get_by_role("alert")).to_contain_text("No SMDR records")
     expect(capture).to_have_value(chr(255))
     capture.fill("branch-fragment")
+    page.route("**/smdr/import", lambda route: route.fulfill(
+        status=409, json={"error": "Controller settings changed. Refresh and review the destination before importing."}), times=1)
+    button("Parse & Import Lines").click()
+    expect(page.get_by_role("alert")).to_contain_text("Controller settings changed")
+    expect(capture).to_have_value("branch-fragment")
+    button("Refresh").click()
+    expect(capture).to_have_value("branch-fragment")
     with page.expect_response("**/smdr/import") as upload:
         button("Parse & Import Lines").click()
+    assert len(upload.value.request.post_data_json["expectedRevision"]) == 64
     assert upload.value.request.post_data_json["siteId"] == int(sites.input_value())
     expect(capture).to_have_value("")
     page.get_by_role("tab", name=re.compile("^Quarantine")).click()
@@ -1868,6 +1876,7 @@ def check_ui(page, url, password, layouts=False):
     with page.expect_response("**/smdr/reprocess") as accepted:
         button("Post repeat call").click()
     payload = accepted.value.request.post_data_json
+    assert len(payload["expectedRevisions"][str(payload["errorIds"][0])]) == 64
     assert payload["acceptOverlapDuplicate"] and "importYear" not in payload and "overrideProfileCode" not in payload
     assert accepted.value.json() == {"resolved": 1, "stillFailing": 0}
     expect(repeats).to_have_count(1)

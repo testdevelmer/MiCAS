@@ -3226,6 +3226,35 @@ const requireSmdrDiagnostics: RequestHandler = (req, res, next) => {
   next();
 };
 
+function inspectorControllers(siteId?: number | null) {
+  const rows = db.prepare(`SELECT p.*, s.name AS site_name, s.timezone AS site_timezone,
+    s.home_area_code AS site_home_area_code FROM pbx_systems p JOIN sites s ON s.id = p.site_id
+    ${siteId ? 'WHERE p.site_id = ?' : ''} ORDER BY s.name, p.name, p.id`)
+    .all(...(siteId ? [siteId] : [])) as (Record<string, unknown> & { id: number })[];
+  // Do not expose controller network settings through the diagnostic feed.
+  return rows.map(row => ({
+    id: row.id, name: row.name, site_name: row.site_name, home_area_code: row.home_area_code,
+    parser_profile: row.parser_profile, configRevision: controllerRevision(row),
+  }));
+}
+
+// Read the same retry inputs for display and for the transactional preflight.
+// Hash internal import identifiers without sending them to the client.
+function quarantineRows(controllers: ReturnType<typeof inspectorControllers>, clause: string, params: unknown[]) {
+  const revisions = new Map(controllers.map(c => [c.id, c.configRevision]));
+  const rows = db.prepare(`SELECT e.*, r.import_year, r.import_start_date, r.import_end_date,
+      r.source_type, r.detected_profile, p.name AS pbx_name, p.parser_profile AS configured_profile,
+      r.received_at, r.source_checksum, r.content_fingerprint, r.import_batch_id, r.source_line, r.parse_status
+    FROM smdr_parse_errors e
+    JOIN raw_smdr_records r ON r.id = e.raw_record_id AND r.pbx_id = e.pbx_id
+    JOIN pbx_systems p ON p.id = e.pbx_id
+    ${clause}`).all(...params) as (Record<string, unknown> & { id: number; pbx_id: number })[];
+  return rows.map(row => {
+    const { received_at, source_checksum, content_fingerprint, import_batch_id, source_line, parse_status, ...item } = row;
+    return { ...item, revision: snapshotRevision([row, revisions.get(row.pbx_id)]) };
+  });
+}
+
 apiRouter.get('/smdr/errors', requireAuth, requireSmdrDiagnostics, (req, res) => {
   const { siteId: rawSiteId } = req.query;
   const siteId = rawSiteId === undefined ? null : parsePositiveInt(rawSiteId);
@@ -3248,17 +3277,9 @@ apiRouter.get('/smdr/errors', requireAuth, requireSmdrDiagnostics, (req, res) =>
   `).get(...params) as { total: number; unresolved: number };
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const page = Math.min(requestedPage, pages);
-  const errors = db
-    .prepare(
-      `SELECT e.*, r.import_year, r.import_start_date, r.import_end_date, r.source_type, r.detected_profile,
-              p.name as pbx_name, p.parser_profile as configured_profile
-       FROM smdr_parse_errors e
-       JOIN raw_smdr_records r ON r.id = e.raw_record_id
-       JOIN pbx_systems p ON p.id = e.pbx_id
-       ${siteWhere}
-       ORDER BY e.resolved ASC, e.id DESC LIMIT ? OFFSET ?`
-    )
-    .all(...params, pageSize, (page - 1) * pageSize);
+  const controllers = inspectorControllers(siteId);
+  const errors = quarantineRows(controllers, `${siteWhere} ORDER BY e.resolved ASC, e.id DESC LIMIT ? OFFSET ?`,
+    [...params, pageSize, (page - 1) * pageSize]);
   const rawRecords = db
     .prepare(
       `SELECT r.*, p.name as pbx_name
@@ -3267,9 +3288,6 @@ apiRouter.get('/smdr/errors', requireAuth, requireSmdrDiagnostics, (req, res) =>
        ORDER BY r.id DESC LIMIT 60`
     )
     .all(...params);
-  const controllers = db.prepare(`SELECT p.id, p.name, p.home_area_code, s.name AS site_name
-    FROM pbx_systems p JOIN sites s ON p.site_id = s.id
-    ${siteWhere} ORDER BY s.name, p.name, p.id`).all(...params);
   res.json({ errors, rawRecords, controllers, pagination: { page, pages, total, unresolved } });
 });
 
@@ -3500,7 +3518,12 @@ apiRouter.post('/smdr/import', ...checkedUpload('System Administrator', upload.s
       res.status(400).json({ error: 'Invalid PBX controller ID.' });
       return;
     }
-    const controller = db.prepare('SELECT site_id FROM pbx_systems WHERE id = ?').get(pbxId) as { site_id: number } | undefined;
+    const reviewed = reviewedController.safeParse(req.body);
+    if (!reviewed.success) {
+      res.status(400).json({ error: 'Invalid controller revision.' });
+      return;
+    }
+    const controller = controllerConfig(pbxId);
     if (!controller) {
       res.status(404).json({ error: 'Target PBX controller not found.' });
       return;
@@ -3508,6 +3531,11 @@ apiRouter.post('/smdr/import', ...checkedUpload('System Administrator', upload.s
 
     if (req.body?.siteId !== undefined && parsePositiveInt(req.body.siteId) !== controller.site_id) {
       res.status(409).json({ error: 'This controller is outside the selected site. Refresh and select a controller again.' });
+      return;
+    }
+
+    if (reviewed.data.expectedRevision && reviewed.data.expectedRevision !== controllerRevision(controller)) {
+      res.status(409).json({ error: 'Controller settings changed. Refresh and review the destination before importing.' });
       return;
     }
 
@@ -3548,23 +3576,24 @@ apiRouter.post('/smdr/import', ...checkedUpload('System Administrator', upload.s
   }
 });
 
-// Validate the whole selection before processing any rows. A second operator
-// can resolve an entry or move its controller between selection and submission.
-function currentQuarantineSelection({ errorIds, siteId }: { errorIds: number[]; siteId?: number }, overlap: boolean) {
-  const count = db.prepare(`SELECT COUNT(*) FROM smdr_parse_errors e
-    JOIN raw_smdr_records r ON r.id = e.raw_record_id AND r.pbx_id = e.pbx_id
-    JOIN pbx_systems p ON p.id = e.pbx_id
-    WHERE e.id IN (SELECT value FROM json_each(?)) AND e.resolved = 0
+const quarantineSelection = z.object({
+  siteId: z.number().int().positive().optional(),
+  errorIds: z.array(z.number().int().positive()).min(1).max(200),
+  // Older clients only submit IDs. When present, every selected ID must match.
+  expectedRevisions: z.record(z.string(), z.string().regex(/^[a-f0-9]{64}$/)).optional(),
+});
+
+function currentQuarantineSelection({ errorIds, siteId, expectedRevisions }: z.infer<typeof quarantineSelection>, overlap: boolean) {
+  const rows = quarantineRows(inspectorControllers(siteId), `WHERE e.id IN (SELECT value FROM json_each(?)) AND e.resolved = 0
       AND (e.error_code = 'OVERLAP_DUPLICATE_REVIEW') = ?
       AND r.parse_status IN ('pending', 'quarantined')
-      AND (? IS NULL OR p.site_id = ?)`).pluck().get(JSON.stringify(errorIds), Number(overlap), siteId ?? null, siteId ?? null);
-  return count === errorIds.length;
+      AND (? IS NULL OR p.site_id = ?)`, [JSON.stringify(errorIds), Number(overlap), siteId ?? null, siteId ?? null]);
+  return rows.length === errorIds.length &&
+    (!expectedRevisions || rows.every(row => expectedRevisions[row.id] === row.revision));
 }
 
 apiRouter.post('/smdr/reprocess', requireAuth, requireRole('System Administrator'), (req, res) => {
-  const schema = z.object({
-    siteId: z.number().int().positive().optional(),
-    errorIds: z.array(z.number().int().positive()).min(1).max(200),
+  const schema = quarantineSelection.extend({
     overrideProfileCode: z.string().optional(),
     importYear: z.union([z.number().int().min(2000).max(2100), z.string(), z.null()]).optional(),
     startDate: z.string().nullable().optional(),
@@ -3620,9 +3649,7 @@ apiRouter.post('/smdr/reprocess', requireAuth, requireRole('System Administrator
 });
 
 apiRouter.post('/smdr/quarantine/dismiss', requireAuth, requireRole('System Administrator'), (req, res) => {
-  const schema = z.object({
-    siteId: z.number().int().positive().optional(),
-    errorIds: z.array(z.number().int().positive()).min(1).max(200),
+  const schema = quarantineSelection.extend({
     reason: z.string().trim().max(240).optional(),
   });
   const parsed = schema.safeParse(req.body ?? {});

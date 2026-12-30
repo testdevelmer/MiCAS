@@ -221,6 +221,33 @@ it('pages quarantine results within the selected site and keeps older entries re
   expect((await supervisor.request('/smdr/errors?page=2')).status).toBe(403);
 });
 
+it('checks the reviewed controller before accepting pasted or uploaded records', async () => {
+  db.exec('SAVEPOINT captureDestination');
+  try {
+    const controller = (await admin.json('/smdr/errors?siteId=1')).controllers.find((c: { id: number }) => c.id === 1);
+    expect(controller).not.toHaveProperty('ip_address');
+    const expectedRevision = controller.configRevision;
+    expect(expectedRevision).toMatch(/^[a-f0-9]{64}$/);
+    db.exec("UPDATE pbx_systems SET last_connected_at = datetime('now') WHERE id=1");
+    const payload = { pbxId: 1, content: 'new-fragment', expectedRevision };
+    expect((await admin.request('/smdr/import', { ...payload, expectedRevision: [] })).status).toBe(400);
+    expect((await admin.request('/smdr/import', { ...payload, content: '  ' })).status).toBe(400);
+    db.exec("UPDATE pbx_systems SET name = name || ' updated' WHERE id=1");
+    expect((await admin.request('/smdr/import', payload)).status).toBe(409);
+    const form = new FormData();
+    form.append('pbxId', '1');
+    form.append('expectedRevision', expectedRevision);
+    form.append('file', new Blob([payload.content]), 'capture.txt');
+    const upload = await fetch(base + '/smdr/import', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + admin.token() }, body: form,
+    });
+    expect(upload.status).toBe(409);
+    expect(db.prepare('SELECT id FROM raw_smdr_records WHERE raw_text=?').get(payload.content)).toBeUndefined();
+  } finally {
+    db.exec('ROLLBACK TO captureDestination; RELEASE captureDestination');
+  }
+});
+
 it('rejects malformed historical import scopes before storing captures', async () => {
   for (const scope of [{ importYear: [2025] }, { importYear: '2.025e3' }, { startDate: 20250101, endDate: 20251231 }]) {
     const res = await admin.request('/smdr/import', { pbxId: 1, content: 'invalid-scope', ...scope });
@@ -570,6 +597,18 @@ it('validates the action for every selected quarantine row and rolls back on fai
     expect((await admin.request(retry, { errorIds })).status).toBe(409);
     expect((await admin.request(retry, { errorIds: [overlap], acceptOverlapDuplicate: true, importYear: 2025 })).status).toBe(400);
     expect((await admin.request(retry, { errorIds: Array(201).fill(ordinary) })).status).toBe(400);
+    const second = held('BAD_LENGTH');
+    const queue = await admin.json('/smdr/errors');
+    const revisions = Object.fromEntries(queue.errors.map((e: { id: number; revision: string }) => [e.id, e.revision]));
+    const batch = { errorIds: [ordinary, second], expectedRevisions: { [ordinary]: revisions[ordinary], [second]: revisions[second] } };
+    expect((await admin.request(retry, { ...batch, expectedRevisions: {} })).status).toBe(409);
+    db.prepare("UPDATE smdr_parse_errors SET error_message='Changed' WHERE id=?").run(second);
+    expect((await admin.request(retry, batch)).status).toBe(409);
+    const review = { errorIds: [overlap], expectedRevisions: { [overlap]: revisions[overlap] } };
+    db.exec("UPDATE pbx_systems SET name=name || 'x' WHERE id=1");
+    expect((await admin.request(dismiss, review)).status).toBe(409);
+    expect((await admin.request(retry, { ...review, acceptOverlapDuplicate: true })).status).toBe(409);
+    db.exec("UPDATE pbx_systems SET name=substr(name,1,length(name)-1) WHERE id=1");
     db.exec(`CREATE TEMP TRIGGER block_review_audit BEFORE INSERT ON audit_logs
       WHEN NEW.action IN ('DISMISS_OVERLAP_SMDR','REPROCESS_SMDR') BEGIN SELECT RAISE(ABORT, 'audit offline'); END;`);
     expect((await admin.request(dismiss, { errorIds: [overlap] })).status).toBe(500);
@@ -577,7 +616,7 @@ it('validates the action for every selected quarantine row and rolls back on fai
     const read = db.prepare('SELECT resolved, error_message FROM smdr_parse_errors WHERE id=?');
     for (const id of errorIds) expect(read.get(id)).toEqual({ resolved: 0, error_message: 'Review' });
     db.exec('DROP TRIGGER block_review_audit');
-    expect(await admin.json(dismiss, { errorIds: [overlap] })).toEqual({ dismissed: 1, skipped: 0 });
+    expect(await admin.json(dismiss, review)).toEqual({ dismissed: 1, skipped: 0 });
   } finally {
     db.exec('ROLLBACK TO reviewQueue; RELEASE reviewQueue');
   }
