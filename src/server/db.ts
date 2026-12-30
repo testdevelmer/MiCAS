@@ -755,6 +755,18 @@ function initializeSchema(db: Database.Database): void {
   if (!hasColumn(db, 'report_schedule_settings', 'configured')) {
     db.exec('ALTER TABLE report_schedule_settings ADD COLUMN configured INTEGER NOT NULL DEFAULT 1');
   }
+  // Only new, keyed requests have creation receipts. Keep them with the schedule.
+  if (!hasColumn(db, 'report_schedule_settings', 'creation_key')) {
+    db.exec('ALTER TABLE report_schedule_settings ADD COLUMN creation_key TEXT');
+  }
+  if (!hasColumn(db, 'report_schedule_settings', 'creation_signature')) {
+    db.exec('ALTER TABLE report_schedule_settings ADD COLUMN creation_signature TEXT');
+  }
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_schedule_creation_key
+      ON report_schedule_settings(creation_key) WHERE creation_key IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_schedule_recent_runs ON report_schedule_runs(schedule_id, id DESC);
+  `);
   migrateToCarrierNeutralTariffs(db);
   db.exec('CREATE INDEX IF NOT EXISTS idx_call_charges_logical ON call_charges(logical_call_id)');
   migrateToSingleHqTopology(db);

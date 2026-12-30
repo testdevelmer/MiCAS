@@ -1090,8 +1090,22 @@ def check_ui(page, url, password, layouts=False):
     expect(accept_scope).to_be_hidden()
     expect(save_schedule).to_be_enabled()
     assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
-    with page.expect_request(lambda r: r.url.endswith("/reports/schedules") and r.method == "POST") as created:
-        form.get_by_role("button", name="Save schedule").click()
+    # Drop the acknowledgement after the server has created the recurring schedule.
+    def lose_save_receipt(route):
+        assert route.fetch().status == 201
+        route.fulfill(status=502, body="Gateway unavailable")
+    page.route("**/reports/schedules", lose_save_receipt, times=1)
+    with page.expect_request("**/reports/schedules") as first_save:
+        save_schedule.click()
+    expect(panel.get_by_role("alert")).to_contain_text("Save unconfirmed")
+    expect(form.get_by_label("Recipients")).to_have_value("finance@example.invalid")
+    form.get_by_label("Schedule name").fill("Different schedule")
+    expect(save_schedule).to_be_disabled()
+    form.get_by_label("Schedule name").fill("Branch weekly")
+    with page.expect_request("**/reports/schedules") as created:
+        form.get_by_role("button", name="Retry save").click()
+    assert created.value.post_data_json["requestKey"] == first_save.value.post_data_json["requestKey"]
+    assert created.value.response().status == 200 and created.value.response().json()["replayed"]
     assert created.value.post_data_json["filters"]["siteId"] == branch
     schedule = panel.get_by_role("article", name="Branch weekly")
     expect(schedule).to_contain_text("Branch · All departments")

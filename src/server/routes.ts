@@ -8703,6 +8703,7 @@ const manageReportSchedules = requireRole('System Administrator', 'Billing Admin
 
 apiRouter.post('/reports/schedules', requireAuth, manageReportSchedules, (req, res) => {
   const parsed = z.object({
+    requestKey: z.string().regex(/^[a-f0-9]{32}$/).optional(),
     name: z.string().trim().min(2).max(100),
     reportType: z.string(),
     frequency: z.string().trim().min(2).max(80),
@@ -8728,17 +8729,35 @@ apiRouter.post('/reports/schedules', requireAuth, manageReportSchedules, (req, r
     return;
   }
   if (filters.columns) resolveReportLayout(d.reportType, filters);
-  const scheduleId = db.transaction(() => {
+  const frequency = d.activateExecution ? cadence! : d.frequency;
+  const creationKey = d.requestKey ? snapshotRevision([req.user!.id, d.requestKey]) : null;
+  const signature = creationKey ? snapshotRevision([d.name, d.reportType, frequency, d.format,
+    d.recipients, d.enabled, d.activateExecution, filters]) : null;
+  const result = db.transaction(() => {
+    if (creationKey) {
+      const previous = db.prepare('SELECT schedule_id, creation_signature FROM report_schedule_settings WHERE creation_key=?')
+        .get(creationKey) as { schedule_id: number; creation_signature: string } | undefined;
+      if (previous) {
+        return previous.creation_signature === signature
+          ? { status: 200, body: { id: previous.schedule_id, replayed: true } }
+          : { status: 409, body: { error: 'This request already created a different schedule. Review the schedule list.' } };
+      }
+    }
+    if ((filters.siteId && !db.prepare('SELECT 1 FROM sites WHERE id=?').get(filters.siteId)) ||
+        (filters.departmentId && !db.prepare('SELECT 1 FROM departments WHERE id=?').get(filters.departmentId))) {
+      return { status: 409, body: { error: 'The selected site or department is no longer available. Update the report filters.' } };
+    }
     const inserted = db.prepare(
       'INSERT INTO report_schedules (name, report_type, frequency, format, recipients, enabled) VALUES (?, ?, ?, ?, ?, ?)'
-    ).run(d.name, d.reportType, d.activateExecution ? cadence : d.frequency, d.format, d.recipients, Number(d.enabled));
+    ).run(d.name, d.reportType, frequency, d.format, d.recipients, Number(d.enabled));
     const id = Number(inserted.lastInsertRowid);
-    db.prepare('INSERT INTO report_schedule_settings (schedule_id, filters_json, configured) VALUES (?, ?, ?)')
-      .run(id, JSON.stringify(filters), Number(d.activateExecution));
+    db.prepare(`INSERT INTO report_schedule_settings
+      (schedule_id, filters_json, configured, creation_key, creation_signature) VALUES (?, ?, ?, ?, ?)`)
+      .run(id, JSON.stringify(filters), Number(d.activateExecution), creationKey, signature);
     logAudit(req.user!.username, 'CREATE_REPORT_SCHEDULE', 'report_schedules', id, `Created ${d.frequency} schedule "${d.name}"`);
-    return id;
+    return { status: 201, body: { id } };
   }).immediate();
-  res.status(201).json({ id: scheduleId });
+  res.status(result.status).json(result.body);
 });
 
 apiRouter.put('/reports/schedules/:id', requireAuth, manageReportSchedules, (req, res) => {

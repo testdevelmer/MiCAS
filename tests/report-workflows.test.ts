@@ -762,3 +762,26 @@ it('keeps unavailable exports in archive and history without offering a download
   fs.symlinkSync(file + '.old', file);
   await check(false);
 });
+
+it('replays creation once, even after edits, and rejects conflicting schedule requests', async () => {
+  const path = '/reports/schedules';
+  const body = { name: 'Recurring statement', reportType: 'daily_usage', frequency: 'daily',
+    activateExecution: true, recipients: 'schedule@example.invalid', requestKey: 'ca'.repeat(16),
+    filters: { siteId: pbx.site_id } };
+  const [a, b] = await Promise.all([post(path, body), post(path, body)]);
+  expect([a.status, b.status].sort()).toEqual([200, 201]);
+  const { id } = await a.json();
+  expect((await b.json()).id).toBe(id);
+  expect((await fetch(base + path + '/' + id, { method: 'PUT', headers, body: JSON.stringify({ enabled: false }) })).ok).toBe(true);
+  const replay = await post(path, body);
+  expect(await replay.json()).toEqual({ id, replayed: true });
+  expect((await post(path, { ...body, recipients: 'changed@example.invalid' })).status).toBe(409);
+  expect((await post(path, { ...body, requestKey: 'bad' })).status).toBe(400);
+  expect(db.prepare('SELECT id, enabled FROM report_schedules WHERE name=?').all(body.name)).toEqual([{ id, enabled: 0 }]);
+  expect(db.prepare("SELECT id FROM audit_logs WHERE action='CREATE_REPORT_SCHEDULE' AND entity_id=?").all(String(id))).toHaveLength(1);
+  const catalog = await (await fetch(base + '/reports/catalog', { headers })).json();
+  expect(JSON.stringify(catalog.schedules)).not.toContain('creation_key');
+  for (const filters of [{ departmentId: 999999 }, { siteId: 999999 }]) {
+    expect((await post(path, { ...body, requestKey: undefined, filters })).status).toBe(409);
+  }
+});

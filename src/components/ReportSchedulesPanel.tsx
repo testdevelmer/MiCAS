@@ -159,6 +159,7 @@ export function ReportSchedulesPanel({
   const [newRecipients, setNewRecipients] = useState('');
   const [format, setFormat] = useState('pdf');
   const [reviewed, setReviewed] = useState<string>();
+  const [unconfirmed, setUnconfirmed] = useState<{ key: string; body: string }>();
   const hasDraft = Boolean(newRecipients || preset !== 'monthly' || name !== monthly ||
     frequency !== 'monthly' || format !== 'pdf');
   useUnsavedChanges(hasDraft || editing?.draft !== editing?.recipients, 'schedule-recipients');
@@ -181,6 +182,10 @@ export function ReportSchedulesPanel({
   }
   const { selected, settings, template, signature } = sourceFor(preset);
   const needsReview = settings && signature !== reviewed;
+  const creation = { name: name.trim(), reportType: template, filters: settings, frequency,
+    activateExecution: true, format, recipients: newRecipients.trim(), enabled: true };
+  const creationBody = JSON.stringify(creation);
+  const changedAfterSave = !!unconfirmed && unconfirmed.body !== creationBody;
 
   function scope(site?: number | null, department?: ReportSettings['departmentId'] | null) {
     const location = site ? sites.find(s => s.id === site)?.name ?? `Site #${site}` : 'All sites';
@@ -216,13 +221,20 @@ export function ReportSchedulesPanel({
 
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!settings || needsReview) return;
+    if (!settings || needsReview || changedAfterSave) return;
     void change(0, async () => {
-      await apiFetch('/api/v1/reports/schedules', {
-        method: 'POST',
-        body: JSON.stringify({ name: name.trim(), reportType: template, filters: settings, frequency,
-          activateExecution: true, format, recipients: newRecipients, enabled: true }),
-      });
+      const requestKey = unconfirmed?.key ?? newRequestKey();
+      let receipt: { id: number; replayed?: boolean };
+      try {
+        receipt = await apiFetch('/api/v1/reports/schedules', {
+          method: 'POST', body: JSON.stringify({ ...creation, requestKey }),
+        });
+      } catch (err) {
+        if (err instanceof ApiError && err.status < 500 && err.status !== 408) throw err;
+        setUnconfirmed({ key: requestKey, body: creationBody });
+        return { error: 'Save unconfirmed. Retry this save to check the result without creating a duplicate schedule.' };
+      }
+      setUnconfirmed(undefined);
       setAdding(false);
       setNewRecipients('');
       setFormat('pdf');
@@ -230,7 +242,7 @@ export function ReportSchedulesPanel({
       setName(monthly);
       setFrequency('monthly');
       setReviewed(undefined);
-      return `Added schedule “${name.trim()}”.`;
+      return receipt.replayed ? `Confirmed existing schedule “${name.trim()}”.` : `Added schedule “${name.trim()}”.`;
     });
   }
 
@@ -348,10 +360,16 @@ export function ReportSchedulesPanel({
           <div className="flex flex-wrap gap-3 items-center justify-between @min-[450px]:col-span-2">
             <p aria-live="polite" className="flex-1 min-w-32">{settings ? scope(settings.siteId, settings.departmentId) :
               preset === 'current' ? 'A valid preview is required.' : 'Choose an available saved report.'}</p>
-            <button type="submit" className={primary} disabled={!settings || needsReview || name.trim().length < 2}>
-              {busy === 0 ? 'Saving…' : 'Save schedule'}
+            <button type="submit" className={primary} disabled={!settings || needsReview || changedAfterSave || name.trim().length < 2}>
+              {busy === 0 ? 'Saving…' : unconfirmed && !changedAfterSave ? 'Retry save' : 'Save schedule'}
             </button>
           </div>
+          {changedAfterSave && <div className="col-span-full flex flex-wrap items-center gap-2">
+            <p role="alert">The earlier save may have succeeded. Check the schedule list before saving a different draft.</p>
+            <button type="button" className={button} onClick={() => { setUnconfirmed(undefined); setError(''); }}>
+              Treat as new schedule
+            </button>
+          </div>}
           {needsReview && <div className="col-span-full flex flex-wrap items-center gap-2">
             <p role="alert">Report settings changed. Check the recipients before using {preset === 'current' ? reportName : name} for {scope(settings.siteId, settings.departmentId)}.</p>
             <button type="button" className={button} onClick={() => setReviewed(signature)}>Use updated settings</button>
