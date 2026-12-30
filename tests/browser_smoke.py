@@ -1159,6 +1159,44 @@ def check_ui(page, url, password, layouts=False):
     with page.expect_download():
         file_button.press("Enter")
     expect(page.get_by_text("Archive transfer failed", exact=False)).to_have_count(0)
+    # Only the previous day has calls. Follow its bar, including after a failed drill-down.
+    start_input = page.get_by_label("Report start date")
+    end_input = page.get_by_label("Report end date")
+    start_input.fill("2026-12-12")
+    end_input.fill("2026-12-12")
+    page.route("**/reports/compare", lambda route: route.fulfill(
+        status=503, json={"error": "Comparison offline"}), times=1)
+    button("Compare with previous period").click()
+    comparison = page.get_by_role("region", name="Previous period comparison")
+    comparison.get_by_role("button", name="Retry comparison").click()
+    expect(comparison).to_contain_text("0 vs 105")
+    canvas = comparison.locator("canvas").first
+    expect(canvas).to_be_visible()
+    canvas.scroll_into_view_if_needed()
+    # The previous series is to the right of the first category center.
+    width = canvas.bounding_box()["width"]
+    page.route("**/reports/compare", lambda route: route.fulfill(
+        status=503, json={"error": "Records offline"}), times=1)
+    with page.expect_request("**/reports/compare") as series:
+        canvas.click(position={"x": 44 + (width - 58) / 4 + 19, "y": 74})
+    assert series.value.post_data_json["period"] == "previous"
+    comparison.get_by_role("button", name="Retry records").click()
+    expect(comparison.get_by_text("Page 1 of 3")).to_be_visible()
+    resize(320)
+    assert comparison.evaluate("el => el.scrollWidth <= el.clientWidth")
+    comparison.get_by_role("button", name="Next page").click()
+    expect(comparison.get_by_text("Page 2 of 3")).to_be_visible()
+    # After retention the API may return a lower page than requested.
+    page.route("**/reports/compare", lambda route: route.fulfill(status=200, json={
+        "items": [], "page": 2, "limit": 50, "total": 80}), times=1)
+    comparison.get_by_role("button", name="Next page").click()
+    expect(comparison.get_by_text("Page 2 of 2")).to_be_visible()
+    expect(comparison.get_by_role("button", name="Next page")).to_be_disabled()
+    button("Compare with previous period").click()
+    start_input.fill("")
+    end_input.fill("")
+    resize(1440)
+
     resize(1920)
     toolbar = page.get_by_role("region", name="Saved reports", exact=True)
     columns = toolbar.get_by_role("button", name=re.compile("^Report columns"))

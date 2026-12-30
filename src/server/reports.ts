@@ -713,7 +713,9 @@ function buildReconciliationData(
 
 export type ReportComparisonMetric = 'calls' | 'carrierCost' | 'internalCharges' | 'unanswered';
 
-export function compareReportPeriods(reportType: string, filters: ReportFilterInput & { startDate: string; endDate: string }) {
+type ComparisonDates = { startDate: string; endDate: string };
+
+export function comparisonRanges(filters: ComparisonDates) {
   const dayMs = 86400000;
   const minMs = Date.parse('0001-01-01T00:00:00Z');
   const maxMs = Date.parse('9999-12-31T00:00:00Z');
@@ -736,7 +738,12 @@ export function compareReportPeriods(reportType: string, filters: ReportFilterIn
   }
   const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
   const previous = { startDate: isoDay(prevStart), endDate: isoDay(prevEnd) };
-  function totals(range: { startDate: string; endDate: string }) {
+  return { current: { startDate: filters.startDate, endDate: filters.endDate }, previous };
+}
+
+export function compareReportPeriods(reportType: string, filters: ReportFilterInput & ComparisonDates) {
+  const { current, previous } = comparisonRanges(filters);
+  function totals(range: ComparisonDates) {
     const { whereSql, params } = buildReportWhereClause(reportType, { ...filters, ...range });
     return db.prepare(
       `SELECT COUNT(*) AS calls, COALESCE(SUM(lc.base_cost_centavos), 0) AS carrierCost,
@@ -745,7 +752,6 @@ export function compareReportPeriods(reportType: string, filters: ReportFilterIn
        FROM logical_calls lc LEFT JOIN employees emp ON emp.id = lc.employee_id WHERE ${whereSql}`
     ).get(...params) as Record<ReportComparisonMetric, number>;
   }
-  const current = { startDate: filters.startDate, endDate: filters.endDate };
   return { current: { ...current, totals: totals(current) }, previous: { ...previous, totals: totals(previous) } };
 }
 

@@ -6,6 +6,8 @@ import { CallDetailDrawer } from './CallDetailDrawer.tsx';
 import { EChartPanel } from './EChartPanel.tsx';
 import { formatChartTooltipHtml } from './charts/TelemetryCharts.tsx';
 
+const compactNumber = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+const previousSeries = 'Previous period';
 const metrics = [
   { id: 'calls', label: 'Call volume', currency: false },
   { id: 'carrierCost', label: 'Carrier cost', currency: true },
@@ -49,6 +51,8 @@ export function PeriodComparison({
   const [page, setPage] = useState(1);
   const [callId, setCallId] = useState<number | null>(null);
   const [error, setError] = useState('');
+  const [summaryRetry, setSummaryRetry] = useState(0);
+  const [recordsRetry, setRecordsRetry] = useState(0);
   const [drillError, setDrillError] = useState('');
 
   useEffect(() => {
@@ -66,7 +70,7 @@ export function PeriodComparison({
         });
     }
     return () => controller.abort();
-  }, [request, validRange, refreshKey]);
+  }, [request, validRange, refreshKey, summaryRetry]);
 
   useEffect(() => {
     setDrilldown(null);
@@ -82,7 +86,7 @@ export function PeriodComparison({
         }
       });
     return () => controller.abort();
-  }, [request, metric, period, page, comparison]);
+  }, [request, metric, period, page, comparison, recordsRetry]);
 
   const comparisonChartOption = useMemo(() => {
     if (!comparison) return null;
@@ -122,13 +126,13 @@ export function PeriodComparison({
           ]);
         },
       },
-      grid: { top: 22, right: 14, bottom: 26, left: isCurrency ? 72 : 44 },
+      grid: { top: 22, right: 14, bottom: 26, left: isCurrency ? 58 : 44 },
       xAxis: {
         type: 'category',
-        data: labels,
+        data: isCurrency ? ['Charges', 'Cost'] : ['Calls', 'Unanswered'],
         axisTick: { show: false },
         axisLine: { lineStyle: { color: chartTheme.axisLine } },
-        axisLabel: { color: chartTheme.ink, fontSize: 11, fontWeight: 600 },
+        axisLabel: { interval: 0, color: chartTheme.ink, fontSize: 11, fontWeight: 600 },
       },
       yAxis: {
         type: 'value',
@@ -138,7 +142,8 @@ export function PeriodComparison({
           color: chartTheme.axisLabel,
           fontSize: 10.5,
           fontFamily: '"JetBrains Mono", monospace',
-          formatter: (val: number) => (isCurrency ? formatPhp(val) : String(val)),
+          formatter: (val: number) => isCurrency
+            ? '₱' + compactNumber.format(val / 100) : compactNumber.format(val),
         },
         splitLine: { lineStyle: { color: chartTheme.splitLine, type: 'dashed' } },
       },
@@ -165,7 +170,7 @@ export function PeriodComparison({
           data: selectedIds.map((id) => comparison.current.totals[id]),
         },
         {
-          name: 'Previous period',
+          name: previousSeries,
           type: 'bar',
           barMaxWidth: 32,
           itemStyle: {
@@ -180,7 +185,7 @@ export function PeriodComparison({
 
   return (
     <>
-      <section aria-label="Previous period comparison" className="glass-panel space-y-3 rounded-[18px] p-4 text-xs">
+      <section aria-label="Previous period comparison" className="@container glass-panel min-w-0 [overflow-wrap:anywhere] space-y-3 rounded-[18px] p-4 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold">Previous period comparison</h2>
@@ -214,13 +219,17 @@ export function PeriodComparison({
 
         {!hasBothDates && <p>Select both report dates to compare with the preceding period of equal length.</p>}
         {invertedRange && <p role="alert" className="text-red-700 dark:text-red-300">Start date must be on or before end date to compare periods.</p>}
-        {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
+        {error && <div role="alert" className="flex flex-wrap items-center gap-2 text-red-700 dark:text-red-300">
+          {error}
+          <button type="button" className="glass-btn-secondary px-3 py-2"
+            onClick={() => setSummaryRetry(n => n + 1)}>Retry comparison</button>
+        </div>}
         {validRange && !comparison && !error && <p role="status">Loading comparison…</p>}
         {comparison && (
           <>
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
-              <div className="lg:col-span-5 glass-subsurface rounded-xl border border-[var(--glass-line)] p-3">
-                <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+            <div className="grid grid-cols-1 @min-[720px]:grid-cols-12 gap-3 items-stretch">
+              <div className="@min-[720px]:col-span-5 min-w-0 glass-subsurface rounded-xl border border-[var(--glass-line)] p-3">
+                <div className="flex flex-wrap gap-1 items-center justify-between text-[11px] text-slate-600 dark:text-slate-400 mb-1">
                   <span className="font-semibold text-slate-800 dark:text-slate-200">
                     {chartGroup === 'volume' ? 'Volume variance' : 'Spend variance'}
                   </span>
@@ -248,14 +257,14 @@ export function PeriodComparison({
                           ? (info.dataIndex === 0 ? 'calls' : 'unanswered')
                           : (info.dataIndex === 0 ? 'internalCharges' : 'carrierCost');
                       setMetric(chosen);
-                      setPeriod('current');
+                      setPeriod(info.seriesName === previousSeries ? 'previous' : 'current');
                       setPage(1);
                     }}
                   />
                 )}
               </div>
 
-              <div className="lg:col-span-7 grid grid-cols-2 gap-2">
+              <div className="@min-[720px]:col-span-7 grid grid-cols-1 @min-[340px]:grid-cols-2 gap-2">
                 {metrics.map(({ id, label, currency }) => {
                   const current = comparison.current.totals[id];
                   const previous = comparison.previous.totals[id];
@@ -311,7 +320,11 @@ export function PeriodComparison({
                     ))}
                   </div>
                 </div>
-                {drillError && <p role="alert" className="text-red-700 dark:text-red-300">{drillError}</p>}
+                {drillError && <div role="alert" className="flex flex-wrap items-center gap-2 text-red-700 dark:text-red-300">
+                  {drillError}
+                  <button type="button" className="glass-btn-secondary px-3 py-2"
+                    onClick={() => setRecordsRetry(n => n + 1)}>Retry records</button>
+                </div>}
                 {!drilldown && !drillError && <p role="status">Loading records…</p>}
                 {drilldown?.items.length === 0 && <p>No contributing calls in this period.</p>}
                 {!!drilldown?.items.length && (
@@ -330,12 +343,12 @@ export function PeriodComparison({
                   </ul>
                 )}
                 {drilldown && drilldown.total > drilldown.limit && (
-                  <div className="flex items-center gap-2">
-                    <button type="button" className="glass-btn-secondary px-2 py-1" disabled={page === 1}
-                      onClick={() => setPage(page - 1)}>Previous page</button>
-                    <span>Page {page} of {Math.ceil(drilldown.total / drilldown.limit)}</span>
-                    <button type="button" className="glass-btn-secondary px-2 py-1" disabled={page * drilldown.limit >= drilldown.total}
-                      onClick={() => setPage(page + 1)}>Next page</button>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button type="button" className="glass-btn-secondary px-2 py-1" disabled={drilldown.page === 1}
+                      onClick={() => setPage(drilldown.page - 1)}>Previous page</button>
+                    <span role="status">Page {drilldown.page} of {Math.ceil(drilldown.total / drilldown.limit)}</span>
+                    <button type="button" className="glass-btn-secondary px-2 py-1" disabled={drilldown.page * drilldown.limit >= drilldown.total}
+                      onClick={() => setPage(drilldown.page + 1)}>Next page</button>
                   </div>
                 )}
               </div>

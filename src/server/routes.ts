@@ -54,7 +54,7 @@ import {
   buildReportDataset,
   resolveReportLayout,
   buildReportWhereClause,
-  compareReportPeriods,
+  compareReportPeriods, comparisonRanges,
   type ReportFilterInput,
   queryReportDrilldownCalls,
   REPORT_CATALOG,
@@ -8441,14 +8441,13 @@ apiRouter.post('/reports/compare', requireAuth, (req, res) => {
   }
   const data = parsed.data;
   const filters = scopeReportSettings(data.filters, req);
-  const comparison = compareReportPeriods(data.reportType, {
-    ...filters, startDate: data.filters.startDate!, endDate: data.filters.endDate!,
-  });
+  const dates = { startDate: data.filters.startDate!, endDate: data.filters.endDate! };
   if (!data.metric) {
-    res.json(comparison);
+    res.json(compareReportPeriods(data.reportType, { ...filters, ...dates }));
     return;
   }
-  const range = comparison[data.period];
+  // Paging through contributing calls only needs the chosen date window.
+  const range = comparisonRanges(dates)[data.period];
   res.json(queryReportDrilldownCalls({
     reportType: data.reportType, page: data.page,
     filters: { ...filters, startDate: range.startDate, endDate: range.endDate, comparisonMetric: data.metric },

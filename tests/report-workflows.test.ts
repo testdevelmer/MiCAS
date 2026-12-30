@@ -199,6 +199,10 @@ describe('Report workflows', () => {
     const drill = await post('/reports/compare', { filters, metric: 'unanswered' }).then((res) => res.json());
     expect(drill.items.map((item: { id: number }) => item.id)).toEqual([unanswered.logicalCallId]);
 
+    const previous = await post('/reports/compare', { filters, metric: 'calls', period: 'previous', page: 50 });
+    expect(await previous.json()).toMatchObject({ total: 1, page: 1, items: [
+      { started_at: expect.stringMatching(/^2026-09-07/) },
+    ] });
     const detail = await fetch(base + '/calls/' + answered.logicalCallId, { headers }).then((res) => res.json());
     expect(detail.timeline).toMatchObject({ origin: '4000', chargeLegId: detail.legs[0].id });
     expect(detail.legs[0]).toMatchObject({ outcome: 'ANSWERED', trunk_number: 'T011' });
