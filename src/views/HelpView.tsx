@@ -71,26 +71,26 @@ const HELP_SECTIONS: HelpSectionMeta[] = [
     id: 'modules',
     title: '02. Modules & Workspace Guide',
     summary: 'Detailed walkthrough of every screen, tab, filter, and interactive drawer.',
-    keywords: 'dashboard call records accounting volume trends hourly extension recharts tariffs pbx organization reports alerts inspector audit admin unsaved changes discard',
+    keywords: 'dashboard call records export disabled clear scope accounting volume trends hourly extension recharts tariffs refresh tariff plans pbx coverage keyboard organization reports copy csv enable runs retry run alerts inspector 5 mib audit admin unsaved changes discard',
   },
   {
     id: 'smdr',
     title: '03. MiVB SMDR Profiles & Parsing',
     summary: 'All 10 SMDR profiles (90–207 chars), Auto-Detect, and 36-field MiVB SMDR Options Guidelines.',
     keywords:
-      'mitel mivb smdr 90 101 112 120 131 139 169 207 auto detect level1 level2 native standard tcp 1752 quarantine transfer correlation options configuration guidelines golden rules meter pulses standardized call id network oli ani dnis mcd report transfers hot desk attendant',
+      'mitel mivb smdr 90 101 112 120 131 139 169 207 auto detect level1 level2 native standard tcp 1752 quarantine pending smdr captures discrepancy audit live verification pause resume 5 mib import transfer correlation options configuration guidelines golden rules meter pulses standardized call id network oli ani dnis mcd report transfers hot desk attendant',
   },
   {
     id: 'rating',
     title: '04. PH Numbering & Tariff Rating',
     summary: 'Philippine NTC area codes, User vs SMDR digit modes, business timezone rating, and VAT formulas.',
-    keywords: 'philippines ntc area code 02 032 082 ndd mobile idd toll free private tie trunk markup vat formula rounding timezone enterprise site effective date override',
+    keywords: 'philippines ntc area code 02 032 082 ndd mobile idd toll free private tie trunk markup vat formula rounding timezone enterprise site effective date override refresh tariff plans expectedrevision conflict 409',
   },
   {
     id: 'billing',
     title: '05. Billing Periods, Chargebacks & Alerts',
     summary: 'Open vs locked accounting periods, adjustments, cost centers, and fraud monitoring rules.',
-    keywords: 'billing period lock adjustment chargeback cost center account code carrier invoice reconciliation csv variance smtp webhook slack teams delivery retry alert acknowledge all high cost after hours repeated destination spend limit',
+    keywords: 'billing period lock adjustment chargeback cost center account code carrier invoice reconciliation csv rollback variance smtp webhook slack teams delivery retry alert acknowledge all high cost after hours repeated destination spend limit unrated call exception conflict keep my edit use saved value enable runs retry run',
   },
   {
     id: 'rbac',
@@ -102,13 +102,13 @@ const HELP_SECTIONS: HelpSectionMeta[] = [
     id: 'ops',
     title: '07. Audit Logs, Backups & Retention',
     summary: 'Peer change tracking, time zone conventions, database snapshots, verified restores, and .json.gz archival.',
-    keywords: 'audit logs security configuration other users export csv backup restore checkpoint sqlite quick_check diagnostics appearance theme dark mode light mode sound mute login phone node 26 secrets key retention archival purge json gz timezone utc local',
+    keywords: 'audit logs security configuration other users export csv backup restore checkpoint 50 mib sqlite sqlite3 check on upload archive only exceeds upload limit restore_backup quick_check diagnostics commissioning checklist saved appearance theme dark mode light mode sound mute login phone node 26 secrets key retention archival purge json gz timezone utc local',
   },
   {
     id: 'faq',
     title: '08. Troubleshooting & FAQ',
-    summary: 'Common diagnostic checks for UNRATED calls, INVALID digits, timezones, unsaved edits, and locked periods.',
-    keywords: 'troubleshoot faq unrated invalid disconnected zero records employee attribution locked period timezone midnight unsaved discard',
+    summary: 'Common diagnostic checks for UNRATED calls, INVALID digits, upload limits, conflicts, and locked periods.',
+    keywords: 'troubleshoot faq unrated invalid disconnected zero records employee attribution locked period timezone midnight unsaved discard upload limit 5 mib 50 mib 4 mib concurrent conflict 409 stale revision export disabled',
   },
 ];
 
@@ -261,6 +261,7 @@ const MODULE_GUIDE: Array<{
       'Use Add to Organization in Unknown Trunks to map a channel on its PBX, or in Unknown Account Codes to link a code across all sites to a cost center. These changes apply to open calls.',
       'Filter independently by Carrier Cost, Subscriber Subtotal, and Total incl. Tax ranges alongside direction, destination, outcome, and text search. Percent signs and underscores match those characters literally.',
       'Open a call and select Inspect leg on the Timeline to review its fields. Choose a field to highlight and auto-center it in the raw record, if retained (re-centers automatically on resize). Accounting shows the saved totals and labels any reconstructed calculation.',
+      'Export stays visible in the header across all tabs but is enabled on All Calls only (greyed out on exception and Zero Usage tabs). Use Clear scope when returning from a report drill-through to remove template and filter restrictions.',
     ],
   },
   {
@@ -272,8 +273,8 @@ const MODULE_GUIDE: Array<{
       'Departmental chargeback ledger, interactive Call Volume Trends by Hour & Extension, monthly accounting period control, carrier invoice reconciliation, cost-center billing, manual adjustments, subscriber markup modeling, and direct drill-through to exact underlying calls.',
     keyActions: [
       'Explore Call Volume Trends by Hour & Extension (interactive Recharts) with backend-computed billable vs. non-billable duration/charge splits, metric-aware peak hours, and click-through drill-down to Call Records (including Unassigned extensions).',
-      'Create monthly Billing Periods (YYYY-MM) and Lock closed months so historical rates and call charges cannot be altered retroactively.',
-      'Upload carrier invoice CSVs with custom column mapping to match against SMDR base cost (before markup & tax), review discrepancies, bulk resolve items, export CSV, and check lock-period warnings.',
+      'Create monthly Billing Periods (YYYY-MM) and Lock closed months so historical rates and call charges cannot be altered retroactively. Re-rate Open Period updates only the selected month.',
+      'Upload carrier invoice CSVs with custom column mapping to match against SMDR base cost (before markup & tax), review discrepancies, bulk resolve items, export CSV, and check lock-period warnings. A failed initial match rolls back the invoice and lines together so you can retry the same file.',
       'Click any department’s Billable Calls, Total Due, Calls button, or Statement category row (Local, NDD, Mobile, IDD) to open the exact matching calls with tariff version, matched rule, and charge calculation.',
       'Manage departments and cost centers under Organization → Structure & Sites (System Administrator). The Chargeback by department table is a read-only live summary; post credits or charges under Adjustments (Billing Administrator) to modify a period’s billed total.',
       'Preview markup percentage changes per call category before applying updates to open-period calls.',
@@ -288,10 +289,10 @@ const MODULE_GUIDE: Array<{
     description:
       'Carrier-neutral rate management supporting effective-dated rate versions, regex digit matching, initial/subsequent intervals, rounding modes, and pre-publish impact previews.',
     keyActions: [
-      'Create multiple Tariff Plans with custom VAT % and effective-dated Rate Versions. Local landline calls are free by default; switch between Local: Free in Plan and Local: Bill by Rules (or use the toggle inside Edit Local tariff) to charge local calls per client requirements, then save your Local rates and re-rate open billing periods if needed.',
+      'Create multiple Tariff Plans with custom VAT % and effective-dated Rate Versions. Local landline calls are free by default; switch between Local: Free in Plan and Local: Bill by Rules in the top toolbar to charge local calls per client requirements, then save your Local rates and re-rate open billing periods if needed.',
       'Choose Add country / IDD profile in the Tariff by call classification header, pick a country template (or custom prefix/regex), set the profile name, cost per minute, and markup %, then click Add. Select any IDD row to fine-tune its rules or click Save tariff changes to save a version.',
       'In Version history, select Review draft. Save any edits with Update draft, check the net change including VAT and private trunk credits, then choose Publish draft. A different start date creates a separate version.',
-      'Preview how draft rate edits impact historical open-period calls before publishing a new version. Which published version counts as “today” follows the controller’s site timezone, then enterprise timezone (fallback Asia/Manila).',
+      'Preview how draft rate edits impact historical open-period calls before publishing a new version. The bulk re-rate button names the newest open month and applies across all plans. If a save succeeds but reloading fails, choose Refresh tariff plans to fetch saved data without repeating the change. Which published version counts as “today” follows the controller’s site timezone, then enterprise timezone (fallback Asia/Manila).',
       'Test Philippine number classification (16-case verification suite) and click Try in simulator to jump to Costing Simulator without discarding unsaved rate edits. Scrollable classification, preview, and area code tables can be focused with Tab and scrolled via keyboard.',
     ],
   },
@@ -304,7 +305,7 @@ const MODULE_GUIDE: Array<{
       'Manage Mitel MiVoice Business controllers, live TCP Port 1752 listeners, SMDR profile selection, reconnect backoff, and hourly ingestion health.',
     keyActions: [
       'Run Test TCP to verify network and firewall reachability to each MiVB controller on port 1752.',
-      'Inspect the 7-day × 24-hour Hourly Collection Coverage Heatmap to spot ingestion gaps or controller disconnects.',
+      'Inspect the 7-day × 24-hour Hourly call coverage matrix (seven days ending with the latest call in scope, or today if none). Select any hour or use arrow, Home, and End keys to inspect counts and connection gaps (!), which mark hours with a disconnect/error and no calls; reconnecting cannot recover records already sent by the PBX.',
       'Set Parser Profile to Auto-Detect (90–207 chars) or pin a specific format, and link each controller to its NTC Home Area Code and Site Timezone. Connection timestamps (“since …”) display in your browser’s local time zone.',
       'Unsaved controller edits prompt “Discard unsaved changes?” before leaving for another module or closing the tab.',
     ],
@@ -320,7 +321,7 @@ const MODULE_GUIDE: Array<{
     keyActions: [
       'Map detected SMDR Trunk IDs (such as T001) to Public SIP/PRI Trunk Groups (with optional tariff overrides) or Private Tie-Trunks (always FREE).',
       'Configure Enterprise and Site timezones in Structure & Sites (defaults to Asia/Manila). Site timezones override the enterprise timezone when resolving “today” for server tariff rating and current-active rate version overrides.',
-      'In Employees & Import, choose an available extension. To transfer an occupied number, use Extensions & History. After a partial CSV import, correct the remaining rows or choose Clear rows to discard them.',
+      'In Employees & Import, choose an available extension; if a number is already assigned, MiCAS blocks the save and directs you to Extensions & History to transfer it. After a partial CSV import, correct the remaining rows or choose Clear rows to discard them.',
       'In Extensions & History, select an extension, choose an employee and an effective date, then save. Select Unassigned and save to end the current assignment today. View history lists past and scheduled holders. Assignment dates use UTC and include the end date.',
       'Bulk import employees via CSV and configure billable vs non-billable Account Codes for client/project billing.',
     ],
@@ -338,9 +339,10 @@ const MODULE_GUIDE: Array<{
       'In Summary, change the chart metric, expand a bar for details, or move the slider to inspect a day or hour. Select a ring segment or its legend entry to open the matching calls.',
       'Trunk Concurrency Analysis includes calls already in progress at the start of the period. Peaks use time on public channels within the selected dates. Usage and cost count each full call once under its primary route, even after a transfer.',
       'Click any Site, Trunk / Route, Destination, or combined breakdown row in either Usage or Cost view to drill into the exact same underlying call records.',
+      'Copy CSV copies the current preview rows (up to 500 calls in batches of 100), while Export CSV, Excel, and PDF include all matching rows. Open in Call Records preserves your report template and filters across reloads.',
       'Save filtered reports and columns, compare periods, and configure scheduled exports via SMTP or sendmail.',
-      'The weekly and monthly presets use the selected site. Current and saved reports keep their own filters. Each run covers the previous completed period.',
-      'Edit recipients to stop queued deliveries to removed addresses. Pause stops future automatic runs. Run now sends a one-time report even when paused.',
+      'The weekly and monthly presets use the selected site. Current and saved reports keep their own filters. Each run covers the previous completed period. Previously saved schedules require Enable runs before automatic execution begins.',
+      'Edit recipients to stop queued deliveries to removed addresses. Pause stops future automatic runs. Run now sends a one-time report even when paused; if a confirmation drops, Retry run checks the existing attempt without sending twice.',
       'Open History to check mail submission and download exports. If mail is unconfigured, the file is still available. Review email and webhook retries in the delivery log.',
     ],
   },
@@ -353,8 +355,8 @@ const MODULE_GUIDE: Array<{
     description:
       'Automated toll-fraud and telephony anomaly detection with Direct SMTP Delivery, Webhook Endpoints, and a retryable Notification Delivery Log.',
     keyActions: [
-      'Tune thresholds (in PHP, Minutes, or Call Count) and enable/disable rules for High-Cost, Long Duration, IDD, After-Hours, Repeated Destination, and Department Spend Limit.',
-      'Configure Direct SMTP Delivery and HMAC-signed JSON, Slack, or Microsoft Teams webhook endpoints (with encrypted secret storage or server env variables) for alert events, PBX collector alerts, and scheduled reports.',
+      'Tune thresholds (in PHP, Minutes, or Call Count) and enable/disable rules for High-Cost, Long Duration, IDD, After-Hours, Repeated Destination, Department Spend Limit, and Unrated Call Exception (off by default). If another administrator changes a rule threshold while you are editing, choose Use saved value or Keep my edit before saving.',
+      'Configure Direct SMTP Delivery and HMAC-signed JSON, Slack, or Microsoft Teams webhook endpoints (with encrypted secret storage or server env variables) for alert events, PBX collector alerts, and scheduled reports. Saves, tests, and deletes check for concurrent edits first.',
       'Delivery Log & Retries covers all sites. A standard delivery gets up to three attempts including the initial send. Tests run once. Manual Retry restarts the attempt count.',
       'Acknowledge individual events or use Acknowledge all open (scoped to the selected site when a site filter is active). Confirmation dialogs close immediately on error so any error banner is visible right away.',
       'Unsaved SMTP and Webhook configuration changes prompt “Discard unsaved changes?” before navigating to another module.',
@@ -369,11 +371,11 @@ const MODULE_GUIDE: Array<{
     description:
       'Low-level fixed-width SMDR diagnostic workbench for inspecting raw ASCII records, byte offsets, live TCP stream lines, and malformed record recovery.',
     keyActions: [
-      'Select a site in the header to limit captures, quarantine records and import destinations. The discrepancy audit always covers all sites.',
-      'Use Live Verification during a test call to compare the raw TCP capture with its stored parser result and check the controller connection state.',
+      'Select a site in the header to limit captures, quarantine records and import destinations. The discrepancy audit always covers all sites and lists Pending SMDR captures left on disk for manual review.',
+      'Use Live Verification during a test call to compare the raw TCP capture with its stored parser result and check the controller connection state. Updates refresh every 2 seconds with Pause/Resume controls and automatic retry on transient connection errors.',
       'In Raw vs Parsed, focus a field name with Tab or point to a row to highlight its bytes. The ruler starts at 1. The Field Offset Map uses zero-based offsets and excludes the end position.',
       'Review records in Quarantine. Select Auto-Detect or a specific profile to retry eligible rows on the page. Year and date overrides apply only to historical imports.',
-      'In Import Capture, choose the destination PBX and year context before uploading a file or pasting records. Upload File starts processing as soon as you select a file.',
+      'In Import Capture, choose the destination PBX and year context before uploading a file (up to 5 MiB) or pasting records, keeping leading spaces intact. Upload File starts processing as soon as you select a file.',
     ],
   },
   {
@@ -401,7 +403,7 @@ const MODULE_GUIDE: Array<{
       'Create operator accounts across 8 roles, reset operator passwords (revoking older sessions immediately), and activate/deactivate access safely.',
       'Select the palette in the top bar to preview and save your personal accent, Light/Dark mode, and Glass blur and opacity. Administrators manage shared defaults and login phone sound under System & Appearance.',
       'Configure Automated Data Retention & Archival to preview impact, archive historical records to .json.gz bundles, and prune excess .db backups while protecting open billing periods.',
-      'Use System Doctor to verify SQLite integrity, writable directories, Node.js 26 LTS runtime status, and configured session/encryption secrets, and track go-live steps in Commissioning.',
+      'Use System Doctor to verify SQLite integrity, writable directories, Node.js 26 LTS runtime status, and configured session/encryption secrets, and track server-saved go-live steps and cutover sign-offs in Commissioning (read-only for Auditors).',
     ],
   },
 ];
@@ -525,6 +527,21 @@ const FAQ_ITEMS: Array<{ q: string; symptom: string; fix: string }> = [
     q: 'When does “Discard unsaved changes?” appear?',
     symptom: 'A confirmation modal asks whether to stay on the page or discard edits when switching screens.',
     fix: 'Edits in PBX Systems, Organization, Tariff Plans, and Alerts (SMTP/Webhook settings) are guarded against accidental navigation away to another module or browser refresh/close. Switching sub-tabs inside the same module—for example, clicking Try in simulator in Tariff Plans—keeps your in-progress edits without prompting.',
+  },
+  {
+    q: 'Why does a save show a concurrent-change conflict (HTTP 409) or ask me to refresh?',
+    symptom: 'Saving a tariff plan, draft version, PBX controller, alert rule, SMTP/webhook setting, report schedule, retention policy, or operator account is rejected after another edit.',
+    fix: 'MiCAS checks a record revision before saving so two administrators cannot silently overwrite each other. Reload or review the latest saved values first: in Alert Rules choose Use saved value or Keep my edit; in Tariff Plans use Refresh tariff plans; in Retention compare your draft against the saved policy before saving again.',
+  },
+  {
+    q: 'What file types and upload size limits apply?',
+    symptom: 'Selecting a file for SMDR import or database restore is rejected immediately before upload.',
+    fix: 'SMDR Capture Import accepts text files up to 5 MiB (keep leading spaces intact). Database backup restore accepts .db, .sqlite, or .sqlite3 files up to 50 MiB (compressed .tar.gz archives cannot be uploaded here). Standard JSON API payloads are capped at 4 MiB.',
+  },
+  {
+    q: 'Why is the Export button in Call Records greyed out?',
+    symptom: 'The Export button stays visible in the toolbar but cannot be clicked.',
+    fix: 'Export applies only to the All Calls view and is disabled on Unknown Extensions, Unknown Trunks, Unknown Account Codes, and Zero Usage tabs (as well as while loading, after an error, during pending search debounce, or when there are 0 rows). Switch back to All Calls to export CSV.',
   },
 ];
 
@@ -960,7 +977,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                       Calendar Validation &amp; Quarantine Recovery
                     </div>
                     <p className="leading-relaxed text-slate-600 dark:text-slate-400">
-                      Every incoming record undergoes strict date validation (rejecting impossible calendar dates such as <span className="font-mono">02/30</span> or non-leap <span className="font-mono">02/29</span>) and duplicate checksum protection. Malformed lines land in the Quarantine Queue inside SMDR Inspector where you can inspect field byte positions and batch reprocess them once fixed.
+                      Every incoming record undergoes strict date validation (rejecting impossible calendar dates such as <span className="font-mono">02/30</span> or non-leap <span className="font-mono">02/29</span>) and duplicate checksum protection. Malformed lines land in the Quarantine Queue inside SMDR Inspector where you can inspect field byte positions and batch reprocess eligible rows on the displayed page. Run <span className="font-medium text-slate-800 dark:text-slate-200">Discrepancy Audit · All sites</span> to check <span className="font-medium text-slate-800 dark:text-slate-200">Pending SMDR captures</span> left on disk (unverified database origin, invalid metadata, incomplete historical import, or awaiting recovery/acknowledgment) before manually importing.
                     </p>
                   </div>
                 </div>
@@ -1419,7 +1436,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                       SQLite Snapshots &amp; Verified Database Restore
                     </div>
                     <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                      In Administration &rarr; Backups, you can create consistent SQLite snapshots, download <span className="font-mono">.db</span> archives, or upload a backup to restore. MiCAS checks SQLite integrity and foreign keys, upgrades a temporary copy, and verifies the required tables and columns. It saves a checkpoint before replacing the live database. After a successful restore, everyone must sign in again with an account from the backup.
+                      In Administration &rarr; Backups, you can create consistent SQLite snapshots, download <span className="font-mono">.db</span> archives, or upload a trusted <span className="font-mono">.db</span>, <span className="font-mono">.sqlite</span>, or <span className="font-mono">.sqlite3</span> backup (up to 50 MiB) to restore. In the backup table, <span className="font-medium text-slate-800 dark:text-slate-200">Check on upload</span> means the file meets name and size checks; <span className="font-medium text-slate-800 dark:text-slate-200">Archive only</span> (<span className="font-mono">.tar.gz</span>) and <span className="font-medium text-slate-800 dark:text-slate-200">Exceeds upload limit</span> files cannot be uploaded for restore. During restore, MiCAS checks SQLite integrity and foreign keys, upgrades a temporary copy, verifies required tables and columns, and saves a pre-restore checkpoint before replacing the live database. Pending notifications and enabled report schedules in the restored backup may resume. Everyone must sign in again with an account from the backup; if the connection drops before confirmation, check <span className="font-medium text-slate-800 dark:text-slate-200">Audit Logs</span> for <span className="font-mono">RESTORE_BACKUP</span> and <span className="font-medium text-slate-800 dark:text-slate-200">Backups</span> for the checkpoint before retrying.
                     </p>
                   </div>
                 </div>
@@ -1450,7 +1467,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     System Diagnostics &amp; Commissioning Reference
                   </div>
                   <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                    Run <span className="font-medium text-slate-800 dark:text-slate-200">Run System Check</span> inside Administration &rarr; System &amp; Appearance to verify SQLite integrity (<span className="font-mono">quick_check=ok</span>, WAL journal mode), writable spool/backup/archive/export directories, active TCP collectors, unresolved SMDR quarantine count, open billing periods, the <span className="font-medium text-slate-800 dark:text-slate-200">Node.js Runtime</span> (targeting Node.js 26 LTS; 22.12+ supported), and whether <span className="font-mono">SMDR_SESSION_SECRET</span> and <span className="font-mono">SMDR_SECRETS_KEY</span> are configured (pass/warn status only — secret values are never displayed). The <span className="font-medium text-slate-800 dark:text-slate-200">Commissioning</span> tab tracks your 5-step go-live wizard, acceptance sign-offs, and searchable Mitel MiVB SMDR Golden Rules.
+                    Run <span className="font-medium text-slate-800 dark:text-slate-200">Run System Check</span> inside Administration &rarr; System &amp; Appearance to verify SQLite integrity (<span className="font-mono">quick_check=ok</span>, WAL journal mode), writable spool/backup/archive/export directories, active TCP collectors, unresolved SMDR quarantine count, open billing periods, the <span className="font-medium text-slate-800 dark:text-slate-200">Node.js Runtime</span> (targeting Node.js 26 LTS; 22.12+ supported), and whether <span className="font-mono">SMDR_SESSION_SECRET</span> and <span className="font-mono">SMDR_SECRETS_KEY</span> are configured (pass/warn status only — secret values are never displayed). The <span className="font-medium text-slate-800 dark:text-slate-200">Commissioning</span> tab tracks your 5-step go-live wizard, acceptance sign-offs (saved server-side with a last-saved timestamp; read-only for Auditors), and searchable Mitel MiVB SMDR Golden Rules.
                   </p>
                 </div>
 

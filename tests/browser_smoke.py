@@ -2148,7 +2148,7 @@ def check_ui(page, url, password, layouts=False):
     expect(mobile_rate).to_have_attribute("aria-pressed", "true")
     expect(page.get_by_role("heading", name="Edit Mobile tariff")).to_be_visible()
     page.get_by_role("group", name="Call classification").get_by_text("Local", exact=True).click()
-    button("Charge by rules").click()
+    button("Local: Bill by Rules").click()
     expect(button("Local: Bill by Rules")).to_have_attribute("aria-pressed", "true")
     # Another operator changes the plan while the delete dialog is open.
     button("Delete tariff plan").click()
@@ -2263,7 +2263,7 @@ def check_ui(page, url, password, layouts=False):
     expect(page.get_by_label("IDD profile", exact=True)).to_have_count(0)
     expect(page.get_by_role("cell", name="IDD", exact=True)).to_have_count(2)
     expect(page.get_by_role("cell", name="IDD United Kingdom (^0044)")).to_be_visible()
-    expect(page.locator("section").filter(has_text="Price preview, IDD")).not_to_contain_text("Save tariff changes")
+    expect(page.locator("section").filter(has_text="Price preview, IDD")).to_contain_text("Save tariff changes")
     button("Save tariff changes").click()
     effective = page.get_by_label("Effective from", exact=True)
     until = page.get_by_label("Effective to (optional)", exact=True)

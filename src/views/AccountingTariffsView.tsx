@@ -1576,7 +1576,7 @@ export function AccountingTariffsView({
   const busy = savingVersion || locking || Boolean(planAction) || (mode === 'tariffs' && rerating);
   return (
     <>
-    {planAction && <p role="status" className="glass-notice px-4 py-2 text-xs rounded-[14px]">{planAction}</p>}
+    {mode !== 'tariffs' && planAction && <p role="status" className="glass-notice px-4 py-2 text-xs rounded-[14px]">{planAction}</p>}
     <div className="space-y-5" aria-busy={busy} inert={busy}>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
@@ -1676,7 +1676,7 @@ export function AccountingTariffsView({
         </div>
       </div>
 
-      {notice && (
+      {mode !== 'tariffs' && notice && (
         <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
           {notice}
         </div>
@@ -2637,6 +2637,16 @@ export function AccountingTariffsView({
               ]}
             />
 
+            {(planAction || notice) && (
+              <div
+                role="status"
+                title={planAction || notice}
+                className="glass-notice flex-1 min-w-[200px] max-w-full px-3.5 py-2 text-xs leading-[1.3] rounded-[14px] text-slate-900 dark:text-slate-100 truncate text-center"
+              >
+                {planAction || notice}
+              </div>
+            )}
+
             {selectedPlan && tariffTab === 'rates' && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 {canManageTariffs ? (
@@ -3043,7 +3053,24 @@ export function AccountingTariffsView({
                           </span>
                         </p>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <div className="glass-seg" role="group" aria-label="Call classification">
+                          {TARIFF_CLASS_ORDER.filter((cls) => draftPatterns.some((p) => p.call_type === cls)).map((cls) => {
+                            const matching = draftPatterns.filter((p) => p.call_type === cls);
+                            const isPressed = selectedDraftRule.call_type === cls;
+                            return (
+                              <button
+                                key={cls}
+                                type="button"
+                                aria-pressed={isPressed}
+                                onClick={() => setSelectedDraftKey((cls === 'IDD' ? iddOverview : matching[0]).draftKey)}
+                                className="glass-seg-btn text-slate-700 dark:text-slate-300"
+                              >
+                                {CALL_TYPE_LABELS[cls] || cls}
+                              </button>
+                            );
+                          })}
+                        </div>
                         <button
                           type="button"
                           onClick={() => {
@@ -3055,37 +3082,10 @@ export function AccountingTariffsView({
                           <Play aria-hidden="true" className="w-3 h-3" />
                           <span>Try in simulator</span>
                         </button>
-                        {canManageTariffs && (
-                          <button
-                            type="button"
-                            onClick={() => setShowSaveTariffModal(true)}
-                            className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-semibold whitespace-nowrap"
-                          >
-                            <Check aria-hidden="true" className="w-3.5 h-3.5" />
-                            <span>Save tariff changes</span>
-                          </button>
-                        )}
                       </div>
                     </div>
 
-                    <div className="flex flex-col justify-between gap-4 p-4 text-xs">
-                      <div className="glass-seg self-start" role="group" aria-label="Call classification">
-                        {TARIFF_CLASS_ORDER.filter((cls) => draftPatterns.some((p) => p.call_type === cls)).map((cls) => {
-                          const matching = draftPatterns.filter((p) => p.call_type === cls);
-                          const isPressed = selectedDraftRule.call_type === cls;
-                          return (
-                            <button
-                              key={cls}
-                              type="button"
-                              aria-pressed={isPressed}
-                              onClick={() => setSelectedDraftKey((cls === 'IDD' ? iddOverview : matching[0]).draftKey)}
-                              className="glass-seg-btn text-slate-700 dark:text-slate-300"
-                            >
-                              {CALL_TYPE_LABELS[cls] || cls}
-                            </button>
-                          );
-                        })}
-                      </div>
+                    <div className="flex flex-col gap-4 p-4 text-xs">
 
                       {selectedDraftRule.call_type !== 'IDD' && draftPatterns.filter((p) => p.call_type === selectedDraftRule.call_type).length > 1 && (
                         <label className="flex flex-col gap-1">
@@ -3120,30 +3120,11 @@ export function AccountingTariffsView({
                         </div>
                       )}
 
-                      {selectedDraftRule.call_type === 'LOCAL' && (
-                        <div className="glass-subsurface px-3 py-2.5 rounded-[12px] flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <span className="text-slate-700 dark:text-slate-300">
-                            {selectedPlan.local_calls_free
-                              ? 'Local landline calls are free in this plan (₱0.00). Edit the rates below anytime, then enable billing to charge clients.'
-                              : 'Local landline calls are charged using the rules below.'}
-                          </span>
-                          {canManageTariffs && (
-                            <button
-                              type="button"
-                              onClick={() => changePlan(selectedPlan, { localCallsFree: !selectedPlan.local_calls_free })}
-                              className="glass-btn-secondary px-2.5 py-1.5 rounded-[10px] font-medium whitespace-nowrap"
-                            >
-                              {selectedPlan.local_calls_free ? 'Charge by rules' : 'Make free in plan'}
-                            </button>
-                          )}
-                        </div>
-                      )}
-
-                      <div>
-                        <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-2">
+                      <div className="glass-subsurface rounded-[14px] p-4 border border-[var(--glass-line)]">
+                        <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-3">
                           What the provider charges (your cost)
                         </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3.5 gap-y-3">
                           <label className="flex flex-col gap-1">
                             <span className="text-[11px] text-slate-600 dark:text-slate-400">Initial charge (PHP)</span>
                             <CentavosInput
@@ -3254,12 +3235,15 @@ export function AccountingTariffsView({
                               <option value="ceil">Round up</option>
                               <option value="proportional">Exact seconds</option>
                             </select>
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Whole interval or exact seconds
+                            </span>
                           </label>
                         </div>
                       </div>
 
-                      <div>
-                        <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-2">
+                      <div className="glass-subsurface rounded-[14px] p-4 border border-[var(--glass-line)]">
+                        <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-3">
                           Your markup
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -3320,7 +3304,7 @@ export function AccountingTariffsView({
                         </div>
                       </div>
 
-                      <div className="glass-notice px-3 py-2.5 rounded-[12px] text-xs text-slate-700 dark:text-slate-300">
+                      <div className="mt-auto glass-notice px-3 py-2.5 rounded-[12px] text-xs text-slate-700 dark:text-slate-300">
                         {freeReason(selectedDraftRule, Boolean(selectedPlan?.local_calls_free)) ??
                           `Billed price includes provider cost, markup, the fixed fee and ${selectedDraftRule.tax_percent}% VAT. Markup and VAT are rounded to whole centavos.`}
                       </div>
@@ -3329,15 +3313,27 @@ export function AccountingTariffsView({
 
                   {/* Right: Price preview for selected classification */}
                   <section className="glass-panel rounded-[18px] min-w-0 overflow-hidden @min-[860px]:grid @min-[860px]:row-span-2 @min-[860px]:grid-rows-subgrid">
-                    <div className="px-4 py-3.5 border-b border-[var(--glass-line)]">
-                      <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        Price preview, {CALL_TYPE_LABELS[selectedDraftRule.call_type] || selectedDraftRule.call_type}
-                      </h2>
-                      <p className="text-xs text-slate-600 dark:text-slate-400">
-                        {selectedDraftRule.call_type === 'IDD' && selectedDraftRule !== iddDefault
-                          ? `${selectedDraftRule.rate_name} · What different call lengths cost and bill under this tariff`
-                          : 'What different call lengths cost and bill under this tariff'}
-                      </p>
+                    <div className="px-4 py-3.5 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          Price preview, {CALL_TYPE_LABELS[selectedDraftRule.call_type] || selectedDraftRule.call_type}
+                        </h2>
+                        <p className="text-xs text-slate-600 dark:text-slate-400">
+                          {selectedDraftRule.call_type === 'IDD' && selectedDraftRule !== iddDefault
+                            ? `${selectedDraftRule.rate_name} · What different call lengths cost and bill under this tariff`
+                            : 'What different call lengths cost and bill under this tariff'}
+                        </p>
+                      </div>
+                      {canManageTariffs && (
+                        <button
+                          type="button"
+                          onClick={() => setShowSaveTariffModal(true)}
+                          className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-semibold whitespace-nowrap shrink-0"
+                        >
+                          <Check aria-hidden="true" className="w-3.5 h-3.5" />
+                          <span>Save tariff changes</span>
+                        </button>
+                      )}
                     </div>
 
                     <div className="flex min-w-0 flex-col justify-between gap-4 pb-4">

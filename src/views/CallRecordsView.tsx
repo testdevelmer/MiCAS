@@ -1086,18 +1086,19 @@ export function CallRecordsView({
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             </button>
 
-            {viewMode === 'calls' && (
-              <button
-                type="button"
-                aria-expanded={exportOpen}
-                onClick={() => setExportOpen((o) => !o)}
-                disabled={calls.length === 0 || loading || Boolean(errorMsg) || search !== debouncedSearch}
-                className="glass-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50"
-              >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Export</span>
-              </button>
-            )}
+            <button
+              type="button"
+              aria-expanded={viewMode === 'calls' ? exportOpen : false}
+              onClick={() => {
+                if (viewMode === 'calls') setExportOpen((o) => !o);
+              }}
+              disabled={viewMode !== 'calls' || calls.length === 0 || loading || Boolean(errorMsg) || search !== debouncedSearch}
+              title={viewMode !== 'calls' ? 'Export is available on All Calls' : undefined}
+              className="glass-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Export</span>
+            </button>
           </>
         }
       />
