@@ -309,6 +309,7 @@ export function AdminLinuxView({
   const [guidelineFilter, setGuidelineFilter] = useState<'all' | 'required' | 'disable' | 'optional'>('all');
   const [guidelineSearch, setGuidelineSearch] = useState('');
 
+  const mountedRef = useRef(true);
   const overviewRequest = useRef(0);
   const overviewAbort = useRef<AbortController | null>(null);
   const [overviewError, setOverviewError] = useState('');
@@ -389,21 +390,24 @@ export function AdminLinuxView({
   }
 
   async function runDoctor() {
+    if (doctorLoading) return;
     setDoctorLoading(true);
     setErrorMsg('');
     try {
       const res = await apiFetch<{ checkedAt: string; checks: DoctorCheck[] }>('/api/v1/admin/doctor');
-      setDoctor(res);
+      if (mountedRef.current) setDoctor(res);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to run system diagnostics');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to run system diagnostics');
     } finally {
-      setDoctorLoading(false);
+      if (mountedRef.current) setDoctorLoading(false);
     }
   }
 
   useEffect(() => {
+    mountedRef.current = true;
     void loadOverview();
     return () => {
+      mountedRef.current = false;
       overviewRequest.current++;
       overviewAbort.current?.abort();
       window.clearTimeout(themeTimer.current);
@@ -487,12 +491,13 @@ export function AdminLinuxView({
     setErrorMsg('');
     try {
       const res = await apiFetch<{ fileName: string }>('/api/v1/admin/backup', { method: 'POST' });
+      if (!mountedRef.current) return;
       setNotice(`Database backup snapshot created: ${res.fileName}`);
       void loadOverview();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to create database snapshot');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Failed to create database snapshot');
     } finally {
-      setCreatingBackup(false);
+      if (mountedRef.current) setCreatingBackup(false);
     }
   }
 
@@ -505,12 +510,13 @@ export function AdminLinuxView({
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       const suggestedName = `smdr-insight-backup-${stamp}.db`;
       await apiDownload('/api/v1/admin/backup/download', suggestedName);
+      if (!mountedRef.current) return;
       setNotice('Created and downloaded database backup snapshot.');
       void loadOverview();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to download database backup');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Failed to download database backup');
     } finally {
-      setDownloadingFreshBackup(false);
+      if (mountedRef.current) setDownloadingFreshBackup(false);
     }
   }
 
@@ -533,13 +539,18 @@ export function AdminLinuxView({
         method: 'POST',
         body: fd,
       });
+      if (!mountedRef.current) return;
       onDatabaseRestored?.(result.collectorsStarted);
     } catch (err) {
-      setFileError(err instanceof ApiError && err.status < 500
-        ? err.message : 'Could not confirm the restore. Check the database and audit log before trying again.');
+      if (mountedRef.current) {
+        setFileError(err instanceof ApiError && err.status < 500
+          ? err.message : 'Could not confirm the restore. Check the database and audit log before trying again.');
+      }
     } finally {
-      setRestoreTarget(null);
-      setRestoring(false);
+      if (mountedRef.current) {
+        setRestoreTarget(null);
+        setRestoring(false);
+      }
     }
   }
 
@@ -568,6 +579,7 @@ export function AdminLinuxView({
           password,
         }),
       });
+      if (!mountedRef.current) return;
       setUsername('');
       setFullName('');
       setEmail('');
@@ -576,10 +588,11 @@ export function AdminLinuxView({
       setNotice('Operator account created.');
       void loadOverview();
     } catch (err) {
+      if (!mountedRef.current) return;
       setCreateError(err instanceof Error ? err.message : 'Failed to create operator account');
       if (requiresDepartment && err instanceof ApiError && [404, 409].includes(err.status)) await loadOverview();
     } finally {
-      setCreatingUser(false);
+      if (mountedRef.current) setCreatingUser(false);
     }
   }
 
@@ -655,6 +668,7 @@ export function AdminLinuxView({
           expectedRevision: draft.accessRevision, expectedDepartmentRevision: draft.department.revision,
         }),
       });
+      if (!mountedRef.current) return;
       setDepartmentDrafts(prev => {
         const next = { ...prev };
         delete next[id];
@@ -662,10 +676,12 @@ export function AdminLinuxView({
       });
       setNotice('Department saved. Operators whose department changed must sign in again.');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to assign department.');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Failed to assign department.');
     } finally {
-      await loadOverview();
-      setAssigningDeptUserId(null);
+      if (mountedRef.current) {
+        await loadOverview();
+        if (mountedRef.current) setAssigningDeptUserId(null);
+      }
     }
   }
 
@@ -695,13 +711,17 @@ export function AdminLinuxView({
       const res = await apiFetch<{ active: boolean }>(`/api/v1/admin/users/${id}/toggle`, {
         method: 'PATCH', body: JSON.stringify({ active, expectedRevision: accessRevision }),
       });
-      setNotice(`Operator "${targetUsername}" is now ${res.active ? 'active' : 'inactive'}.`);
+      if (mountedRef.current) setNotice(`Operator "${targetUsername}" is now ${res.active ? 'active' : 'inactive'}.`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to update operator status');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Failed to update operator status');
     } finally {
-      await loadOverview();
-      setTogglingUserId(null);
-      setConfirmDeactivateUser(null);
+      if (mountedRef.current) {
+        await loadOverview();
+        if (mountedRef.current) {
+          setTogglingUserId(null);
+          setConfirmDeactivateUser(null);
+        }
+      }
     }
   }
 
@@ -759,19 +779,21 @@ export function AdminLinuxView({
       if (res.token) {
         setAuthToken(res.token);
       }
+      if (!mountedRef.current) return;
       setNotice(`Password reset for "${res.username}". All prior sessions for this operator have been revoked.`);
       // The modal can restore focus only once its trigger is enabled again.
       await loadOverview();
-      closeReset();
+      if (mountedRef.current) closeReset();
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err instanceof ApiError && err.status === 409) {
         setResetConflict(true);
         setShowResetPassword(false);
         await loadOverview();
       }
-      setResetError(err instanceof Error ? err.message : 'Failed to reset operator password');
+      if (mountedRef.current) setResetError(err instanceof Error ? err.message : 'Failed to reset operator password');
     } finally {
-      setResetSaving(false);
+      if (mountedRef.current) setResetSaving(false);
     }
   }
 
@@ -789,6 +811,7 @@ export function AdminLinuxView({
   }
 
   async function retentionFailure(err: unknown) {
+    if (!mountedRef.current) return;
     setRetentionPreview(null);
     setConfirmRetentionRun(false);
     setRetentionError(err instanceof Error ? err.message : 'Unable to complete the retention request.');
@@ -808,13 +831,14 @@ export function AdminLinuxView({
         method: 'POST',
         body: JSON.stringify({ ...retentionPayload(retentionPolicy), expectedRevision: draftRevision }),
       });
+      if (!mountedRef.current) return;
       setRetentionPreview(preview);
       setConfirmRetentionRun(confirmRun && Boolean(preview.previewId));
       if (confirmRun && !preview.previewId) setRetentionError('The server could not verify the preview. Refresh and try again.');
     } catch (err) {
       await retentionFailure(err);
     } finally {
-      setRetentionLoading(false);
+      if (mountedRef.current) setRetentionLoading(false);
     }
   }
 
@@ -833,6 +857,7 @@ export function AdminLinuxView({
           body: JSON.stringify({ ...retentionPayload(retentionPolicy), expectedRevision: draftRevision }),
         }
       );
+      if (!mountedRef.current) return;
       retentionRevision.current++;
       setData(prev => prev && ({ ...prev, retentionPolicy: res.policy, retentionRevision: res.retentionRevision }));
       setDraftRevision(res.retentionRevision);
@@ -843,7 +868,7 @@ export function AdminLinuxView({
     } catch (err) {
       await retentionFailure(err);
     } finally {
-      setRetentionSaving(false);
+      if (mountedRef.current) setRetentionSaving(false);
     }
   }
 
@@ -863,6 +888,7 @@ export function AdminLinuxView({
         method: 'POST',
         body: JSON.stringify({ ...retentionPayload(retentionPreview.policy), previewId: retentionPreview.previewId }),
       });
+      if (!mountedRef.current) return;
       // Running a one-off selection updates history, never the saved schedule.
       setRetentionPolicy(prev => retentionEdited
         ? { ...prev, lastRunAt: res.policy.lastRunAt, lastRunSummary: res.policy.lastRunSummary }
@@ -875,7 +901,7 @@ export function AdminLinuxView({
     } catch (err) {
       await retentionFailure(err);
     } finally {
-      setRetentionRunning(false);
+      if (mountedRef.current) setRetentionRunning(false);
     }
   }
 
@@ -905,12 +931,12 @@ export function AdminLinuxView({
         method: 'PATCH',
         body: JSON.stringify({ section, key, checked: !commissioning[section][key] }),
       });
-      setCommissioning(saved);
+      if (mountedRef.current) setCommissioning(saved);
     } catch (err) {
       // The write may have succeeded before the connection failed. Read back before retrying.
-      setChecklistError(err instanceof Error ? err.message : 'Unable to confirm checklist update.');
+      if (mountedRef.current) setChecklistError(err instanceof Error ? err.message : 'Unable to confirm checklist update.');
     } finally {
-      setSavingChecklist(false);
+      if (mountedRef.current) setSavingChecklist(false);
     }
   }
 

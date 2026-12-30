@@ -1,5 +1,5 @@
 import { CheckCircle2, Eye, EyeOff, KeyRound, X } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiFetch, setAuthToken } from '../lib/api.ts';
 import type { SessionUser } from '../types/smdr.ts';
 import { Modal } from './ui/Modal.tsx';
@@ -30,6 +30,14 @@ export function ChangePasswordModal({
   const [envNotice, setEnvNotice] = useState('');
 
   const toast = useToast();
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -83,6 +91,7 @@ export function ChangePasswordModal({
         body: JSON.stringify({ currentPassword, newPassword }),
       });
       setAuthToken(res.token);
+      if (!mountedRef.current) return;
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
@@ -93,9 +102,9 @@ export function ChangePasswordModal({
       toast.success('Password updated successfully.');
       onPasswordChanged?.(res.user, res.envPasscodeNotice);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to update password');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to update password');
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   }
 

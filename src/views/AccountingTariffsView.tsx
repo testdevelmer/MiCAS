@@ -751,6 +751,7 @@ export function AccountingTariffsView({
   // New Tariff Plan form state
   const [showNewPlanForm, setShowNewPlanForm] = useState(false);
   const [planAction, setPlanAction] = useState('');
+  const mountedRef = useRef(true);
   const planWrite = useRef(false);
   const [refreshFailure, setRefreshFailure] = useState<{
     message: string; planId?: number | null; versionId?: number;
@@ -919,8 +920,12 @@ export function AccountingTariffsView({
   }
 
   useEffect(() => {
+    mountedRef.current = true;
     void loadData();
-    return () => billingRequest.current?.abort();
+    return () => {
+      mountedRef.current = false;
+      billingRequest.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -1074,12 +1079,13 @@ export function AccountingTariffsView({
         method: 'POST',
         body: JSON.stringify({ periodId: period.id }),
       });
+      if (!mountedRef.current) return;
       setNotice(`Re-rated ${res.rerated} call(s) for ${formatPeriodLabel(period.period_code)}.`);
       await loadData();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Re-rating failed');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Re-rating failed');
     } finally {
-      setRerating(false);
+      if (mountedRef.current) setRerating(false);
     }
   }
 
@@ -1104,14 +1110,15 @@ export function AccountingTariffsView({
         method: 'POST',
         body: JSON.stringify({ periodCode: newPeriodCode.trim() }),
       });
+      if (!mountedRef.current) return;
       switchPeriod(res.id);
       setShowOpenMonthForm(false);
       setNotice(`Opened new monthly billing period ${formatPeriodLabel(res.periodCode)}.`);
       await loadData();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to open billing period');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Failed to open billing period');
     } finally {
-      setCreatingPeriod(false);
+      if (mountedRef.current) setCreatingPeriod(false);
     }
   }
 
@@ -1125,6 +1132,7 @@ export function AccountingTariffsView({
         `/api/v1/accounting/periods/${periodId}/lock`,
         { method: 'POST', body: JSON.stringify({ expectedReview: lockReview }) }
       );
+      if (!mountedRef.current) return;
       setData(prev => prev && ({ ...prev, periods: prev.periods.map(p =>
         p.id === periodId ? { ...p, status: 'locked' } : p) }));
       const rs = res.reconciliationSummary;
@@ -1137,13 +1145,16 @@ export function AccountingTariffsView({
       setNotice(`Billing period locked. Historical rates and finalized charges are now read-only.${warnText}${coverage ? ' ' + coverage : ''}`);
       await loadData();
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to lock billing period');
       setReconSummary(null);
       setReviewRefresh(v => v + 1);
       await loadData();
     } finally {
-      setLockReview(null);
-      setLocking(false);
+      if (mountedRef.current) {
+        setLockReview(null);
+        setLocking(false);
+      }
     }
   }
 
@@ -1186,21 +1197,24 @@ export function AccountingTariffsView({
         method: 'POST', body: JSON.stringify({ ...data, requestKey }),
       });
       adjustmentRetries.current.delete(id);
+      if (!mountedRef.current) return;
       setAdjustmentDrafts(prev => ({ ...prev, [id]: { ...adjustment, amount: '', reason: '' } }));
       setNotice(receipt.replayed ? 'Adjustment already recorded. No duplicate was added.' :
         `Billing adjustment added to ${formatPeriodLabel(currentPeriod.period_code)}.`);
       await loadData();
     } catch (err) {
-      setAdjustmentError({ period: id, message: err instanceof ApiError && err.status < 500 ? err.message :
-        'Could not confirm this adjustment. Retry without changing the fields to avoid a duplicate.' });
+      if (mountedRef.current) {
+        setAdjustmentError({ period: id, message: err instanceof ApiError && err.status < 500 ? err.message :
+          'Could not confirm this adjustment. Retry without changing the fields to avoid a duplicate.' });
+      }
     } finally {
       adjustmentBusy.current = false;
-      setSavingAdjustment(false);
+      if (mountedRef.current) setSavingAdjustment(false);
     }
   }
 
   async function handleApplyMarkup() {
-    if (!currentPeriod || currentPeriod.status === 'locked' || !markupPreview?.rulesToChange) return;
+    if (applyingMarkup || !currentPeriod || currentPeriod.status === 'locked' || !markupPreview?.rulesToChange) return;
     const pctNum = Number(markupPct);
     if (!Number.isFinite(pctNum) || pctNum < 0 || pctNum > 300) {
       setErrorMsg('Markup percentage must be between 0 and 300.');
@@ -1225,15 +1239,17 @@ export function AccountingTariffsView({
           newMarkupPct: pctNum,
         }),
       });
+      if (!mountedRef.current) return;
       setNotice(
         `Applied ${res.newMarkupPct}% markup to ${CALL_TYPE_LABELS[res.callType] || res.callType}: updated ${res.patternsUpdated} tariff rule(s) and re-rated ${res.rerated} open-period call(s).`
       );
       await loadData();
     } catch (err) {
+      if (!mountedRef.current) return;
       setMarkupPreview(null);
       setMarkupError(err instanceof Error ? err.message : 'Failed to apply markup');
     } finally {
-      setApplyingMarkup(false);
+      if (mountedRef.current) setApplyingMarkup(false);
     }
   }
 
@@ -1255,10 +1271,10 @@ export function AccountingTariffsView({
     try {
       await action();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to update tariff plans.');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to update tariff plans.');
     } finally {
       planWrite.current = false;
-      setPlanAction('');
+      if (mountedRef.current) setPlanAction('');
     }
   }
 
@@ -1277,6 +1293,7 @@ export function AccountingTariffsView({
           localCallsFree: planLocalFree, isDefault: planDefault, seedDefaultRules: true,
         }),
       });
+      if (!mountedRef.current) return;
       resetNewPlan();
       setNotice('Tariff plan created with starter NDD, Mobile, IDD and Local rules.');
       await loadData(res.id);
@@ -1295,11 +1312,12 @@ export function AccountingTariffsView({
         });
       } catch (err) {
         if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
-          setRefreshFailure({ message: err.message, planId: plan.id });
+          if (mountedRef.current) setRefreshFailure({ message: err.message, planId: plan.id });
           return;
         }
         throw err;
       }
+      if (!mountedRef.current) return;
       if (update === 'delete') setNotice(`Deleted tariff plan “${plan.name}”.`);
       else if ('isDefault' in update) setNotice(`“${plan.name}” is now the enterprise default.`);
       else setNotice(update.localCallsFree
@@ -1349,6 +1367,7 @@ export function AccountingTariffsView({
           patterns: draftPatterns.map(versionRule),
         }),
       });
+      if (!mountedRef.current) return;
       setNotice(
         versionStatus === 'draft'
           ? `${res.versionName} saved as draft (not active for call rating until published).`
@@ -1357,9 +1376,9 @@ export function AccountingTariffsView({
       setShowSaveTariffModal(false);
       await loadData(selectedPlan.id, res.versionId);
     } catch (err) {
-      setVersionError(err instanceof Error ? err.message : 'Failed to save tariff version');
+      if (mountedRef.current) setVersionError(err instanceof Error ? err.message : 'Failed to save tariff version');
     } finally {
-      setSavingVersion(false);
+      if (mountedRef.current) setSavingVersion(false);
     }
   }
 
@@ -1374,13 +1393,14 @@ export function AccountingTariffsView({
         `/api/v1/tariffs/versions/${version.id}/publish`,
         { method: 'POST', body: JSON.stringify({ expectedDraftRevision: initialFields.revision }) }
       );
+      if (!mountedRef.current) return;
       setShowSaveTariffModal(false);
       setNotice(`Published ${version.version_name} (eff. ${version.effective_from}). ${res.rerated} open-period call(s) evaluated.`);
       await loadData(selectedPlan.id, res.versionId);
     } catch (err) {
-      setVersionError(err instanceof Error ? err.message : 'Failed to publish draft version');
+      if (mountedRef.current) setVersionError(err instanceof Error ? err.message : 'Failed to publish draft version');
     } finally {
-      setSavingVersion(false);
+      if (mountedRef.current) setSavingVersion(false);
     }
   }
 
@@ -1405,6 +1425,7 @@ export function AccountingTariffsView({
           subscriberLength: dg,
         }),
       });
+      if (!mountedRef.current) return;
       setNewAreaCode('');
       setNewAreaName('');
       setAreaSearch('');

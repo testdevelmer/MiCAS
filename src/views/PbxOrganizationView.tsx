@@ -328,6 +328,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   const [savingEmployee, setSavingEmployee] = useState(false);
   const [employeeQuery, setEmployeeQuery] = useState('');
   const [extensionQuery, setExtensionQuery] = useState('');
+  const mountedRef = useRef(true);
+  const savingSiteRef = useRef(false);
   const trunkGroupRef = useRef<HTMLSelectElement>(null);
   const accountCenterRef = useRef<HTMLSelectElement>(null);
   const employeeCodeRef = useRef<HTMLInputElement>(null);
@@ -694,8 +696,10 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   }
 
   useEffect(() => {
+    mountedRef.current = true;
     void loadAll();
     return () => {
+      mountedRef.current = false;
       topologyRequest.current?.abort();
       topologyRequest.current = null;
       testRequest.current?.abort();
@@ -729,6 +733,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   }, [mode, orgTab, orgData, testHomeArea, testAccess, testDigitMode, dialedNumber, testVersion]);
 
   async function handleSavePbxInline(pbx: PbxController) {
+    if (savingPbx) return;
     setErrorMsg('');
     setNotice('');
     const port = Number(pbxForm.smdrPort);
@@ -766,18 +771,20 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           collectionEnabled: pbxForm.collectionEnabled,
         }),
       });
+      if (!mountedRef.current) return;
       setNotice(`Saved settings for ${pbxForm.name.trim()} (${pbxForm.ipAddress.trim()}:${pbxForm.smdrPort}).`);
       onSitesChanged?.();
       await loadAll(pbx.id);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to save PBX configuration.');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to save PBX configuration.');
     } finally {
-      setSavingPbx(false);
+      if (mountedRef.current) setSavingPbx(false);
     }
   }
 
   async function handleCreateSiteWithPbx(e: FormEvent) {
     e.preventDefault();
+    if (creatingSitePbx) return;
     setErrorMsg('');
     setNotice('');
     setCreatingSitePbx(true);
@@ -799,6 +806,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           digitInputMode: newSitePbxForm.digitInputMode,
         }),
       });
+      if (!mountedRef.current) return;
       setShowAddPbxSite(false);
       setNewSiteEdited(false);
       setNewSitePbxForm(newControllerDefaults);
@@ -806,9 +814,9 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       onSitesChanged?.();
       await loadAll(res.pbxId);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to add site and PBX controller.');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to add site and PBX controller.');
     } finally {
-      setCreatingSitePbx(false);
+      if (mountedRef.current) setCreatingSitePbx(false);
     }
   }
 
@@ -821,33 +829,40 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       await apiFetch(`/api/v1/pbx/${id}`, {
         method: 'DELETE', body: JSON.stringify({ expectedRevision: configRevision }),
       });
+      if (!mountedRef.current) return;
       setConfirmRemovePbxId(null);
       setNotice(`Removed PBX controller ${name}.`);
       setSelectedPbxId(null);
       await loadAll(null);
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err instanceof ApiError && (err.status === 409 || err.status === 404)) setRemovalBlocked(true);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete PBX controller.');
     } finally {
-      setDeletingPbx(false);
+      if (mountedRef.current) setDeletingPbx(false);
     }
   }
 
   async function handleCreateSite(e: FormEvent) {
     e.preventDefault();
+    if (savingSiteRef.current) return;
+    savingSiteRef.current = true;
     setErrorMsg('');
     try {
       await apiFetch('/api/v1/organization/sites', {
         method: 'POST',
         body: JSON.stringify(siteForm),
       });
+      if (!mountedRef.current) return;
       setShowAddSite(false);
       setNotice(`Added site ${siteForm.name} (${siteForm.siteCode.toUpperCase()} · Area ${siteForm.homeAreaCode}).`);
       setSiteForm({ name: '', siteCode: '', homeAreaCode: '02', timezone: 'Asia/Manila' });
       onSitesChanged?.();
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to create site.');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to create site.');
+    } finally {
+      savingSiteRef.current = false;
     }
   }
 
@@ -867,7 +882,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
 
   async function handleSaveSiteEdit(e: FormEvent) {
     e.preventDefault();
-    if (editingSiteId === null) return;
+    if (editingSiteId === null || savingSiteRef.current) return;
+    savingSiteRef.current = true;
     setErrorMsg('');
     try {
       const res = await apiFetch<{ ok: boolean; syncedControllers: number }>(
@@ -877,6 +893,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           body: JSON.stringify(editSiteForm),
         }
       );
+      if (!mountedRef.current) return;
       setEditingSiteId(null);
       setNotice(
         `Updated site ${editSiteForm.name} (${editSiteForm.siteCode.toUpperCase()} · Area ${editSiteForm.homeAreaCode})${
@@ -886,7 +903,9 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       onSitesChanged?.();
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to update site.');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to update site.');
+    } finally {
+      savingSiteRef.current = false;
     }
   }
 
@@ -896,13 +915,14 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     setDeletingKey(`site:${id}`);
     try {
       await apiFetch(`/api/v1/organization/sites/${id}`, { method: 'DELETE' });
+      if (!mountedRef.current) return;
       setNotice(`Removed site ${name}.`);
       onSitesChanged?.();
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete site.');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to delete site.');
     } finally {
-      setDeletingKey(null);
+      if (mountedRef.current) setDeletingKey(null);
     }
   }
 
@@ -924,13 +944,14 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           }),
         }
       );
+      if (!mountedRef.current) return;
       onEnterpriseUpdated?.(res.enterprise.name);
       setNotice(`Saved enterprise profile for "${res.enterprise.name}".`);
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to update enterprise profile.');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to update enterprise profile.');
     } finally {
-      setSavingEnterprise(false);
+      if (mountedRef.current) setSavingEnterprise(false);
     }
   }
 
@@ -972,20 +993,22 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           method: 'PUT',
           body: JSON.stringify(payload),
         });
+        if (!mountedRef.current) return;
         setNotice(`Updated department "${payload.name}".`);
       } else {
         await apiFetch('/api/v1/organization/departments', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        if (!mountedRef.current) return;
         setNotice(`Added department "${payload.name}".`);
       }
       resetDepartmentForm();
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to save department.');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to save department.');
     } finally {
-      setSavingDept(false);
+      if (mountedRef.current) setSavingDept(false);
     }
   }
 
@@ -996,14 +1019,15 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     setDeletingKey(`dept:${id}`);
     try {
       await apiFetch(`/api/v1/organization/departments/${id}`, { method: 'DELETE' });
+      if (!mountedRef.current) return;
       setConfirmDeleteDeptId(null);
       if (editingDeptId === id) resetDepartmentForm();
       setNotice(`Removed department "${name}".`);
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete department.');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to delete department.');
     } finally {
-      setDeletingKey(null);
+      if (mountedRef.current) setDeletingKey(null);
     }
   }
 
@@ -1024,6 +1048,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
 
   async function handleSaveCostCenter(e: FormEvent) {
     e.preventDefault();
+    if (savingCostCenter) return;
     setErrorMsg('');
     setNotice('');
     setSavingCostCenter(true);
@@ -1038,20 +1063,22 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           method: 'PUT',
           body: JSON.stringify(payload),
         });
+        if (!mountedRef.current) return;
         setNotice(`Updated cost center ${payload.code} (${payload.name}).`);
       } else {
         await apiFetch('/api/v1/organization/cost-centers', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        if (!mountedRef.current) return;
         setNotice(`Added cost center ${payload.code} (${payload.name}).`);
       }
       resetCostCenterForm();
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to save cost center.');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to save cost center.');
     } finally {
-      setSavingCostCenter(false);
+      if (mountedRef.current) setSavingCostCenter(false);
     }
   }
 
@@ -1062,14 +1089,15 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     setDeletingKey(`cc:${id}`);
     try {
       await apiFetch(`/api/v1/organization/cost-centers/${id}`, { method: 'DELETE' });
+      if (!mountedRef.current) return;
       setConfirmDeleteCcId(null);
       if (editingCostCenterId === id) resetCostCenterForm();
       setNotice(`Removed cost center ${code}.`);
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete cost center.');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to delete cost center.');
     } finally {
-      setDeletingKey(null);
+      if (mountedRef.current) setDeletingKey(null);
     }
   }
 
@@ -1129,6 +1157,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
             extensionNumber: changeAssignment ? trimmedExt : undefined,
           }),
         });
+        if (!mountedRef.current) return;
         setNotice(`Updated employee "${empName.trim()}".`);
       } else {
         await apiFetch('/api/v1/organization/employees', {
@@ -1143,14 +1172,15 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
             extensionNumber: trimmedExt || undefined,
           }),
         });
+        if (!mountedRef.current) return;
         setNotice(trimmedExt ? 'Employee and extension assignment saved.' : 'Employee saved.');
       }
       resetEmployeeForm();
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to save employee.');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to save employee.');
     } finally {
-      setSavingEmployee(false);
+      if (mountedRef.current) setSavingEmployee(false);
     }
   }
 
@@ -1161,14 +1191,15 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     setDeletingKey(`emp:${id}`);
     try {
       await apiFetch(`/api/v1/organization/employees/${id}`, { method: 'DELETE' });
+      if (!mountedRef.current) return;
       setConfirmDeleteEmployeeId(null);
       if (editingEmployeeId === id) resetEmployeeForm();
       setNotice(`Removed employee "${fullName}".`);
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete employee.');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to delete employee.');
     } finally {
-      setDeletingKey(null);
+      if (mountedRef.current) setDeletingKey(null);
     }
   }
 
@@ -1193,13 +1224,14 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           body: JSON.stringify({ rowsText: bulkRowsText, siteId: importSiteId, pbxId: importPbxId }),
         }
       );
+      if (!mountedRef.current) return;
       setImportResult(result);
       setBulkRowsText(result.retryText);
       if (result.imported) await loadAll();
     } catch (err) {
-      setImportError(err instanceof Error ? err.message : 'Bulk employee import failed.');
+      if (mountedRef.current) setImportError(err instanceof Error ? err.message : 'Bulk employee import failed.');
     } finally {
-      setImporting(false);
+      if (mountedRef.current) setImporting(false);
     }
   }
 
@@ -1258,20 +1290,22 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           method: 'PUT',
           body: JSON.stringify(payload),
         });
+        if (!mountedRef.current) return;
         setNotice(`Updated extension ${payload.extensionNumber}.`);
       } else {
         await apiFetch('/api/v1/organization/extensions', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        if (!mountedRef.current) return;
         setNotice(`Added extension ${payload.extensionNumber}.`);
       }
       resetExtensionForm();
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to save extension.');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to save extension.');
     } finally {
-      setSavingExt(false);
+      if (mountedRef.current) setSavingExt(false);
     }
   }
 
@@ -1282,14 +1316,15 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     setDeletingKey(`ext:${id}`);
     try {
       await apiFetch(`/api/v1/organization/extensions/${id}`, { method: 'DELETE' });
+      if (!mountedRef.current) return;
       setConfirmDeleteExtId(null);
       if (editingExtId === id) resetExtensionForm();
       setNotice(`Removed extension ${extNumber}.`);
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete extension.');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to delete extension.');
     } finally {
-      setDeletingKey(null);
+      if (mountedRef.current) setDeletingKey(null);
     }
   }
 
@@ -1321,6 +1356,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   }
 
   async function handleAssignControllerTariffPlan(pbxId: number, tariffPlanId: number | null) {
+    if (savingPbx) return;
     setSavingPbx(true);
     setErrorMsg('');
     setNotice('');
@@ -1329,8 +1365,9 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
         method: 'PUT',
         body: JSON.stringify({ tariffPlanId, expectedPlanId: selectedSavedPbx?.default_tariff_plan_id ?? null }),
       });
-      setNotice('Updated default tariff plan for PBX controller.');
+      if (mountedRef.current) setNotice('Updated default tariff plan for PBX controller.');
     } catch (err) {
+      if (!mountedRef.current) return;
       const savedController = pbxData?.controllers.find((c) => c.id === pbxId);
       if (savedController) {
         setPbxForm((prev) => ({
@@ -1342,8 +1379,10 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       }
       setErrorMsg(err instanceof Error ? err.message : 'Unable to assign controller tariff plan');
     } finally {
-      await loadAll(pbxId);
-      setSavingPbx(false);
+      if (mountedRef.current) {
+        await loadAll(pbxId);
+        if (mountedRef.current) setSavingPbx(false);
+      }
     }
   }
 
@@ -1354,10 +1393,11 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
         method: 'PUT',
         body: JSON.stringify({ tariffPlanId }),
       });
+      if (!mountedRef.current) return;
       setNotice('Updated tariff plan assignment for trunk group.');
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to assign trunk group tariff plan');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to assign trunk group tariff plan');
     }
   }
 
@@ -1398,6 +1438,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
 
   async function handleSaveTrunkGroup(e: FormEvent) {
     e.preventDefault();
+    if (savingTrunkGroup) return;
     setErrorMsg('');
     setNotice('');
     setSavingTrunkGroup(true);
@@ -1419,20 +1460,22 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           method: 'PUT',
           body: JSON.stringify(payload),
         });
+        if (!mountedRef.current) return;
         setNotice(`Updated SIP trunk group ${payload.groupCode} (${payload.name}).`);
       } else {
         await apiFetch('/api/v1/organization/trunk-groups', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        if (!mountedRef.current) return;
         setNotice(`Added SIP trunk group ${payload.groupCode} (${payload.name}).`);
       }
       resetTrunkGroupForm();
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to save trunk group configuration');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to save trunk group configuration');
     } finally {
-      setSavingTrunkGroup(false);
+      if (mountedRef.current) setSavingTrunkGroup(false);
     }
   }
 
@@ -1443,14 +1486,15 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     setDeletingKey(`tg:${id}`);
     try {
       await apiFetch(`/api/v1/organization/trunk-groups/${id}`, { method: 'DELETE' });
+      if (!mountedRef.current) return;
       setConfirmDeleteTgId(null);
       if (editingTrunkGroupId === id) resetTrunkGroupForm();
       setNotice(`Removed trunk group ${label}. Mapped trunk channels and historical calls were unlinked safely.`);
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete trunk group');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to delete trunk group');
     } finally {
-      setDeletingKey(null);
+      if (mountedRef.current) setDeletingKey(null);
     }
   }
 
@@ -1490,6 +1534,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
 
   async function handleSaveTrunk(e: FormEvent) {
     e.preventDefault();
+    if (savingTrunk) return;
     setErrorMsg('');
     setNotice('');
     setSavingTrunk(true);
@@ -1505,6 +1550,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           method: 'PUT',
           body: JSON.stringify(payload),
         });
+        if (!mountedRef.current) return;
         setNotice(
           `Updated SMDR trunk ${payload.trunkIdentifier}${res.syncedCalls > 0 ? ` (${res.syncedCalls} open call(s) synced)` : ''}.`
         );
@@ -1513,6 +1559,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        if (!mountedRef.current) return;
         setNotice(
           `Mapped SMDR trunk ${payload.trunkIdentifier}${res.syncedCalls > 0 ? ` (${res.syncedCalls} open call(s) linked)` : ''}.`
         );
@@ -1520,9 +1567,9 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       resetTrunkForm();
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to save trunk channel mapping');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to save trunk channel mapping');
     } finally {
-      setSavingTrunk(false);
+      if (mountedRef.current) setSavingTrunk(false);
     }
   }
 
@@ -1533,18 +1580,20 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     setDeletingKey(`trunk:${id}`);
     try {
       await apiFetch(`/api/v1/organization/trunks/${id}`, { method: 'DELETE' });
+      if (!mountedRef.current) return;
       setConfirmDeleteTrunkId(null);
       if (editingTrunkId === id) resetTrunkForm();
       setNotice(`Removed SMDR trunk mapping ${identifier}.`);
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete trunk mapping');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to delete trunk mapping');
     } finally {
-      setDeletingKey(null);
+      if (mountedRef.current) setDeletingKey(null);
     }
   }
 
   async function handleRerateOpenCallsForTrunks() {
+    if (reratingCalls) return;
     setErrorMsg('');
     setNotice('');
     setReratingCalls(true);
@@ -1553,12 +1602,13 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
         method: 'POST',
         body: JSON.stringify({}),
       });
+      if (!mountedRef.current) return;
       setNotice(`Synced trunk group assignments and re-rated ${res.rerated} open-period call record(s).`);
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to re-rate open calls');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to re-rate open calls');
     } finally {
-      setReratingCalls(false);
+      if (mountedRef.current) setReratingCalls(false);
     }
   }
 
@@ -1578,12 +1628,13 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           description: t.description ?? '',
         }),
       });
+      if (!mountedRef.current) return;
       setNotice(
         `Assigned SMDR trunk ${t.trunk_identifier}${res.syncedCalls > 0 ? ` (${res.syncedCalls} open call(s) synced)` : ''}.`
       );
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to assign trunk group');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to assign trunk group');
     }
   }
 
@@ -1636,6 +1687,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           billable: Boolean(ac.billable),
         }),
       });
+      if (!mountedRef.current) return;
       setNotice(
         `Updated cost center for account code ${ac.code}${
           (res.syncedCalls ?? 0) > 0 ? ` (${res.syncedCalls} open call(s) synced)` : ''
@@ -1643,12 +1695,13 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       );
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to assign cost center to account code');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to assign cost center to account code');
     }
   }
 
   async function handleSaveAccountCode(e: FormEvent) {
     e.preventDefault();
+    if (savingAccountCode) return;
     setErrorMsg('');
     setNotice('');
     setSavingAccountCode(true);
@@ -1664,6 +1717,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           method: 'PUT',
           body: JSON.stringify(payload),
         });
+        if (!mountedRef.current) return;
         setNotice(
           `Updated account code ${payload.code} (${payload.description})${
             (res.syncedCalls ?? 0) > 0 ? ` · synced ${res.syncedCalls} open call(s)` : ''
@@ -1674,6 +1728,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        if (!mountedRef.current) return;
         setNotice(
           `Configured account code ${payload.code} (${payload.description})${
             (res.syncedCalls ?? 0) > 0 ? ` · synced ${res.syncedCalls} open call(s)` : ''
@@ -1683,9 +1738,9 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       resetAccountCodeForm();
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to save account code');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to save account code');
     } finally {
-      setSavingAccountCode(false);
+      if (mountedRef.current) setSavingAccountCode(false);
     }
   }
 
@@ -1696,14 +1751,15 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     setDeletingKey(`ac:${id}`);
     try {
       const { syncedCalls } = await apiFetch<{ syncedCalls: number }>(`/api/v1/organization/account-codes/${id}`, { method: 'DELETE' });
+      if (!mountedRef.current) return;
       setConfirmDeleteAcId(null);
       if (editingAccountCodeId === id) resetAccountCodeForm();
       setNotice(`Removed account code ${code}. Updated ${syncedCalls} open calls. Recorded codes are unchanged.`);
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete account code');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to delete account code');
     } finally {
-      setDeletingKey(null);
+      if (mountedRef.current) setDeletingKey(null);
     }
   }
 
@@ -1722,14 +1778,15 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           subscriberLength: Number(newAreaLen),
         }),
       });
+      if (!mountedRef.current) return;
       setNewAreaCode('');
       setNewAreaName('');
       setNotice('Area code added to Philippine numbering directory.');
       await loadAll();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to add area code');
+      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to add area code');
     } finally {
-      setSavingAreaCode(false);
+      if (mountedRef.current) setSavingAreaCode(false);
     }
   }
 
