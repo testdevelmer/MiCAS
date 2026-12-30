@@ -266,6 +266,72 @@ it('rejects malformed historical import scopes before storing captures', async (
   expect(db.prepare("SELECT id FROM raw_smdr_records WHERE raw_text = 'invalid-scope'").get()).toBeUndefined();
 });
 
+it('pins alert pages across arrivals and rejects a changed review without acknowledging unseen events', async () => {
+  db.exec('SAVEPOINT reviewedAlerts');
+  try {
+    db.exec('DELETE FROM alert_events');
+    const add = db.prepare(`INSERT INTO alert_events (pbx_id,logical_call_id,severity,title,details)
+      VALUES (1,?,'warning','Event','Details')`);
+    const hidden = Number(add.run(otherCall).lastInsertRowid);
+    const visible = Number(add.run(ownCall).lastInsertRowid);
+    for (let i = 0; i < 100; i++) add.run(ownCall);
+    const path = '/alerts?siteId=1&status=open&includeRules=0';
+    const feed = await supervisor.json(path);
+    const { throughId, revision } = feed.pagination;
+    const selection = { siteId: 1, throughId, expectedRevision: revision };
+    const page = path + '&page=2&throughId=' + throughId + '&expectedRevision=' + revision;
+    const arrival = Number(add.run(ownCall).lastInsertRowid);
+    const tail = await supervisor.json(page);
+    expect(tail.events).toMatchObject([{ id: visible }]);
+    expect(tail.pagination).toMatchObject({ revision, throughId, open: 101, newOpen: 1 });
+    const rules = await supervisor.json('/alerts?includeEvents=0');
+    expect(rules.events).toEqual([]);
+    expect(rules.openAlerts).toBe(102);
+    expect(rules.rules.length).toBeGreaterThan(0);
+    for (const qs of ['includeEvents=bad', 'expectedRevision=bad', 'throughId=1', 'expectedRevision=' + revision]) {
+      expect((await supervisor.request('/alerts?' + qs)).status).toBe(400);
+    }
+    expect((await supervisor.request(page + '&expectedRevision=' + revision)).status).toBe(400);
+    expect((await supervisor.request('/alerts/acknowledge-all', { expectedRevision: revision })).status).toBe(400);
+    expect((await supervisor.request('/alerts/acknowledge-all', { throughId, expectedRevision: null })).status).toBe(400);
+
+    // A reattribution swaps the oldest visible event without changing counts or the newest ID.
+    const swap = () => db.prepare(`UPDATE alert_events SET logical_call_id =
+      CASE logical_call_id WHEN ? THEN ? ELSE ? END WHERE id IN (?,?)`)
+      .run(ownCall, otherCall, ownCall, hidden, visible);
+    swap();
+    expect((await supervisor.request(page)).status).toBe(409);
+    expect((await supervisor.request('/alerts/acknowledge-all', selection)).status).toBe(409);
+    expect(db.prepare('SELECT SUM(acknowledged) FROM alert_events').pluck().get()).toBe(0);
+    swap();
+    expect(await supervisor.json('/alerts/acknowledge-all', selection)).toMatchObject({ updated: 101 });
+    expect(db.prepare('SELECT id FROM alert_events WHERE acknowledged = 0 ORDER BY id').pluck().all())
+      .toEqual([hidden, arrival]);
+  } finally {
+    db.exec('ROLLBACK TO reviewedAlerts; RELEASE reviewedAlerts');
+  }
+});
+
+it('checks the selected site and reports when a different reviewer acknowledged an alert first', async () => {
+  db.exec('SAVEPOINT concurrentAck');
+  try {
+    const id = db.prepare(`INSERT INTO alert_events (pbx_id,logical_call_id,severity,title,details)
+      VALUES (1,?,'warning','Event','Details')`).run(ownCall).lastInsertRowid;
+    const action = '/alerts/' + id + '/acknowledge';
+    const { pagination } = await supervisor.json('/alerts?includeRules=0');
+    expect((await supervisor.request(action, { siteId: 0 })).status).toBe(400);
+    expect((await supervisor.request(action, { siteId: 99999 })).status).toBe(409);
+    expect(await admin.json(action, { siteId: 1 })).toMatchObject({ updated: 1 });
+    expect(await supervisor.json(action, {})).toMatchObject({ updated: 0 });
+    expect((await supervisor.request('/alerts/acknowledge-all', {
+      throughId: pagination.throughId, expectedRevision: pagination.revision,
+    })).status).toBe(409);
+    expect(db.prepare('SELECT acknowledged_by FROM alert_events WHERE id=?').pluck().get(id)).toBe('Super Administrator');
+  } finally {
+    db.exec('ROLLBACK TO concurrentAck; RELEASE concurrentAck');
+  }
+});
+
 it('pages the full alert feed per department and preserves the original acknowledgement', async () => {
   db.exec('SAVEPOINT pagedAlerts');
   try {

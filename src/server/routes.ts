@@ -246,8 +246,12 @@ function alertEventSource(siteId: number | null, departmentScoped: boolean, incl
     ${siteId || departmentScoped ? 'LEFT JOIN logical_calls lc ON lc.id = ae.logical_call_id' : ''}`;
 }
 
-function countOpenAlerts(siteId: number | null, departmentScope: ReturnType<typeof getDepartmentScope>) {
+function countOpenAlerts(siteId: number | null, departmentScope: ReturnType<typeof getDepartmentScope>, afterId?: number) {
   const { conditions, params } = getAlertEventScope(siteId, departmentScope);
+  if (afterId !== undefined) {
+    conditions.push('ae.id > ?');
+    params.push(afterId);
+  }
   const row = db.prepare(
     `SELECT COUNT(*) as count ${alertEventSource(siteId, departmentScope.scoped)}
      WHERE ${['ae.acknowledged = 0', ...conditions].join(' AND ')}`
@@ -9058,47 +9062,80 @@ function readAlertRuleStats(siteId: number | null, deptScope: ReturnType<typeof 
   return { rules, departmentSpend };
 }
 
+const reviewedRevision = z.string().regex(/^[a-f0-9]{64}$/).optional();
+const alertFeedChanged = 'Alerts changed since you reviewed them. Refresh the feed and review the open alerts again.';
+
+function readAlertSnapshot(siteId: number | null, deptScope: ReturnType<typeof getDepartmentScope>, limitId: number | null) {
+  const { conditions, params } = getAlertEventScope(siteId, deptScope);
+  if (limitId) {
+    conditions.push('ae.id <= ?');
+    params.push(limitId);
+  }
+  const where = `WHERE ${conditions.join(' AND ') || '1=1'}`;
+  // Below the upper ID, global events can only be acknowledged or removed.
+  // In filtered feeds, calls can also move in or out without changing counts.
+  // Include ordered IDs and their state there to catch equal-size swaps.
+  const membership = siteId || deptScope.scoped
+    ? 'group_concat(CASE WHEN ae.acknowledged = 0 THEN ae.id ELSE -ae.id END ORDER BY ae.id)'
+    : 'NULL';
+  const { count, open, throughId, members } = db.prepare(`
+    SELECT COUNT(*) AS count, COUNT(*) FILTER (WHERE ae.acknowledged = 0) AS open,
+           MAX(ae.id) AS throughId, ${membership} AS members
+    ${alertEventSource(siteId, deptScope.scoped)} ${where}
+  `).get(...params) as { count: number; open: number; throughId: number | null; members: string | null };
+  const revision = snapshotRevision([siteId, deptScope, throughId, count, open, members]);
+  return { count, open, throughId, revision, where, params };
+}
+
 apiRouter.get('/alerts', requireAuth, (req, res) => {
-  const { siteId: rawSiteId, status = 'all', includeRules = '1' } = req.query;
+  const { siteId: rawSiteId, status = 'all', includeRules = '1', includeEvents = '1' } = req.query;
   const siteId = !rawSiteId || rawSiteId === 'all' ? null : parsePositiveInt(rawSiteId);
   const requestedPage = req.query.page === undefined ? 1 : parsePositiveInt(req.query.page);
+  const limitId = parsePositiveInt(req.query.throughId);
+  const expected = reviewedRevision.safeParse(req.query.expectedRevision);
   if ((rawSiteId && rawSiteId !== 'all' && !siteId) || !requestedPage ||
-      (includeRules !== '0' && includeRules !== '1') ||
+      (includeRules !== '0' && includeRules !== '1') || (includeEvents !== '0' && includeEvents !== '1') ||
+      !expected.success || (req.query.throughId !== undefined && !limitId) ||
+      (!!limitId !== !!expected.data) || (limitId && includeEvents === '0') ||
       (status !== 'open' && status !== 'ack' && status !== 'all')) {
-    res.status(400).json({ error: 'Invalid alert site, status, page or rule option.' });
+    res.status(400).json({ error: 'Invalid alert site, status, page, revision or display option.' });
     return;
   }
 
   const deptScope = getDepartmentScope(req.user);
-  // The event feed and delivery log do not need aggregates over the entire call history.
-  const { rules, departmentSpend } = includeRules === '1'
-    ? readAlertRuleStats(siteId, deptScope) : { rules: [], departmentSpend: undefined };
-  const { conditions: eventConds, params: eventParams } = getAlertEventScope(siteId, deptScope);
-  const where = `WHERE ${eventConds.join(' AND ') || '1=1'}`;
-  const { count, open, throughId } = db.prepare(`
-    SELECT COUNT(*) AS count, COUNT(*) FILTER (WHERE ae.acknowledged = 0) AS open,
-           MAX(ae.id) AS throughId ${alertEventSource(siteId, deptScope.scoped)} ${where}
-  `).get(...eventParams) as { count: number; open: number; throughId: number | null };
-  const total = status === 'open' ? open : status === 'ack' ? count - open : count;
-  const pages = Math.max(1, Math.ceil(total / 100));
-  const page = Math.min(requestedPage, pages);
-  const filter = status === 'all' ? '' : ' AND ae.acknowledged = ?';
-  // Stored aggregate messages describe the entire PBX or the department at
-  // ingestion. A call can move departments later. Keep the event and drill-down
-  // without returning those totals (including for retired or unknown rules).
-  const eventFields = deptScope.scoped ? `ae.id, ae.alert_rule_id, ae.pbx_id, ae.logical_call_id,
-    ae.severity, ae.title, ae.acknowledged, ae.acknowledged_by, ae.acknowledged_at, ae.created_at,
-    CASE
-      WHEN ae.alert_rule_id IN (SELECT id FROM alert_rules WHERE rule_type IN
-        ('long_duration_sec','high_cost_centavos','idd_call','after_hours','unrated_call')) THEN ae.details
-      ELSE 'Review call #' || ae.logical_call_id || ' for details within your department.'
-    END AS details` : 'ae.*';
-  const events = db.prepare(`SELECT ${eventFields}, p.name AS pbx_name
-    ${alertEventSource(siteId, deptScope.scoped, true)} ${where}${filter}
-    ORDER BY ae.acknowledged ASC, ae.id DESC LIMIT 100 OFFSET ?`)
-    .all(...eventParams, ...(filter ? [status === 'ack' ? 1 : 0] : []), (page - 1) * 100);
+  const result = db.transaction(() => {
+    const stats = includeRules === '1'
+      ? readAlertRuleStats(siteId, deptScope) : { rules: [], departmentSpend: undefined };
+    if (includeEvents === '0') return { ...stats, events: [], openAlerts: countOpenAlerts(siteId, deptScope) };
+    const { count, open, throughId, revision, where, params: eventParams } = readAlertSnapshot(siteId, deptScope, limitId);
+    if (expected.data && expected.data !== revision) return null;
+    const newOpen = limitId ? countOpenAlerts(siteId, deptScope, limitId) : 0;
+    const total = status === 'open' ? open : status === 'ack' ? count - open : count;
+    const pages = Math.max(1, Math.ceil(total / 100));
+    const page = Math.min(requestedPage, pages);
+    const filter = status === 'all' ? '' : ' AND ae.acknowledged = ?';
+    // Stored aggregate messages describe the entire PBX or the department at
+    // ingestion. A call can move departments later. Keep the event and drill-down
+    // without returning those totals (including for retired or unknown rules).
+    const eventFields = deptScope.scoped ? `ae.id, ae.alert_rule_id, ae.pbx_id, ae.logical_call_id,
+      ae.severity, ae.title, ae.acknowledged, ae.acknowledged_by, ae.acknowledged_at, ae.created_at,
+      CASE
+        WHEN ae.alert_rule_id IN (SELECT id FROM alert_rules WHERE rule_type IN
+          ('long_duration_sec','high_cost_centavos','idd_call','after_hours','unrated_call')) THEN ae.details
+        ELSE 'Review call #' || ae.logical_call_id || ' for details within your department.'
+      END AS details` : 'ae.*';
+    const events = db.prepare(`SELECT ${eventFields}, p.name AS pbx_name
+      ${alertEventSource(siteId, deptScope.scoped, true)} ${where}${filter}
+      ORDER BY ae.acknowledged ASC, ae.id DESC LIMIT 100 OFFSET ?`)
+      .all(...eventParams, ...(filter ? [status === 'ack' ? 1 : 0] : []), (page - 1) * 100);
 
-  res.json({ rules, events, departmentSpend, pagination: { total, open, page, pages, throughId } });
+    return { ...stats, events, pagination: { total, open, newOpen, page, pages, throughId, revision } };
+  })();
+  if (!result) {
+    res.status(409).json({ error: alertFeedChanged });
+    return;
+  }
+  res.json(result);
 });
 
 apiRouter.put(
@@ -9166,6 +9203,11 @@ apiRouter.post(
     }
 
     const throughId = parsePositiveInt(req.body?.throughId);
+    const expected = reviewedRevision.safeParse(req.body?.expectedRevision);
+    if (!expected.success || (expected.data && !throughId)) {
+      res.status(400).json({ error: 'Invalid alert selection. Refresh the feed and try again.' });
+      return;
+    }
     if (req.body?.throughId !== undefined && req.body?.throughId !== null && !throughId) {
       res.status(400).json({ error: 'Invalid last alert ID.' });
       return;
@@ -9182,6 +9224,7 @@ apiRouter.post(
       params.push(throughId);
     }
     const updated = db.transaction(() => {
+      if (expected.data && readAlertSnapshot(siteId, deptScope, throughId).revision !== expected.data) return null;
       const info = db.prepare(`
         UPDATE alert_events SET acknowledged = 1, acknowledged_by = ?, acknowledged_at = datetime('now')
         WHERE id IN (
@@ -9192,6 +9235,10 @@ apiRouter.post(
       if (info.changes) logAudit(req.user!.username, 'ACK_ALL_ALERTS', 'alert_events', null, `Acknowledged ${info.changes} alert(s)`);
       return info.changes;
     }).immediate();
+    if (updated === null) {
+      res.status(409).json({ error: alertFeedChanged });
+      return;
+    }
     res.json({ ok: true, updated });
   }
 );
@@ -9206,35 +9253,35 @@ apiRouter.post(
       res.status(400).json({ error: 'Invalid alert ID' });
       return;
     }
-    const alertRow = db
-      .prepare(
-        `SELECT ae.id, lc.department_id
-         FROM alert_events ae
-         LEFT JOIN logical_calls lc ON lc.id = ae.logical_call_id
-         WHERE ae.id = ?`
-      )
-      .get(id) as { id: number; department_id: number | null } | undefined;
-    if (!alertRow) {
-      res.status(404).json({ error: 'Alert event not found' });
+    const siteId = parsePositiveInt(req.body?.siteId);
+    if (req.body?.siteId !== undefined && !siteId) {
+      res.status(400).json({ error: 'Invalid siteId filter.' });
       return;
     }
     const deptScope = getDepartmentScope(req.user);
-    if (deptScope.scoped && (!deptScope.departmentId || alertRow.department_id !== deptScope.departmentId)) {
-      res.status(403).json({ error: 'Insufficient permissions for this alert event.' });
-      return;
-    }
-    db.transaction(() => {
+    const outcome = db.transaction(() => {
+      const row = db.prepare(`SELECT lc.department_id, COALESCE(lc.site_id, p.site_id) AS site_id
+        ${alertEventSource(siteId, true, true)} WHERE ae.id = ?`)
+        .get(id) as { department_id: number | null; site_id: number | null } | undefined;
+      if (!row) return { status: 404, error: 'Alert event not found' };
+      if (deptScope.scoped && (!deptScope.departmentId || row.department_id !== deptScope.departmentId)) {
+        return { status: 403, error: 'Insufficient permissions for this alert event.' };
+      }
+      if (siteId && row.site_id !== siteId) return { status: 409, error: alertFeedChanged };
       const result = db.prepare(`UPDATE alert_events SET acknowledged = 1, acknowledged_by = ?, acknowledged_at = datetime('now')
         WHERE id = ? AND acknowledged = 0`).run(req.user!.username, id);
       if (result.changes) logAudit(req.user!.username, 'ACK_ALERT', 'alert_events', id, 'Alert acknowledged');
+      return { updated: result.changes };
     }).immediate();
-    res.json({ ok: true });
+    if (outcome.status !== undefined) {
+      res.status(outcome.status).json({ error: outcome.error });
+      return;
+    }
+    res.json({ ok: true, updated: outcome.updated });
   }
 );
 
 // Administration, Users, Backups & Native Linux Deployment Console
-const reviewedRevision = z.string().regex(/^[a-f0-9]{64}$/).optional();
-
 function checkAccessDepartment(id: number, expected?: string) {
   const department = db.prepare(accessDepartmentSql + ' WHERE d.id = ?').get(id);
   if (!department) return { status: 404, error: 'Selected department not found.' };
