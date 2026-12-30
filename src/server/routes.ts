@@ -5141,6 +5141,7 @@ apiRouter.post(
 
 const matchFilter = z.enum(['all', 'discrepancies', 'matched', 'variance', 'carrier_only', 'smdr_only']);
 const reviewFilters = z.object({
+  expectedVersion: z.string().transform(parseNonNegativeInt).pipe(z.number().int().nonnegative()).optional(),
   matchStatus: matchFilter.optional(),
   filter: matchFilter.optional(), // Older CSV export links.
   resolutionStatus: z.enum(['all', 'open', 'accepted', 'disputed', 'resolved']).default('all'),
@@ -5175,7 +5176,7 @@ function buildReconciliationItemsQuery(invoiceId: number, query: Request['query'
     params.push(...fields.map(() => search));
   }
 
-  return { whereSql: conditions.join(' AND '), params, filter: matchStatus };
+  return { whereSql: conditions.join(' AND '), params, filter: matchStatus, search, expectedVersion: parsed.data.expectedVersion };
 }
 
 interface ReviewDecision {
@@ -5232,6 +5233,16 @@ const reconciliationTables = `FROM carrier_reconciliation_items ri
   LEFT JOIN employees emp ON emp.id = lc.employee_id
   LEFT JOIN departments dept ON dept.id = lc.department_id`;
 
+// Older links omit the version. For reviewed requests check again after
+// reading the rows so a concurrent replacement never produces a mixed CSV.
+function reviewVersionChanged(id: number, expected: number | undefined, res: Response) {
+  if (expected === undefined) return false;
+  const current = db.prepare('SELECT review_version FROM carrier_invoices WHERE id=?').pluck().get(id);
+  if (current === expected) return false;
+  res.status(409).json({ error: 'Invoice review changed. Refresh the queue before continuing.' });
+  return true;
+}
+
 apiRouter.get(
   '/accounting/reconciliation/invoices/:id/items',
   requireAuth,
@@ -5264,7 +5275,8 @@ apiRouter.get(
       return;
     }
     const { whereSql, params } = query;
-    const total = Number(db.prepare(`SELECT COUNT(*) ${reconciliationTables} WHERE ${whereSql}`).pluck().get(...params) ?? 0);
+    const countTables = query.search ? reconciliationTables : 'FROM carrier_reconciliation_items ri';
+    const total = Number(db.prepare(`SELECT COUNT(*) ${countTables} WHERE ${whereSql}`).pluck().get(...params) ?? 0);
     const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / pageSize)));
     const offset = (page - 1) * pageSize;
 
@@ -5296,6 +5308,7 @@ apiRouter.get(
       )
       .all(...params, pageSize, offset) as ReviewDecision[];
 
+    if (reviewVersionChanged(invoiceId, query.expectedVersion, res)) return;
     res.json({ invoice, items: items.map(row => ({ ...row, reviewRevision: reviewRevision(row) })), total, page, pageSize });
   }
 );
@@ -5585,6 +5598,7 @@ apiRouter.get(
       )
       .all(...params) as Array<Record<string, string | number | null>>;
 
+    if (reviewVersionChanged(invoiceId, query.expectedVersion, res)) return;
     const headers = [
       'Match Status',
       'Resolution Status',

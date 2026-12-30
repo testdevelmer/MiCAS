@@ -1591,6 +1591,13 @@ def check_ui(page, url, password, layouts=False):
     panel.get_by_placeholder("e.g. Primary SIP Provider").fill("Telephone and SIP Provider")
     button("Run Reconciliation").click()
     search_items = panel.get_by_label("Search reconciliation items")
+    next_items = panel.get_by_role("button", name="Next", exact=True)
+    expect(next_items).to_be_enabled()
+    with page.expect_response("**/reconciliation/invoices/*/items?*") as page_two:
+        next_items.press("Enter")
+    assert page_two.value.ok and "expectedVersion=" in page_two.value.url
+    expect(panel.get_by_role("region", name="Invoice review queue table")).to_be_focused()
+    expect(panel.get_by_text(re.compile(r"^Page 2 / [0-9]+$"))).to_be_visible()
     search_items.fill("TEST_1")
     expect(panel.get_by_text("1 result", exact=True)).to_be_visible()
     expect(panel.get_by_text("Ref: TESTX1")).to_have_count(0)
@@ -1606,6 +1613,7 @@ def check_ui(page, url, password, layouts=False):
     item_id = queue.get_by_role("checkbox", name=re.compile("^Select reconciliation item")).get_attribute("aria-label").split()[-1]
     note = queue.get_by_label("Item resolution note")
     note.fill("Draft note")
+    expect(button("Export results as CSV")).to_be_disabled()
     assert page.request.patch(url + "/api/v1/accounting/reconciliation/items/" + item_id, headers=headers,
                               data={"resolutionStatus": "open", "resolutionNote": "Other reviewer"}).ok
     queue.get_by_role("button", name="Save").click()
@@ -1646,6 +1654,16 @@ def check_ui(page, url, password, layouts=False):
         export_results.click()
     data = list(csv.DictReader(invoice_csv.value.path().read_text(encoding="utf-8-sig").splitlines()))
     assert [row["Carrier Ref"] for row in data] == ["TEST_1"]
+    assert page.request.patch(url + "/api/v1/accounting/reconciliation/items/" + item_id, headers=headers,
+                              data={"resolutionStatus": "disputed", "resolutionNote": "New decision"}).ok
+    with page.expect_response("**/reconciliation/invoices/*/export.csv?*") as stale_csv:
+        export_results.click()
+    assert stale_csv.value.status == 409
+    expect(panel.get_by_role("alert")).to_contain_text("Invoice review changed")
+    expect(export_results).to_be_disabled()
+    button("Refresh queue").click()
+    expect(queue).to_contain_text("New decision")
+    expect(export_results).to_be_enabled()
     search_items.fill("absent-ref")
     expect(panel.get_by_text("0 results", exact=True)).to_be_visible()
     expect(export_results).to_be_disabled()
@@ -1653,6 +1671,7 @@ def check_ui(page, url, password, layouts=False):
     expect(panel.get_by_text("Ref: TESTX1")).to_be_visible()
     panel.get_by_role("checkbox", name="Select all visible rows").check()
     expect(panel.get_by_label("Bulk resolution note")).to_be_visible()
+    expect(export_results).to_be_disabled()
     expect(search_items).to_be_disabled()
     assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
     button("Clear selection").click()

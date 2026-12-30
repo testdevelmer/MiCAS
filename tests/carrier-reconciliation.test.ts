@@ -768,3 +768,23 @@ it('warns about late and rerated calls until matching is refreshed, excluding ne
   expect(db.prepare("SELECT details FROM audit_logs WHERE action='LOCK_BILLING_PERIOD' ORDER BY id DESC LIMIT 1").pluck().get())
     .toContain('1 changed item');
 });
+
+it('keeps paging and exports on the reviewed version until a refresh', async () => {
+  const url = await reconcileLines(['2026-11-01 10:00,09175550111,20,3.00,Review,,']);
+  const version = (await readInvoiceSummary()).invoices[0].review_version;
+  const { items } = await readQueue(url);
+  expect((await fetch(base + '/accounting/reconciliation/items/' + items[0].id, {
+    method: 'PATCH', headers: billingHeaders(), body: JSON.stringify({ resolutionStatus: 'disputed', resolutionNote: 'Changed' }),
+  })).status).toBe(200);
+  for (const path of ['/items', '/export.csv']) {
+    const read = (v: string) => fetch(url + path + '?expectedVersion=' + v, { headers: reviewHeaders() });
+    for (const invalid of ['-1', 'bad', '', '1&expectedVersion=1', '9007199254740992']) {
+      expect((await read(invalid)).status).toBe(400);
+    }
+    expect((await read(String(version))).status).toBe(409);
+    expect(db.prepare("SELECT count(*) FROM audit_logs WHERE action='EXPORT_CARRIER_RECONCILIATION'").pluck().get()).toBe(0);
+    const latest = await read(String(version + 1));
+    expect(latest.status).toBe(200);
+    expect(await latest.text()).toContain('Changed');
+  }
+});

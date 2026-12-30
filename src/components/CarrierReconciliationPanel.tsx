@@ -203,6 +203,7 @@ export function CarrierReconciliationPanel({
   const summaryRequest = useRef(0);
   const summaryAbort = useRef<AbortController | null>(null);
   const previewAbort = useRef<AbortController | null>(null);
+  const queueRef = useRef<HTMLDivElement>(null);
   const itemRequest = useRef(0);
   const itemAbort = useRef<AbortController | null>(null);
 
@@ -223,8 +224,7 @@ export function CarrierReconciliationPanel({
   const [summaryError, setSummaryError] = useState('');
   const [itemsError, setItemsError] = useState('');
   const [exporting, setExporting] = useState(false);
-  const reviewQuery = new URLSearchParams({ matchStatus: matchFilter, resolutionStatus: resolutionFilter,
-    search: searchTerm.trim() }).toString();
+  const [staleQueue, setStaleQueue] = useState(false);
 
   // Messages
   const [notice, setNotice] = useState('');
@@ -284,7 +284,7 @@ export function CarrierReconciliationPanel({
   const writing = savingItem || bulkSaving || rerunning || submittingUpload || deletingInvoiceId !== null;
   const reviewing = editingItemId !== null || selectedIds.length > 0;
   const busy = writing || loadingSummary;
-  const freezeQueue = busy || reviewing;
+  const freezeQueue = busy || reviewing || exporting;
   const hasDraft = Boolean(uploadFile || providerName || manualNumber || invoiceDate || reviewing);
   useUnsavedChanges(canMutate && hasDraft, 'carrier-review');
 
@@ -296,6 +296,21 @@ export function CarrierReconciliationPanel({
   }, [selectedIds.length, editingItemId]);
 
   const selectedInvoice = invoices.find((inv) => inv.id === selectedInvoiceId) ?? invoices[0] ?? null;
+
+  const reviewQuery = new URLSearchParams({
+    matchStatus: matchFilter, resolutionStatus: resolutionFilter, search: searchTerm.trim(),
+    expectedVersion: String(selectedInvoice?.review_version ?? 0),
+  }).toString();
+
+  function focusQueue() {
+    queueRef.current?.focus({ preventScroll: true });
+    queueRef.current?.scrollIntoView({ block: 'start' });
+  }
+
+  function goToPage(nextPage: number) {
+    focusQueue();
+    setPage(nextPage);
+  }
 
   const loadSummary = useCallback(async () => {
     summaryAbort.current?.abort();
@@ -329,8 +344,8 @@ export function CarrierReconciliationPanel({
 
   useEffect(() => {
     // Never let a pending mutation or unfinished draft authorize a period lock.
-    onSummaryChangeRef.current?.(busy || hasDraft ? null : summary);
-  }, [summary, busy, hasDraft]);
+    onSummaryChangeRef.current?.(busy || hasDraft || staleQueue ? null : summary);
+  }, [summary, busy, hasDraft, staleQueue]);
 
   const loadItems = useCallback(async () => {
     itemAbort.current?.abort();
@@ -342,6 +357,7 @@ export function CarrierReconciliationPanel({
     setItemsTotal(0);
     setItemsError('');
     if (!selectedInvoice) {
+      setStaleQueue(false);
       setLoadingItems(false);
       return;
     }
@@ -352,11 +368,13 @@ export function CarrierReconciliationPanel({
         { signal: controller.signal }
       );
       if (controller.signal.aborted || request !== itemRequest.current) return;
+      setStaleQueue(false);
       setItems(res.items);
       setItemsTotal(res.total);
       setPage(Math.min(page, Math.max(1, Math.ceil(res.total / pageSize))));
     } catch (err) {
       if (controller.signal.aborted || request !== itemRequest.current) return;
+      if (err instanceof ApiError && [404, 409].includes(err.status)) setStaleQueue(true);
       setItemsError(err instanceof Error ? err.message : 'Failed to load reconciliation items.');
     } finally {
       if (!controller.signal.aborted && request === itemRequest.current) setLoadingItems(false);
@@ -691,7 +709,7 @@ export function CarrierReconciliationPanel({
     }
   }
 
-  const exportDisabled = loadingItems || busy || exporting || !itemsTotal || Boolean(reviewError);
+  const exportDisabled = loadingItems || freezeQueue || staleQueue || !itemsTotal || Boolean(reviewError);
 
   async function handleExportCsv() {
     if (!selectedInvoice || exportDisabled) return;
@@ -703,7 +721,15 @@ export function CarrierReconciliationPanel({
         `reconciliation-${periodCode}-${selectedInvoice.invoice_number}-${matchFilter}.csv`
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to export reconciliation CSV.');
+      if (err instanceof ApiError && [404, 409].includes(err.status)) {
+        setStaleQueue(true);
+        setItems([]);
+        setItemsTotal(0);
+        setItemsError(err.message);
+        focusQueue();
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to export reconciliation CSV.');
+      }
     } finally {
       setExporting(false);
     }
@@ -1429,6 +1455,7 @@ export function CarrierReconciliationPanel({
                   <span role="status" className="tabular-nums">
                     {loadingItems ? 'Loading…' : itemsError ? 'Queue unavailable' :
                       `${itemsTotal.toLocaleString()} ${itemsTotal === 1 ? 'result' : 'results'}`}
+                    {!loadingItems && totalPages > 1 && <span className="sr-only"> · Page {page} of {totalPages}</span>}
                   </span>
                   {(matchFilter !== 'all' || resolutionFilter !== 'all' || searchTerm) &&
                     <button type="button" disabled={freezeQueue} className="underline underline-offset-2" onClick={() => {
@@ -1438,6 +1465,7 @@ export function CarrierReconciliationPanel({
                       setPage(1);
                     }}>Clear filters</button>}
                 </div>
+                {reviewing && <span className="app-muted">Save or clear the current review before exporting.</span>}
                 <button type="button" onClick={handleExportCsv} disabled={exportDisabled}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium disabled:opacity-50">
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1505,7 +1533,7 @@ export function CarrierReconciliationPanel({
               )}
 
               {/* Review Queue Table */}
-              <div tabIndex={0} role="region" aria-label="Invoice review queue table" className="border border-[var(--glass-line)] rounded-[14px] overflow-x-auto">
+              <div ref={queueRef} tabIndex={0} role="region" aria-label="Invoice review queue table" className="scroll-mt-24 border border-[var(--glass-line)] rounded-[14px] overflow-x-auto">
                 <table aria-label="Invoice review queue" className="carrier-queue w-full text-xs">
                   <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b border-[var(--glass-line)]">
                     <tr>
@@ -1546,7 +1574,13 @@ export function CarrierReconciliationPanel({
                       <tr>
                         <td colSpan={canMutate ? 9 : 7} className="px-4 py-6 text-center">
                           <span role="alert">{itemsError}</span>
-                          <button type="button" onClick={loadItems} className="glass-btn-secondary px-3 py-1.5 rounded-[10px] font-medium ml-2">Retry queue</button>
+                          <button type="button" disabled={busy} onClick={() => {
+                            focusQueue();
+                            if (staleQueue) void loadSummary();
+                            else void loadItems();
+                          }} className="glass-btn-secondary px-3 py-1.5 rounded-[10px] font-medium ml-2">
+                            {staleQueue ? 'Refresh queue' : 'Retry queue'}
+                          </button>
                         </td>
                       </tr>
                     ) : items.length === 0 ? (
@@ -1735,7 +1769,7 @@ export function CarrierReconciliationPanel({
                     <button
                       type="button"
                       disabled={freezeQueue || loadingItems || page <= 1}
-                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      onClick={() => goToPage(page - 1)}
                       className="glass-btn-secondary px-2.5 py-1 rounded-[9px] disabled:opacity-50"
                     >
                       Previous
@@ -1746,7 +1780,7 @@ export function CarrierReconciliationPanel({
                     <button
                       type="button"
                       disabled={freezeQueue || loadingItems || page >= totalPages}
-                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                      onClick={() => goToPage(page + 1)}
                       className="glass-btn-secondary px-2.5 py-1 rounded-[9px] disabled:opacity-50"
                     >
                       Next
