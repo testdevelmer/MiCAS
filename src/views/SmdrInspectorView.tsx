@@ -1,3 +1,4 @@
+import { useClipboardFeedback } from '../lib/useClipboardFeedback.ts';
 import { IMPORT_LIMIT, uploadLimitMessage } from '../lib/upload-limits.ts';
 import { Check, Copy, RefreshCw, Upload } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -132,7 +133,6 @@ export function SmdrInspectorView({
   const [reprocessProfile, setReprocessProfile] = useState('auto');
   const [selectedRawId, setSelectedRawId] = useState<number | null>(null);
   const [hoverField, setHoverField] = useState<string | null>(null);
-  const [copiedRaw, setCopiedRaw] = useState(false);
   const [pasteContent, setPasteContent] = useState('');
   const [decision, setDecision] = useState<{ item: QuarantineError; post: boolean } | null>(null);
   const { confirmLeave } = useConfirmUnsavedChanges();
@@ -209,7 +209,6 @@ export function SmdrInspectorView({
   const loadAbortRef = useRef<AbortController | null>(null);
   const rawGridRef = useRef<HTMLDivElement | null>(null);
   const burstTimerRef = useRef<number | null>(null);
-  const copiedRawTimerRef = useRef<number | null>(null);
   const auditAbortRef = useRef<AbortController | null>(null);
 
   function clearAudit() {
@@ -287,7 +286,6 @@ export function SmdrInspectorView({
   useEffect(() => {
     return () => {
       if (burstTimerRef.current !== null) window.clearTimeout(burstTimerRef.current);
-      if (copiedRawTimerRef.current !== null) window.clearTimeout(copiedRawTimerRef.current);
       loadAbortRef.current?.abort();
       auditAbortRef.current?.abort();
     };
@@ -544,23 +542,9 @@ export function SmdrInspectorView({
     (e.error_code !== 'MISSING_IMPORT_METADATA' || reprocessScopeMode !== 'persisted')
   ).map((e) => e.id);
 
-  async function handleCopyRaw(text: string) {
-    setErrorMsg('');
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedRaw(true);
-      if (copiedRawTimerRef.current !== null) window.clearTimeout(copiedRawTimerRef.current);
-      copiedRawTimerRef.current = window.setTimeout(() => {
-        copiedRawTimerRef.current = null;
-        setCopiedRaw(false);
-      }, 1800);
-    } catch {
-      setErrorMsg('Copy to clipboard unavailable.');
-    }
-  }
-
   const activeSpec = profiles.find((p) => p.code === selectedProfile) ?? profiles[0] ?? null;
   const selectedRaw = rawRecords.find((r) => r.id === selectedRawId) ?? rawRecords[0] ?? null;
+  const { copied: copiedRaw, copy: copyRaw } = useClipboardFeedback(subTab === 'raw' && dataReady ? selectedRaw : null);
   const inspectProfileCode =
     rawInspectProfile || selectedRaw?.detected_profile || selectedProfile;
   const inspectSpec =
@@ -721,11 +705,14 @@ export function SmdrInspectorView({
                     </select>
                     <button
                       type="button"
-                      onClick={() => handleCopyRaw(selectedRaw.raw_text)}
+                      onClick={() => {
+                        setErrorMsg('');
+                        void copyRaw(selectedRaw.raw_text, () => setErrorMsg('Copy to clipboard unavailable.'));
+                      }}
                       className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px]"
                     >
                       {copiedRaw ? <Check aria-hidden="true" className="w-3.5 h-3.5 text-emerald-600" /> : <Copy aria-hidden="true" className="w-3.5 h-3.5" />}
-                      <span>{copiedRaw ? 'Copied' : 'Copy Raw Line'}</span>
+                      <span aria-live="polite">{copiedRaw ? 'Copied' : 'Copy Raw Line'}</span>
                     </button>
                   </div>
                 </div>

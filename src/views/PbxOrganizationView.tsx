@@ -1,3 +1,4 @@
+import { useClipboardFeedback } from '../lib/useClipboardFeedback.ts';
 import { PbxCoverage, type CoverageDay } from '../components/PbxCoverage.tsx';
 import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
 import { ExtensionHistory } from '../components/ExtensionHistory.tsx';
@@ -264,8 +265,6 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     message: string;
     checkedAt: string;
   } | null>(null);
-  const [copiedProbe, setCopiedProbe] = useState(false);
-  const copiedProbeTimerRef = useRef<number | null>(null);
   const orgDataRef = useRef<OrgData | null>(null);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const [savingEnterprise, setSavingEnterprise] = useState(false);
@@ -494,6 +493,10 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       ? pbxData?.controllers.find((c) => c.id === selectedPbxId) ?? null
       : null;
 
+  const { copied: copiedProbe, copy: copyProbe } = useClipboardFeedback(
+    selectedSavedPbx, `${pbxForm.ipAddress}:${pbxForm.smdrPort}`
+  );
+
   const pbxFormDirty = Boolean(
     canManageInfra &&
     selectedSavedPbx &&
@@ -696,7 +699,6 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       topologyRequest.current?.abort();
       topologyRequest.current = null;
       testRequest.current?.abort();
-      if (copiedProbeTimerRef.current !== null) window.clearTimeout(copiedProbeTimerRef.current);
     };
   }, []);
 
@@ -2637,18 +2639,10 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                             </code>
                             <button
                               type="button"
-                              onClick={async () => {
-                                try {
-                                  if (!selectedPbx.probeCommand) return;
-                                  await navigator.clipboard.writeText(selectedPbx.probeCommand);
-                                  setCopiedProbe(true);
-                                  if (copiedProbeTimerRef.current !== null) window.clearTimeout(copiedProbeTimerRef.current);
-                                  copiedProbeTimerRef.current = window.setTimeout(() => {
-                                    copiedProbeTimerRef.current = null;
-                                    setCopiedProbe(false);
-                                  }, 1500);
-                                } catch {
-                                  setErrorMsg('Clipboard unavailable. Select and copy the command manually.');
+                              onClick={() => {
+                                if (selectedPbx.probeCommand) {
+                                  void copyProbe(selectedPbx.probeCommand, () =>
+                                    setErrorMsg('Clipboard unavailable. Select and copy the command manually.'));
                                 }
                               }}
                               className="glass-btn-secondary px-2 py-1 rounded-[8px] inline-flex items-center gap-1"
@@ -2658,7 +2652,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                               ) : (
                                 <Copy aria-hidden="true" className="w-3 h-3" />
                               )}
-                              <span>{copiedProbe ? 'Copied' : 'Copy'}</span>
+                              <span aria-live="polite">{copiedProbe ? 'Copied' : 'Copy'}</span>
                             </button>
                           </div>
                         )}

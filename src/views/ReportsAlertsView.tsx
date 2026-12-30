@@ -1,3 +1,4 @@
+import { useClipboardFeedback } from '../lib/useClipboardFeedback.ts';
 import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
 import { phpToCentavos } from '../lib/money.ts';
@@ -231,7 +232,6 @@ export function ReportsAlertsView({
   const [downloading, setDownloading] = useState<number>();
   const [downloadFailure, setDownloadFailure] = useState<{ file: ExportFile; message: string; archive: boolean }>();
   const exporting = generating || downloading !== undefined;
-  const [copiedCsv, setCopiedCsv] = useState(false);
   const [drillFilter, setDrillFilter] = useState<ReportDrillFilter | null>(null);
   const [drillTitle, setDrillTitle] = useState('');
   const [drillTrunkLabel, setDrillTrunkLabel] = useState('');
@@ -299,14 +299,10 @@ export function ReportsAlertsView({
   const reportsActive = useRef(false);
   const drillRequestRef = useRef(0);
   const drillAbortRef = useRef<AbortController | null>(null);
-  const copiedCsvTimerRef = useRef<number | null>(null);
   const [catalogHeight, setCatalogHeight] = useState<number | null>(null);
 
   useEffect(() => {
     return () => {
-      if (copiedCsvTimerRef.current !== null) {
-        window.clearTimeout(copiedCsvTimerRef.current);
-      }
       drillRequestRef.current++;
       drillAbortRef.current?.abort();
       drillAbortRef.current = null;
@@ -458,7 +454,6 @@ export function ReportsAlertsView({
   useEffect(() => {
     if (mode !== 'reports') return;
     setRowLimit(100);
-    setCopiedCsv(false);
     const controller = new AbortController();
     const { signal } = controller;
     const timer = window.setTimeout(async () => {
@@ -632,25 +627,15 @@ export function ReportsAlertsView({
     }
   }
 
-  async function handleCopyCsv() {
+  const { copied: copiedCsv, copy: copyCsv } = useClipboardFeedback(mode === 'reports' ? rawPreview : null, chosenColumns);
+
+  function handleCopyCsv() {
     if (!preview) return;
     setErrorMsg('');
     const rows = [preview.columns, ...preview.rows];
     if (preview.footer) rows.push(preview.footer);
-    try {
-      const text = rows.map(row => row.map(escapeCsvCell).join(',')).join('\n');
-      await navigator.clipboard.writeText(text);
-      setCopiedCsv(true);
-      if (copiedCsvTimerRef.current !== null) {
-        window.clearTimeout(copiedCsvTimerRef.current);
-      }
-      copiedCsvTimerRef.current = window.setTimeout(() => {
-        copiedCsvTimerRef.current = null;
-        setCopiedCsv(false);
-      }, 1800);
-    } catch {
-      setErrorMsg('Clipboard access is unavailable. Use CSV download instead.');
-    }
+    const text = rows.map(row => row.map(escapeCsvCell).join(',')).join('\n');
+    void copyCsv(text, () => setErrorMsg('Clipboard access is unavailable. Use CSV download instead.'));
   }
 
   async function saveCurrentReport(event: FormEvent) {
@@ -2196,7 +2181,7 @@ export function ReportsAlertsView({
                   ) : (
                     <Copy aria-hidden="true" className="w-3.5 h-3.5" />
                   )}
-                  <span>{copiedCsv ? 'Copied CSV' : 'Copy CSV'}</span>
+                  <span aria-live="polite">{copiedCsv ? 'Copied CSV' : 'Copy CSV'}</span>
                 </button>
                 <button
                   type="button"
