@@ -63,7 +63,7 @@ import {
 } from './reports.ts';
 import {
   getReportSchedule, listReportSchedules, scheduleRevision, scheduleFilters, normalizeReportCadence,
-  reportRecipients, runReportSchedule, RECIPIENT_CONFLICT, SCHEDULE_CONFLICT, scheduleMailOutcome,
+  reportRecipients, runReportSchedule, RECIPIENT_CONFLICT, SCHEDULE_CONFLICT, scheduleRunReceipt, withScheduleDeliveries,
 } from './report-scheduler.ts';
 import { classifyPhilippineNumber, getSmdrOutcome, type AreaCodeRule } from './smdr/classifier.ts';
 import {
@@ -8856,34 +8856,11 @@ apiRouter.get('/reports/schedules/:id/runs', requireAuth, manageReportSchedules,
   const rows = db.prepare(`SELECT runs.*, jobs.file_name FROM report_schedule_runs runs
     LEFT JOIN report_jobs jobs ON jobs.id = runs.job_id
     WHERE runs.schedule_id = ? ORDER BY runs.id DESC LIMIT 100`)
-    .all(id) as Array<{ delivery_json: string; file_name: string | null; [key: string]: unknown }>;
-  // The run stores the initial submission. The outbox tracks later automatic and manual attempts.
-  const outcomes = db.prepare(`SELECT source_id, target, status, last_error, updated_at
-    FROM notification_deliveries WHERE channel = 'smtp' AND event_type = 'report'
-      AND source_id IN (SELECT value FROM json_each(?)) ORDER BY id`)
-    .all(JSON.stringify(rows.map(row => `schedule-run:${row.id}`))) as Array<{
-      source_id: string; target: string; status: string; last_error: string | null; updated_at: string;
+    .all(id) as Array<{
+      id: number; status: string; error: string | null; finished_at: string | null;
+      delivery_json: string; file_name: string | null;
     }>;
-  const latest = new Map(outcomes.map(item => [`${item.source_id}:${item.target}`, item]));
-  const runs = rows.map(({ delivery_json, ...row }) => {
-    let deliveries: Array<{ recipient: string; status: string }> = [];
-    try {
-      const parsed = JSON.parse(delivery_json || '[]');
-      if (Array.isArray(parsed)) deliveries = parsed.filter(item =>
-        typeof item?.recipient === 'string' && typeof item.status === 'string').map(item => {
-        const current = latest.get(`schedule-run:${row.id}:${item?.recipient}`);
-        if (!current) return item;
-        const status = current.status === 'sent' ? 'submitted' : current.status;
-        return { recipient: current.target, status, at: current.updated_at, error: current.last_error ?? undefined };
-      });
-    } catch {
-      deliveries = [];
-    }
-    // Never hide an export failure or interruption behind a later mail result.
-    const mailResult = ['completed', 'retrying', 'unconfigured'].includes(String(row.status)) ||
-      (row.status === 'failed' && String(row.error).startsWith('Mail submission failed for '));
-    return { ...row, ...(mailResult && deliveries.length ? scheduleMailOutcome(deliveries) : {}), deliveries };
-  });
+  const runs = withScheduleDeliveries(rows);
   res.json({ runs: await withReportAvailability(runs) });
 }));
 
@@ -8909,12 +8886,9 @@ apiRouter.post('/reports/schedules/:id/run', requireAuth, manageReportSchedules,
   const runId = await runReportSchedule(id, true, new Date(), { ...review, manualKey, requestedBy: req.user!.username });
   if (!runId) {
     if (manualKey) {
-      const previous = db.prepare(`SELECT id AS runId, status, error, finished_at FROM report_schedule_runs
-        WHERE schedule_id = ? AND run_key = ?`).get(id, manualKey) as
-        { runId: number; status: string; error: string | null; finished_at: string | null } | undefined;
+      const previous = scheduleRunReceipt(id, manualKey);
       if (previous) {
-        const { finished_at, ...receipt } = previous;
-        res.status(finished_at ? 200 : 202).json({ ...receipt, replayed: true });
+        res.status(previous.finished ? 200 : 202).json(previous.receipt);
         return;
       }
     }

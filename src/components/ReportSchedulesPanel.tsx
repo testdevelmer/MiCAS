@@ -46,7 +46,7 @@ const monthly = 'Monthly department chargeback';
 const weekly = 'Weekly call exceptions';
 
 const runLabels: Record<string, string> = {
-  completed: 'Mail submitted', failed: 'Failed', interrupted: 'Interrupted', running: 'Generating report',
+  unknown: 'Delivery unconfirmed', completed: 'Mail submitted', failed: 'Failed', interrupted: 'Interrupted', running: 'Generating report',
   exported: 'Preparing delivery', retrying: 'Delivery queued', unconfigured: 'Export only · Mail not configured',
 };
 const deliveryLabels: Record<string, string> = {
@@ -98,7 +98,7 @@ function RunHistory({ id, refreshKey }: { id: number; refreshKey: number }) {
             <li key={run.id} className="space-y-1.5 py-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <strong className={run.status === 'failed' ? errorStyle : ''}>{runLabels[run.status] ?? run.status}</strong>
+                  <strong className={['failed', 'unknown'].includes(run.status) ? errorStyle : ''}>{runLabels[run.status] ?? run.status}</strong>
                   <p>{run.start_date} to {run.end_date}</p>
                   <p className="app-muted">Started {formatTimestamp(run.started_at)} UTC</p>
                 </div>
@@ -291,6 +291,9 @@ export function ReportSchedulesPanel({
       if (result.status !== 'running' && result.status !== 'exported') pendingRuns.current.delete(schedule.id);
       setHistoryId(schedule.id);
       onDeliveryActivity();
+      if (result.status === 'unknown') {
+        return { error: `“${schedule.name}” · ${result.error || 'Delivery unconfirmed. Check the delivery log.'}` };
+      }
       if (result.status === 'failed' || result.status === 'interrupted') {
         return { error: `“${schedule.name}” failed. ${result.error || 'Check the run history.'}` };
       }

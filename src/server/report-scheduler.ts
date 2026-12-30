@@ -119,11 +119,67 @@ export function reportRecipients(value: string) {
 // The export can finish before its mail. Use the same outcome for the
 // initial run and for history after automatic or operator retries.
 export function scheduleMailOutcome(deliveries: Array<{ status: string }>) {
+  if (!deliveries.length || deliveries.some(item => !['submitted', 'failed', 'unconfigured', 'retrying', 'pending'].includes(item.status))) {
+    return { status: 'unknown', error: 'Delivery could not be verified. Check the delivery log before sending again.' };
+  }
   const failures = deliveries.filter(item => item.status === 'failed').length;
   if (failures) return { status: 'failed', error: `Mail submission failed for ${failures} of ${deliveries.length} recipients.` };
   if (deliveries.some(item => item.status === 'unconfigured')) return { status: 'unconfigured', error: null };
   if (deliveries.some(item => item.status === 'retrying' || item.status === 'pending')) return { status: 'retrying', error: null };
   return { status: 'completed', error: null };
+}
+
+const storedDeliveries = z.array(z.object({
+  recipient: z.string().trim().min(1),
+  status: z.enum(['submitted', 'failed', 'unconfigured', 'retrying', 'pending']),
+  at: z.string().optional(),
+  error: z.string().nullish(),
+}));
+
+interface RunRecord {
+  id: number;
+  delivery_json: string;
+  status: string;
+  error: string | null;
+  finished_at: string | null;
+}
+
+// Reconcile one receipt or a whole history page in one outbox query. Never let a
+// successful email hide a failed export or an interrupted scheduler process.
+export function withScheduleDeliveries<T extends RunRecord>(rows: T[]) {
+  const outcomes = db.prepare(`SELECT source_id, target, status, last_error, updated_at
+    FROM notification_deliveries WHERE channel = 'smtp' AND event_type = 'report'
+      AND source_id IN (SELECT value FROM json_each(?)) ORDER BY id`)
+    .all(JSON.stringify(rows.map(row => `schedule-run:${row.id}`))) as Array<{
+      source_id: string; target: string; status: string; last_error: string | null; updated_at: string;
+    }>;
+  const latest = new Map(outcomes.map(item => [`${item.source_id}:${item.target}`, item]));
+  return rows.map(({ delivery_json, ...row }) => {
+    let stored: unknown;
+    try {
+      stored = JSON.parse(delivery_json);
+    } catch {
+      // An unreadable legacy receipt cannot confirm delivery.
+    }
+    const parsed = storedDeliveries.safeParse(stored);
+    const deliveries = (parsed.data ?? []).map(item => {
+      const current = latest.get(`schedule-run:${row.id}:${item.recipient}`);
+      if (!current) return { ...item, error: item.error ?? undefined };
+      const status = current.status === 'sent' ? 'submitted' : current.status;
+      return { recipient: current.target, status, at: current.updated_at, error: current.last_error ?? undefined };
+    });
+    const mailResult = ['completed', 'retrying', 'unconfigured'].includes(row.status) ||
+      (row.status === 'failed' && row.error?.startsWith('Mail submission failed for '));
+    return { ...row, ...(mailResult ? scheduleMailOutcome(deliveries) : {}), deliveries };
+  });
+}
+
+export function scheduleRunReceipt(scheduleId: number, manualKey: string) {
+  const row = db.prepare(`SELECT id, status, error, finished_at, delivery_json FROM report_schedule_runs
+    WHERE schedule_id = ? AND run_key = ?`).get(scheduleId, manualKey) as RunRecord | undefined;
+  if (!row) return;
+  const [{ status, error }] = withScheduleDeliveries([row]);
+  return { finished: !!row.finished_at, receipt: { runId: row.id, status, error, replayed: true } };
 }
 
 function isSendmailConfigured(): boolean {

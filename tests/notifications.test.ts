@@ -455,7 +455,10 @@ it('shows report retries, exhausted attempts and successful recovery in run hist
   saveSmtpSettings({ enabled: true, host: 'mail.example.invalid', port: 587, security: 'starttls', username: '',
     fromAddress: 'operator@example.invalid', alertRecipients: '' });
   setNotificationTransportsForTest({ smtp: async () => { throw new Error('Temporary error'); } });
-  const result = await fetch(base + '/reports/schedules/' + id + '/run', { method: 'POST', headers: scheduleHeaders() });
+  const request = () => fetch(base + '/reports/schedules/' + id + '/run', {
+    method: 'POST', headers: scheduleHeaders(), body: JSON.stringify({ requestKey: 'ba'.repeat(16) }),
+  });
+  const result = await request();
   const { runId } = await result.json();
   const delivery = db.prepare("SELECT id FROM notification_deliveries WHERE source_id=? AND channel='smtp'")
     .pluck().get('schedule-run:' + runId) as number;
@@ -463,9 +466,11 @@ it('shows report retries, exhausted attempts and successful recovery in run hist
   await processDeliveryById(delivery);
   await processDeliveryById(delivery);
   expect(await latestRun(id)).toMatchObject({ status: 'failed', deliveries: [{status: 'failed'}] });
+  expect(await (await request()).json()).toMatchObject({ runId, status: 'failed', replayed: true });
   setNotificationTransportsForTest({ smtp: async () => {} });
   await retryDeliveryManually(delivery);
   expect(await latestRun(id)).toMatchObject({ status: 'completed', error: null, deliveries: [{status: 'submitted'}] });
+  expect(await (await request()).json()).toMatchObject({ runId, status: 'completed', error: null, replayed: true });
 });
 
 it('retires outstanding reports only for removed recipients, even after they are added back', async () => {
@@ -817,4 +822,17 @@ it('refuses stale retries after automatic attempts and repeated identical manual
   expect(await latest()).toEqual(manual);
   expect(smtp).toHaveBeenCalledTimes(2);
   expect(db.prepare("SELECT COUNT(*) FROM audit_logs WHERE action='RETRY_NOTIFICATION_DELIVERY'").pluck().get()).toBe(1);
+});
+
+it('never confirms malformed delivery history or hides an interrupted run', async () => {
+  const schedule = fixtureSchedule();
+  const insert = db.prepare(`INSERT INTO report_schedule_runs(schedule_id,run_key,start_date,end_date,status,delivery_json,finished_at)
+    VALUES (?,?,'2026-01-01','2026-01-01',?,?,datetime('now'))`);
+  for (const raw of ['[', '[]', '[{"recipient":"ops","status":"bogus"}]',
+    '[{"recipient":"ops","status":"submitted","error":{"nested":"unsafe to render"}}]']) {
+    insert.run(schedule, raw, 'completed', raw);
+    expect(await latestRun(schedule)).toMatchObject({ status: 'unknown', error: expect.stringContaining('verified'), deliveries: [] });
+  }
+  insert.run(schedule, 'crash', 'interrupted', '[{"recipient":"ops","status":"submitted"}]');
+  expect(await latestRun(schedule)).toMatchObject({ status: 'interrupted' });
 });
