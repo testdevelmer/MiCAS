@@ -11,10 +11,16 @@ import {
 } from 'react';
 import { Modal } from '../components/ui/Modal.tsx';
 
+interface LeaveOptions {
+  onCancel?: () => void;
+  /** A draft that survives this particular navigation, e.g. switching billing periods. */
+  preservedId?: string;
+}
+
 interface UnsavedChangesContextValue {
   hasUnsavedChanges: boolean;
   setDirty: (id: string, dirty: boolean) => void;
-  confirmLeave: (action: () => void, options?: { onCancel?: () => void }) => void;
+  confirmLeave: (action: () => void, options?: LeaveOptions) => void;
 }
 
 const UnsavedChangesContext = createContext<UnsavedChangesContextValue>({
@@ -26,14 +32,8 @@ const UnsavedChangesContext = createContext<UnsavedChangesContextValue>({
 export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
   const dirtyIdsRef = useRef(new Set<string>());
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
-  const pendingActionRef = useRef<{
-    action: () => void;
-    onCancel?: () => void;
-  } | null>(null);
-  const [pendingAction, setPendingAction] = useState<{
-    action: () => void;
-    onCancel?: () => void;
-  } | null>(null);
+  const pendingActionRef = useRef<(LeaveOptions & { action: () => void }) | null>(null);
+  const [pendingAction, setPendingAction] = useState<(LeaveOptions & { action: () => void }) | null>(null);
 
   const setDirty = useCallback((id: string, dirty: boolean) => {
     const set = dirtyIdsRef.current;
@@ -47,13 +47,13 @@ export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const confirmLeave = useCallback((action: () => void, options?: { onCancel?: () => void }) => {
-    if (dirtyIdsRef.current.size === 0) {
+  const confirmLeave = useCallback((action: () => void, options?: LeaveOptions) => {
+    if (![...dirtyIdsRef.current].some(id => id !== options?.preservedId)) {
       action();
       return;
     }
     const previous = pendingActionRef.current;
-    const next = { action, onCancel: options?.onCancel };
+    const next = { action, ...options };
     pendingActionRef.current = next;
     setPendingAction(next);
     if (previous?.onCancel) {
@@ -69,10 +69,11 @@ export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const proceedPending = useCallback(() => {
-    const proceed = pendingActionRef.current?.action;
+    const { action: proceed, preservedId } = pendingActionRef.current ?? {};
     pendingActionRef.current = null;
-    dirtyIdsRef.current.clear();
-    setHasUnsavedChanges(false);
+    const dirty = dirtyIdsRef.current;
+    for (const id of dirty) if (id !== preservedId) dirty.delete(id);
+    setHasUnsavedChanges(dirty.size > 0);
     setPendingAction(null);
     proceed?.();
   }, []);

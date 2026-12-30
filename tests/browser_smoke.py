@@ -1372,8 +1372,25 @@ def check_ui(page, url, password, layouts=False):
     expect(amount).to_have_value("")
     page.get_by_role("tab", name="December 2026 (open)").click()
     expect(amount).to_have_value("-15.20")
-    page.get_by_placeholder("Reason for the change").fill("Smoke test credit")
-    amount.locator("xpath=ancestor::form").get_by_role("button", name="Add", exact=True).click()
+    button("Audit Logs").click()
+    button("Stay on page").click()
+    expect(amount).to_have_value("-15.20")
+    add_credit = adjustment_form.get_by_role("button", name="Add", exact=True)
+    reason = page.get_by_placeholder("Reason for the change")
+    reason.fill(" x ")
+    add_credit.click()
+    expect(adjustment_form.get_by_role("alert")).to_contain_text("three characters")
+    reason.fill("Smoke test credit")
+    def lose_receipt(route):
+        assert route.fetch().status == 201
+        route.fulfill(status=502, body="Gateway unavailable")
+    page.route("**/accounting/adjustments", lose_receipt, times=1)
+    add_credit.click()
+    expect(adjustment_form.get_by_role("alert")).to_contain_text("Retry without changing")
+    expect(amount).to_have_value("-15.20")
+    with page.expect_response("**/accounting/adjustments") as retry:
+        add_credit.click()
+    assert retry.value.json()["replayed"] is True
     expect(amount).to_have_value("")
 
     # Invoice review must stay usable on a phone with long batch names.

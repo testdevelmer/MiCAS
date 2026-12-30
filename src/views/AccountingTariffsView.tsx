@@ -696,6 +696,11 @@ export function AccountingTariffsView({
   const [adjustmentDrafts, setAdjustmentDrafts] = useState<Record<number, {
     departmentId: string; amount: string; reason: string;
   }>>({});
+  const adjustmentRetries = useRef(new Map<number, { payload: string; key: string }>());
+  const adjustmentBusy = useRef(false);
+  const [adjustmentError, setAdjustmentError] = useState<{ period: number; message: string } | null>(null);
+  useUnsavedChanges(mode === 'accounting' && Object.values(adjustmentDrafts).some(draft =>
+    !!(draft.amount || draft.reason)), 'billing-adjustments');
   const [savingAdjustment, setSavingAdjustment] = useState(false);
   const [trendsVersion, setTrendsVersion] = useState(0);
 
@@ -1014,7 +1019,7 @@ export function AccountingTariffsView({
       setLockReview(null);
       setStatementDeptId(null);
       setReconSummary(null);
-    });
+    }, { preservedId: 'billing-adjustments' });
   }
 
   async function handleCreatePeriod(e: FormEvent) {
@@ -1074,32 +1079,51 @@ export function AccountingTariffsView({
   function updateAdjustment(field: 'departmentId' | 'amount' | 'reason', value: string) {
     if (!currentPeriod) return;
     const id = currentPeriod.id;
+    setAdjustmentError(null);
     setAdjustmentDrafts(prev => ({ ...prev, [id]: { ...(prev[id] ?? adjustment), [field]: value } }));
   }
 
   async function handleCreateAdjustment(e: FormEvent) {
     e.preventDefault();
-    if (!currentPeriod || periodLocked || savingAdjustment || missingDepartment) return;
+    if (!currentPeriod || periodLocked || adjustmentBusy.current || missingDepartment) return;
     const id = currentPeriod.id;
+    const amountPhp = Number(adjustment.amount);
+    const reason = adjustment.reason.trim();
+    if (!amountPhp || phpToCentavos(amountPhp) / 100 !== amountPhp) {
+      setAdjustmentError({ period: id, message: 'Enter a non-zero amount with at most two decimal places.' });
+      return;
+    }
+    if (reason.length < 3) {
+      setAdjustmentError({ period: id, message: 'Enter at least three characters for the reason, excluding surrounding spaces.' });
+      return;
+    }
+    adjustmentBusy.current = true;
     setSavingAdjustment(true);
+    setAdjustmentError(null);
     setNotice('');
     setErrorMsg('');
     try {
-      await apiFetch('/api/v1/accounting/adjustments', {
-        method: 'POST',
-        body: JSON.stringify({
-          billingPeriodId: id,
-          departmentId: adjustment.departmentId ? Number(adjustment.departmentId) : null,
-          amountPhp: Number(adjustment.amount),
-          reason: adjustment.reason,
-        }),
+      const data = { billingPeriodId: id, departmentId: adjustment.departmentId ? Number(adjustment.departmentId) : null,
+        amountPhp, reason };
+      const payload = JSON.stringify(data);
+      const prior = adjustmentRetries.current.get(id);
+      // Keep the same key until the server confirms this draft, even across period switches.
+      const requestKey = prior?.payload === payload ? prior.key :
+        Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+      adjustmentRetries.current.set(id, { payload, key: requestKey });
+      const receipt = await apiFetch<{ replayed?: boolean }>('/api/v1/accounting/adjustments', {
+        method: 'POST', body: JSON.stringify({ ...data, requestKey }),
       });
+      adjustmentRetries.current.delete(id);
       setAdjustmentDrafts(prev => ({ ...prev, [id]: { ...adjustment, amount: '', reason: '' } }));
-      setNotice(`Billing adjustment added to ${formatPeriodLabel(currentPeriod.period_code)}.`);
+      setNotice(receipt.replayed ? 'Adjustment already recorded. No duplicate was added.' :
+        `Billing adjustment added to ${formatPeriodLabel(currentPeriod.period_code)}.`);
       await loadData();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to add adjustment');
+      setAdjustmentError({ period: id, message: err instanceof ApiError && err.status < 500 ? err.message :
+        'Could not confirm this adjustment. Retry without changing the fields to avoid a duplicate.' });
     } finally {
+      adjustmentBusy.current = false;
       setSavingAdjustment(false);
     }
   }
@@ -2372,6 +2396,9 @@ export function AccountingTariffsView({
                       onSubmit={handleCreateAdjustment}
                       className="p-4 border-t border-[var(--glass-line)] glass-subsurface flex flex-wrap items-end gap-2.5 text-xs"
                     >
+                      {adjustmentError?.period === currentPeriod.id && (
+                        <p role="alert" className="basis-full text-red-700 dark:text-red-300">{adjustmentError.message}</p>
+                      )}
                       {missingDepartment && <p role="alert" className="basis-full text-red-700 dark:text-red-300">
                         The selected department is no longer available. Choose where to apply this adjustment.
                       </p>}
@@ -2383,7 +2410,10 @@ export function AccountingTariffsView({
                           onChange={(e) => updateAdjustment('departmentId', e.target.value)}
                           className="glass-input px-2.5 py-1.5 rounded-[11px] disabled:opacity-60"
                         >
-                          {missingDepartment && <option value={adjustment.departmentId} disabled>Unavailable department</option>}
+                          {adjustmentError?.period === currentPeriod.id && (
+                        <p role="alert" className="basis-full text-red-700 dark:text-red-300">{adjustmentError.message}</p>
+                      )}
+                      {missingDepartment && <option value={adjustment.departmentId} disabled>Unavailable department</option>}
                           <option value="">Enterprise-wide</option>
                           {departments.map((d) => (
                             <option key={d.id} value={String(d.id)}>
