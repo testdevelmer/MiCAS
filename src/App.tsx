@@ -265,6 +265,7 @@ function AppShell() {
   const [siteListStatus, setSiteListStatus] = useState<'loading' | 'ready' | 'failed' | 'retrying'>('loading');
   const [sites, setSites] = useState<Array<{ id: number; name: string }>>([]);
   const [alertBadge, setAlertBadge] = useState<{ user: SessionUser; site: string; count: number } | null>(null);
+  const [openFeedRequest, setOpenFeedRequest] = useState(0);
   const alertsRequest = useRef<AbortController | null>(null);
   const sitesRequest = useRef<AbortController | null>(null);
   const openAlertsCount = alertBadge?.user === user && alertBadge.site === siteFilter ? alertBadge.count : 0;
@@ -604,6 +605,7 @@ function AppShell() {
   }, [loadSites]);
 
   useEffect(() => {
+    if (activeTab !== 'alerts') setOpenFeedRequest(0);
     if (activeTab !== 'dashboard' && activeTab !== 'alerts') void refreshOpenAlerts();
     return () => alertsRequest.current?.abort();
   }, [refreshOpenAlerts, activeTab]);
@@ -620,6 +622,7 @@ function AppShell() {
       setCallFilterPreset(query);
       setCallsRouteQuery(query);
       if (guarded === 'calls') setCallsEntry(entry => entry + 1);
+      if (guarded === 'alerts' && tab === 'feed') setOpenFeedRequest(value => value + 1);
       const hash = formatRouteHash({ module: guarded, siteFilter: site, tab: normalizedTab, calls: query ?? undefined });
       if (window.location.hash !== hash) window.history.pushState(null, '', hash);
       syncedHash.current = window.location.hash;
@@ -984,7 +987,7 @@ function AppShell() {
                 </select>
               </div>
               <button type="button" className="app-icon-button relative inline-grid"
-                title="Open alerts" aria-label={`Open alerts (${openAlertsCount})`} onClick={() => navigateToModule('alerts')}>
+                title="Open alerts" aria-label={`Open alerts (${openAlertsCount})`} onClick={() => navigateToModule('alerts', undefined, siteFilter, 'feed')}>
                 <Bell size={17} aria-hidden="true" />
                 {openAlertsCount > 0 && <span aria-hidden="true" className="app-alert-dot" />}
               </button>
@@ -1083,6 +1086,7 @@ function AppShell() {
               <ReportsAlertsView
                 key={siteFilter}
                 mode="alerts"
+                openFeedRequest={openFeedRequest}
                 siteFilter={siteFilter}
                 userRole={user.role}
                 routeTab={activeSubTab}

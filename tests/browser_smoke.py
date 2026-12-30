@@ -484,8 +484,11 @@ def check_ui(page, url, password, layouts=False):
     page.get_by_role("tab", name="Alert Feed").click()
     button("Acknowledged").click()
     expect(page.get_by_text("Older acknowledged")).to_be_visible()
-    button("Open").click()
-    button("Next").click()
+    button("Open alerts (105)").press("Enter")
+    expect(button("Open")).to_have_attribute("aria-pressed", "true")
+    with page.expect_request(lambda req: "/alerts?" in req.url and "expectedRevision=" in req.url) as paged_alerts:
+        button("Next").click()
+    assert "throughId=" in paged_alerts.value.url
     expect(page.get_by_text("105 events · Page 2 of 2")).to_be_visible()
     button("View call #1").first.click()
     expect(page.get_by_text("Call Record #1", exact=True)).to_be_visible()
@@ -513,6 +516,45 @@ def check_ui(page, url, password, layouts=False):
     page.get_by_role("tab", name="Call Accounting Rules").click()
     high = page.get_by_role("group", name="High-cost call", exact=True)
     high.get_by_role("spinbutton").fill("0.75")
+    # The bell must reach the open feed without discarding rule drafts.
+    button("Open alerts (103)").press("Enter")
+    region = page.get_by_role("region", name="Alert events", exact=True)
+    expect(region).to_be_focused()
+    expect(button("Open")).to_have_attribute("aria-pressed", "true")
+    expect(region).to_contain_text("103 events · Page 1 of 2")
+    button("Acknowledge all open (103)").press("Enter")
+    confirm = page.get_by_role("dialog", name="Acknowledge open alerts?")
+    third, fourth = feed[2:4]
+    def acknowledge(event):
+        assert page.request.post(url + f"/api/v1/alerts/{event['id']}/acknowledge", headers=headers).ok
+
+    acknowledge(third)
+    with page.expect_response("**/alerts/acknowledge-all") as stale:
+        confirm.get_by_role("button", name="Acknowledge 103 alerts").press("Enter")
+    assert stale.value.status == 409
+    expect(page.get_by_role("alert")).to_contain_text("Alerts changed")
+    expect(button("Retry alerts")).to_be_focused()
+    resize(320)
+    button("Retry alerts").press("Enter")
+    expect(region).to_be_focused()
+    expect(region).to_contain_text("102 events · Page 1 of 2")
+    resize(1440)
+    acknowledge(fourth)
+    button(f"Acknowledge alert #{fourth['id']} — {fourth['title']}").press("Enter")
+    expect(page.get_by_text(f"Alert #{fourth['id']} was already acknowledged.", exact=True)).to_be_visible()
+    expect(button("Open alerts (101)")).to_be_visible()
+    acknowledge(feed[4])
+    button("Next").press("Enter")
+    expect(button("Retry alerts")).to_be_focused()
+    button("Retry alerts").press("Enter")
+    expect(region).to_contain_text("100 events · Page 1 of 1")
+    button("Acknowledge all open (100)").press("Enter")
+    confirm.get_by_role("button", name="Acknowledge 100 alerts").press("Enter")
+    expect(region).to_contain_text("No matching alert events recorded.")
+    expect(button("Open alerts (0)")).to_be_visible()
+    expect(region).to_be_focused()
+    page.get_by_role("tab", name="Call Accounting Rules").click()
+    expect(high.get_by_role("spinbutton")).to_have_value("0.75")
     page.route("**/alerts?*", lambda route: route.fulfill(
         status=503, json={"error": "Rules offline"}), times=1)
     button("Refresh alerts").click()

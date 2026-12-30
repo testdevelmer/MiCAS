@@ -102,6 +102,7 @@ export interface ReportsAlertsViewProps {
   userRole?: UserRole;
   routeTab?: string;
   onRouteTabChange?: (tab: string) => void;
+  openFeedRequest?: number;
   onAlertCount?: (count: number) => void;
   onNavigateCalls?: (preset: CallFilterPreset) => void;
 }
@@ -175,6 +176,7 @@ export function ReportsAlertsView({
   userRole,
   routeTab,
   onRouteTabChange,
+  openFeedRequest = 0,
   onAlertCount,
   onNavigateCalls,
 }: ReportsAlertsViewProps) {
@@ -268,24 +270,26 @@ export function ReportsAlertsView({
   useEffect(() => {
     if (mode === 'alerts' && alertTab === 'feed') setFeedVisited(true);
   }, [mode, alertTab]);
-  const [alertFilter, setAlertFilter] = useState<'all' | 'open' | 'ack'>('all');
-  const [alertPage, setAlertPage] = useState(1);
+  const [alertFilter, setAlertFilter] = useState<'all' | 'open' | 'ack'>(openFeedRequest ? 'open' : 'all');
+  const [feedRequest, setFeedRequest] = useState<{ page: number; throughId?: number; expectedRevision?: string }>({ page: 1 });
+  const retryAlerts = useRef<HTMLButtonElement>(null);
+  const handledBell = useRef(0);
   const [loadingAlerts, setLoadingAlerts] = useState(true);
   const [alertLoadError, setAlertLoadError] = useState('');
   const alertRequest = useRef(0);
   const alertFeedRef = useRef<HTMLDivElement>(null);
-  const [refreshAlerts, setRefreshAlerts] = useState(0);
   const [ruleDrafts, setRuleDrafts] = useState<Record<number, { value: string; original: number }>>({});
   const [savingRuleId, setSavingRuleId] = useState<number | null>(null);
   const [ackingAlertId, setAckingAlertId] = useState<number | null>(null);
   const [ackingAll, setAckingAll] = useState(false);
-  const [confirmAckAll, setConfirmAckAll] = useState<{ count: number; throughId: number; scopeLabel: string } | null>(null);
+  const [confirmAckAll, setConfirmAckAll] = useState<{ count: number; throughId: number; revision: string; scopeLabel: string } | null>(null);
   const [confirmDeleteReport, setConfirmDeleteReport] = useState<{ id: number; name: string } | null>(null);
   const [deletingReport, setDeletingReport] = useState(false);
   const [alerts, setAlerts] = useState<{
     rules: AlertRule[];
     events: AlertEvent[];
-    pagination?: { page: number; pages: number; total: number; open: number; throughId: number | null };
+    openAlerts?: number;
+    pagination?: { page: number; pages: number; total: number; open: number; newOpen: number; throughId: number | null; revision: string };
     departmentSpend?: DepartmentSpend[];
   }>({
     rules: [],
@@ -542,8 +546,34 @@ export function ReportsAlertsView({
   }
 
   function loadAlerts() {
-    setRefreshAlerts(value => value + 1);
+    setFeedRequest({ page: 1 });
   }
+
+  function focusFeed() {
+    alertFeedRef.current?.focus({ preventScroll: true });
+    alertFeedRef.current?.scrollIntoView({ block: 'start' });
+  }
+
+  useLayoutEffect(() => {
+    if (!openFeedRequest || handledBell.current === openFeedRequest || alertTab !== 'feed') return;
+    handledBell.current = openFeedRequest;
+    setAlertFilter('open');
+    if (alertRequest.current > 0) loadAlerts();
+    focusFeed();
+  }, [openFeedRequest, alertTab]);
+
+  function invalidateFeed(message: string) {
+    setOpenAlertCount(undefined);
+    setAlerts({ rules: [], events: [] });
+    setAlertLoadError(message);
+  }
+
+  useEffect(() => {
+    if (!alertLoadError) return;
+    if (document.activeElement === document.body || document.activeElement === alertFeedRef.current) {
+      retryAlerts.current?.focus();
+    }
+  }, [alertLoadError]);
 
   useEffect(() => {
     if (mode !== 'alerts') return;
@@ -559,34 +589,38 @@ export function ReportsAlertsView({
         const { openAlerts } = await apiFetch<{ openAlerts: number }>(`/api/v1/alerts/count?${qs}`, { signal: controller.signal });
         return { open: openAlerts };
       }
-      qs.set('status', alertFilter);
-      qs.set('page', String(alertPage));
-      if (!includeRules) qs.set('includeRules', '0');
+      if (includeRules) {
+        qs.set('includeEvents', '0');
+      } else {
+        qs.set('includeRules', '0');
+        qs.set('status', alertFilter);
+        qs.set('page', String(feedRequest.page));
+        if (feedRequest.throughId && feedRequest.expectedRevision) {
+          qs.set('throughId', String(feedRequest.throughId));
+          qs.set('expectedRevision', feedRequest.expectedRevision);
+        }
+      }
       const result = await apiFetch<typeof alerts>(`/api/v1/alerts?${qs}`, { signal: controller.signal });
-      return { open: result.pagination?.open, result };
+      const open = result.pagination ? result.pagination.open + result.pagination.newOpen : result.openAlerts;
+      return { open, result };
     };
     fetchAlerts().then(({ open, result }) => {
       if (seq !== alertRequest.current || controller.signal.aborted) return;
       setOpenAlertCount(open);
       if (open !== undefined) onAlertCount?.(open);
-      if (result) {
-        setAlerts(result);
-        setAlertPage(result.pagination?.page ?? 1);
-      }
+      if (result) setAlerts(result);
     }).catch(err => {
       if (controller.signal.aborted || seq !== alertRequest.current) return;
-      setOpenAlertCount(undefined);
-      setAlerts({ rules: [], events: [] });
-      setAlertLoadError(err instanceof Error ? err.message : 'Unable to load alerts');
+      invalidateFeed(err instanceof Error ? err.message : 'Unable to load alerts');
     }).finally(() => {
       if (!controller.signal.aborted && seq === alertRequest.current) setLoadingAlerts(false);
     });
     return () => controller.abort();
-  }, [mode, numericSiteId, alertFilter, alertPage, refreshAlerts, includeRules, deliveryOnly, onAlertCount]);
+  }, [mode, numericSiteId, alertFilter, feedRequest, includeRules, deliveryOnly, onAlertCount]);
 
   useLayoutEffect(() => {
     const index = focusAfterAck.current;
-    if (index === null) return;
+    if (index === null || loadingAlerts) return;
     focusAfterAck.current = null;
     if (alertTab !== 'feed' || document.activeElement !== document.body) return;
     const feed = alertFeedRef.current;
@@ -594,7 +628,7 @@ export function ReportsAlertsView({
     const next = actions?.[index] ?? actions?.[index - 1] ?? feed;
     next?.focus({ preventScroll: true });
     next?.scrollIntoView({ block: 'nearest' });
-  }, [alerts, alertTab]);
+  }, [alerts, alertTab, loadingAlerts]);
 
   useEffect(() => {
     setNotice('');
@@ -743,29 +777,32 @@ export function ReportsAlertsView({
     setNotice('');
     setErrorMsg('');
     try {
-      await apiFetch(`/api/v1/alerts/${id}/acknowledge`, { method: 'POST' });
+      const { updated } = await apiFetch<{ updated: number }>(`/api/v1/alerts/${id}/acknowledge`, {
+        method: 'POST', body: JSON.stringify({ siteId: numericSiteId }),
+      });
       if (position >= 0) focusAfterAck.current = position;
-      setNotice(`Alert #${id} acknowledged.`);
-      loadAlerts();
+      setNotice(updated === 0 ? `Alert #${id} was already acknowledged.` : `Alert #${id} acknowledged.`);
+      setFeedRequest(current => ({ page: current === feedRequest ? alerts.pagination?.page ?? 1 : current.page }));
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to acknowledge alert');
+      if (err instanceof ApiError && [403, 404, 409].includes(err.status)) invalidateFeed(err.message);
+      else setErrorMsg(err instanceof Error ? err.message : 'Failed to acknowledge alert');
     } finally {
       setAckingAlertId(null);
     }
   }
 
-  async function handleAckAllAlerts(throughId?: number) {
-    const targetThroughId = throughId ?? alerts.pagination?.throughId;
-    if (!targetThroughId || loadingAlerts || ackingAll || ackingAlertId !== null) return;
+  async function handleAckAllAlerts() {
+    if (!confirmAckAll || loadingAlerts || ackingAll || ackingAlertId !== null) return;
     setAckingAll(true);
     setErrorMsg('');
     setNotice('');
     try {
       const res = await apiFetch<{ ok: boolean; updated: number }>('/api/v1/alerts/acknowledge-all', {
         method: 'POST',
-        body: JSON.stringify({ siteId: numericSiteId, throughId: targetThroughId }),
+        body: JSON.stringify({ siteId: numericSiteId, throughId: confirmAckAll.throughId, expectedRevision: confirmAckAll.revision }),
       });
       setConfirmAckAll(null);
+      focusAfterAck.current = -1;
       setNotice(
         res.updated > 0
           ? `Acknowledged ${res.updated} open alert${res.updated === 1 ? '' : 's'}.`
@@ -774,7 +811,8 @@ export function ReportsAlertsView({
       loadAlerts();
     } catch (err) {
       setConfirmAckAll(null);
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to acknowledge open alerts');
+      if (err instanceof ApiError && err.status === 409) invalidateFeed(err.message);
+      else setErrorMsg(err instanceof Error ? err.message : 'Failed to acknowledge open alerts');
     } finally {
       setAckingAll(false);
     }
@@ -884,9 +922,9 @@ export function ReportsAlertsView({
     const filteredEvents = alerts.events;
     const pagination = alerts.pagination;
     const goToAlertPage = (page: number) => {
-      setAlertPage(page);
-      alertFeedRef.current?.scrollIntoView({ block: 'start' });
-      alertFeedRef.current?.focus({ preventScroll: true });
+      if (!pagination?.throughId) return;
+      setFeedRequest({ page, throughId: pagination.throughId, expectedRevision: pagination.revision });
+      focusFeed();
     };
     const gridRules = alerts.rules.filter((r) => r.rule_type !== 'dept_spend_limit');
     const deptRule = alerts.rules.find((r) => r.rule_type === 'dept_spend_limit') ?? null;
@@ -917,7 +955,7 @@ export function ReportsAlertsView({
             >
               <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
-            {alertTab === 'feed' && openCount > 0 && canAckAlerts && (
+            {alertTab === 'feed' && pagination && pagination.open > 0 && canAckAlerts && (
               <button
                 type="button"
                 disabled={ackingAll || ackingAlertId !== null || loadingAlerts || !alerts.pagination?.throughId}
@@ -927,12 +965,12 @@ export function ReportsAlertsView({
                   const scopeLabel = numericSiteId === undefined
                     ? 'all sites'
                     : 'the selected site';
-                  setConfirmAckAll({ count: openCount, throughId, scopeLabel });
+                  setConfirmAckAll({ count: pagination.open, throughId, revision: pagination.revision, scopeLabel });
                 }}
                 className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-medium whitespace-nowrap"
               >
                 <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{ackingAll ? 'Acknowledging...' : `Acknowledge all open (${openCount})`}</span>
+                <span>{ackingAll ? 'Acknowledging...' : `Acknowledge all open (${pagination.open})`}</span>
               </button>
             )}
             <Tabs<typeof alertTab>
@@ -964,7 +1002,7 @@ export function ReportsAlertsView({
         {alertLoadError && (
           <div role="alert" className="glass-notice flex flex-wrap items-center gap-2 px-4 py-2.5 text-xs rounded-[14px]">
             <span>{alertLoadError}</span>
-            <button type="button" className="glass-btn-secondary px-3 py-2" onClick={loadAlerts}>Retry alerts</button>
+            <button type="button" className="glass-btn-secondary px-3 py-2" ref={retryAlerts} onClick={() => { loadAlerts(); if (alertTab === 'feed') focusFeed(); }}>Retry alerts</button>
           </div>
         )}
 
@@ -993,7 +1031,7 @@ export function ReportsAlertsView({
                         key={id}
                         type="button"
                         aria-pressed={alertFilter === id}
-                        onClick={() => { setAlertFilter(id); setAlertPage(1); }}
+                        onClick={() => { setAlertFilter(id); loadAlerts(); }}
                         className="glass-seg-btn text-slate-700 dark:text-slate-300"
                       >
                         {label}
@@ -1002,6 +1040,16 @@ export function ReportsAlertsView({
                   </div>
                 </div>
 
+                {!loadingAlerts && pagination && pagination.newOpen > 0 && (
+                  <div className="glass-notice flex flex-wrap items-center gap-2 px-4 py-2 text-xs">
+                    <span role="status">{pagination.newOpen} new open {pagination.newOpen === 1 ? 'alert is' : 'alerts are'} outside this selection.</span>
+                    <button type="button" className="glass-btn-secondary px-3 py-2" onClick={() => {
+                      setAlertFilter('open');
+                      loadAlerts();
+                      focusFeed();
+                    }}>Show latest alerts</button>
+                  </div>
+                )}
                 <div className="divide-y divide-[var(--glass-line)] text-xs">
                   {loadingAlerts ? (
                     <div className="p-6 text-center text-muted">Loading alerts…</div>
@@ -1286,8 +1334,7 @@ export function ReportsAlertsView({
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-1.5 leading-relaxed">
               This will acknowledge <strong>{confirmAckAll?.count ?? 0}</strong> open{' '}
               {(confirmAckAll?.count ?? 0) === 1 ? 'alert' : 'alerts'} for{' '}
-              <strong>{confirmAckAll?.scopeLabel ?? 'all sites'}</strong>. New alerts that arrive after
-              opening this dialog will stay open. This action cannot be undone.
+              <strong>{confirmAckAll?.scopeLabel ?? 'all sites'}</strong>. New alerts since this feed loaded will stay open. This action cannot be undone.
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -1303,9 +1350,7 @@ export function ReportsAlertsView({
             <button
               type="button"
               disabled={ackingAll}
-              onClick={() => {
-                if (confirmAckAll) void handleAckAllAlerts(confirmAckAll.throughId);
-              }}
+              onClick={() => void handleAckAllAlerts()}
               className="glass-btn-primary px-3 py-1.5 rounded-[10px] text-xs font-medium disabled:opacity-60"
             >
               {ackingAll
