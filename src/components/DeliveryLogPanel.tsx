@@ -58,6 +58,7 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
     tableRegion.current?.scrollIntoView({ block: 'start' });
   }
   const requestRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const [refresh, setRefresh] = useState(0);
 
   const loadDeliveries = useCallback(async () => {
@@ -96,8 +97,12 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
   }, [page, statusFilter, channelFilter, eventFilter]);
 
   useEffect(() => {
+    mountedRef.current = true;
     void loadDeliveries();
-    return () => requestRef.current?.abort();
+    return () => {
+      mountedRef.current = false;
+      requestRef.current?.abort();
+    };
   }, [loadDeliveries, refreshKey, refresh]);
 
   useEffect(() => {
@@ -116,17 +121,22 @@ export function DeliveryLogPanel({ canRetry, refreshKey = 0, onRetry }: Delivery
         method: 'POST',
         body: JSON.stringify({ expectedRevision: revision }),
       });
+      if (!mountedRef.current) return;
       setNotice(
         res.delivery.status === 'sent'
           ? `Delivery #${id} succeeded on retry.`
           : `Retry attempted for #${id}: ${res.delivery.status}${res.delivery.last_error ? ` (${res.delivery.last_error})` : ''}.`
       );
     } catch (err) {
-      setErrorMsg(`Delivery #${id} — ${err instanceof Error ? err.message : 'Manual retry failed.'}`);
+      if (mountedRef.current) {
+        setErrorMsg(`Delivery #${id} — ${err instanceof Error ? err.message : 'Manual retry failed.'}`);
+      }
     } finally {
-      setRetryingId(null);
-      if (onRetry) onRetry();
-      else setRefresh(value => value + 1);
+      if (mountedRef.current) {
+        setRetryingId(null);
+        if (onRetry) onRetry();
+        else setRefresh(value => value + 1);
+      }
     }
   }
 

@@ -96,7 +96,10 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
     listRequest.current?.abort();
     const controller = new AbortController();
     listRequest.current = controller;
-    if (fresh) setThroughId(undefined);
+    if (fresh) {
+      setThroughId(undefined);
+      setExportError('');
+    }
     setLoading(true);
     setErrorMsg('');
     try {

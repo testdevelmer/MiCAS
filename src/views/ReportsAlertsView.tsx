@@ -612,6 +612,7 @@ export function ReportsAlertsView({
       return () => {
         reportsActive.current = false;
         catalogRequest.current?.abort();
+        closeDrilldown();
       };
     } else {
       closeDrilldown();
@@ -667,7 +668,7 @@ export function ReportsAlertsView({
     setErrorMsg('');
     const rows = [preview.columns, ...preview.rows];
     if (preview.footer) rows.push(preview.footer);
-    const text = rows.map(row => row.map(escapeCsvCell).join(',')).join('\n');
+    const text = rows.map(row => row.map(escapeCsvCell).join(',')).join('\r\n');
     void copyCsv(text, () => setErrorMsg('Clipboard access is unavailable. Use CSV download instead.'));
   }
 
@@ -724,6 +725,7 @@ export function ReportsAlertsView({
   }
 
   async function removeSavedReport(id: number) {
+    if (deletingReport) return;
     setDeletingReport(true);
     setErrorMsg('');
     try {
@@ -848,7 +850,7 @@ export function ReportsAlertsView({
       <div className="flex flex-wrap items-end gap-2 text-xs">
         <label className="flex flex-col gap-1">
           <span className="text-[11px] app-muted">{department ? 'Limit (PHP)' : unit}</span>
-          <input type="number" min={unit === 'PHP' ? 0.01 : unit === 'Calls' ? 2 : 0}
+          <input type="number" min={unit === 'PHP' ? 0.01 : unit === 'Calls' ? 2 : 0.01}
             step={unit === 'PHP' ? '0.01' : unit === 'Calls' ? '1' : 'any'}
             aria-invalid={invalid} disabled={!canManageSchedules} value={value}
             onChange={e => edit(e.target.value)}

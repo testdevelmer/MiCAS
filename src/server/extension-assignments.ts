@@ -1,8 +1,10 @@
 import { db } from './db.ts';
+import { getBusinessTodayIso } from './smdr/tariffs.ts';
 
-// Use the same calendar day as the existing assignment and unassignment APIs.
-export function assignmentDay() {
-  return new Date().toISOString().slice(0, 10);
+// Use the configured business calendar day (site -> enterprise -> Asia/Manila)
+// consistently across directory, assignment, and unassignment APIs.
+export function assignmentDay(scope?: { pbxId?: number | null; siteId?: number | null }, now: Date = new Date()) {
+  return getBusinessTodayIso(scope, now);
 }
 
 export const activeAssignment = 'ea.effective_from <= @day AND (ea.effective_to IS NULL OR ea.effective_to >= @day)';

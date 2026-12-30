@@ -274,6 +274,7 @@ export function CallRecordsView({
   const [exportingAll, setExportingAll] = useState(false);
   const [exportProgress, setExportProgress] = useState<{ fetched: number; total: number } | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [selectedCallId, setSelectedCallId] = useState<number | null>(
@@ -309,7 +310,9 @@ export function CallRecordsView({
   }, [density]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       loadSeqRef.current++;
       loadAbortRef.current?.abort();
       exportAbortRef.current?.abort();
@@ -810,7 +813,7 @@ export function CallRecordsView({
 
   function triggerCsvDownload(sourceRows: CallRecordRow[], filename: string) {
     const { header, rows } = buildExportRows(sourceRows);
-    const csv = [header, ...rows].map((r) => r.map(escapeCsvCell).join(',')).join('\n');
+    const csv = `\uFEFF${[header, ...rows].map((r) => r.map(escapeCsvCell).join(',')).join('\r\n')}`;
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -851,7 +854,9 @@ export function CallRecordsView({
           throw new Error('Call records changed during export. Refresh and retry.');
         }
         collected.push(...res.items);
-        setExportProgress({ fetched: collected.length, total: Math.max(res.total, collected.length) });
+        if (mountedRef.current && !controller.signal.aborted) {
+          setExportProgress({ fetched: collected.length, total: Math.max(res.total, collected.length) });
+        }
         if (collected.length === expectedTotal) break;
         nextPage += 1;
       }
@@ -860,22 +865,26 @@ export function CallRecordsView({
           throw new Error('Call records changed during export. Refresh and retry.');
         }
         triggerCsvDownload(collected, getExportFilename('micas_calls_all'));
-        toast.success(`Exported ${collected.length.toLocaleString()} filtered call record(s).`);
-      } else {
+        if (mountedRef.current) {
+          toast.success(`Exported ${collected.length.toLocaleString()} filtered call record(s).`);
+        }
+      } else if (mountedRef.current) {
         toast.info('Export cancelled.');
       }
     } catch (err) {
       if (controller.signal.aborted) {
-        toast.info('Export cancelled.');
-      } else {
+        if (mountedRef.current) toast.info('Export cancelled.');
+      } else if (mountedRef.current) {
         toast.error(err instanceof Error ? err.message : 'Unable to export all filtered call records.');
       }
     } finally {
       if (exportAbortRef.current === controller) {
         exportAbortRef.current = null;
       }
-      setExportingAll(false);
-      setExportProgress(null);
+      if (mountedRef.current) {
+        setExportingAll(false);
+        setExportProgress(null);
+      }
     }
   }
 

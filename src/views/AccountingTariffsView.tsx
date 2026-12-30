@@ -527,6 +527,76 @@ function CentavosInput({
   );
 }
 
+function DraftNumberInput({
+  value,
+  min,
+  max,
+  step = 1,
+  integer = false,
+  fallback = min,
+  disabled,
+  onChangeValue,
+  className,
+}: {
+  value: number;
+  min: number;
+  max?: number;
+  step?: number | string;
+  integer?: boolean;
+  fallback?: number;
+  disabled?: boolean;
+  onChangeValue: (next: number) => void;
+  className?: string;
+}) {
+  const [text, setText] = useState(() => String(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setText(String(value));
+    }
+  }, [value, focused]);
+
+  const normalize = (raw: string): number => {
+    const trimmed = raw.trim();
+    const parsed = trimmed === '' || trimmed === '.' ? fallback : Number(trimmed);
+    if (!Number.isFinite(parsed)) return value;
+    const rounded = integer ? Math.round(parsed) : parsed;
+    const lower = Math.max(min, rounded);
+    return max !== undefined ? Math.min(max, lower) : lower;
+  };
+
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      disabled={disabled}
+      value={text}
+      onFocus={() => setFocused(true)}
+      onBlur={() => {
+        setFocused(false);
+        const next = normalize(text);
+        onChangeValue(next);
+        setText(String(next));
+      }}
+      onChange={(e) => {
+        const nextText = e.target.value;
+        setText(nextText);
+        if (nextText === '' || nextText === '.' || nextText === '-') return;
+        const parsed = Number(nextText);
+        if (!Number.isFinite(parsed)) return;
+        const candidate = integer ? Math.round(parsed) : parsed;
+        if (candidate < min) return;
+        if (max !== undefined && candidate > max) return;
+        onChangeValue(candidate);
+      }}
+      className={className}
+    />
+  );
+}
+
 export interface AccountingTariffsViewProps {
   mode: 'accounting' | 'tariffs';
   userRole?: UserRole;
@@ -3138,15 +3208,16 @@ export function AccountingTariffsView({
                           </label>
                           <label className="flex flex-col gap-1">
                             <span className="text-[11px] text-slate-600 dark:text-slate-400">Initial interval (s)</span>
-                            <input
-                              type="number"
+                            <DraftNumberInput
                               min={1}
                               step={1}
+                              integer
+                              fallback={1}
                               disabled={!canManageTariffs}
                               value={selectedDraftRule.initial_interval_sec}
-                              onChange={(e) =>
+                              onChangeValue={(next) =>
                                 updateDraftRule(selectedDraftRule.draftKey, {
-                                  initial_interval_sec: Math.max(1, Math.round(parseFloat(e.target.value) || 1)),
+                                  initial_interval_sec: next,
                                 })
                               }
                               className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
@@ -3165,15 +3236,16 @@ export function AccountingTariffsView({
                           </label>
                           <label className="flex flex-col gap-1">
                             <span className="text-[11px] text-slate-600 dark:text-slate-400">Interval length (s)</span>
-                            <input
-                              type="number"
+                            <DraftNumberInput
                               min={1}
                               step={1}
+                              integer
+                              fallback={1}
                               disabled={!canManageTariffs}
                               value={selectedDraftRule.subsequent_interval_sec}
-                              onChange={(e) =>
+                              onChangeValue={(next) =>
                                 updateDraftRule(selectedDraftRule.draftKey, {
-                                  subsequent_interval_sec: Math.max(1, Math.round(parseFloat(e.target.value) || 1)),
+                                  subsequent_interval_sec: next,
                                 })
                               }
                               className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
@@ -3203,15 +3275,16 @@ export function AccountingTariffsView({
                           </label>
                           <label className="flex flex-col gap-1">
                             <span className="text-[11px] text-slate-600 dark:text-slate-400">Free below (s)</span>
-                            <input
-                              type="number"
+                            <DraftNumberInput
                               min={0}
                               step={1}
+                              integer
+                              fallback={0}
                               disabled={!canManageTariffs}
                               value={selectedDraftRule.min_duration_sec}
-                              onChange={(e) =>
+                              onChangeValue={(next) =>
                                 updateDraftRule(selectedDraftRule.draftKey, {
-                                  min_duration_sec: Math.max(0, Math.round(parseFloat(e.target.value) || 0)),
+                                  min_duration_sec: next,
                                 })
                               }
                               className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
@@ -3249,16 +3322,16 @@ export function AccountingTariffsView({
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                           <label className="flex flex-col gap-1">
                             <span className="text-[11px] text-slate-600 dark:text-slate-400">Markup (%)</span>
-                            <input
-                              type="number"
+                            <DraftNumberInput
                               min={0}
                               max={300}
                               step="0.01"
+                              fallback={0}
                               disabled={!canManageTariffs}
                               value={selectedDraftRule.subscriber_markup_pct}
-                              onChange={(e) =>
+                              onChangeValue={(next) =>
                                 updateDraftRule(selectedDraftRule.draftKey, {
-                                  subscriber_markup_pct: Math.max(0, Math.min(300, parseFloat(e.target.value) || 0)),
+                                  subscriber_markup_pct: next,
                                 })
                               }
                               className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
@@ -3283,16 +3356,16 @@ export function AccountingTariffsView({
                           </label>
                           <label className="flex flex-col gap-1">
                             <span className="text-[11px] text-slate-600 dark:text-slate-400">VAT (%)</span>
-                            <input
-                              type="number"
+                            <DraftNumberInput
                               min={0}
                               max={50}
                               step="0.01"
+                              fallback={0}
                               disabled={!canManageTariffs}
                               value={selectedDraftRule.tax_percent}
-                              onChange={(e) =>
+                              onChangeValue={(next) =>
                                 updateDraftRule(selectedDraftRule.draftKey, {
-                                  tax_percent: Math.max(0, Math.min(50, parseFloat(e.target.value) || 0)),
+                                  tax_percent: next,
                                 })
                               }
                               className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"

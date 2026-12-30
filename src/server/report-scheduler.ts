@@ -159,7 +159,15 @@ async function submitReportMail(recipient: string, name: string, fileName: strin
     const child = spawn(command, ['-i', '-t'], { stdio: ['pipe', 'ignore', 'ignore'], timeout: 30_000 });
     child.on('error', reject);
     child.stdin.on('error', reject);
-    child.on('close', (code) => code === 0 ? resolve() : reject(new Error('Mail transport rejected the message.')));
+    child.on('close', (code, signal) => {
+      if (code === 0) {
+        resolve();
+      } else if (signal === 'SIGTERM' || child.killed) {
+        reject(new Error('Mail transport timed out.'));
+      } else {
+        reject(new Error('Mail transport rejected the message.'));
+      }
+    });
     child.stdin.end(message);
   });
   return 'submitted';

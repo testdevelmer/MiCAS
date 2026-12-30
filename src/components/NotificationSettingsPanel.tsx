@@ -44,6 +44,7 @@ const EVENT_OPTIONS: Array<{ key: 'alert' | 'collector' | 'report'; label: strin
 export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: NotificationSettingsPanelProps) {
   const smtpFormId = useId();
   const smtpFeedback = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
   const [smtpStale, setSmtpStale] = useState(false);
   const [settingsError, setSettingsError] = useState('');
   const [smtp, setSmtp] = useState<SmtpConfig | null>(null);
@@ -141,12 +142,15 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
     setErrorMsg('');
     try {
       const { smtp } = await apiFetch<{ smtp: SmtpConfig }>('/api/v1/notifications/settings');
+      if (!mountedRef.current) return;
       applySmtp(smtp);
       setNotice('Latest SMTP settings loaded.');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to reload SMTP settings.');
+      if (mountedRef.current) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to reload SMTP settings.');
+      }
     } finally {
-      setReloadingSmtp(false);
+      if (mountedRef.current) setReloadingSmtp(false);
     }
   }
 
@@ -163,9 +167,13 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
   }, [applySmtp]);
 
   useEffect(() => {
+    mountedRef.current = true;
     const controller = new AbortController();
     void loadSettings(controller.signal);
-    return () => controller.abort();
+    return () => {
+      mountedRef.current = false;
+      controller.abort();
+    };
   }, [loadSettings]);
 
   async function handleSaveSmtp(e: FormEvent) {
@@ -195,14 +203,16 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
           alertRecipients: alertRecipients.trim(),
         }),
       });
+      if (!mountedRef.current) return;
       applySmtp(res.smtp);
       setNotice('SMTP notification settings saved.');
       onDeliveryActivity?.();
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err instanceof ApiError && err.status === 409) setSmtpStale(true);
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save SMTP settings.');
     } finally {
-      setSavingSmtp(false);
+      if (mountedRef.current) setSavingSmtp(false);
     }
   }
 
@@ -217,13 +227,18 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
         method: 'POST',
         body: JSON.stringify({ recipient, expectedRevision: smtp.revision }),
       });
-      setNotice(`Test email accepted by SMTP server for ${recipient}.`);
+      if (mountedRef.current) {
+        setNotice(`Test email accepted by SMTP server for ${recipient}.`);
+      }
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err instanceof ApiError && err.status === 409) setSmtpStale(true);
       setErrorMsg(err instanceof Error ? err.message : 'SMTP test delivery failed.');
     } finally {
-      setTestingSmtp(false);
-      onDeliveryActivity?.();
+      if (mountedRef.current) {
+        setTestingSmtp(false);
+        onDeliveryActivity?.();
+      }
     }
   }
 
@@ -259,6 +274,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
     setReloadingWh(true);
     try {
       const { webhooks } = await apiFetch<{ webhooks: WebhookItem[] }>('/api/v1/notifications/settings');
+      if (!mountedRef.current) return;
       const latest = webhooks.find(item => item.id === id);
       // Only replace the reviewed endpoint. Other editors may have unfinished changes.
       setWebhooks(prev => latest ? prev.map(item => item.id === id ? latest : item) : prev.filter(item => item.id !== id));
@@ -270,9 +286,11 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
       setWebhookError(undefined);
       setWebhookNotice(latest ? 'Latest webhook settings loaded.' : 'This webhook was removed.');
     } catch (err) {
-      setWebhookError({ message: err instanceof Error ? err.message : 'Unable to reload webhook.', staleId: id });
+      if (mountedRef.current) {
+        setWebhookError({ message: err instanceof Error ? err.message : 'Unable to reload webhook.', staleId: id });
+      }
     } finally {
-      setReloadingWh(false);
+      if (mountedRef.current) setReloadingWh(false);
     }
   }
 
@@ -346,14 +364,15 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
         method: editingWebhookId ? 'PUT' : 'POST',
         body: JSON.stringify(payload),
       });
+      if (!mountedRef.current) return;
       setWebhooks(prev => editingWebhookId ? prev.map(item => item.id === webhook.id ? webhook : item) : [webhook, ...prev]);
       setWebhookNotice(`${editingWebhookId ? 'Updated' : 'Added'} webhook "${webhook.name}".`);
       resetWebhookForm();
       onDeliveryActivity?.();
     } catch (err) {
-      showWebhookError(err, editingWebhookId);
+      if (mountedRef.current) showWebhookError(err, editingWebhookId);
     } finally {
-      setSavingWh(false);
+      if (mountedRef.current) setSavingWh(false);
     }
   }
 
@@ -366,12 +385,16 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
       await apiFetch(`/api/v1/notifications/webhooks/${id}/test`, {
         method: 'POST', body: JSON.stringify({ expectedRevision: revision }),
       });
-      setWebhookNotice(`Test notification delivered to webhook "${name}".`);
+      if (mountedRef.current) {
+        setWebhookNotice(`Test notification delivered to webhook "${name}".`);
+      }
     } catch (err) {
-      showWebhookError(err, id);
+      if (mountedRef.current) showWebhookError(err, id);
     } finally {
-      setTestingWhId(null);
-      onDeliveryActivity?.();
+      if (mountedRef.current) {
+        setTestingWhId(null);
+        onDeliveryActivity?.();
+      }
     }
   }
 
@@ -384,6 +407,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
       await apiFetch(`/api/v1/notifications/webhooks/${id}`, {
         method: 'DELETE', body: JSON.stringify({ expectedRevision: revision }),
       });
+      if (!mountedRef.current) return;
       setConfirmDeleteWhId(null);
       setWebhookNotice('Webhook endpoint deleted.');
       setWebhooks(prev => prev.filter(wh => wh.id !== id));
@@ -391,10 +415,11 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
       if (editingWebhookId === id) resetWebhookForm();
       onDeliveryActivity?.();
     } catch (err) {
+      if (!mountedRef.current) return;
       setConfirmDeleteWhId(null);
       showWebhookError(err, id);
     } finally {
-      setDeletingWhId(null);
+      if (mountedRef.current) setDeletingWhId(null);
     }
   }
 

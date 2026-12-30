@@ -12,6 +12,7 @@ const dataDir = vi.hoisted(() => {
 import { signToken } from '../src/server/auth.ts';
 import { db, initSchema } from '../src/server/db.ts';
 import { apiRouter } from '../src/server/routes.ts';
+import { assignmentDay } from '../src/server/extension-assignments.ts';
 import { smdrCollector } from '../src/server/smdr/collector.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 
@@ -137,7 +138,7 @@ it('rejects unknown time zones before changing enterprise, site or controller se
   }
 });
 
-const today = new Date().toISOString().slice(0, 10);
+const today = () => assignmentDay();
 async function directory(path = '') {
   const res = await fetch(base + '/organization' + path, { headers: { Authorization: 'Bearer ' + token } });
   expect(res.status).toBe(200);
@@ -178,7 +179,7 @@ it('unassigns today without dropping a scheduled handoff and caps a replacement 
   const id = (await (await send('/organization/employees', { siteId, departmentId: null, employeeCode: 'REP', fullName: 'Replacement' })).json()).id;
   expect((await send(path + '/assign', { employeeId: id })).status).toBe(200);
   expect(list().slice(-2)).toEqual([
-    { employee_id: id, effective_from: today, effective_to: '2099-06-30' },
+    { employee_id: id, effective_from: today(), effective_to: '2099-06-30' },
     { employee_id: next, effective_from: '2099-07-01', effective_to: null },
   ]);
 });
@@ -186,7 +187,7 @@ it('unassigns today without dropping a scheduled handoff and caps a replacement 
 it('skips a bounded assignment ending today without rolling back unrelated employee imports', async () => {
   const { next } = await scheduleTransfer();
   db.prepare('DELETE FROM extension_assignments WHERE employee_id=?').run(next);
-  db.prepare("UPDATE extension_assignments SET effective_to=? WHERE effective_to='2099-06-30'").run(today);
+  db.prepare("UPDATE extension_assignments SET effective_to=? WHERE effective_to='2099-06-30'").run(today());
   const result = await importRows('GOOD,Row One,,,5101\nBAD,Row Two,,,5100');
   expect(result).toMatchObject({ imported: 1, skipped: 1, retryText: 'BAD,Row Two,,,5100' });
   expect((await directory()).extensions[0].assigned_employee).toBe('Current Holder');

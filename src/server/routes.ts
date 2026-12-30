@@ -519,7 +519,7 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
         pbxIpAddress ? `MiVB_IP=${pbxIpAddress.trim()}${pbxSmdrPort ? `:${pbxSmdrPort}` : ''}` : null,
       ].filter(Boolean);
       logAudit(username.trim(), 'ADMIN_BOOTSTRAP', 'user', createdUserId, detailParts.join(' '));
-    })();
+    }).immediate();
   } catch (err) {
     if (err instanceof BootstrapAlreadyConfiguredError) {
       res.status(409).json({ error: err.message });
@@ -2599,7 +2599,7 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
     } else {
       logAudit(req.user!.username, 'RERATE_CALLS', 'logical_calls', null, `Re-rated ${rerated} open-period call records (${scopeLabel}).`);
     }
-  })();
+  }).immediate();
 
   res.json({ rerated, overrideAppliedCount });
 });
@@ -2840,7 +2840,7 @@ apiRouter.post('/pbx', requireAuth, requireRole('System Administrator'), (req, r
     const id = Number(info.lastInsertRowid);
     logAudit(req.user!.username, 'CREATE_PBX', 'pbx_system', id, `Added controller ${d.name} (${d.ipAddress}:${d.smdrPort}, Area ${resolvedHomeAreaCode})`);
     return id;
-  })();
+  }).immediate();
   if (d.collectionEnabled) smdrCollector.connectController(newId);
   res.status(201).json({ id: newId });
 });
@@ -2920,7 +2920,7 @@ apiRouter.post('/pbx/sites', requireAuth, requireRole('System Administrator'), (
       );
     pbxId = Number(pbxIns.lastInsertRowid);
     logAudit(req.user!.username, 'CREATE_SITE', 'sites', siteId, `Added site ${d.siteName} (${cleanCode}) with controller ${d.pbxName}`);
-  })();
+  }).immediate();
 
   if (d.collectionEnabled) smdrCollector.connectController(pbxId);
   res.status(201).json({ siteId, pbxId });
@@ -3854,16 +3854,14 @@ apiRouter.post('/tariffs/plans', requireAuth, requireRole('Billing Administrator
     res.status(400).json({ error: 'Effective-to date must be on or after effective-from date' });
     return;
   }
-  const dupPlan = db.prepare('SELECT id FROM tariff_plans WHERE TRIM(name) = ? COLLATE NOCASE').get(d.name.trim());
-  if (dupPlan) {
-    res.status(409).json({ error: `Tariff plan "${d.name.trim()}" already exists.` });
-    return;
-  }
   if (d.isDefault && !d.seedDefaultRules) {
     res.status(409).json({ error: 'Publish rates before making this plan the enterprise default.' });
     return;
   }
-  const planId = db.transaction(() => {
+  const trimmedName = d.name.trim();
+  const result = db.transaction(() => {
+    const dupPlan = db.prepare('SELECT id FROM tariff_plans WHERE TRIM(name) = ? COLLATE NOCASE').get(trimmedName);
+    if (dupPlan) return { status: 'duplicate' as const };
     if (d.isDefault) {
       db.prepare('UPDATE tariff_plans SET is_default = 0').run();
     }
@@ -3871,7 +3869,7 @@ apiRouter.post('/tariffs/plans', requireAuth, requireRole('Billing Administrator
       .prepare(
         'INSERT INTO tariff_plans (name, description, currency, is_default, local_calls_free, tax_percent) VALUES (?, ?, ?, ?, ?, ?)'
       )
-      .run(d.name.trim(), d.description.trim(), 'PHP', d.isDefault ? 1 : 0, d.localCallsFree ? 1 : 0, d.taxPercent);
+      .run(trimmedName, d.description.trim(), 'PHP', d.isDefault ? 1 : 0, d.localCallsFree ? 1 : 0, d.taxPercent);
     const id = Number(info.lastInsertRowid);
     const rvInfo = db
       .prepare(
@@ -3894,10 +3892,14 @@ apiRouter.post('/tariffs/plans', requireAuth, requireRole('Billing Administrator
       ins.run(rvId, 'International IDD Standard', 'IDD', '^00', 35, 2000, 60, 2000, 60, 20, d.taxPercent);
     }
     refreshActiveRateVersionForPlan(id);
-    logAudit(req.user!.username, 'CREATE_TARIFF_PLAN', 'tariff_plans', id, `Created tariff plan ${d.name}`);
-    return id;
-  })();
-  res.status(201).json({ id: planId });
+    logAudit(req.user!.username, 'CREATE_TARIFF_PLAN', 'tariff_plans', id, `Created tariff plan ${trimmedName}`);
+    return { status: 'ok' as const, id };
+  }).immediate();
+  if (result.status === 'duplicate') {
+    res.status(409).json({ error: `Tariff plan "${trimmedName}" already exists.` });
+    return;
+  }
+  res.status(201).json({ id: result.id });
 });
 
 apiRouter.put('/tariffs/plans/:id', requireAuth, requireRole('Billing Administrator'), (req, res) => {
@@ -3919,33 +3921,23 @@ apiRouter.put('/tariffs/plans/:id', requireAuth, requireRole('Billing Administra
     res.status(400).json({ error: 'Invalid tariff plan update' });
     return;
   }
-  const existing = db.prepare('SELECT * FROM tariff_plans WHERE id = ?').get(id) as
-    | { id: number; name: string; description: string; local_calls_free: number; tax_percent: number; is_default: number }
-    | undefined;
-  if (!existing) {
-    res.status(404).json({ error: 'Tariff plan not found' });
-    return;
-  }
   const d = parsed.data;
-  if (existing.is_default && d.isDefault === false) {
-    res.status(409).json({ error: 'Set another plan as default to replace the enterprise default.' });
-    return;
-  }
-  if (d.isDefault && !db.prepare(`SELECT 1 FROM rate_versions rv JOIN digit_patterns dp ON dp.rate_version_id = rv.id
-      WHERE rv.tariff_plan_id = ? AND COALESCE(rv.status, 'published') = 'published' LIMIT 1`).get(id)) {
-    res.status(409).json({ error: 'Publish rates before making this plan the enterprise default.' });
-    return;
-  }
-  const trimmedName = d.name;
-  if (trimmedName) {
-    const duplicate = db.prepare('SELECT id FROM tariff_plans WHERE TRIM(name) = ? COLLATE NOCASE AND id != ?').get(trimmedName, id);
-    if (duplicate) {
-      res.status(409).json({ error: `Tariff plan "${trimmedName}" already exists.` });
-      return;
+  const result = db.transaction(() => {
+    const existing = db.prepare('SELECT * FROM tariff_plans WHERE id = ?').get(id) as
+      | { id: number; name: string; description: string; local_calls_free: number; tax_percent: number; is_default: number }
+      | undefined;
+    if (!existing) return { status: 'not_found' as const };
+    if (planChanged(id, d.expectedRevision)) return { status: 'conflict' as const };
+    if (existing.is_default && d.isDefault === false) return { status: 'default_off' as const };
+    if (d.isDefault && !db.prepare(`SELECT 1 FROM rate_versions rv JOIN digit_patterns dp ON dp.rate_version_id = rv.id
+        WHERE rv.tariff_plan_id = ? AND COALESCE(rv.status, 'published') = 'published' LIMIT 1`).get(id)) {
+      return { status: 'no_published_rates' as const };
     }
-  }
-  const updated = db.transaction(() => {
-    if (planChanged(id, d.expectedRevision)) return false;
+    const trimmedName = d.name;
+    if (trimmedName) {
+      const duplicate = db.prepare('SELECT id FROM tariff_plans WHERE TRIM(name) = ? COLLATE NOCASE AND id != ?').get(trimmedName, id);
+      if (duplicate) return { status: 'duplicate' as const, name: trimmedName };
+    }
     if (d.isDefault) {
       db.prepare('UPDATE tariff_plans SET is_default = 0').run();
     }
@@ -3962,10 +3954,21 @@ apiRouter.put('/tariffs/plans/:id', requireAuth, requireRole('Billing Administra
       id
     );
     logAudit(req.user!.username, 'UPDATE_TARIFF_PLAN', 'tariff_plans', id, `Updated tariff plan #${id}`);
-    return true;
+    return { status: 'ok' as const };
   }).immediate();
-  if (!updated) res.status(409).json({ error: planConflict });
-  else res.json({ ok: true });
+  if (result.status === 'not_found') {
+    res.status(404).json({ error: 'Tariff plan not found' });
+  } else if (result.status === 'conflict') {
+    res.status(409).json({ error: planConflict });
+  } else if (result.status === 'default_off') {
+    res.status(409).json({ error: 'Set another plan as default to replace the enterprise default.' });
+  } else if (result.status === 'no_published_rates') {
+    res.status(409).json({ error: 'Publish rates before making this plan the enterprise default.' });
+  } else if (result.status === 'duplicate') {
+    res.status(409).json({ error: `Tariff plan "${result.name}" already exists.` });
+  } else {
+    res.json({ ok: true });
+  }
 });
 
 apiRouter.delete('/tariffs/plans/:id', requireAuth, requireRole('Billing Administrator'), (req, res) => {
@@ -4772,27 +4775,24 @@ apiRouter.post('/accounting/periods', requireAuth, requireRole('Billing Administ
     return;
   }
   const { periodCode } = parsed.data;
-  if (db.prepare('SELECT id FROM billing_periods WHERE period_code = ?').get(periodCode)) {
-    res.status(409).json({ error: `Billing period ${periodCode} already exists.` });
-    return;
-  }
   const [yearStr, monthStr] = periodCode.split('-');
   const year = Number(yearStr);
   const month = Number(monthStr);
   const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const startDate = `${periodCode}-01`;
   const endDate = `${periodCode}-${String(lastDay).padStart(2, '0')}`;
-  const conflict = overlappingPeriod(startDate, endDate);
-  if (conflict) {
-    res.status(409).json({ error: `Dates overlap billing period ${conflict}. Resolve the overlap before proceeding.` });
-    return;
-  }
-  let id = 0;
-  db.transaction(() => {
+  const result = db.transaction(() => {
+    if (db.prepare('SELECT id FROM billing_periods WHERE period_code = ?').get(periodCode)) {
+      return { status: 'duplicate' as const };
+    }
+    const conflict = overlappingPeriod(startDate, endDate);
+    if (conflict) {
+      return { status: 'overlap' as const, conflict };
+    }
     const info = db
       .prepare("INSERT INTO billing_periods (period_code, start_date, end_date, status) VALUES (?, ?, ?, 'open')")
       .run(periodCode, startDate, endDate);
-    id = Number(info.lastInsertRowid);
+    const id = Number(info.lastInsertRowid);
     db.prepare(
       `UPDATE logical_calls
        SET billing_period_id = ?
@@ -4801,8 +4801,17 @@ apiRouter.post('/accounting/periods', requireAuth, requireRole('Billing Administ
          AND substr(started_at, 1, 10) <= ?`
     ).run(id, startDate, endDate);
     logAudit(req.user!.username, 'CREATE_BILLING_PERIOD', 'billing_periods', id, `Opened billing period ${periodCode} (${startDate} to ${endDate})`);
-  })();
-  res.status(201).json({ id, periodCode, startDate, endDate, status: 'open' });
+    return { status: 'ok' as const, id };
+  }).immediate();
+  if (result.status === 'duplicate') {
+    res.status(409).json({ error: `Billing period ${periodCode} already exists.` });
+    return;
+  }
+  if (result.status === 'overlap') {
+    res.status(409).json({ error: `Dates overlap billing period ${result.conflict}. Resolve the overlap before proceeding.` });
+    return;
+  }
+  res.status(201).json({ id: result.id, periodCode, startDate, endDate, status: 'open' });
 });
 
 const expectedReviewSchema = z.object({
@@ -6728,7 +6737,7 @@ apiRouter.put('/organization/enterprise', requireAuth, requireRole('System Admin
       existing.id
     );
     logAudit(req.user!.username, 'UPDATE_ENTERPRISE', 'enterprises', existing.id, `Updated company profile to ${d.name} (${nextCurrency}, ${nextTimezone})`);
-  })();
+  }).immediate();
   res.json({ enterprise: { id: existing.id, name: d.name, currency: nextCurrency, timezone: nextTimezone } });
 });
 
@@ -6763,7 +6772,7 @@ apiRouter.post('/organization/sites', requireAuth, requireRole('System Administr
     const siteId = Number(info.lastInsertRowid);
     logAudit(req.user!.username, 'CREATE_SITE', 'sites', siteId, `Added site ${d.name} (${cleanCode}, area ${d.homeAreaCode})`);
     return siteId;
-  })();
+  }).immediate();
   res.status(201).json({ id: siteId });
 });
 
@@ -6822,7 +6831,7 @@ apiRouter.put('/organization/sites/:id', requireAuth, requireRole('System Admini
       id,
       `Updated site ${d.name} (${cleanCode}, Area=${d.homeAreaCode}${d.syncControllers ? `, synced ${syncedControllers} MiVB controller(s)` : ''})`
     );
-  })();
+  }).immediate();
   res.json({ ok: true, syncedControllers });
 });
 
@@ -6909,7 +6918,7 @@ apiRouter.delete('/organization/sites/:id', requireAuth, requireRole('System Adm
     db.prepare('DELETE FROM departments WHERE site_id = ?').run(id);
     db.prepare('DELETE FROM sites WHERE id = ?').run(id);
     logAudit(req.user!.username, 'DELETE_SITE', 'sites', id, `Deleted site #${id}`);
-  })();
+  }).immediate();
   res.json({ deleted: true });
 });
 
@@ -6936,7 +6945,7 @@ apiRouter.put('/organization/trunk-groups/:id/tariff-plan', requireAuth, require
   db.transaction(() => {
     db.prepare('UPDATE trunk_groups SET tariff_plan_id = ? WHERE id = ?').run(parsed.data.tariffPlanId, id);
     logAudit(req.user!.username, 'UPDATE_TRUNK_GROUP_PLAN', 'trunk_groups', id, `Assigned tariff plan #${parsed.data.tariffPlanId}`);
-  })();
+  }).immediate();
   res.json({ ok: true });
 });
 
@@ -7004,7 +7013,7 @@ apiRouter.post('/organization/trunk-groups', requireAuth, requireRole('System Ad
       `Created ${d.trunkType} trunk group ${cleanCode} (${d.name}, ${d.transport}${d.sipHost ? ` @ ${d.sipHost}` : ''})`
     );
     return newId;
-  })();
+  }).immediate();
   res.status(201).json({ id: newId });
 });
 
@@ -7081,7 +7090,7 @@ apiRouter.put('/organization/trunk-groups/:id', requireAuth, requireRole('System
       id,
       `Updated trunk group ${cleanCode} (${d.name}, ${d.trunkType}, ${d.transport}${d.sipHost ? ` @ ${d.sipHost}` : ''})`
     );
-  })();
+  }).immediate();
   res.json({ ok: true });
 });
 
@@ -7104,7 +7113,7 @@ apiRouter.delete('/organization/trunk-groups/:id', requireAuth, requireRole('Sys
     db.prepare('UPDATE trunks SET trunk_group_id = NULL WHERE trunk_group_id = ?').run(id);
     db.prepare('DELETE FROM trunk_groups WHERE id = ?').run(id);
     logAudit(req.user!.username, 'DELETE_TRUNK_GROUP', 'trunk_groups', id, `Deleted trunk group ${existing.group_code} (${existing.name})`);
-  })();
+  }).immediate();
   res.json({ deleted: true });
 });
 
@@ -7169,7 +7178,7 @@ apiRouter.post('/organization/trunks', requireAuth, requireRole('System Administ
       newId,
       `Mapped SMDR trunk "${cleanTrunkId}" to trunk group #${d.trunkGroupId ?? 'Unassigned'} (synced ${syncedCalls} open calls)`
     );
-  })();
+  }).immediate();
   res.status(201).json({ id: newId, syncedCalls });
 });
 
@@ -7239,7 +7248,7 @@ apiRouter.put('/organization/trunks/:id', requireAuth, requireRole('System Admin
       id,
       `Updated SMDR trunk "${cleanTrunkId}" -> trunk group #${d.trunkGroupId ?? 'Unassigned'} (synced ${syncedCalls} open calls)`
     );
-  })();
+  }).immediate();
   res.json({ ok: true, syncedCalls });
 });
 
@@ -7260,7 +7269,7 @@ apiRouter.delete('/organization/trunks/:id', requireAuth, requireRole('System Ad
     syncTrunkGroup(existing.pbx_id, existing.trunk_identifier, null);
     db.prepare('DELETE FROM trunks WHERE id = ?').run(id);
     logAudit(req.user!.username, 'DELETE_TRUNK', 'trunks', id, `Removed SMDR trunk "${existing.trunk_identifier}"`);
-  })();
+  }).immediate();
   res.json({ deleted: true });
 });
 
@@ -7324,7 +7333,7 @@ apiRouter.post('/organization/account-codes', requireAuth, requireRole('System A
       newId,
       `Created account code ${cleanCode} (${d.description}, ${d.billable ? 'billable' : 'non-billable'}${syncedCalls > 0 ? `, synced ${syncedCalls} open calls` : ''})`
     );
-  })();
+  }).immediate();
   res.status(201).json({ id: newId, syncedCalls });
 });
 
@@ -7376,7 +7385,7 @@ apiRouter.put('/organization/account-codes/:id', requireAuth, requireRole('Syste
       id,
       `Updated account code ${cleanCode} (${d.description}, ${d.billable ? 'billable' : 'non-billable'}${syncedCalls > 0 ? `, synced ${syncedCalls} open calls` : ''})`
     );
-  })();
+  }).immediate();
   res.json({ ok: true, syncedCalls });
 });
 
@@ -7404,7 +7413,7 @@ apiRouter.delete('/organization/account-codes/:id', requireAuth, requireRole('Sy
       `Deleted account code ${existing.code} (${existing.description}), synced ${syncedCalls} open calls`
     );
     return syncedCalls;
-  })();
+  }).immediate();
   res.json({ deleted: true, syncedCalls });
 });
 
@@ -7426,7 +7435,7 @@ apiRouter.post('/organization/area-codes', requireAuth, requireRole('System Admi
       "INSERT OR REPLACE INTO area_codes (country, country_code, area_code, area_name, region, subscriber_length, verified, source_reference, status) VALUES ('Philippines', '63', ?, ?, ?, ?, 1, 'Added in Admin', 'active')"
     ).run(d.areaCode, d.areaName, d.region, d.subscriberLength);
     logAudit(req.user!.username, 'UPSERT_AREA_CODE', 'area_codes', d.areaCode, `${d.areaName} (${d.subscriberLength} digits)`);
-  })();
+  }).immediate();
   res.status(201).json({ ok: true });
 });
 
@@ -7610,7 +7619,7 @@ apiRouter.post('/organization/extensions/resolve', requireAuth, requireRole('Sys
     logAudit(username, 'ASSIGN_EXTENSION', 'extensions', id,
       `Assigned ${extensionNumber} to employee #${employeeId} from ${effectiveFrom} through ${effectiveTo ?? 'present'} (${syncedCalls} open calls)`);
     return { id, employeeId, effectiveTo, syncedCalls };
-  })();
+  }).immediate();
   res.status('error' in result ? 409 : 201).json(result);
 });
 
@@ -7886,7 +7895,7 @@ apiRouter.post('/organization/departments', requireAuth, requireRole('System Adm
     }
     logAudit(req.user!.username, 'CREATE_DEPARTMENT', 'departments', id, `Created department ${d.name} (${d.division})`);
     return id;
-  })();
+  }).immediate();
   res.status(201).json({ id: deptId });
 });
 
@@ -7962,7 +7971,7 @@ apiRouter.put('/organization/departments/:id', requireAuth, requireRole('System 
       db.prepare('UPDATE cost_centers SET department_id = NULL WHERE department_id = ?').run(id);
     }
     logAudit(req.user!.username, 'UPDATE_DEPARTMENT', 'departments', id, `Updated department ${d.name} (${d.division})`);
-  })();
+  }).immediate();
   res.json({ ok: true });
 });
 
@@ -7988,7 +7997,7 @@ apiRouter.delete('/organization/departments/:id', requireAuth, requireRole('Syst
     db.prepare('UPDATE cost_centers SET department_id = NULL WHERE department_id = ?').run(id);
     db.prepare('DELETE FROM departments WHERE id = ?').run(id);
     logAudit(req.user!.username, 'DELETE_DEPARTMENT', 'departments', id, `Deleted department ${existing.name}`);
-  })();
+  }).immediate();
   res.json({ deleted: true });
 });
 
@@ -8021,7 +8030,7 @@ apiRouter.post('/organization/cost-centers', requireAuth, requireRole('System Ad
     const newId = Number(info.lastInsertRowid);
     logAudit(req.user!.username, 'CREATE_COST_CENTER', 'cost_centers', newId, `Created cost center ${cleanCode} (${d.name})`);
     return newId;
-  })();
+  }).immediate();
   res.status(201).json({ id: newId });
 });
 
@@ -8059,7 +8068,7 @@ apiRouter.put('/organization/cost-centers/:id', requireAuth, requireRole('System
   db.transaction(() => {
     db.prepare('UPDATE cost_centers SET code = ?, name = ?, department_id = ? WHERE id = ?').run(cleanCode, d.name, departmentId, id);
     logAudit(req.user!.username, 'UPDATE_COST_CENTER', 'cost_centers', id, `Updated cost center ${cleanCode} (${d.name})`);
-  })();
+  }).immediate();
   res.json({ ok: true });
 });
 
@@ -8088,7 +8097,7 @@ apiRouter.delete('/organization/cost-centers/:id', requireAuth, requireRole('Sys
       ) WHERE lc.cost_center_id = ? AND ${callIsOpenSql}`).run(id);
     db.prepare('DELETE FROM cost_centers WHERE id = ?').run(id);
     logAudit(req.user!.username, 'DELETE_COST_CENTER', 'cost_centers', id, `Deleted cost center ${existing.code}`);
-  })();
+  }).immediate();
   res.json({ deleted: true });
 });
 
@@ -8723,7 +8732,7 @@ apiRouter.post('/reports/schedules', requireAuth, manageReportSchedules, (req, r
       .run(id, JSON.stringify(filters), Number(d.activateExecution));
     logAudit(req.user!.username, 'CREATE_REPORT_SCHEDULE', 'report_schedules', id, `Created ${d.frequency} schedule "${d.name}"`);
     return id;
-  })();
+  }).immediate();
   res.status(201).json({ id: scheduleId });
 });
 
@@ -9117,7 +9126,7 @@ apiRouter.put(
       logAudit(req.user!.username, 'UPDATE_ALERT_RULE', 'alert_rules', id,
         `${existing.name}: enabled=${Boolean(nextEnabled)}, threshold=${nextThreshold}`);
       return true;
-    })();
+    }).immediate();
     if (!saved) {
       res.status(409).json({ error: 'This rule changed. Review the latest settings before saving.' });
       return;
@@ -9166,7 +9175,7 @@ apiRouter.post(
 
       if (info.changes) logAudit(req.user!.username, 'ACK_ALL_ALERTS', 'alert_events', null, `Acknowledged ${info.changes} alert(s)`);
       return info.changes;
-    })();
+    }).immediate();
     res.json({ ok: true, updated });
   }
 );
@@ -9202,7 +9211,7 @@ apiRouter.post(
       const result = db.prepare(`UPDATE alert_events SET acknowledged = 1, acknowledged_by = ?, acknowledged_at = datetime('now')
         WHERE id = ? AND acknowledged = 0`).run(req.user!.username, id);
       if (result.changes) logAudit(req.user!.username, 'ACK_ALERT', 'alert_events', id, 'Alert acknowledged');
-    })();
+    }).immediate();
     res.json({ ok: true });
   }
 );

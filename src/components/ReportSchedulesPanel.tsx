@@ -229,6 +229,7 @@ export function ReportSchedulesPanel({
       setPreset('monthly');
       setName(monthly);
       setFrequency('monthly');
+      setReviewed(undefined);
       return `Added schedule “${name.trim()}”.`;
     });
   }
