@@ -1401,6 +1401,13 @@ def check_ui(page, url, password, layouts=False):
     # Keep unfinished adjustments with their original period.
     amount = page.get_by_placeholder("-50.00")
     amount.fill("-15.20")
+    expect(button("Lock period")).to_be_disabled()
+    button("unfinished adjustment").click()
+    expect(amount).to_be_focused()
+    resize(320)
+    assert adjustment_form.evaluate("""form => form.scrollWidth <= form.clientWidth &&
+        new Set([...form.querySelectorAll('input, select, button')].map(el => el.offsetWidth)).size === 1""")
+    resize(1440)
     page.get_by_role("tab", name="October 2026 (open)").click()
     expect(amount).to_have_value("")
     page.get_by_role("tab", name="December 2026 (open)").click()

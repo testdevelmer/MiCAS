@@ -698,6 +698,7 @@ export function AccountingTariffsView({
   }>>({});
   const adjustmentRetries = useRef(new Map<number, { payload: string; key: string }>());
   const adjustmentBusy = useRef(false);
+  const adjustmentAmount = useRef<HTMLInputElement>(null);
   const [adjustmentError, setAdjustmentError] = useState<{ period: number; message: string } | null>(null);
   useUnsavedChanges(mode === 'accounting' && Object.values(adjustmentDrafts).some(draft =>
     !!(draft.amount || draft.reason)), 'billing-adjustments');
@@ -1045,7 +1046,7 @@ export function AccountingTariffsView({
   }
 
   async function handleLockPeriod(periodId: number) {
-    if (!lockReview || !reviewCurrent || locking) return;
+    if (!lockReview || !reviewCurrent || lockDisabled) return;
     setLocking(true);
     setErrorMsg('');
     setNotice('');
@@ -1080,12 +1081,13 @@ export function AccountingTariffsView({
     if (!currentPeriod) return;
     const id = currentPeriod.id;
     setAdjustmentError(null);
+    setLockReview(null);
     setAdjustmentDrafts(prev => ({ ...prev, [id]: { ...(prev[id] ?? adjustment), [field]: value } }));
   }
 
   async function handleCreateAdjustment(e: FormEvent) {
     e.preventDefault();
-    if (!currentPeriod || periodLocked || adjustmentBusy.current || missingDepartment) return;
+    if (!currentPeriod || periodLocked || locking || adjustmentBusy.current || missingDepartment) return;
     const id = currentPeriod.id;
     const amountPhp = Number(adjustment.amount);
     const reason = adjustment.reason.trim();
@@ -1544,7 +1546,9 @@ export function AccountingTariffsView({
     ? { chargeback: chargeback.revision, reconciliation: reconSummary.revision } : null;
   const reviewCurrent = review && lockReview && review.chargeback === lockReview.chargeback &&
     review.reconciliation === lockReview.reconciliation;
-  const lockDisabled = !review || locking || savingAdjustment || applyingMarkup || rerating;
+  const adjustment = (currentPeriod && adjustmentDrafts[currentPeriod.id]) ?? { departmentId: '', amount: '', reason: '' };
+  const unfinishedAdjustment = Boolean(adjustment.amount || adjustment.reason);
+  const lockDisabled = !review || locking || unfinishedAdjustment || savingAdjustment || applyingMarkup || rerating;
   const chargebackState = chargeback ? 'No department chargeback activity recorded for this billing period.'
     : chargebackError ? <div role="alert" className="flex flex-wrap items-center justify-center gap-2 text-red-700 dark:text-red-300">
         {chargebackError}
@@ -1552,7 +1556,6 @@ export function AccountingTariffsView({
           Retry chargeback
         </button>
       </div> : <span role="status">Loading chargeback…</span>;
-  const adjustment = (currentPeriod && adjustmentDrafts[currentPeriod.id]) ?? { departmentId: '', amount: '', reason: '' };
   const { departments } = data;
   const missingDepartment = adjustment.departmentId !== '' &&
     !departments.some(d => String(d.id) === adjustment.departmentId);
@@ -1800,7 +1803,15 @@ export function AccountingTariffsView({
                             <Lock aria-hidden="true" className="w-3.5 h-3.5" />
                             <span>Lock period</span>
                           </button>
-                          {!review && <span className="max-w-xs text-slate-600 dark:text-slate-400">
+                          {unfinishedAdjustment && !savingAdjustment && (
+                            <span className="app-muted max-w-xs">
+                              Add or clear your{' '}
+                              <button type="button" className="underline font-medium"
+                                onClick={() => adjustmentAmount.current?.focus()}>unfinished adjustment</button>{' '}
+                              before locking.
+                            </span>
+                          )}
+                          {!review && !unfinishedAdjustment && <span className="max-w-xs text-slate-600 dark:text-slate-400">
                             {chargebackError ? 'Retry chargeback before locking.' : !chargeback
                               ? 'Waiting for chargeback totals.' : 'Finish carrier review and load the latest summary before locking.'}
                           </span>}
@@ -2393,7 +2404,7 @@ export function AccountingTariffsView({
 
                   {canManageTariffs && (
                     <form
-                      onSubmit={handleCreateAdjustment}
+                      onSubmit={handleCreateAdjustment} aria-label="Billing adjustment"
                       className="p-4 border-t border-[var(--glass-line)] glass-subsurface flex flex-wrap items-end gap-2.5 text-xs"
                     >
                       {adjustmentError?.period === currentPeriod.id && (
@@ -2402,11 +2413,11 @@ export function AccountingTariffsView({
                       {missingDepartment && <p role="alert" className="basis-full text-red-700 dark:text-red-300">
                         The selected department is no longer available. Choose where to apply this adjustment.
                       </p>}
-                      <label className="flex flex-col gap-1 min-w-[130px] max-w-full">
+                      <label className="flex flex-col gap-1 min-w-0 w-full sm:w-auto sm:min-w-[130px] max-w-full">
                         <span className="text-[11px] text-slate-600 dark:text-slate-400">Department</span>
                         <select
                           value={adjustment.departmentId}
-                          disabled={periodLocked || savingAdjustment}
+                          disabled={periodLocked || locking || savingAdjustment}
                           onChange={(e) => updateAdjustment('departmentId', e.target.value)}
                           className="glass-input px-2.5 py-1.5 rounded-[11px] disabled:opacity-60"
                         >
@@ -2422,31 +2433,32 @@ export function AccountingTariffsView({
                           ))}
                         </select>
                       </label>
-                      <label className="flex flex-col gap-1 w-40">
+                      <label className="flex flex-col gap-1 w-full sm:w-48">
                         <span className="text-[11px] text-slate-600 dark:text-slate-400">
                           Amount (PHP, negative for credit)
                         </span>
                         <input
+                          ref={adjustmentAmount}
                           type="number"
                           min={-1000000}
                           max={1000000}
                           step="0.01"
                           required
-                          disabled={periodLocked || savingAdjustment}
+                          disabled={periodLocked || locking || savingAdjustment}
                           placeholder="-50.00"
                           value={adjustment.amount}
                           onChange={(e) => updateAdjustment('amount', e.target.value)}
                           className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
                         />
                       </label>
-                      <label className="flex flex-col gap-1 flex-1 min-w-[160px]">
+                      <label className="flex flex-col gap-1 flex-auto w-full sm:w-auto min-w-[160px]">
                         <span className="text-[11px] text-slate-600 dark:text-slate-400">Reason</span>
                         <input
                           type="text"
                           required
                           minLength={3}
                           maxLength={200}
-                          disabled={periodLocked || savingAdjustment}
+                          disabled={periodLocked || locking || savingAdjustment}
                           placeholder="Reason for the change"
                           value={adjustment.reason}
                           onChange={(e) => updateAdjustment('reason', e.target.value)}
@@ -2455,8 +2467,8 @@ export function AccountingTariffsView({
                       </label>
                       <button
                         type="submit"
-                        disabled={periodLocked || savingAdjustment || missingDepartment}
-                        className="glass-btn-secondary px-3.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
+                        disabled={periodLocked || locking || savingAdjustment || missingDepartment}
+                        className="glass-btn-secondary w-full sm:w-auto px-3.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                       >
                         {savingAdjustment ? 'Adding…' : 'Add'}
                       </button>
