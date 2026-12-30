@@ -20,7 +20,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError, apiDownload, apiFetch, setAuthToken } from '../lib/api.ts';
 import { formatServerTime } from '../lib/date.ts';
 import { MIVB_SMDR_GOLDEN_RULES } from '../lib/mivbGuidelines.ts';
@@ -245,7 +245,10 @@ export function AdminLinuxView({
   const [role, setRole] = useState<UserRole>('Billing Administrator');
   const [newDepartment, setNewDepartment] = useState<AccessDepartment>();
   const departmentId = newDepartment ? String(newDepartment.id) : '';
-  const departmentsById = new Map((data?.departments ?? []).map(d => [d.id, d]));
+  const departmentsById = useMemo(
+    () => new Map((data?.departments ?? []).map(d => [d.id, d])),
+    [data?.departments],
+  );
   const newDepartmentStale = !!newDepartment && newDepartment.revision !== departmentsById.get(newDepartment.id)?.revision;
   function departmentName(id?: number | null) {
     const department = id && departmentsById.get(id);
@@ -598,7 +601,7 @@ export function AdminLinuxView({
               delete next[id];
               setDepartmentDrafts(next);
             }}>Use latest</button>
-            <button type="button" disabled={changingAccess || !proposed} className="underline disabled:opacity-50" onClick={() => {
+            <button type="button" disabled={changingAccess || !proposed || proposed.id === department_id} className="underline disabled:opacity-50" onClick={() => {
               if (proposed) setDepartmentDrafts({ ...departmentDrafts, [id]: {
                 department: proposed, original: department_id ?? null, accessRevision: operator.accessRevision,
               } });
