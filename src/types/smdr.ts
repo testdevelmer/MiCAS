@@ -245,6 +245,7 @@ export interface AuditLogActorOption {
 }
 
 export interface AuditLogResponse {
+  throughId: number;
   items: AuditLogEntry[];
   total: number;
   page: number;

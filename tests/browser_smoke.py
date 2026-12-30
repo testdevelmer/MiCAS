@@ -31,6 +31,9 @@ db.exec(`
   UPDATE pbx_systems SET site_id = (SELECT id FROM sites WHERE site_code='BRANCH') WHERE system_id='099';
   UPDATE report_schedules SET enabled = 0;
   INSERT INTO audit_logs(username,action,entity_type,details) VALUES ('all','UPDATE','users','Single operator event');
+  WITH RECURSIVE counts(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM counts WHERE n<31)
+  INSERT INTO audit_logs(username,action,entity_type,details)
+    SELECT 'demo','UPDATE','users','Paging event '||n FROM counts;
   INSERT INTO tariff_plans (name) VALUES ('Alternate plan');
   INSERT INTO saved_reports (owner_id, name, report_type, filters_json)
     SELECT id, 'Damaged template', 'detailed_calls', '{broken' FROM users WHERE username = 'demo';
@@ -1654,6 +1657,13 @@ def check_ui(page, url, password, layouts=False):
     operators = page.get_by_label("Filter by operator")
     totals = page.get_by_role("button", name=re.compile("^Total events"))
     expect(totals).to_have_attribute("aria-pressed", "true")
+    next_page = button("Next audit page")
+    expect(next_page).to_be_enabled()
+    with page.expect_response("**/audit-logs?*") as second_page:
+        next_page.press("Enter")
+    assert second_page.value.ok and "throughId=" in second_page.value.url
+    expect(page.get_by_role("region", name="Audit events table")).to_be_focused()
+    expect(page.get_by_text(re.compile("Showing .*Page 2 of"))).to_be_visible()
     operators.select_option("all")
     expect(totals).to_have_attribute("aria-pressed", "false")
     expect(events_table.get_by_text("Single operator event")).to_be_visible()
@@ -1668,8 +1678,9 @@ def check_ui(page, url, password, layouts=False):
     # A completed export must not restore the previous filter.
     pending = []
     page.route("**/audit-logs/export?*", lambda route: pending.append(route), times=1)
-    with page.expect_request("**/audit-logs/export?*"):
+    with page.expect_request("**/audit-logs/export?*") as export_request:
         button("Export CSV").click()
+    assert "throughId=" in export_request.value.url
     page.get_by_label("Filter by module category").select_option("auth")
     expect(page.get_by_text("LOGIN", exact=True).first).to_be_visible()
     with page.expect_download() as audit:

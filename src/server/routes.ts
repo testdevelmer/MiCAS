@@ -9944,6 +9944,7 @@ const AUDIT_CATEGORY_FILTERS: Record<string, string> = {
 };
 
 function parseAuditQueryFilters(req: Request, res: Response): {
+  throughId: number;
   contextWhereSql: string;
   contextParams: unknown[];
   whereSql: string;
@@ -9954,7 +9955,7 @@ function parseAuditQueryFilters(req: Request, res: Response): {
   usernameFilter: string;
 } | null {
   // Repeated or structured filters must never silently expand a CSV or list.
-  for (const key of ['scope', 'category', 'username', 'startDate', 'endDate', 'search', 'excludeLogins']) {
+  for (const key of ['scope', 'category', 'username', 'startDate', 'endDate', 'search', 'excludeLogins', 'throughId']) {
     const value = req.query[key];
     if (value !== undefined && typeof value !== 'string') {
       res.status(400).json({ error: `Provide a single value for ${key}.` });
@@ -9995,14 +9996,22 @@ function parseAuditQueryFilters(req: Request, res: Response): {
     return null;
   }
 
-  const contextWhere: string[] = ['1=1'];
-  const contextParams: unknown[] = [];
+  // New events, including the export itself, must not shift pages already under review.
+  const latest = db.prepare('SELECT COALESCE(MAX(id), 0) FROM audit_logs').pluck().get() as number;
+  const requested = req.query.throughId === undefined ? latest : parseNonNegativeInt(req.query.throughId);
+  if (requested === null) {
+    res.status(400).json({ error: 'Invalid audit event cutoff.' });
+    return null;
+  }
+  const throughId = Math.min(latest, requested);
+  const contextWhere = ['al.id <= ?'];
+  const contextParams: unknown[] = [throughId];
   if (startDate !== '') {
-    contextWhere.push('substr(al.created_at, 1, 10) >= ?');
+    contextWhere.push('al.created_at >= ?');
     contextParams.push(startDate);
   }
-  if (endDate !== '') {
-    contextWhere.push('substr(al.created_at, 1, 10) <= ?');
+  if (endDate !== '' && endDate !== '9999-12-31') {
+    contextWhere.push("al.created_at < date(?, '+1 day')");
     contextParams.push(endDate);
   }
   if (rawCategory !== 'all') {
@@ -10042,6 +10051,7 @@ function parseAuditQueryFilters(req: Request, res: Response): {
   }
 
   return {
+    throughId,
     contextWhereSql: contextWhere.join(' AND '),
     contextParams,
     whereSql: where.join(' AND '),
@@ -10151,10 +10161,11 @@ apiRouter.get('/audit-logs', requireAuth, requireRole('System Administrator', 'A
               COUNT(*) as eventCount
        FROM audit_logs al
        LEFT JOIN users u ON u.username = TRIM(al.username)
+       WHERE al.id <= ?
        GROUP BY TRIM(al.username)
        ORDER BY eventCount DESC, username ASC`
     )
-    .all() as Array<{
+    .all(filters.throughId) as Array<{
     username: string;
     fullName: string | null;
     role: UserRole | null;
@@ -10170,6 +10181,7 @@ apiRouter.get('/audit-logs', requireAuth, requireRole('System Administrator', 'A
     items,
     total,
     page: clampedPage,
+    throughId: filters.throughId,
     limit,
     currentUsername,
     summary: {

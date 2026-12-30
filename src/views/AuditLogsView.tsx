@@ -38,6 +38,8 @@ const CATEGORY_OPTIONS: Array<{ value: string; label: string }> = [
 export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
   const [items, setItems] = useState<AuditLogEntry[]>([]);
   const [total, setTotal] = useState(0);
+  const results = useRef<HTMLDivElement>(null);
+  const [throughId, setThroughId] = useState<number>();
   const [page, setPage] = useState(1);
   const [summary, setSummary] = useState<AuditLogResponse['summary']>({
     totalEvents: 0,
@@ -71,11 +73,12 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
     return () => clearTimeout(timer);
   }, [search]);
 
-  function buildFilterQuery(targetPage?: number) {
+  function buildFilterQuery(targetPage?: number, fresh = false) {
     const qs = new URLSearchParams({
       scope,
       category,
     });
+    if (!fresh && throughId !== undefined) qs.set('throughId', String(throughId));
     if (targetPage !== undefined) {
       qs.set('page', String(targetPage));
       qs.set('limit', '30');
@@ -88,17 +91,19 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
     return qs;
   }
 
-  async function loadAuditLogs(targetPage = page) {
+  async function loadAuditLogs(targetPage = page, fresh = false) {
     const seq = ++loadSeqRef.current;
     listRequest.current?.abort();
     const controller = new AbortController();
     listRequest.current = controller;
+    if (fresh) setThroughId(undefined);
     setLoading(true);
     setErrorMsg('');
     try {
-      const qs = buildFilterQuery(targetPage);
+      const qs = buildFilterQuery(targetPage, fresh);
       const res = await apiFetch<AuditLogResponse>(`/api/v1/audit-logs?${qs}`, { signal: controller.signal });
       if (seq !== loadSeqRef.current) return;
+      setThroughId(res.throughId);
       setItems(res.items);
       setTotal(res.total);
       setPage(res.page);
@@ -121,7 +126,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
   }
 
   useEffect(() => {
-    loadAuditLogs(1);
+    loadAuditLogs(1, true);
     return () => {
       loadSeqRef.current++;
       listRequest.current?.abort();
@@ -138,8 +143,6 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
       const qs = buildFilterQuery();
       const stamp = localIsoDate();
       await apiDownload(`/api/v1/audit-logs/export?${qs}`, `smdr-audit-logs-${stamp}.csv`);
-      // A download can finish after the operator changes filters or pages.
-      if (exportSeq === loadSeqRef.current) await loadAuditLogs(page);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unable to download CSV.';
       setExportError(exportSeq === loadSeqRef.current
@@ -148,6 +151,12 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
     } finally {
       setExporting(false);
     }
+  }
+
+  function goToAuditPage(targetPage: number) {
+    results.current?.focus({ preventScroll: true });
+    results.current?.scrollIntoView({ block: 'start' });
+    void loadAuditLogs(targetPage);
   }
 
   function handleResetFilters() {
@@ -186,7 +195,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => loadAuditLogs(page)}
+            onClick={() => loadAuditLogs(1, true)}
             disabled={filtersPending}
             className="glass-btn-secondary p-2 shrink-0 disabled:opacity-60"
             title="Refresh audit logs"
@@ -368,7 +377,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
                   if (debouncedSearch !== search) {
                     setDebouncedSearch(search);
                   } else {
-                    loadAuditLogs(1);
+                    loadAuditLogs(1, true);
                   }
                 }
               }}
@@ -468,7 +477,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
 
       {/* Audit Event Table */}
       <div className="glass-panel overflow-hidden @container">
-        <div tabIndex={0} role="region" aria-label="Audit events table" className="overflow-x-auto">
+        <div ref={results} tabIndex={0} role="region" aria-label="Audit events table" className="scroll-mt-24 overflow-x-auto">
           <table aria-label="Audit events" aria-busy={loading} className="w-full text-xs @max-[850px]:block">
             <thead className="@max-[850px]:sr-only glass-subsurface border-b text-slate-600 dark:text-slate-400">
               <tr>
@@ -541,16 +550,18 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
         </div>
 
         <div className="px-4 py-3 border-t border-slate-200/60 dark:border-white/10 flex flex-wrap gap-2 items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-          <span className="tabular-nums">
+          <span role="status" className="tabular-nums">
             {loading ? 'Loading audit events…' : summaryLoaded ? (
-              <>Showing {items.length} of {total.toLocaleString()} audit events · Page {page} of {totalPages}</>
+              <>Showing {items.length} of {total.toLocaleString()} audit events · Page {page} of {totalPages}
+                {!!throughId && <span className="block">Through event #{throughId} · Refresh for newer events</span>}
+              </>
             ) : null}
           </span>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               disabled={filtersPending || page <= 1}
-              onClick={() => loadAuditLogs(page - 1)}
+              onClick={() => goToAuditPage(page - 1)}
               className="glass-btn-secondary p-2.5 disabled:opacity-40"
               aria-label="Previous audit page"
             >
@@ -559,7 +570,7 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
             <button
               type="button"
               disabled={filtersPending || page >= totalPages}
-              onClick={() => loadAuditLogs(page + 1)}
+              onClick={() => goToAuditPage(page + 1)}
               className="glass-btn-secondary p-2.5 disabled:opacity-40"
               aria-label="Next audit page"
             >

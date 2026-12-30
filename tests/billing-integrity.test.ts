@@ -1045,3 +1045,37 @@ it('compares plan history, settings and controller and trunk assignments at writ
   expect(await read()).toBeUndefined();
   expect(db.pragma('foreign_key_check')).toEqual([]);
 });
+
+it('keeps audit pages, summary, actors and CSV aligned while additional events arrive', async () => {
+  const insert = db.prepare("INSERT INTO audit_logs(username,action,entity_type,details,created_at) VALUES (?, 'UPDATE', 'users', ?, ?)");
+  for (let n = 0; n < 20; n++) {
+    insert.run('original', 'AuditSeries ' + n, n ? '2026-02-28T23:59:59.999Z' : '2026-02-01 00:00:00');
+  }
+  insert.run('outside', 'AuditSeries excluded', '2026-03-01 00:00:00');
+  const query = '?search=AuditSeries&limit=10&startDate=2026-02-01&endDate=2026-02-28';
+  const first = await request('/audit-logs' + query);
+  expect(first.total).toBe(20);
+  insert.run('later', 'AuditSeries new', '2026-02-28T23:59:59.999Z');
+  const fixed = query + '&throughId=' + first.throughId;
+  const second = await request('/audit-logs' + fixed + '&page=2');
+  expect(new Set([...first.items, ...second.items].map(item => item.id)).size).toBe(20);
+  expect(second.summary).toEqual(first.summary);
+  expect(second.actors).toEqual(first.actors);
+  expect(second.total).toBe(20);
+  const headers = { Authorization: 'Bearer ' + admin };
+  const csv = await fetch(base + '/audit-logs/export' + fixed, { headers }).then(r => r.text());
+  expect(csv.match(/AuditSeries/g)).toHaveLength(20);
+  expect(csv).toContain('AuditSeries 0');
+  expect(csv).not.toMatch(/AuditSeries (new|excluded)/);
+  expect((await request('/audit-logs' + query)).total).toBe(21);
+  expect((await request('/audit-logs?throughId=0')).total).toBe(0);
+});
+
+it('rejects malformed or ambiguous event cutoffs on both audit endpoints', async () => {
+  const headers = { Authorization: 'Bearer ' + admin };
+  for (const path of ['/audit-logs', '/audit-logs/export']) {
+    for (const value of ['-1', '', '3&throughId=4', '1.5', '9007199254740992']) {
+      expect((await fetch(base + path + '?throughId=' + value, { headers })).status).toBe(400);
+    }
+  }
+});
