@@ -234,6 +234,7 @@ function initializeSchema(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_raw_smdr_pbx_received ON raw_smdr_records(pbx_id, received_at);
     CREATE INDEX IF NOT EXISTS idx_raw_smdr_status ON raw_smdr_records(parse_status);
+    CREATE INDEX IF NOT EXISTS idx_raw_smdr_source ON raw_smdr_records(source_type, id);
     CREATE INDEX IF NOT EXISTS idx_raw_smdr_pbx_source ON raw_smdr_records(pbx_id, source_type, id);
     CREATE INDEX IF NOT EXISTS idx_raw_smdr_pbx_checksum ON raw_smdr_records(pbx_id, source_checksum);
 
@@ -262,6 +263,7 @@ function initializeSchema(db: Database.Database): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE INDEX IF NOT EXISTS idx_smdr_review_order ON smdr_parse_errors(resolved, id DESC);
     CREATE INDEX IF NOT EXISTS idx_smdr_parse_errors_raw ON smdr_parse_errors(raw_record_id, resolved, id);
 
     CREATE TABLE IF NOT EXISTS departments (

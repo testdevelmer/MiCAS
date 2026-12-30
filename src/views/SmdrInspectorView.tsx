@@ -50,6 +50,8 @@ interface QuarantineError {
 }
 
 interface RawRecord {
+  error_code: string | null;
+  error_message: string | null;
   id: number;
   pbx_name: string;
   received_at: string;
@@ -115,6 +117,7 @@ export function SmdrInspectorView({
   };
   const subTab = resolveInspectorTab(routeTab);
   const siteId = siteFilter === 'all' ? undefined : Number(siteFilter);
+  const [loadedTab, setLoadedTab] = useState<InspectorTabId | null>(null);
   const [loadedSite, setLoadedSite] = useState<string | null>(null);
   const [failedPage, setFailedPage] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -225,18 +228,20 @@ export function SmdrInspectorView({
     const sequence = ++loadSequence.current;
     setLoading(true);
     setErrorMsg('');
-    const query = new URLSearchParams({ page: String(page) });
+    const view = subTab === 'quarantine' || subTab === 'raw' ? subTab : 'summary';
+    const query = new URLSearchParams({ page: String(page), view });
     if (siteId) query.set('siteId', String(siteId));
     try {
       const [errRes, profRes] = await Promise.all([
         apiFetch<{ errors: QuarantineError[]; rawRecords: RawRecord[]; pagination: QuarantinePage; controllers: ControllerOption[] }>(`/api/v1/smdr/errors?${query}`, { signal: controller.signal }),
-        apiFetch<{ profiles: ProfileSpec[] }>('/api/v1/smdr/profiles', { signal: controller.signal }),
+        subTab === 'import' ? null : apiFetch<{ profiles: ProfileSpec[] }>('/api/v1/smdr/profiles', { signal: controller.signal }),
       ]);
       if (controller.signal.aborted || sequence !== loadSequence.current) return;
       setErrors(errRes.errors);
       setPagination(errRes.pagination);
       setRawRecords(errRes.rawRecords);
-      setProfiles(profRes.profiles);
+      if (profRes) setProfiles(profRes.profiles);
+      setLoadedTab(subTab);
       setFailedPage(null);
       setLoadedSite(siteFilter);
       setControllers(errRes.controllers);
@@ -294,7 +299,7 @@ export function SmdrInspectorView({
     if (revision && subTab !== 'stream') void loadData(loadedSite === siteFilter ? pagination.page : 1);
   }, [revision]);
 
-  const dataReady = !loading && loadedSite === siteFilter;
+  const dataReady = !loading && loadedSite === siteFilter && loadedTab === subTab;
 
   useLayoutEffect(() => {
     if (subTab !== 'raw' || !dataReady) return;
@@ -556,9 +561,6 @@ export function SmdrInspectorView({
 
   const activeSpec = profiles.find((p) => p.code === selectedProfile) ?? profiles[0] ?? null;
   const selectedRaw = rawRecords.find((r) => r.id === selectedRawId) ?? rawRecords[0] ?? null;
-  const selectedRawError = selectedRaw
-    ? errors.find((e) => e.raw_record_id === selectedRaw.id && !e.resolved) ?? null
-    : null;
   const inspectProfileCode =
     rawInspectProfile || selectedRaw?.detected_profile || selectedProfile;
   const inspectSpec =
@@ -728,10 +730,10 @@ export function SmdrInspectorView({
                   </div>
                 </div>
 
-                {selectedRawError && (
+                {selectedRaw.error_code && (
                   <div className="glass-subsurface border border-amber-500/30 rounded-[12px] px-3 py-2 text-xs text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2 shrink-0">
                     <span>
-                      <strong>{selectedRawError.error_code}:</strong> {selectedRawError.error_message}
+                      <strong>{selectedRaw.error_code}:</strong> {selectedRaw.error_message}
                     </span>
                     {inspectSpec?.code !== 'mivb_level2_207' && (
                       <button

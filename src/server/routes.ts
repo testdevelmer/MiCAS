@@ -3262,6 +3262,11 @@ apiRouter.get('/smdr/errors', requireAuth, requireSmdrDiagnostics, (req, res) =>
     res.status(400).json({ error: 'Invalid siteId query parameter' });
     return;
   }
+  const view = req.query.view ?? 'all';
+  if (view !== 'all' && view !== 'summary' && view !== 'raw' && view !== 'quarantine') {
+    res.status(400).json({ error: 'Invalid inspector view.' });
+    return;
+  }
   const requestedPage = req.query.page === undefined ? 1 : parsePositiveInt(req.query.page);
   if (!requestedPage) {
     res.status(400).json({ error: 'Invalid quarantine page.' });
@@ -3278,16 +3283,21 @@ apiRouter.get('/smdr/errors', requireAuth, requireSmdrDiagnostics, (req, res) =>
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const page = Math.min(requestedPage, pages);
   const controllers = inspectorControllers(siteId);
-  const errors = quarantineRows(controllers, `${siteWhere} ORDER BY e.resolved ASC, e.id DESC LIMIT ? OFFSET ?`,
-    [...params, pageSize, (page - 1) * pageSize]);
-  const rawRecords = db
-    .prepare(
-      `SELECT r.*, p.name as pbx_name
-       FROM raw_smdr_records r JOIN pbx_systems p ON p.id = r.pbx_id
-       ${siteWhere}
-       ORDER BY r.id DESC LIMIT 60`
-    )
-    .all(...params);
+  const errors = view === 'all' || view === 'quarantine'
+    ? quarantineRows(controllers, `${siteWhere} ORDER BY e.resolved ASC, e.id DESC LIMIT ? OFFSET ?`,
+      [...params, pageSize, (page - 1) * pageSize])
+    : [];
+  const rawRecords = view === 'all' || view === 'raw' ? db.prepare(
+    `SELECT r.*, p.name AS pbx_name, err.error_code, err.error_message
+     FROM raw_smdr_records r JOIN pbx_systems p ON p.id = r.pbx_id
+     LEFT JOIN smdr_parse_errors err ON err.id = (
+       SELECT e.id FROM smdr_parse_errors e
+       WHERE e.raw_record_id = r.id AND e.resolved = 0 AND e.pbx_id = r.pbx_id
+       ORDER BY e.id DESC LIMIT 1
+     )
+     ${siteWhere}
+     ORDER BY r.id DESC LIMIT 60`
+  ).all(...params) : [];
   res.json({ errors, rawRecords, controllers, pagination: { page, pages, total, unresolved } });
 });
 
@@ -3312,7 +3322,17 @@ apiRouter.get('/smdr/stream', requireAuth, requireSmdrDiagnostics, (req, res) =>
     res.status(400).json({ error: 'Invalid capture source' });
     return;
   }
-  const limit = Math.min(120, Math.max(10, parsePositiveInt(req.query.limit) ?? 60));
+  const requestedLimit = req.query.limit === undefined ? 60 : parsePositiveInt(req.query.limit);
+  if (!requestedLimit) {
+    res.status(400).json({ error: 'Invalid capture limit.' });
+    return;
+  }
+  const { includeStorage = '1' } = req.query;
+  if (includeStorage !== '0' && includeStorage !== '1') {
+    res.status(400).json({ error: 'Invalid storage option.' });
+    return;
+  }
+  const limit = Math.min(120, Math.max(10, requestedLimit));
   const conds: string[] = [];
   const params: unknown[] = [];
   if (siteId) {
@@ -3411,7 +3431,8 @@ apiRouter.get('/smdr/stream', requireAuth, requireSmdrDiagnostics, (req, res) =>
      FROM pbx_systems p ${siteId ? 'WHERE p.site_id = ?' : ''} ORDER BY p.name, p.id`
   ).all(...(siteId ? [siteId] : [])) as SmdrLiveController[];
 
-  const { spoolSizeBytes, spoolFiles } = getSpoolStorageStats();
+  // Live verification polls frequently and does not display filesystem statistics.
+  const storage = includeStorage === '1' ? getSpoolStorageStats() : {};
 
   const collectorSummary = {
     total: controllers.length,
@@ -3423,8 +3444,7 @@ apiRouter.get('/smdr/stream', requireAuth, requireSmdrDiagnostics, (req, res) =>
     lines,
     latestId,
     controllers,
-    spoolSizeBytes,
-    spoolFiles,
+    ...storage,
     collectorSummary,
     simulator: getSimulatorStatus(),
   });

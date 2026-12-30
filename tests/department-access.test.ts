@@ -212,7 +212,17 @@ it('pages quarantine results within the selected site and keeps older entries re
   const page1 = await admin.json('/smdr/errors?siteId=1');
   expect(page1.pagination).toEqual({ page: 1, pages: 2, total: 105, unresolved: 105 });
   expect(page1.errors).toHaveLength(100);
-  const page2 = await admin.json('/smdr/errors?siteId=1&page=2');
+  const summary = await admin.json('/smdr/errors?view=summary&siteId=1');
+  expect(summary).toMatchObject({ rawRecords: [], errors: [], pagination: page1.pagination });
+  expect(summary.controllers.length).toBeGreaterThan(0);
+  expect((await admin.request('/smdr/errors?view=bogus')).status).toBe(400);
+  const raw = await admin.json('/smdr/errors?view=raw&siteId=1&page=2');
+  expect(raw.errors).toEqual([]);
+  expect(raw.rawRecords[0]).toMatchObject({
+    id: page1.errors[0].raw_record_id, error_code: page1.errors[0].error_code, error_message: page1.errors[0].error_message,
+  });
+  const page2 = await admin.json('/smdr/errors?siteId=1&page=2&view=quarantine');
+  expect(page2.rawRecords).toEqual([]);
   expect(page2.errors.map((e: { raw_text: string }) => e.raw_text))
     .toEqual(['fragment-4', 'fragment-3', 'fragment-2', 'fragment-1', 'fragment-0']);
   expect((await admin.json('/smdr/errors?siteId=999&page=2')).pagination)
@@ -385,7 +395,10 @@ it('limits capture data, controller options and live totals to the selected site
     expect((await admin.json('/smdr/stream?pbxId=1&siteId=' + site)).lines).toEqual([]);
     expect((await admin.json('/smdr/errors?siteId=' + site)).controllers).toMatchObject([{ id: pbx }]);
     expect((await admin.json('/smdr/stream?siteId=99999')).collectorSummary).toEqual({ total: 0, connected: 0, enabled: 0 });
-    for (const query of ['siteId=bad', 'pbxId=1&pbxId=2', 'sinceId=1&sinceId=2', 'source=typo']) {
+    expect(snapshot).toHaveProperty('spoolFiles');
+    expect(await admin.json('/smdr/stream?includeStorage=0')).not.toHaveProperty('spoolFiles');
+    for (const query of ['siteId=bad', 'pbxId=1&pbxId=2', 'sinceId=1&sinceId=2', 'source=typo',
+      'limit=bad', 'limit=0', 'limit=10&limit=20', 'includeStorage=no']) {
       expect((await admin.request('/smdr/stream?' + query)).status).toBe(400);
     }
     expect((await admin.request('/smdr/import', { content: 'no target' })).status).toBe(400);
