@@ -735,3 +735,58 @@ it('rejects ambiguous delivery filters instead of returning unrelated rows', asy
   }
   expect(await (await list('channel=all&status=all&eventType=all&page=9')).json()).toMatchObject({ total: 1, page: 1 });
 });
+
+it('rechecks a webhook after asynchronous resolution and before sending', async () => {
+  const id = db.prepare("INSERT INTO notification_webhooks(name,url) VALUES ('Ops','https://example.invalid')").run().lastInsertRowid;
+  const queued = notifyCollectorEvent(pbxId, 'disconnected', 'offline')[0];
+  const webhook = vi.fn(async () => ({ status: 200, ok: true }));
+  setNotificationTransportsForTest({ webhook });
+  const sending = processDeliveryById(queued);
+  db.prepare('UPDATE notification_webhooks SET enabled=0 WHERE id=?').run(id);
+  expect(await sending).toMatchObject({ status: 'retrying' });
+  expect(webhook).not.toHaveBeenCalled();
+});
+
+it('detaches restored queue entries for unsubscribed events while retaining active subscriptions', async () => {
+  const id = db.prepare("INSERT INTO notification_webhooks(name,url) VALUES ('Ops','https://example.invalid')").run().lastInsertRowid;
+  const stale = notifyCollectorEvent(pbxId, 'disconnected', 'offline')[0];
+  const [kept] = enqueueEventNotifications(testAlert);
+  const webhook = vi.fn(async () => ({ status: 200, ok: true }));
+  setNotificationTransportsForTest({ webhook });
+  db.prepare('UPDATE notification_webhooks SET events_json=? WHERE id=?').run('["alert"]', id);
+  expect(await processDeliveryById(stale)).toMatchObject({ status: 'failed', webhook_id: null });
+  expect(webhook).not.toHaveBeenCalled();
+  await expect(retryDeliveryManually(stale)).rejects.toMatchObject({ status: 409 });
+  expect(await processDeliveryById(kept)).toMatchObject({ status: 'sent' });
+  expect(webhook).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['channel', 'unknown'],
+  ['payload_json', '{invalid'],
+  ['payload_json', '{}'],
+  ['payload_json', JSON.stringify(testAlert)],
+  ['target', 'bad-address'],
+])('permanently rejects malformed queue data in %s (%s)', async (column, value) => {
+  const id = queueMail('team@example.invalid');
+  db.prepare(`UPDATE notification_deliveries SET ${column}=? WHERE id=?`).run(value, id);
+  const smtp = vi.fn(async () => {});
+  setNotificationTransportsForTest({ smtp });
+  expect(await processDeliveryById(id)).toMatchObject({
+    status: 'failed', sent_at: null, retired_at: expect.any(String), attempts: 0,
+  });
+  await expect(retryDeliveryManually(id)).rejects.toMatchObject({ status: 409 });
+  expect(await processDueNotificationDeliveries()).toBe(0);
+  expect(smtp).not.toHaveBeenCalled();
+});
+
+it('does not expose installation paths when a scheduled attachment is gone', async () => {
+  const id = queueMail('team@example.invalid');
+  db.prepare("UPDATE notification_deliveries SET attachment_filename='removed.csv' WHERE id=?").run(id);
+  const smtp = vi.fn(async () => {});
+  setNotificationTransportsForTest({ smtp });
+  const result = await processDeliveryById(id);
+  expect(result?.last_error).toContain('Report attachment unavailable');
+  expect(result?.last_error).not.toContain(dir);
+  expect(smtp).not.toHaveBeenCalled();
+});

@@ -88,14 +88,15 @@ export interface NotificationDeliveryRow {
   updated_at: string;
 }
 
-export interface NotificationPayload {
-  eventType: NotificationEventType;
-  title: string;
-  severity: 'info' | 'warning' | 'critical';
-  message: string;
-  occurredAt: string;
-  details?: Record<string, string | number | boolean | null>;
-}
+const notificationPayload = z.object({
+  eventType: z.enum(['report', 'alert', 'collector', 'test']),
+  title: z.string(),
+  severity: z.enum(['info', 'warning', 'critical']),
+  message: z.string(),
+  occurredAt: z.string().min(1),
+  details: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
+});
+export type NotificationPayload = z.infer<typeof notificationPayload>;
 
 const DEFAULT_MAX_ATTEMPTS = 3;
 const RETRY_BACKOFF_SECONDS = [30, 120, 600];
@@ -306,16 +307,18 @@ function checkWebhookRevision(row: WebhookRow, expected?: string) {
   }
 }
 
-function mapWebhookRow(row: WebhookRow, editable = true): WebhookPublic {
-  let events: NotificationEventType[] = ['alert', 'collector', 'report'];
+function webhookEvents(row: WebhookRow): NotificationEventType[] {
   try {
-    const parsed = JSON.parse(row.events_json);
-    if (Array.isArray(parsed)) {
-      events = parsed.filter((e): e is NotificationEventType => e === 'report' || e === 'alert' || e === 'collector');
-    }
+    const parsed: unknown = JSON.parse(row.events_json);
+    return Array.isArray(parsed) ? parsed.filter((e): e is NotificationEventType =>
+      e === 'report' || e === 'alert' || e === 'collector') : [];
   } catch {
-    events = [];
+    return [];
   }
+}
+
+function mapWebhookRow(row: WebhookRow, editable = true): WebhookPublic {
+  const events = webhookEvents(row);
   const hasStoredSecret = Boolean(decryptSecret(row.signing_secret_enc));
   const hasEnvSecret = Boolean(process.env.SMDR_WEBHOOK_SECRET?.trim());
   const secretSource: WebhookPublic['secretSource'] = hasStoredSecret ? 'stored'
@@ -821,8 +824,21 @@ function postPinnedWebhook(
 }
 
 async function sendViaWebhook(row: WebhookRow, deliveryId: number, payload: NotificationPayload): Promise<number> {
-  const secret = getWebhookSigningSecret(row);
-  const target = webhookTransportOverride ? null : await resolveValidatedWebhookTarget(row.url);
+  const transport = webhookTransportOverride;
+  const target = await (transport ? null : resolveValidatedWebhookTarget(row.url));
+  // DNS can outlive an edit or removal. Recheck the queued destination after
+  // the await, with no asynchronous work between this check and dispatch.
+  const current = db.prepare(`SELECT w.* FROM notification_webhooks w
+    JOIN notification_deliveries d ON d.webhook_id=w.id
+    WHERE d.id=? AND d.retired_at IS NULL AND w.id=?`).get(deliveryId, row.id) as WebhookRow | undefined;
+  if (!current) throw new Error('Webhook destination no longer available.');
+  if (payload.eventType !== 'test' && !webhookEvents(current).includes(payload.eventType)) {
+    retireWebhookDeliveries(current.id, 'Delivery stopped because the event subscription was removed.',
+      [...webhookEvents(current), 'test']);
+    throw new Error('Webhook subscription removed.');
+  }
+  checkWebhookRevision(current, webhookRevision(row));
+  const secret = getWebhookSigningSecret(current);
   const bodyObj = buildWebhookBody(row.format, payload);
   const bodyText = JSON.stringify(bodyObj);
   const headers: Record<string, string> = {
@@ -835,8 +851,8 @@ async function sendViaWebhook(row: WebhookRow, deliveryId: number, payload: Noti
     headers['X-MiCAS-Signature'] = signWebhookBody(bodyText, secret);
   }
 
-  if (webhookTransportOverride) {
-    const res = await webhookTransportOverride({ url: row.url, headers, body: bodyText });
+  if (transport) {
+    const res = await transport({ url: row.url, headers, body: bodyText });
     if (!res.ok) {
       throw Object.assign(new Error(`Webhook returned HTTP ${res.status}.`), { statusCode: res.status });
     }
@@ -880,14 +896,7 @@ export function enqueueDelivery(opts: {
 
 function getEnabledWebhooksForEvent(eventType: NotificationEventType): WebhookRow[] {
   const rows = db.prepare('SELECT * FROM notification_webhooks WHERE enabled = 1 ORDER BY id ASC').all() as WebhookRow[];
-  return rows.filter((row) => {
-    try {
-      const events = JSON.parse(row.events_json);
-      return Array.isArray(events) && events.includes(eventType);
-    } catch {
-      return false;
-    }
-  });
+  return rows.filter(row => webhookEvents(row).includes(eventType));
 }
 
 function maskUrlTarget(rawUrl: string): string {
@@ -1022,6 +1031,25 @@ function isRetiredDelivery(row: NotificationDeliveryRow): boolean {
   return true;
 }
 
+function invalidDelivery(id: number, reason: string) {
+  // Permanent queue errors cannot be fixed by retrying the same stored data.
+  return db.prepare(`UPDATE notification_deliveries SET status='failed', retired_at=datetime('now'),
+    updated_at=datetime('now'), response_code=NULL, last_error=? WHERE id=? RETURNING *`)
+    .get(reason, id) as NotificationDeliveryRow;
+}
+
+async function readReportAttachment(filename: string) {
+  if (path.basename(filename) !== filename || filename.includes('\\')) throw new Error('Invalid report attachment name.');
+  const file = path.resolve(REPORTS_DIR, filename);
+  if (path.dirname(file) !== path.resolve(REPORTS_DIR)) throw new Error('Invalid report attachment path.');
+  try {
+    if ((await lstat(file)).isFile()) return { filename, content: await readFile(file) };
+  } catch {
+    // The filesystem error includes the installation path. Keep it out of the delivery log.
+  }
+  throw new Error('Report attachment unavailable. Check the export archive before retrying.');
+}
+
 async function deliver(deliveryId: number): Promise<NotificationDeliveryRow | null> {
   if (inFlightDeliveries.has(deliveryId)) {
     return (db.prepare('SELECT * FROM notification_deliveries WHERE id = ?').get(deliveryId) as NotificationDeliveryRow | undefined) ?? null;
@@ -1036,32 +1064,29 @@ async function deliver(deliveryId: number): Promise<NotificationDeliveryRow | nu
 
   inFlightDeliveries.add(deliveryId);
   try {
+    if (!['smtp', 'sendmail', 'webhook'].includes(row.channel)) {
+      return invalidDelivery(deliveryId, 'Unsupported delivery channel.');
+    }
+    if (row.channel !== 'webhook' && !isSingleEmailAddress(row.target)) {
+      return invalidDelivery(deliveryId, 'Invalid delivery recipient.');
+    }
     let payload: NotificationPayload;
     try {
-      payload = JSON.parse(row.payload_json) as NotificationPayload;
+      payload = notificationPayload.parse(JSON.parse(row.payload_json));
     } catch {
-      db.prepare(
-        "UPDATE notification_deliveries SET status = 'failed', attempts = attempts + 1, last_error = 'Corrupted delivery payload.', updated_at = datetime('now') WHERE id = ?"
-      ).run(deliveryId);
-      return db.prepare('SELECT * FROM notification_deliveries WHERE id = ?').get(deliveryId) as NotificationDeliveryRow;
+      return invalidDelivery(deliveryId, 'Corrupted delivery payload.');
+    }
+    if (payload.eventType !== row.event_type) {
+      return invalidDelivery(deliveryId, 'Delivery event does not match the stored payload.');
     }
 
   let attachment: { filename: string; content: Buffer } | undefined;
   try {
     if (row.attachment_filename) {
-      const reportsRoot = path.resolve(REPORTS_DIR);
-      const safePath = path.resolve(reportsRoot, path.basename(row.attachment_filename));
-      if (!safePath.startsWith(reportsRoot + path.sep)) {
-        throw new Error('Invalid report attachment path.');
-      }
-      const stat = await lstat(safePath);
-      if (!stat.isFile()) {
-        throw new Error('Invalid report attachment path.');
-      }
-      attachment = { filename: path.basename(safePath), content: await readFile(safePath) };
+      attachment = await readReportAttachment(row.attachment_filename);
       // A recipient can be removed while the attachment is being read.
       const current = db.prepare('SELECT * FROM notification_deliveries WHERE id=?').get(deliveryId) as NotificationDeliveryRow;
-      if (current.retired_at) return current;
+      if (!current || current.retired_at) return current ?? null;
     }
 
     const detailLines = Object.entries(payload.details ?? {})
@@ -1173,6 +1198,7 @@ export async function retryDeliveryManually(deliveryId: number, username?: strin
     if (existing.status === 'sent') return 'This delivery was already sent.';
     // Return conflicts so retirement of a legacy recipient is committed.
     if (isRetiredDelivery(existing)) {
+      if (existing.retired_at) return existing.last_error || 'This delivery is no longer eligible for retry.';
       return existing.event_type === 'report' ? 'This recipient was removed from the schedule.' : ALERT_RECIPIENT_REMOVED;
     }
     if (existing.channel === 'webhook' && !existing.webhook_id) return 'The original webhook destination is no longer available.';
