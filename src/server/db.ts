@@ -724,6 +724,16 @@ function initializeSchema(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_notification_deliveries_created ON notification_deliveries(created_at DESC);
   `);
 
+  // Existing and legacy API adjustments have no retry key.
+  if (!hasColumn(db, 'billing_adjustments', 'request_key')) {
+    db.exec('ALTER TABLE billing_adjustments ADD COLUMN request_key TEXT');
+  }
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_adjustments_retry ON billing_adjustments(created_by, request_key)
+      WHERE request_key IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_adjustments_period_department ON billing_adjustments(billing_period_id, department_id);
+  `);
+
   // Older uploads did not persist how many rows the parser rejected.
   if (!hasColumn(db, 'carrier_invoices', 'skipped_lines')) {
     db.exec('ALTER TABLE carrier_invoices ADD COLUMN skipped_lines INTEGER');

@@ -3694,7 +3694,8 @@ apiRouter.get('/tariffs', requireAuth, (req, res) => {
   const periods = db.prepare('SELECT * FROM billing_periods ORDER BY period_code DESC').all();
   const adjustments = db
     .prepare(
-      `SELECT ba.*, bp.period_code, d.name as department_name
+      `SELECT ba.id, ba.billing_period_id, ba.department_id, ba.employee_id, ba.amount_centavos,
+              ba.reason, ba.created_by, ba.created_at, bp.period_code, d.name as department_name
        FROM billing_adjustments ba
        JOIN billing_periods bp ON bp.id = ba.billing_period_id
        LEFT JOIN departments d ON d.id = ba.department_id
@@ -5553,6 +5554,7 @@ apiRouter.get(
 
 apiRouter.post('/accounting/adjustments', requireAuth, requireRole('Billing Administrator'), (req, res) => {
   const schema = z.object({
+    requestKey: z.string().regex(/^[a-f0-9]{32}$/).optional(),
     billingPeriodId: z.number().int().positive(),
     departmentId: z.number().int().positive().nullable().optional(),
     amountPhp: z.number().finite().min(-1000000).max(1000000),
@@ -5568,39 +5570,39 @@ apiRouter.post('/accounting/adjustments', requireAuth, requireRole('Billing Admi
     res.status(400).json({ error: 'Enter a non-zero adjustment with at most two decimal places.' });
     return;
   }
-  const period = db.prepare('SELECT status FROM billing_periods WHERE id = ?').get(parsed.data.billingPeriodId) as
-    | { status: string }
-    | undefined;
-  if (!period) {
-    res.status(404).json({ error: 'Billing period not found.' });
-    return;
-  }
-  if (period.status === 'locked') {
-    res.status(409).json({ error: 'Cannot add adjustment to a locked billing period.' });
-    return;
-  }
-  if (parsed.data.departmentId !== undefined && parsed.data.departmentId !== null) {
-    if (!db.prepare('SELECT id FROM departments WHERE id = ?').get(parsed.data.departmentId)) {
-      res.status(404).json({ error: 'Selected department not found.' });
-      return;
+  const { billingPeriodId, departmentId = null, requestKey, reason } = parsed.data;
+  const actor = req.user!.username;
+  const result = db.transaction(() => {
+    // A response may have been lost before the operator locked the period.
+    // Replaying a receipt is safe, adding a new charge after locking is not.
+    if (requestKey) {
+      const prior = db.prepare(`SELECT id, billing_period_id, department_id, amount_centavos, reason
+        FROM billing_adjustments WHERE created_by = ? AND request_key = ?`).get(actor, requestKey) as
+        { id: number; billing_period_id: number; department_id: number | null; amount_centavos: number; reason: string } | undefined;
+      if (prior) {
+        if (prior.billing_period_id !== billingPeriodId || prior.department_id !== departmentId ||
+            prior.amount_centavos !== centavos || prior.reason !== reason) {
+          return { status: 409, body: { error: 'This submission was already used. Review the recorded adjustment.' } };
+        }
+        return { status: 200, body: { id: prior.id, replayed: true } };
+      }
     }
-  }
-  const id = db.transaction(() => {
-    const info = db
-      .prepare(
-        'INSERT INTO billing_adjustments (billing_period_id, department_id, amount_centavos, reason, created_by) VALUES (?, ?, ?, ?, ?)'
-      )
-      .run(
-        parsed.data.billingPeriodId,
-        parsed.data.departmentId ?? null,
-        centavos,
-        parsed.data.reason,
-        req.user!.username
-      );
-    logAudit(req.user!.username, 'CREATE_ADJUSTMENT', 'billing_adjustments', Number(info.lastInsertRowid), parsed.data.reason);
-    return Number(info.lastInsertRowid);
-  })();
-  res.status(201).json({ id });
+    const status = db.prepare('SELECT status FROM billing_periods WHERE id = ?').pluck().get(billingPeriodId);
+    if (!status) return { status: 404, body: { error: 'Billing period not found.' } };
+    if (status !== 'open') {
+      return { status: 409, body: { error: 'Cannot add adjustment to a locked billing period.' } };
+    }
+    if (departmentId !== null && !db.prepare('SELECT id FROM departments WHERE id = ?').get(departmentId)) {
+      return { status: 404, body: { error: 'Selected department not found.' } };
+    }
+    const info = db.prepare(`INSERT INTO billing_adjustments
+      (billing_period_id, department_id, amount_centavos, reason, created_by, request_key)
+      VALUES (?, ?, ?, ?, ?, ?)`).run(billingPeriodId, departmentId, centavos, reason, actor, requestKey ?? null);
+    const id = Number(info.lastInsertRowid);
+    logAudit(actor, 'CREATE_ADJUSTMENT', 'billing_adjustments', id, reason);
+    return { status: 201, body: { id } };
+  }).immediate();
+  res.status(result.status).json(result.body);
 });
 
 apiRouter.get('/accounting/chargeback', requireAuth, (req, res) => {
@@ -5744,7 +5746,8 @@ function readChargeback(
     : '';
   const periodAdjustments = db
     .prepare(
-      `SELECT ba.*, bp.period_code, d.name as department_name
+      `SELECT ba.id, ba.billing_period_id, ba.department_id, ba.employee_id, ba.amount_centavos,
+              ba.reason, ba.created_by, ba.created_at, bp.period_code, d.name as department_name
        FROM billing_adjustments ba
        JOIN billing_periods bp ON bp.id = ba.billing_period_id
        LEFT JOIN departments d ON d.id = ba.department_id

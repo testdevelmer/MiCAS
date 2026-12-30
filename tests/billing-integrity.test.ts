@@ -529,6 +529,38 @@ it('rejects adjustments that are zero or contain fractional centavos while accep
   expect(db.prepare('SELECT amount_centavos FROM billing_adjustments').all()).toEqual([{ amount_centavos: -115 }]);
 });
 
+it('posts a retried adjustment once, even after locking, and rejects a changed payload', async () => {
+  const body = { billingPeriodId: period, departmentId: dept, amountPhp: -1.15, reason: 'Test credit',
+    requestKey: 'ab'.repeat(16) };
+  const post = (changes = {}) => fetch(base + '/accounting/adjustments', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + admin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...body, ...changes }),
+  });
+  const responses = await Promise.all([post(), post()]);
+  expect(responses.map(r => r.status).sort()).toEqual([200, 201]);
+  const [first, second] = await Promise.all(responses.map(r => r.json()));
+  expect(first.id).toBe(second.id);
+  expect((await post({ amountPhp: 1.15 })).status).toBe(409);
+  expect((await post({ departmentId: null })).status).toBe(409);
+  expect((await post({ reason: 'New credit' })).status).toBe(409);
+  expect((await post({ requestKey: '' })).status).toBe(400);
+  const bill = await request('/accounting/chargeback?periodId=' + period);
+  expect(bill.adjustments).toHaveLength(1);
+  expect(bill.adjustments[0]).not.toHaveProperty('request_key');
+  expect(db.prepare("SELECT count(*) FROM audit_logs WHERE action = 'CREATE_ADJUSTMENT'").pluck().get()).toBe(1);
+  expect((await post({ requestKey: 'cd'.repeat(16) })).status).toBe(201);
+  db.prepare("UPDATE billing_periods SET status = 'locked' WHERE id = ?").run(period);
+  expect(await (await post()).json()).toEqual({ id: first.id, replayed: true });
+  expect((await post({ requestKey: 'ef'.repeat(16) })).status).toBe(409);
+  expect(db.prepare('SELECT SUM(amount_centavos) FROM billing_adjustments').pluck().get()).toBe(-230);
+});
+
+it('indexes the adjustment lookup used for each department in a billing period', () => {
+  const plan = db.prepare(`EXPLAIN QUERY PLAN SELECT SUM(amount_centavos) FROM billing_adjustments
+    WHERE billing_period_id = ? AND department_id = ?`).all(period, dept);
+  expect(plan).toContainEqual(expect.objectContaining({ detail: expect.stringContaining('idx_adjustments_period_department') }));
+});
+
 it('includes carrier reconciliation in accounting audit lists and CSV with literal search text', async () => {
   const insert = db.prepare("INSERT INTO audit_logs (username, action, entity_type, details) VALUES ('operator', ?, ?, ?)");
   insert.run('UPLOAD_CARRIER_INVOICE', 'carrier_invoices', 'Batch_3 20%');
