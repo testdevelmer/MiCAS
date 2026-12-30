@@ -340,6 +340,10 @@ export function AdminLinuxView({
   }
 
   const [departmentDrafts, setDepartmentDrafts] = useState<Record<number, { original: number | null; department: AccessDepartment; accessRevision: string }>>({});
+  const retryOverview = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (overviewError && !confirmDeactivateUser && !resetTarget) retryOverview.current?.focus();
+  }, [overviewError, confirmDeactivateUser, resetTarget]);
   const changingAccess = overviewLoading || !!overviewError || assigningDeptUserId !== null || togglingUserId !== null;
   useUnsavedChanges(Boolean(username || fullName || email || password || departmentId || resetNewPassword || resetConfirmPassword ||
     Object.keys(departmentDrafts).length || retentionEdited), 'admin-drafts');
@@ -692,9 +696,9 @@ export function AdminLinuxView({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to update operator status');
     } finally {
-      setConfirmDeactivateUser(null);
       await loadOverview();
       setTogglingUserId(null);
+      setConfirmDeactivateUser(null);
     }
   }
 
@@ -753,8 +757,9 @@ export function AdminLinuxView({
         setAuthToken(res.token);
       }
       setNotice(`Password reset for "${res.username}". All prior sessions for this operator have been revoked.`);
-      closeReset();
+      // The modal can restore focus only once its trigger is enabled again.
       await loadOverview();
+      closeReset();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         setResetConflict(true);
@@ -975,7 +980,7 @@ export function AdminLinuxView({
       {overviewError && (
         <div role="alert" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] flex flex-wrap items-center gap-2">
           <span>Showing the last loaded account details. {overviewError}</span>
-          <button type="button" disabled={overviewLoading} onClick={loadOverview} className="glass-btn-secondary px-3 py-1.5 rounded-[11px]">
+          <button ref={retryOverview} type="button" disabled={overviewLoading} onClick={loadOverview} className="glass-btn-secondary px-3 py-1.5 rounded-[11px]">
             {overviewLoading ? 'Refreshing…' : 'Retry overview'}
           </button>
         </div>

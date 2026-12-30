@@ -782,7 +782,8 @@ def check_ui(page, url, password, layouts=False):
     assert len(disabled.value.request.post_data_json["expectedRevision"]) == 64
     expect(page.get_by_text("Showing the last loaded account details.", exact=False)).to_be_visible()
     expect(user_row.get_by_role("button", name="Deactivate")).to_be_disabled()
-    button("Retry overview").click()
+    expect(button("Retry overview")).to_be_focused()
+    button("Retry overview").press("Enter")
     user_row.get_by_role("button", name="Activate", exact=True).click()
     expect(user_row.get_by_role("button", name="Deactivate")).to_be_enabled()
     # A second admin changes the same operator while the first is editing.
