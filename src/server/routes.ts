@@ -1785,7 +1785,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     return;
   }
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getBusinessTodayIso(siteId ? { siteId } : undefined);
   let periodStart = startDate;
   let periodEnd = endDate;
   if (!periodStart && !periodEnd) {
@@ -1798,7 +1798,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
       periodStart = activePeriod.start_date;
       periodEnd = activePeriod.end_date;
     } else {
-      const thirtyDaysAgo = new Date(Date.now() - 30 * 86400 * 1000).toISOString().slice(0, 10);
+      const thirtyDaysAgo = new Date(Date.parse(`${todayIso}T00:00:00Z`) - 30 * 86400 * 1000).toISOString().slice(0, 10);
       periodStart = thirtyDaysAgo;
       periodEnd = todayIso;
     }

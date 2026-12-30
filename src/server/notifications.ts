@@ -591,7 +591,7 @@ export async function createWebhook(
     logAudit(createdBy, 'CREATE_NOTIFICATION_WEBHOOK', 'notification_webhooks', row.id,
       `Created ${row.format} webhook "${row.name}" for [${input.events.join(', ')}]`);
     return mapWebhookRow(row);
-  })();
+  }).immediate();
 }
 
 // A queued event belongs to the original address and subscription. Detach
@@ -632,7 +632,7 @@ export async function updateWebhook(
     logAudit(username, 'UPDATE_NOTIFICATION_WEBHOOK', 'notification_webhooks', row.id,
       `Updated ${row.format} webhook "${row.name}" (enabled=${Boolean(row.enabled)})`);
     return mapWebhookRow(row);
-  })();
+  }).immediate();
 }
 
 export function deleteWebhook(id: number, username: string, expectedRevision?: string): boolean {
@@ -643,7 +643,7 @@ export function deleteWebhook(id: number, username: string, expectedRevision?: s
     retireWebhookDeliveries(id, 'Delivery stopped because the webhook was removed.');
     logAudit(username, 'DELETE_NOTIFICATION_WEBHOOK', 'notification_webhooks', id, `Deleted webhook #${id}`);
     return db.prepare('DELETE FROM notification_webhooks WHERE id = ?').run(id).changes > 0;
-  })();
+  }).immediate();
 }
 
 // Test hooks to verify real delivery, signatures, retries, and backoff without external servers.
@@ -1270,10 +1270,10 @@ export async function sendTestSmtp(recipient: string, expectedRevision: string |
 }
 
 export async function sendTestWebhook(webhookId: number, expectedRevision?: string, username?: string): Promise<NotificationDeliveryRow> {
-  const wh = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(webhookId) as WebhookRow | undefined;
-  if (!wh) throw new WebhookRequestError('Webhook endpoint not found.', 404);
-  checkWebhookRevision(wh, expectedRevision);
   const id = db.transaction(() => {
+    const wh = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(webhookId) as WebhookRow | undefined;
+    if (!wh) throw new WebhookRequestError('Webhook endpoint not found.', 404);
+    checkWebhookRevision(wh, expectedRevision);
     const deliveryId = enqueueDelivery({
       channel: 'webhook',
       webhookId: wh.id,
@@ -1293,7 +1293,7 @@ export async function sendTestWebhook(webhookId: number, expectedRevision?: stri
     if (username) logAudit(username, 'TEST_WEBHOOK_DELIVERY', 'notification_deliveries', deliveryId,
       `Requested test for webhook #${webhookId}`);
     return deliveryId;
-  })();
+  }).immediate();
   return (await processDeliveryById(id)) as NotificationDeliveryRow;
 }
 

@@ -186,9 +186,14 @@ export function DashboardView({
   const [activeCallId, setActiveCallId] = useState<number | null>(null);
   const lastRequest = useRef('');
   const simRefreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const mountedRef = useRef(true);
 
-  useEffect(() => () => {
-    clearTimeout(simRefreshTimer.current);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearTimeout(simRefreshTimer.current);
+    };
   }, []);
 
   const scope = `${siteFilter}:${dateWindow}`;
@@ -300,15 +305,22 @@ export function DashboardView({
       const result = await apiFetch<{ sentCount: number; activeSockets: number }>('/api/v1/simulator/burst', {
         method: 'POST', body: JSON.stringify({ fragmented }),
       });
+      if (!mountedRef.current) return;
       setNotice(result.activeSockets
         ? `Sent ${result.sentCount} sample records to ${result.activeSockets} collector connection(s).`
         : 'The simulator has no connected collectors.');
       clearTimeout(simRefreshTimer.current);
-      simRefreshTimer.current = setTimeout(() => { refresh(); void onAlertsChanged?.(); }, 400);
+      simRefreshTimer.current = setTimeout(() => {
+        if (!mountedRef.current) return;
+        refresh();
+        void onAlertsChanged?.();
+      }, 400);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'The sample burst failed.');
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : 'The sample burst failed.');
+      }
     } finally {
-      setSimRunning(false);
+      if (mountedRef.current) setSimRunning(false);
     }
   }
 

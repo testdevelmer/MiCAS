@@ -898,7 +898,7 @@ export function CallRecordsView({
       const sep = fmt === 'tsv' ? '\t' : ',';
       payload = [header, ...rows]
         .map((r) => r.map((cell) => (fmt === 'csv' ? escapeCsvCell(cell) : escapeTsvCell(cell))).join(sep))
-        .join('\n');
+        .join('\r\n');
     }
     try {
       await navigator.clipboard.writeText(payload);

@@ -210,6 +210,7 @@ export function SmdrInspectorView({
   const rawGridRef = useRef<HTMLDivElement | null>(null);
   const burstTimerRef = useRef<number | null>(null);
   const auditAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
 
   function clearAudit() {
     auditAbortRef.current?.abort();
@@ -284,7 +285,9 @@ export function SmdrInspectorView({
   }, [subTab, siteFilter]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (burstTimerRef.current !== null) window.clearTimeout(burstTimerRef.current);
       loadAbortRef.current?.abort();
       auditAbortRef.current?.abort();
@@ -336,6 +339,7 @@ export function SmdrInspectorView({
   }, [subTab, dataReady, notice, errorMsg]);
 
   async function handleEmitBurst() {
+    if (burstSending) return;
     setBurstSending(true);
     setNotice('');
     setErrorMsg('');
@@ -344,6 +348,7 @@ export function SmdrInspectorView({
         method: 'POST',
         body: JSON.stringify({ fragmented: false }),
       });
+      if (!mountedRef.current) return;
       setNotice(
         res.activeSockets > 0
           ? `Sent ${res.sentCount} sample SMDR records over live TCP stream.`
@@ -352,13 +357,16 @@ export function SmdrInspectorView({
       if (burstTimerRef.current !== null) window.clearTimeout(burstTimerRef.current);
       burstTimerRef.current = window.setTimeout(() => {
         burstTimerRef.current = null;
+        if (!mountedRef.current) return;
         setStreamRefreshKey((key) => key + 1);
         onAlertsChanged?.();
       }, 250);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to emit sample SMDR burst');
+      if (mountedRef.current) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to emit sample SMDR burst');
+      }
     } finally {
-      setBurstSending(false);
+      if (mountedRef.current) setBurstSending(false);
     }
   }
 
@@ -435,6 +443,7 @@ export function SmdrInspectorView({
           body: file ? fields : JSON.stringify({ ...target, content: pasteContent }),
         }
       );
+      if (!mountedRef.current) return;
       const result = res.skippedDuplicateFile
         ? 'Duplicate import skipped. These records and dates were already processed.'
         : `${file?.name ?? 'Import complete'} · ${res.imported} parsed, ${res.quarantined} quarantined.`;
@@ -445,11 +454,13 @@ export function SmdrInspectorView({
       setRevision(n => n + 1);
       onAlertsChanged?.();
     } catch (err) {
-      setErrorMsg(err instanceof ApiError && err.status < 500
-        ? err.message
-        : 'Import could not be confirmed. Check the quarantine and recovery audit before retrying.');
+      if (mountedRef.current) {
+        setErrorMsg(err instanceof ApiError && err.status < 500
+          ? err.message
+          : 'Import could not be confirmed. Check the quarantine and recovery audit before retrying.');
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -479,15 +490,18 @@ export function SmdrInspectorView({
           ...scope.payload,
         }),
       });
+      if (!mountedRef.current) return;
       setNotice(acceptOverlapDuplicate
         ? res.resolved ? 'Repeat call posted.' : 'Repeat call still held. Review the reason in the queue.'
         : `Reprocessed ${errorIds.length} · ${res.resolved} resolved, ${res.stillFailing} still failing.`);
       setRevision(n => n + 1);
       onAlertsChanged?.();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Reprocessing failed');
+      if (mountedRef.current) {
+        setErrorMsg(err instanceof Error ? err.message : 'Reprocessing failed');
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -502,12 +516,15 @@ export function SmdrInspectorView({
         method: 'POST',
         body: JSON.stringify(reviewedSelection([errId])),
       });
+      if (!mountedRef.current) return;
       setNotice(res.dismissed ? 'Dismissed duplicate without posting.' : 'This duplicate has already been reviewed.');
       setRevision(n => n + 1);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Dismiss failed');
+      if (mountedRef.current) {
+        setErrorMsg(err instanceof Error ? err.message : 'Dismiss failed');
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 

@@ -153,7 +153,7 @@ export function saveUiThemeSettings(
     upsert.run('ui_glass_tint', String(next.glassTintPct));
     upsert.run('ui_accent_hue', next.accentHue);
     upsert.run('ui_phone_sound_enabled', next.phoneSoundEnabled ? '1' : '0');
-  })();
+  }).immediate();
 
   return getUiThemeSettings();
 }

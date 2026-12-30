@@ -1331,7 +1331,7 @@ async function createReportExport(params: {
         logAudit(params.generatedBy, 'GENERATE_REPORT', 'report_jobs', jobId, `Exported ${fileName} (${rowCount} rows)`);
       }
       return { jobId, fileName, rowCount };
-    })();
+    }).immediate();
   } catch (err) {
     try {
       if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);

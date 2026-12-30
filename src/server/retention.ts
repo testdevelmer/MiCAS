@@ -474,7 +474,7 @@ function forgetRemovedCaptures() {
     for (const [pbxId, ids] of expired) {
       for (const id of ids) remove.run(pbxId, id);
     }
-  })();
+  }).immediate();
 }
 
 let retentionRunInProgress = false;
@@ -645,7 +645,7 @@ export function runDataRetention(options?: {
         db.transaction(() => {
           saveDataRetentionPolicy({ lastRunSummary: summary });
           logAudit(actor, 'RETENTION_FILE_CLEANUP', 'system_settings', SETTINGS_KEY, summary);
-        })();
+        }).immediate();
       } catch (err) {
         console.error('[Retention] Could not record cleanup outcome', err);
         warning = 'Cleanup status could not be recorded. Verify the remaining files before retrying.';

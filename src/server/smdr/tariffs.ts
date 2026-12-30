@@ -427,7 +427,7 @@ export function saveRepricedCharge(
       callId, ctx.tariffPlanId, ctx.rateVersionId, trace.matchedPatternId, trace.baseSubtotalCentavos,
       trace.subscriberChargeCentavos, trace.taxCentavos, JSON.stringify({ ...trace, sourceRawRecordId })
     );
-  })();
+  }).immediate();
 }
 
 export function refreshActiveRateVersionForPlan(
