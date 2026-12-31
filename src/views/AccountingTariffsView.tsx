@@ -1,3 +1,4 @@
+import { WorkspaceFeedback } from '../components/ui/WorkspaceFeedback.tsx';
 import { ViewState } from '../components/ui/ViewState.tsx';
 import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
 import { calculateChargeFromRule } from '../lib/charge.ts';
@@ -1732,18 +1733,6 @@ export function AccountingTariffsView({
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {mode === 'accounting' ? (
             <>
-              {currentPeriod && (
-                <Tabs
-                  idPrefix="billing"
-                  ariaLabel="Billing periods"
-                  value={String(currentPeriod.id)}
-                  onChange={id => switchPeriod(Number(id))}
-                  items={data.periods.map(p => ({
-                    id: String(p.id),
-                    label: formatPeriodLabel(p.period_code) + (p.status === 'locked' ? ' (locked)' : ' (open)'),
-                  }))}
-                />
-              )}
               {canManageTariffs && (
                 <button
                   type="button"
@@ -1815,15 +1804,21 @@ export function AccountingTariffsView({
         </div>
       </div>
 
-      {mode !== 'tariffs' && notice && (
-        <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
-          {notice}
-        </div>
-      )}
-
-      {errorMsg && (
-        <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
-          {errorMsg}
+      {mode === 'accounting' && (currentPeriod || notice || errorMsg) && (
+        <div className="flex flex-wrap items-center gap-3">
+          {currentPeriod && (
+            <Tabs
+              idPrefix="billing"
+              ariaLabel="Billing periods"
+              value={String(currentPeriod.id)}
+              onChange={id => switchPeriod(Number(id))}
+              items={data.periods.map(p => ({
+                id: String(p.id),
+                label: formatPeriodLabel(p.period_code) + (p.status === 'locked' ? ' (locked)' : ' (open)'),
+              }))}
+            />
+          )}
+          <WorkspaceFeedback notice={notice} error={errorMsg} />
         </div>
       )}
 
@@ -2776,15 +2771,7 @@ export function AccountingTariffsView({
               ]}
             />
 
-            {(planAction || notice) && (
-              <div
-                role="status"
-                title={planAction || notice}
-                className="glass-notice flex-1 min-w-[200px] max-w-full px-3.5 py-2 text-xs leading-[1.3] rounded-[14px] text-slate-900 dark:text-slate-100 truncate text-center"
-              >
-                {planAction || notice}
-              </div>
-            )}
+            <WorkspaceFeedback notice={planAction || notice} error={errorMsg} />
 
             {selectedPlan && tariffTab === 'rates' && (
               <div className="flex flex-wrap items-center gap-2 text-xs">

@@ -65,7 +65,7 @@ const HELP_SECTIONS: HelpSectionMeta[] = [
     id: 'overview',
     title: '01. Getting Started & Architecture',
     summary: 'End-to-end call flow, first-time installation checklist, and workspace navigation.',
-    keywords: 'setup install bootstrap pipeline architecture tcp flow onboarding timezone unsaved changes',
+    keywords: 'setup install bootstrap pipeline architecture tcp flow onboarding timezone unsaved changes workspace notifications confirmation messages errors retry tabs',
   },
   {
     id: 'modules',
@@ -108,7 +108,7 @@ const HELP_SECTIONS: HelpSectionMeta[] = [
     id: 'faq',
     title: '08. Troubleshooting & FAQ',
     summary: 'Common diagnostic checks for UNRATED calls, INVALID digits, upload limits, conflicts, and locked periods.',
-    keywords: 'troubleshoot faq unrated invalid disconnected zero records employee attribution locked period timezone midnight unsaved discard upload limit 5 mib 50 mib 4 mib concurrent conflict 409 stale revision export disabled',
+    keywords: 'troubleshoot faq notifications confirmation messages errors retry tabs unrated invalid disconnected zero records employee attribution locked period timezone midnight unsaved discard upload limit 5 mib 50 mib 4 mib concurrent conflict 409 stale revision export disabled',
   },
 ];
 
@@ -244,7 +244,7 @@ const MODULE_GUIDE: Array<{
     keyActions: [
       'Switch date windows (All Time, Today, 7 Days, 30 Days) or filter globally by Site from the top bar.',
       'Click KPI cards or destination bars to drill directly into pre-filtered Call Records.',
-      'Monitor active collector socket states, quarantine backlog, and open alerts.',
+      'Collectors online counts only enabled controllers. Disabled controllers appear separately. Check the quarantine backlog and open alerts for collection issues.',
     ],
   },
   {
@@ -273,7 +273,7 @@ const MODULE_GUIDE: Array<{
       'Departmental chargeback ledger, interactive Call Volume Trends by Hour & Extension, monthly accounting period control, carrier invoice reconciliation, cost-center billing, manual adjustments, subscriber markup modeling, and direct drill-through to exact underlying calls.',
     keyActions: [
       'Explore Call Volume Trends by Hour & Extension with backend-computed billable vs. non-billable duration/charge splits, metric-aware peak hours, and click-through drill-down to Call Records (including Unassigned extensions).',
-      'Create monthly Billing Periods (YYYY-MM) and Lock closed months so historical rates and call charges cannot be altered retroactively. Re-rate Open Period updates only the selected month.',
+      'Create monthly Billing Periods (YYYY-MM) and Lock closed months so historical rates and call charges cannot be altered retroactively. Select the month, choose Re-rate Open Period, then check the month and confirm. This recalculates open calls across all sites and plans for that month.',
       'Upload carrier invoice CSVs with custom column mapping to match against SMDR base cost (before markup & tax), review discrepancies, bulk resolve items, export CSV, and check lock-period warnings. A failed initial match rolls back the invoice and lines together so you can retry the same file.',
       'Click any department’s Billable Calls, Total Due, Calls button, or Statement category row (Local, NDD, Mobile, IDD) to open the exact matching calls with tariff version, matched rule, and charge calculation.',
       'Manage departments and cost centers under Organization → Structure & Sites (System Administrator). The Chargeback by department table is a read-only live summary; post credits or charges under Adjustments (Billing Administrator) to modify a period’s billed total.',
@@ -290,6 +290,7 @@ const MODULE_GUIDE: Array<{
       'Carrier-neutral rate management supporting effective-dated rate versions, regex digit matching, initial/subsequent intervals, rounding modes, and pre-publish impact previews.',
     keyActions: [
       'Create multiple Tariff Plans with custom VAT % and effective-dated Rate Versions. Local landline calls are free by default; use the Local: Free / Local: Billed toggle switch in the Plan toolbar to control whether local calls are free (rates shown as 0 and disabled) or billed using your configured Local tariff rules. Switching to Local: Free preserves your saved Local rates so they restore when switched back to Local: Billed.',
+      'Type 0 to set a tariff amount to zero. Clearing an amount or entering an invalid price restores the previous value when you leave the field. Check any adjustment message below a numeric field before saving.',
       'Choose Add country / IDD profile in the Tariff by call classification header, pick a country template (or custom prefix/regex), set the profile name, cost per minute, and markup %, then click Add. Select any IDD row to fine-tune its rules or click Save tariff changes to save a version.',
       'In Version history, select Review draft. Save any edits with Update draft, check the net change including VAT and private trunk credits, then choose Publish draft. A different start date creates a separate version.',
       'Preview how draft rate edits impact historical open-period calls before publishing a new version. The bulk re-rate button names the newest open month and applies across all plans. If a save succeeds but reloading fails, choose Refresh tariff plans to fetch saved data without repeating the change. Which published version counts as “today” follows the controller’s site timezone, then enterprise timezone (fallback Asia/Manila).',
@@ -319,7 +320,9 @@ const MODULE_GUIDE: Array<{
     description:
       'Enterprise profile, multi-site hierarchy, departments, cost centers, employees, effective-dated extension assignments, Philippine NTC area codes, SIP trunk groups, and account codes.',
     keyActions: [
-      'Map detected SMDR Trunk IDs (such as T001) to Public SIP/PRI Trunk Groups (with optional tariff overrides) or Private Tie-Trunks (always FREE).',
+      'In Trunks & Account Codes, map incoming private links and outgoing public carrier channels separately. Extension calls across a private link are free. Calls that continue to a carrier use its tariff.',
+      'Save trunk changes before selecting Sync & Re-rate Open Calls. Confirm only after reviewing the mappings. This can add or remove charges across all sites and open periods. Locked periods stay unchanged.',
+      'In Structure & Sites, choose Remove to review the affected departments, cost centers and employees. Cancel keeps the site. Remove site permanently deletes those records and their extension assignments and signs out affected operators.',
       'Configure Enterprise and Site timezones in Structure & Sites (defaults to Asia/Manila). Site timezones override the enterprise timezone when resolving “today” for server tariff rating and current-active rate version overrides.',
       'In Employees & Import, choose an available extension; if a number is already assigned, MiCAS blocks the save and directs you to Extensions & History to transfer it. After a partial CSV import, correct the remaining rows or choose Clear rows to discard them.',
       'In Extensions & History, select an extension, choose an employee and an effective date, then save. Select Unassigned and save to end the current assignment today. View history lists past and scheduled holders. Assignments use the enterprise time zone and include the end date.',
@@ -484,9 +487,14 @@ const RBAC_ROWS: Array<{
 
 const FAQ_ITEMS: Array<{ q: string; symptom: string; fix: string }> = [
   {
+    q: 'Where do save confirmations and error notifications appear?',
+    symptom: 'You saved a change and want to check whether it succeeded.',
+    fix: 'After adding a department in Organization, look beside Trunks & Account Codes. In Reports, look beside Cost View. On narrow screens, check below the tabs. Field and dialog errors appear with the affected controls.',
+  },
+  {
     q: 'Why are outbound answered calls showing as UNRATED?',
     symptom: 'Calls appear in Call Records with direction OUTBOUND and outcome ANSWERED, but billing_status is UNRATED.',
-    fix: 'Verify the call’s destination type (LOCAL, NDD, MOBILE, IDD) has an enabled pattern rule in the active Rate Version of the resolved Tariff Plan, and check if the dialed number was marked INVALID due to wrong Home Area Code or digit length. Once fixed, run Re-rate Open Calls in Call Accounting or Tariff Plans.',
+    fix: 'Verify the call’s destination type (LOCAL, NDD, MOBILE, IDD) has an enabled pattern rule in the active Rate Version of the resolved Tariff Plan, and check if the dialed number was marked INVALID due to wrong Home Area Code or digit length. Once corrected, choose the month in Call Accounting, select Re-rate Open Period and confirm.',
   },
   {
     q: 'Why are local or domestic calls marked INVALID in classification?',
@@ -750,6 +758,13 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                 </h2>
                 <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-300">
                   MiCAS collects fixed-width Station Message Detail Recording (SMDR) streams from Mitel MiVoice Business (MiVB) controllers, preserves raw lines in an on-disk spool, correlates multi-leg transfers into logical calls, normalizes and classifies destinations using Philippine NTC numbering rules, rates outbound calls to the centavo, and produces departmental chargebacks, fraud alerts, audit trails, and on-demand reports.
+                </p>
+
+                <h3 className="text-sm font-semibold">Workspace notifications</h3>
+                <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                  On tabbed pages, look beside the tabs for confirmations and errors. On smaller screens, messages wrap
+                  below the tabs. If a refresh fails, use the retry control to reload the data without repeating a save.
+                  Call Records export errors stay on screen until you dismiss them.
                 </p>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">

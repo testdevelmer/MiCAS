@@ -1,3 +1,4 @@
+import { WorkspaceFeedback } from '../components/ui/WorkspaceFeedback.tsx';
 import { departmentLabel, type DepartmentOption } from '../lib/departmentLabel.ts';
 import { useClipboardFeedback } from '../lib/useClipboardFeedback.ts';
 import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
@@ -973,38 +974,30 @@ export function ReportsAlertsView({
                 <span>{ackingAll ? 'Acknowledging...' : `Acknowledge all open (${pagination.open})`}</span>
               </button>
             )}
-            <Tabs<typeof alertTab>
-              idPrefix="alerts"
-              ariaLabel="Alerts workspace view"
-              value={alertTab}
-              onChange={setAlertTab}
-              items={[
-                { id: 'feed', label: 'Alert Feed' },
-                { id: 'rules', label: 'Call Accounting Rules' },
-                ...(canViewDeliveries ? [{ id: 'delivery' as const, label: 'Delivery Log & Retries' }] : []),
-              ]}
-            />
           </div>
         </div>
 
-        {notice && (
-          <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100 [overflow-wrap:anywhere]">
-            {notice}
-          </div>
-        )}
-
-        {errorMsg && (
-          <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
-            {errorMsg}
-          </div>
-        )}
-
-        {alertLoadError && (
-          <div role="alert" className="glass-notice flex flex-wrap items-center gap-2 px-4 py-2.5 text-xs rounded-[14px]">
-            <span>{alertLoadError}</span>
-            <button type="button" className="glass-btn-secondary px-3 py-2" ref={retryAlerts} onClick={() => { loadAlerts(); if (alertTab === 'feed') focusFeed(); }}>Retry alerts</button>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-3">
+          <Tabs<typeof alertTab>
+            idPrefix="alerts"
+            ariaLabel="Alerts workspace view"
+            value={alertTab}
+            onChange={setAlertTab}
+            items={[
+              { id: 'feed', label: 'Alert Feed' },
+              { id: 'rules', label: 'Call Accounting Rules' },
+              ...(canViewDeliveries ? [{ id: 'delivery' as const, label: 'Delivery Log & Retries' }] : []),
+            ]}
+          />
+          <WorkspaceFeedback notice={notice} error={errorMsg}>
+            {alertLoadError && (
+              <div role="alert" className="glass-notice flex flex-wrap items-center gap-2 px-4 py-2.5 text-xs rounded-[14px]">
+                <span>{alertLoadError}</span>
+                <button type="button" className="glass-btn-secondary px-3 py-2" ref={retryAlerts} onClick={() => { loadAlerts(); if (alertTab === 'feed') focusFeed(); }}>Retry alerts</button>
+              </div>
+            )}
+          </WorkspaceFeedback>
+        </div>
 
         {/* Keep unfinished SMTP and webhook edits when switching tabs. */}
         <div {...tabPanelProps('alerts', 'feed')} hidden={alertTab !== 'feed'} className="@container">
@@ -1464,20 +1457,9 @@ export function ReportsAlertsView({
             onClick={() => void downloadFile(downloadFailure.file, false)}>Retry download</button>
         </div>
       )}
-      {notice && (
-        <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100 [overflow-wrap:anywhere]">
-          {notice}
-        </div>
-      )}
-
       {catalogError && <div role="alert" className="glass-notice px-4 py-2.5 text-xs rounded-[14px]">
         Report catalog unavailable. {catalogError} Use Refresh to try again.
       </div>}
-      {errorMsg && (
-        <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
-          {errorMsg}
-        </div>
-      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(280px,340px)_minmax(0,1fr)] gap-5 items-start">
         <label className="lg:hidden flex flex-col min-w-0 gap-1.5 text-xs font-semibold">
@@ -1683,21 +1665,6 @@ export function ReportsAlertsView({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Tabs<typeof viewMode>
-                  idPrefix="reconciliation"
-                  ariaLabel="Report reconciliation view"
-                  value={viewMode}
-                  onChange={id => {
-                    if (viewMode === id) return;
-                    setViewMode(id);
-                    setChosenColumns(null);
-                  }}
-                  items={[
-                    { id: 'standard', label: 'Summary' },
-                    { id: 'usage', label: 'Usage View' },
-                    { id: 'cost', label: 'Cost View' },
-                  ]}
-                />
                 <button
                   type="button"
                   disabled={runningReport}
@@ -1707,6 +1674,25 @@ export function ReportsAlertsView({
                   {runningReport ? 'Running...' : 'Run report'}
                 </button>
               </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 px-5 pt-4">
+              <Tabs<typeof viewMode>
+                idPrefix="reconciliation"
+                ariaLabel="Report reconciliation view"
+                value={viewMode}
+                onChange={id => {
+                  if (viewMode === id) return;
+                  setViewMode(id);
+                  setChosenColumns(null);
+                }}
+                items={[
+                  { id: 'standard', label: 'Summary' },
+                  { id: 'usage', label: 'Usage View' },
+                  { id: 'cost', label: 'Cost View' },
+                ]}
+              />
+              <WorkspaceFeedback notice={notice} error={errorMsg} />
             </div>
 
             <div {...tabPanelProps('reconciliation', viewMode)} className="p-5 space-y-4 text-xs">

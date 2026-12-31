@@ -1,3 +1,4 @@
+import { WorkspaceFeedback } from '../components/ui/WorkspaceFeedback.tsx';
 import { ViewState } from '../components/ui/ViewState.tsx';
 import { useClipboardFeedback } from '../lib/useClipboardFeedback.ts';
 import { PbxCoverage, type CoverageDay } from '../components/PbxCoverage.tsx';
@@ -1956,20 +1957,9 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   );
 
   const feedback = (
-    <>
-      {notice && (
-        <div role="status" className="glass-notice [overflow-wrap:anywhere] px-3 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
-          {notice}
-        </div>
-      )}
-
+    <WorkspaceFeedback notice={notice} error={confirmRemovePbxId === null ? errorMsg : undefined} errorRef={directoryAlert}>
       {topologyFailure}
-      {errorMsg && confirmRemovePbxId === null && (
-        <div role="alert" ref={directoryAlert} tabIndex={-1} className="scroll-mt-24 [overflow-wrap:anywhere] px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
-          {errorMsg}
-        </div>
-      )}
-    </>
+    </WorkspaceFeedback>
   );
 
   const title = mode === 'pbx' ? 'PBX Systems' : 'Enterprise Organization & Philippine Numbering';
@@ -2995,11 +2985,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                 { id: 'trunks', label: 'Trunks & Account Codes' },
               ]}
             />
-            {(notice || errorMsg || topologyError) && (
-              <div className="min-w-0 flex-1 basis-48 space-y-2">
-                {feedback}
-              </div>
-            )}
+            {feedback}
           </div>
 
           <div {...tabPanelProps('organization', orgTab)} key={orgTab} className="ui-view-enter">

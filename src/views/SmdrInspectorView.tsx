@@ -1,3 +1,4 @@
+import { WorkspaceFeedback } from '../components/ui/WorkspaceFeedback.tsx';
 import { useClipboardFeedback } from '../lib/useClipboardFeedback.ts';
 import { IMPORT_LIMIT, uploadLimitMessage } from '../lib/upload-limits.ts';
 import { Check, Copy, RefreshCw, Upload } from 'lucide-react';
@@ -583,20 +584,6 @@ export function SmdrInspectorView({
         </div>
 
         <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
-          <Tabs
-            idPrefix="smdr-inspector"
-            ariaLabel="SMDR Inspector sections"
-            value={subTab}
-            onChange={onRouteTabChange}
-            items={[
-              { id: 'stream', label: 'Live Verification' },
-              { id: 'raw', label: 'Raw vs Parsed' },
-              { id: 'quarantine', label: `Quarantine${unresolvedCount > 0 ? ` (${unresolvedCount})` : ''}` },
-              ...(canManageSmdr ? [{ id: 'import' as const, label: 'Import Capture' }] : []),
-              { id: 'map', label: 'Field Offset Map' },
-            ]}
-          />
-
           <button
             type="button"
             disabled={busy || (subTab !== 'stream' && loading)}
@@ -612,22 +599,28 @@ export function SmdrInspectorView({
         </div>
       </div>
 
-      {notice && (
-        <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
-          {notice}
-        </div>
-      )}
-
-      {errorMsg && (
-        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
-          {errorMsg}
-          {failedPage !== null && !loading && (
+      <div className="flex flex-wrap items-center gap-3">
+        <Tabs
+          idPrefix="smdr-inspector"
+          ariaLabel="SMDR Inspector sections"
+          value={subTab}
+          onChange={onRouteTabChange}
+          items={[
+            { id: 'stream', label: 'Live Verification' },
+            { id: 'raw', label: 'Raw vs Parsed' },
+            { id: 'quarantine', label: `Quarantine${unresolvedCount > 0 ? ` (${unresolvedCount})` : ''}` },
+            ...(canManageSmdr ? [{ id: 'import' as const, label: 'Import Capture' }] : []),
+            { id: 'map', label: 'Field Offset Map' },
+          ]}
+        />
+        <WorkspaceFeedback notice={notice} error={errorMsg}
+          errorAction={failedPage !== null && !loading && (
             <button type="button" className="glass-btn-secondary rounded-xl px-3 py-2" onClick={() => void loadData(failedPage)}>
               Retry
             </button>
-          )}
-        </div>
-      )}
+          )} />
+      </div>
+
       <div
         id={getTabPanelId('smdr-inspector', subTab)}
         role="tabpanel"

@@ -1,3 +1,4 @@
+import { WorkspaceFeedback } from '../components/ui/WorkspaceFeedback.tsx';
 import { ViewState } from '../components/ui/ViewState.tsx';
 import { departmentLabel } from '../lib/departmentLabel.ts';
 import { BACKUP_LIMIT, uploadLimitMessage } from '../lib/upload-limits.ts';
@@ -955,19 +956,6 @@ export function AdminLinuxView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Tabs<typeof subTab>
-            idPrefix="admin"
-            ariaLabel="Administration sections"
-            value={subTab}
-            onChange={setSubTab}
-            items={[
-              { id: 'users', label: 'Users & Access' },
-              { id: 'system', label: 'System & Appearance' },
-              { id: 'backups', label: 'Backups' },
-              { id: 'commissioning', label: 'Commissioning' },
-            ]}
-          />
-
           {!isAuditor && (
             <button
               type="button"
@@ -982,26 +970,30 @@ export function AdminLinuxView({
         </div>
       </div>
 
-      {notice && (
-        <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
-          {notice}
-        </div>
-      )}
-
-      {overviewError && (
-        <div role="alert" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] flex flex-wrap items-center gap-2">
-          <span>Showing the last loaded account details. {overviewError}</span>
-          <button ref={retryOverview} type="button" disabled={overviewLoading} onClick={loadOverview} className="glass-btn-secondary px-3 py-1.5 rounded-[11px]">
-            {overviewLoading ? 'Refreshing…' : 'Retry overview'}
-          </button>
-        </div>
-      )}
-
-      {errorMsg && (
-        <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
-          {errorMsg}
-        </div>
-      )}
+      <div className="flex flex-wrap items-center gap-3">
+        <Tabs<typeof subTab>
+          idPrefix="admin"
+          ariaLabel="Administration sections"
+          value={subTab}
+          onChange={setSubTab}
+          items={[
+            { id: 'users', label: 'Users & Access' },
+            { id: 'system', label: 'System & Appearance' },
+            { id: 'backups', label: 'Backups' },
+            { id: 'commissioning', label: 'Commissioning' },
+          ]}
+        />
+        <WorkspaceFeedback notice={notice} error={errorMsg}>
+          {overviewError && (
+            <div role="alert" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] flex flex-wrap items-center gap-2">
+              <span>Showing the last loaded account details. {overviewError}</span>
+              <button ref={retryOverview} type="button" disabled={overviewLoading} onClick={loadOverview} className="glass-btn-secondary px-3 py-1.5 rounded-[11px]">
+                {overviewLoading ? 'Refreshing…' : 'Retry overview'}
+              </button>
+            </div>
+          )}
+        </WorkspaceFeedback>
+      </div>
 
       {subTab === 'users' && (
         <div {...tabPanelProps('admin', subTab)} className="space-y-5 ui-view-enter">

@@ -142,6 +142,20 @@ def check_ui(page, url, password, layouts=False):
             requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))""")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
 
+    def check_tab_feedback(name, message):
+        tabs = page.get_by_role("tablist", name=name, exact=True)
+        expect(message).to_be_visible()
+        original = page.viewport_size["width"]
+        resize(1440)
+        tray, banner = tabs.bounding_box(), message.bounding_box()
+        assert banner["x"] >= tray["x"] + tray["width"], (name, tray, banner)
+        assert banner["y"] < tray["y"] + tray["height"] and tray["y"] < banner["y"] + banner["height"], name
+        resize(320)
+        tray = tabs.bounding_box()
+        assert message.bounding_box()["y"] >= tray["y"] + tray["height"], name
+        assert message.evaluate("el => el.scrollWidth <= el.clientWidth + 1"), name
+        resize(original)
+
     def check_tabs(name):
         group = page.get_by_role("tablist", name=name)
         tabs = group.get_by_role("tab")
@@ -520,7 +534,7 @@ def check_ui(page, url, password, layouts=False):
     expect(button("Open alerts (103)")).to_be_visible()
     expect(ack).to_have_count(0)
     expect(page.get_by_role("button", name=re.compile("^Acknowledge alert #")).first).to_be_focused()
-    expect(page.get_by_text(f"Alert #{second['id']} acknowledged.", exact=True)).to_be_visible()
+    check_tab_feedback("Alerts workspace view", page.get_by_role("status").filter(has_text=f"Alert #{second['id']} acknowledged."))
 
     page.get_by_role("tab", name="Call Accounting Rules").click()
     high = page.get_by_role("group", name="High-cost call", exact=True)
@@ -711,6 +725,7 @@ def check_ui(page, url, password, layouts=False):
     page.route("**/calls/exceptions?*", lambda route: route.fulfill(status=503, json={"error":"Directory unavailable"}), times=1)
     chip.click()
     expect(page.get_by_text("Extension data unavailable.")).to_be_visible()
+    check_tab_feedback("Call Records views", page.get_by_role("alert").filter(has_text="Directory unavailable"))
     expect(page.get_by_text("Distinct calls", exact=True)).to_have_count(0)
     expect(group).to_have_count(0)
     button("Retry").click()
@@ -832,6 +847,7 @@ def check_ui(page, url, password, layouts=False):
     expect(department).to_have_value(depts[1])
     resize(1440)
     expect(department).to_have_value(depts[1])
+    check_tab_feedback("Administration sections", page.get_by_role("status").filter(has_text="Department saved."))
     user_row = page.get_by_role("row").filter(has_text="scopecheck")
     page.route("**/admin/overview?*", lambda route: route.fulfill(status=503, json={"error": "Overview offline"}), times=1)
     user_row.get_by_role("button", name="Deactivate").click()
@@ -1383,6 +1399,7 @@ def check_ui(page, url, password, layouts=False):
     saved = toolbar.get_by_label("Open saved report")
     expect(saved).to_have_value(re.compile("[0-9]+"))
     expect(name).to_have_value("New draft")
+    check_tab_feedback("Report reconciliation view", page.get_by_role("status").filter(has_text="Saved report “Branch cost layout”."))
     name.clear()
     search = page.get_by_placeholder("Ext, number, code...")
     search.fill("5559876")
@@ -1576,6 +1593,7 @@ def check_ui(page, url, password, layouts=False):
         expect(confirmation.get_by_role("button", name="Cancel")).to_be_focused()
         confirmation.get_by_role("button", name="Re-rate period").click()
     assert reload_trends.value.ok
+    check_tab_feedback("Billing periods", page.get_by_role("status").filter(has_text="Re-rated "))
     expect(view_calls).to_be_visible()
 
     # Keep unfinished adjustments with their original period.
@@ -2013,6 +2031,7 @@ def check_ui(page, url, password, layouts=False):
         status=503, json={"error": "Capture list unavailable"}), times=1)
     button("Refresh").click()
     expect(page.get_by_role("alert")).to_contain_text("Capture list unavailable")
+    check_tab_feedback("SMDR Inspector sections", page.get_by_role("alert").filter(has_text="Capture list unavailable"))
     expect(button("Reprocess")).to_have_count(0)
     button("Retry").click()
     expect(page.get_by_text("branch-fragment", exact=True)).to_be_visible()
@@ -2133,16 +2152,7 @@ def check_ui(page, url, password, layouts=False):
     page.remove_listener("request", track_removal)
     assert len(deletions) == 1
 
-    org_tabs = page.get_by_role("tablist", name="Organization workspace tabs")
-    notice = page.get_by_role("status").filter(has_text="Removed site Removal check.")
-    expect(notice).to_be_visible()
-    resize(1440)
-    tabs_box, notice_box = org_tabs.bounding_box(), notice.bounding_box()
-    assert notice_box["x"] >= tabs_box["x"] + tabs_box["width"]
-    assert abs(notice_box["y"] - tabs_box["y"]) < 2
-    resize(320)
-    assert notice.bounding_box()["y"] >= org_tabs.bounding_box()["y"] + org_tabs.bounding_box()["height"]
-    resize(1440)
+    check_tab_feedback("Organization workspace tabs", page.get_by_role("status").filter(has_text="Removed site Removal check."))
 
     # Replacing either new form must preserve its draft when canceled.
     for field, edit in [("Department name", "Edit department IT Infrastructure"),
@@ -2409,6 +2419,7 @@ def check_ui(page, url, password, layouts=False):
     name.fill("    ")
     button("Save Tariff Plan").click()
     expect(page.get_by_role("alert")).to_contain_text("at least two")
+    check_tab_feedback("Tariffs sections", page.get_by_role("alert").filter(has_text="at least two"))
     name.fill("Resilient plan")
     form.get_by_label("Description").fill("Browser test")
     vat.fill("")
@@ -2670,6 +2681,9 @@ def check_ui(page, url, password, layouts=False):
     expect(page.get_by_role("heading", name="Unmapped account codes")).to_be_focused()
     resize(375)
     resize(1440)
+    button("Help").click()
+    page.get_by_label("Search help topics").fill("workspace notifications")
+    expect(page.get_by_role("heading", name="Workspace notifications")).to_be_visible()
     page.route("**/auth/logout", lambda route: route.abort(), times=1)
     button("Sign out").click()
     expect(page.get_by_role("alert")).to_contain_text("could not confirm sign-out")

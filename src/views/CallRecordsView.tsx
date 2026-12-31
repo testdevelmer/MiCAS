@@ -1,3 +1,4 @@
+import { WorkspaceFeedback } from '../components/ui/WorkspaceFeedback.tsx';
 import { callDirectionLabel, callLabel, callCategory, callingParty, calledParty } from '../lib/call-category.ts';
 import { escapeCsvCell, escapeTsvCell } from '../lib/csv.ts';
 import {
@@ -1074,23 +1075,6 @@ export function CallRecordsView({
         description="Review calls and charges, map unknown identifiers or check for unused lines."
         actions={
           <>
-            <Tabs
-              idPrefix="records-mode"
-              ariaLabel="Call Records views"
-              value={viewMode}
-              onChange={(mode) => {
-                if (mode !== 'unknown_extensions') setExceptionGroup(undefined);
-                setViewMode(mode);
-              }}
-              items={[
-                { id: 'calls', label: 'All Calls' },
-                { id: 'unknown_extensions', label: 'Unknown Extensions' },
-                { id: 'unknown_trunks', label: 'Unknown Trunks' },
-                { id: 'unknown_account_codes', label: 'Unknown Account Codes' },
-                { id: 'zero_usage', label: 'Zero Usage' },
-              ]}
-            />
-
             <button
               type="button"
               onClick={() => {
@@ -1122,6 +1106,34 @@ export function CallRecordsView({
           </>
         }
       />
+
+      <div className="flex flex-wrap items-center gap-3">
+        <Tabs
+          idPrefix="records-mode"
+          ariaLabel="Call Records views"
+          value={viewMode}
+          onChange={(mode) => {
+            if (mode !== 'unknown_extensions') setExceptionGroup(undefined);
+            setViewMode(mode);
+          }}
+          items={[
+            { id: 'calls', label: 'All Calls' },
+            { id: 'unknown_extensions', label: 'Unknown Extensions' },
+            { id: 'unknown_trunks', label: 'Unknown Trunks' },
+            { id: 'unknown_account_codes', label: 'Unknown Account Codes' },
+            { id: 'zero_usage', label: 'Zero Usage' },
+          ]}
+        />
+        <WorkspaceFeedback error={errorMsg} errorAction={
+          <button
+            type="button"
+            onClick={() => void (viewMode === 'calls' ? loadCalls(page, pageSize) : viewMode === 'zero_usage' ? loadZeroUsage(zeroPage) : loadExceptions(unknownPage))}
+            className="glass-btn-secondary px-3 py-1 rounded-[9px] text-xs font-medium shrink-0"
+          >
+            Retry
+          </button>
+        } />
+      </div>
 
       {viewMode !== 'calls' && (overrideSiteId !== null || (viewMode === 'zero_usage' && departmentId !== null)) && (
         <div className="glass-notice flex flex-wrap items-center gap-2 p-3 text-xs">
@@ -1245,19 +1257,6 @@ export function CallRecordsView({
               </>
             )}
           </div>
-        </div>
-      )}
-
-      {errorMsg && (
-        <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200 flex flex-wrap items-center justify-between gap-2">
-          <span>{errorMsg}</span>
-          <button
-            type="button"
-            onClick={() => void (viewMode === 'calls' ? loadCalls(page, pageSize) : viewMode === 'zero_usage' ? loadZeroUsage(zeroPage) : loadExceptions(unknownPage))}
-            className="glass-btn-secondary px-3 py-1 rounded-[9px] text-xs font-medium shrink-0"
-          >
-            Retry
-          </button>
         </div>
       )}
 
