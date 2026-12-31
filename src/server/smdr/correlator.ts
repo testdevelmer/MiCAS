@@ -309,7 +309,8 @@ export function processAndCorrelateParsedLeg(params: {
         ? dialedTokens[1]
         : '');
     const primaryExt =
-      classification.direction === 'INBOUND'
+      classification.direction === 'INBOUND' ||
+      (classification.direction === 'PRIVATE_TRUNK' && /^[TXC]/i.test(parsed.callingParty ?? ''))
         ? (!/^[TXC]/i.test(parsed.calledParty ?? '') && parsed.calledParty) ||
           (!/^[TXC]/i.test(parsed.thirdParty ?? '') && parsed.thirdParty) ||
           inboundDnisExt ||
@@ -325,6 +326,7 @@ export function processAndCorrelateParsedLeg(params: {
     const accountCodeCostCenterId = resolveAccountCodeCostCenter(parsed.accountCode ?? null);
     const resolvedCostCenterId = accountCodeCostCenterId ?? owner.costCenterId;
 
+    const privateTrunk = classification.direction === 'PRIVATE_TRUNK';
     const rateResult = rateClassifiedCall({
       direction: classification.direction,
       destinationType: classification.destinationType,
@@ -350,7 +352,8 @@ export function processAndCorrelateParsedLeg(params: {
       // Avoid double-charging internal transfer segments: prefer external trunk leg metadata & charges even when FREE (e.g. local/toll-free/inbound)
       const shouldUpgradeFromTransferLeg =
         (logicalCall.base_cost_centavos === 0 && rateResult.baseSubtotalCentavos > 0) ||
-        (logicalCall.direction === 'INTERNAL' && classification.direction !== 'INTERNAL');
+        (logicalCall.direction === 'INTERNAL' && classification.direction !== 'INTERNAL') ||
+        (logicalCall.direction === 'PRIVATE_TRUNK' && ['INBOUND', 'OUTBOUND'].includes(classification.direction));
 
       if (shouldUpgradeFromTransferLeg) {
         db.prepare(
@@ -374,7 +377,7 @@ export function processAndCorrelateParsedLeg(params: {
           maxEnd,
           targetPeriodInfo.id,
           newTotalDuration,
-          durationSec,
+          privateTrunk ? 0 : durationSec,
           newLegCount,
           logicalCall.has_transfer || (isTransfer ? 1 : 0),
           logicalCall.has_conference || (isConference ? 1 : 0),
@@ -408,8 +411,8 @@ export function processAndCorrelateParsedLeg(params: {
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         ).run(
           logicalCallId,
-          ratingCtx.tariffPlanId,
-          ratingCtx.rateVersionId,
+          privateTrunk ? null : ratingCtx.tariffPlanId,
+          privateTrunk ? null : ratingCtx.rateVersionId,
           rateResult.matchedPatternId,
           rateResult.baseSubtotalCentavos,
           rateResult.subscriberChargeCentavos,
@@ -468,7 +471,7 @@ export function processAndCorrelateParsedLeg(params: {
         // Keep the original trunk leg and never replace an explicit price override.
         let becameUnrated = false;
         let subscriberCharge = logicalCall.subscriber_charge_centavos;
-        if (minStart.slice(0, 10) !== logicalCall.started_at.slice(0, 10)) {
+        if (logicalCall.direction !== 'PRIVATE_TRUNK' && minStart.slice(0, 10) !== logicalCall.started_at.slice(0, 10)) {
           const overridden = db.prepare(`SELECT CASE WHEN json_valid(trace_json) THEN json_extract(trace_json, '$.overrideUsed') END
             FROM call_charges WHERE logical_call_id = ? ORDER BY id DESC LIMIT 1`).pluck().get(logicalCallId);
           if (!overridden) {
@@ -536,7 +539,7 @@ export function processAndCorrelateParsedLeg(params: {
           startedAtIso,
           endedAtIso,
           durationSec,
-          durationSec,
+          privateTrunk ? 0 : durationSec,
           parsed.timeToAnswerSec ?? null,
           classification.direction,
           classification.destinationType,
@@ -577,8 +580,8 @@ export function processAndCorrelateParsedLeg(params: {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         logicalCallId,
-        ratingCtx.tariffPlanId,
-        ratingCtx.rateVersionId,
+        privateTrunk ? null : ratingCtx.tariffPlanId,
+        privateTrunk ? null : ratingCtx.rateVersionId,
         rateResult.matchedPatternId,
         rateResult.baseSubtotalCentavos,
         rateResult.subscriberChargeCentavos,

@@ -219,6 +219,7 @@ export interface CallDirectionSummary {
   OUTBOUND: CallDirectionBucket;
   INBOUND: CallDirectionBucket;
   INTERNAL: CallDirectionBucket;
+  PRIVATE_TRUNK: CallDirectionBucket;
   TRANSIT: CallDirectionBucket;
   UNKNOWN: CallDirectionBucket;
 }

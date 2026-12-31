@@ -1,3 +1,4 @@
+import { callLabel, callCategory, callingParty, calledParty } from '../lib/call-category.ts';
 import { escapeCsvCell, escapeTsvCell } from '../lib/csv.ts';
 import {
   AlertTriangle,
@@ -10,6 +11,7 @@ import {
   Copy,
   Download,
   Filter,
+  Network,
   PhoneIncoming,
   PhoneOff,
   PhoneOutgoing,
@@ -100,6 +102,7 @@ const EMPTY_DIRECTION_SUMMARY: CallDirectionSummary = {
   OUTBOUND: { ...EMPTY_BUCKET },
   INBOUND: { ...EMPTY_BUCKET },
   INTERNAL: { ...EMPTY_BUCKET },
+  PRIVATE_TRUNK: { ...EMPTY_BUCKET },
   TRANSIT: { ...EMPTY_BUCKET },
   UNKNOWN: { ...EMPTY_BUCKET },
 };
@@ -169,11 +172,12 @@ export function CallRecordsView({
       : readStoredPageSize(),
   );
   const [density, setDensity] = useState<TableDensity>(() => readStoredDensity());
-  const [directionCounts, setDirectionCounts] = useState<{ ALL: number; OUTBOUND: number; INBOUND: number; INTERNAL: number }>({
+  const [directionCounts, setDirectionCounts] = useState<{ ALL: number; OUTBOUND: number; INBOUND: number; INTERNAL: number; PRIVATE_TRUNK: number }>({
     ALL: 0,
     OUTBOUND: 0,
     INBOUND: 0,
     INTERNAL: 0,
+    PRIVATE_TRUNK: 0,
   });
   const [directionSummary, setDirectionSummary] = useState<CallDirectionSummary>(EMPTY_DIRECTION_SUMMARY);
   const [summaryLoaded, setSummaryLoaded] = useState(false);
@@ -470,7 +474,7 @@ export function CallRecordsView({
         items: CallRecordRow[];
         total: number;
         page: number;
-        directionCounts?: { ALL: number; OUTBOUND: number; INBOUND: number; INTERNAL: number };
+        directionCounts?: { ALL: number; OUTBOUND: number; INBOUND: number; INTERNAL: number; PRIVATE_TRUNK: number };
         directionSummary?: CallDirectionSummary;
       }>(`/api/v1/calls?${qs}`, { signal: controller.signal });
       if (seq !== loadSeqRef.current || controller.signal.aborted) return;
@@ -489,6 +493,7 @@ export function CallRecordsView({
           OUTBOUND: { ...EMPTY_BUCKET, count: res.directionCounts.OUTBOUND },
           INBOUND: { ...EMPTY_BUCKET, count: res.directionCounts.INBOUND },
           INTERNAL: { ...EMPTY_BUCKET, count: res.directionCounts.INTERNAL },
+          PRIVATE_TRUNK: { ...EMPTY_BUCKET, count: res.directionCounts.PRIVATE_TRUNK },
         });
       }
       setSummaryLoaded(true);
@@ -498,7 +503,7 @@ export function CallRecordsView({
       setTotal(0);
       setSummaryLoaded(false);
       setDirectionSummary(EMPTY_DIRECTION_SUMMARY);
-      setDirectionCounts({ ALL: 0, INBOUND: 0, OUTBOUND: 0, INTERNAL: 0 });
+      setDirectionCounts({ ALL: 0, INBOUND: 0, OUTBOUND: 0, INTERNAL: 0, PRIVATE_TRUNK: 0 });
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load call records');
     } finally {
       if (seq === loadSeqRef.current && !controller.signal.aborted) {
@@ -786,11 +791,11 @@ export function CallRecordsView({
       formatTimestamp(c.started_at),
       c.pbx_name,
       formatCallOwnerExtension(c),
-      formatPartyWithEmployee(c.calling_party, c.calling_employee_name),
-      formatPartyWithEmployee(c.called_party, c.called_employee_name),
+      formatPartyWithEmployee(callingParty(c), c.calling_employee_name),
+      formatPartyWithEmployee(calledParty(c), c.called_employee_name),
       c.normalized_number || c.dialed_digits || '',
-      c.direction,
-      c.destination_type,
+      callLabel(c.direction),
+      callLabel(c.destination_type),
       c.outcome,
       c.billing_status,
       c.rate_version_name || '',
@@ -951,10 +956,10 @@ export function CallRecordsView({
 
   const activeChips: Array<{ id: string; label: string; onRemove: () => void }> = [];
   if (direction !== 'ALL') {
-    activeChips.push({ id: 'dir', label: `Direction: ${direction}`, onRemove: () => setDirection('ALL') });
+    activeChips.push({ id: 'dir', label: `Direction: ${callLabel(direction)}`, onRemove: () => setDirection('ALL') });
   }
   if (destType !== 'ALL') {
-    activeChips.push({ id: 'dest', label: `Category: ${destType}`, onRemove: () => setDestType('ALL') });
+    activeChips.push({ id: 'dest', label: `Category: ${callLabel(destType)}`, onRemove: () => setDestType('ALL') });
   }
   if (outcome !== 'ALL') {
     activeChips.push({ id: 'outcome', label: `Outcome: ${outcome}`, onRemove: () => setOutcome('ALL') });
@@ -1257,15 +1262,15 @@ export function CallRecordsView({
           aria-labelledby={getTabId('records-mode', 'calls')}
           className="space-y-4"
         >
-          {/* Inbound / Outbound / Internal Call Summary Cards */}
+          {/* Call summary by direction */}
           {loading && !summaryLoaded ? (
-            <div className="grid grid-cols-3 gap-2 xl:gap-3.5">
-              {[1, 2, 3].map((n) => (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 xl:gap-3.5">
+              {[1, 2, 3, 4].map((n) => (
                 <div key={n} className="glass-panel h-24 xl:h-36 animate-pulse" />
               ))}
             </div>
           ) : (
-            <div className="grid grid-cols-3 gap-2 xl:gap-3.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 xl:gap-3.5">
               {(
                 [
                   {
@@ -1285,6 +1290,12 @@ export function CallRecordsView({
                     label: 'Internal Calls',
                     icon: ArrowLeftRight,
                     iconColor: 'text-purple-700 dark:text-purple-300',
+                  },
+                  {
+                    key: 'PRIVATE_TRUNK',
+                    label: 'Private Trunk Calls',
+                    icon: Network,
+                    iconColor: 'text-teal-700 dark:text-teal-300',
                   },
                 ] as const
               ).map(({ key, label, icon: Icon, iconColor }) => {
@@ -1330,7 +1341,7 @@ export function CallRecordsView({
                           <span className="w-7 h-7 rounded-lg bg-slate-900/5 dark:bg-white/10 flex items-center justify-center shrink-0">
                             <Icon className={`w-3.5 h-3.5 ${iconColor}`} />
                           </span>
-                          <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">{label}</span>
+                          <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">{label}</span>
                         </div>
                         <span className="text-[11px] font-medium tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
                           {summaryUnavailable
@@ -1477,13 +1488,14 @@ export function CallRecordsView({
                 )}
               </div>
 
-              <div className="glass-seg call-direction" role="group" aria-label="Call direction filter">
+              <div className="glass-seg call-direction flex-wrap" role="group" aria-label="Call direction filter">
                 {(
                   [
                     ['ALL', 'All', directionCounts.ALL],
                     ['OUTBOUND', 'Outbound', directionCounts.OUTBOUND],
                     ['INBOUND', 'Inbound', directionCounts.INBOUND],
                     ['INTERNAL', 'Internal', directionCounts.INTERNAL],
+                    ['PRIVATE_TRUNK', 'Private Trunk', directionCounts.PRIVATE_TRUNK],
                   ] as const
                 ).map(([d, label, count]) => (
                   <button
@@ -1538,7 +1550,9 @@ export function CallRecordsView({
                     <option value="IDD">IDD</option>
                     <option value="TOLL_FREE">Toll-Free</option>
                     <option value="UNKNOWN">Unknown</option>
-                    <option value="PRIVATE_NETWORK">Internal / Tie</option>
+                    <option value="INTERNAL">Internal</option>
+                    <option value="PRIVATE_TRUNK">Private Trunk</option>
+                    <option value="TRANSIT">Transit</option>
                     <option value="SPECIAL_SERVICE">Special service</option>
                     <option value="INVALID">Invalid</option>
                   </select>
@@ -1791,14 +1805,14 @@ export function CallRecordsView({
                         <span>{formatDuration(c.total_duration_sec)}</span>
                       </span>
                       <span className="flex flex-wrap items-center justify-between gap-1 font-semibold text-sm text-strong">
-                        <span>{c.calling_party} → {c.direction === 'OUTBOUND' ? c.normalized_number || c.dialed_digits || c.called_party : c.called_party}</span>
+                        <span>{callingParty(c)} → {c.direction === 'OUTBOUND' ? c.normalized_number || c.dialed_digits || c.called_party : calledParty(c)}</span>
                         <span className="tabular-nums">
                           {c.billing_status === 'UNRATED' ? <span className="text-[var(--workspace-warning)]">Unrated</span> :
                             c.billing_status === 'FREE' ? 'Free' : formatPhp(c.subscriber_charge_centavos + c.tax_centavos)}
                         </span>
                       </span>
                       <span className="flex justify-between gap-2 items-center text-muted">
-                        <span>{formatCallOwnerExtension(c)} · {c.direction.toLowerCase()} · {c.outcome.toLowerCase().replaceAll('_', ' ')}</span>
+                        <span>{formatCallOwnerExtension(c)} · {callLabel(c.direction).toLowerCase()} · {c.outcome.toLowerCase().replaceAll('_', ' ')}</span>
                         <ChevronRight aria-hidden="true" className="shrink-0" size={16} />
                       </span>
                     </button>
@@ -1897,8 +1911,8 @@ export function CallRecordsView({
                           </td>
                           <td className="px-4 py-2.5 font-mono">
                             <div>
-                              {formatPartyWithEmployee(c.calling_party, c.calling_employee_name)} →{' '}
-                              {formatPartyWithEmployee(c.called_party, c.called_employee_name)}
+                              {formatPartyWithEmployee(callingParty(c), c.calling_employee_name)} →{' '}
+                              {formatPartyWithEmployee(calledParty(c), c.called_employee_name)}
                             </div>
                             <div className="text-muted">
                               {c.leg_count > 1 ? `${c.leg_count} legs · Transfer` : c.call_identifier || 'Single leg'}
@@ -1907,7 +1921,7 @@ export function CallRecordsView({
                           <td className="px-4 py-2.5 font-mono">
                             <div>{c.normalized_number || c.dialed_digits || '—'}</div>
                             <div className="text-muted">
-                              {c.trunk_group_name || c.trunk_identifier || 'Internal'} · {c.direction} / {c.destination_type}
+                              {c.trunk_group_name || c.trunk_identifier || 'Internal'} · {callCategory(c.direction, c.destination_type)}
                             </div>
                           </td>
                           <td className="px-4 py-2.5">
@@ -2258,7 +2272,7 @@ export function CallRecordsView({
                 </thead>
                 <tbody className="divide-y divide-slate-200/50 dark:divide-white/10">
                   {pendingExceptions ? (
-                    [1, 2, 3].map((n) => (
+                    [1, 2, 3, 4].map((n) => (
                       <tr key={n}>
                         <td colSpan={7} className="px-4 py-3">
                           <div className="h-5 rounded-lg bg-slate-200/60 dark:bg-white/10 animate-pulse" />
@@ -2329,7 +2343,7 @@ export function CallRecordsView({
                             {c.calling_party} → {c.called_party}
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {c.direction} · {c.destination_type}
+                            {callCategory(c.direction, c.destination_type)}
                           </div>
                         </td>
                         <td className="px-4 py-2.5 text-right font-mono tabular-nums">
@@ -2579,7 +2593,7 @@ export function CallRecordsView({
                 </thead>
                 <tbody className="@max-[940px]:block divide-y divide-slate-200/50 dark:divide-white/10">
                   {pendingExceptions ? (
-                    [1, 2, 3].map((n) => (
+                    [1, 2, 3, 4].map((n) => (
                       <tr key={n}>
                         <td colSpan={7} className="px-4 py-3">
                           <div className="h-5 rounded-lg bg-slate-200/60 dark:bg-white/10 animate-pulse" />

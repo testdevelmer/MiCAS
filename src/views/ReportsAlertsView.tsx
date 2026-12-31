@@ -357,7 +357,7 @@ export function ReportsAlertsView({
       ...report.filters,
       groupBy: groupBy ?? catalog.find(item => item.id === report.reportType)?.defaultGroup ?? 'dept',
       viewMode: viewMode ?? 'standard',
-      destinationType: destinationType === 'INTERNAL' ? 'PRIVATE_NETWORK' : destinationType,
+      destinationType: destinationType === 'PRIVATE_NETWORK' ? 'PRIVATE_TRUNK' : destinationType,
       search: search?.trim() || undefined,
     };
   }
@@ -535,7 +535,7 @@ export function ReportsAlertsView({
       siteId: filter.siteId,
       departmentId: filter.departmentUnassigned ? 'unassigned' : filter.departmentId,
       direction: filter.direction,
-      destinationType: filter.destinationType === 'INTERNAL' ? 'PRIVATE_NETWORK' : filter.destinationType,
+      destinationType: filter.destinationType === 'PRIVATE_NETWORK' ? 'PRIVATE_TRUNK' : filter.destinationType,
       trunkKey: filter.trunkKey,
       primaryTrunkKey: filter.primaryTrunkKey,
       trunkLabel: filter.primaryTrunkKey ? filter.trunkKey : drillTrunkLabel || filter.trunkKey,
@@ -736,7 +736,7 @@ export function ReportsAlertsView({
     setEndDate(filters.endDate ?? '');
     setDepartmentFilter(departmentId);
     setDirectionFilter(filters.direction ?? '');
-    setDestinationFilter(filters.destinationType ?? '');
+    setDestinationFilter(filters.destinationType === 'PRIVATE_NETWORK' ? 'PRIVATE_TRUNK' : filters.destinationType ?? '');
     setSearchFilter(filters.search ?? '');
     setViewMode(filters.viewMode);
     setChosenColumns(filters.columns ?? null);
@@ -1798,6 +1798,7 @@ export function ReportsAlertsView({
                     <option value="OUTBOUND">Outbound</option>
                     <option value="INBOUND">Inbound</option>
                     <option value="INTERNAL">Internal</option>
+                    <option value="PRIVATE_TRUNK">Private Trunk</option>
                     <option value="TRANSIT">Transit</option>
                     <option value="UNKNOWN">Unknown</option>
                   </select>
@@ -1812,7 +1813,9 @@ export function ReportsAlertsView({
                     <option value="MOBILE">Mobile</option>
                     <option value="IDD">IDD</option>
                     <option value="TOLL_FREE">Toll-free</option>
-                    <option value="PRIVATE_NETWORK">Private / Tie</option>
+                    <option value="INTERNAL">Internal</option>
+                    <option value="PRIVATE_TRUNK">Private Trunk</option>
+                    <option value="TRANSIT">Transit</option>
                     <option value="SPECIAL_SERVICE">Special service</option>
                     <option value="INVALID">Invalid</option>
                     <option value="UNKNOWN">Unknown</option>

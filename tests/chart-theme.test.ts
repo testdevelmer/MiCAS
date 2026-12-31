@@ -26,7 +26,7 @@ function distance(a: string, b: string) {
 for (const dark of [false, true]) {
   it.each(UI_ACCENT_HUES)(`separates %s chart categories in ${dark ? 'dark' : 'light'} mode`, hue => {
     const theme = getChartTheme(dark, hue);
-    const types = ['MOBILE', 'NDD', 'LOCAL', 'IDD', 'PRIVATE_NETWORK', 'TOLL_FREE', 'SPECIAL_SERVICE', 'INVALID', 'UNKNOWN'];
+    const types = ['MOBILE', 'NDD', 'LOCAL', 'IDD', 'PRIVATE_TRUNK', 'INTERNAL', 'TRANSIT', 'TOLL_FREE', 'SPECIAL_SERVICE', 'INVALID', 'UNKNOWN'];
     const colors = types.map(type => destinationColor(theme, type));
     expect(new Set(colors).size).toBe(types.length);
     expect(distance(colors[0], colors[1])).toBeGreaterThan(0.2);

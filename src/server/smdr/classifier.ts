@@ -1,4 +1,4 @@
-export type CallDirection = 'OUTBOUND' | 'INBOUND' | 'INTERNAL' | 'TRANSIT' | 'UNKNOWN';
+export type CallDirection = 'OUTBOUND' | 'INBOUND' | 'INTERNAL' | 'PRIVATE_TRUNK' | 'TRANSIT' | 'UNKNOWN';
 export type DestinationType =
   | 'LOCAL'
   | 'NDD'
@@ -6,7 +6,9 @@ export type DestinationType =
   | 'IDD'
   | 'TOLL_FREE'
   | 'SPECIAL_SERVICE'
-  | 'PRIVATE_NETWORK'
+  | 'INTERNAL'
+  | 'PRIVATE_TRUNK'
+  | 'TRANSIT'
   | 'INVALID'
   | 'UNKNOWN';
 export type CallOutcome =
@@ -106,6 +108,8 @@ export const DEFAULT_PH_AREA_CODES: AreaCodeRule[] = [
   { countryCode: '63', areaCode: '088', areaName: 'Misamis Oriental (Cagayan de Oro), Misamis Occ., Bukidnon & Camiguin', region: 'Northern Mindanao', subscriberLength: 7, status: 'active' },
 ];
 
+const specialService = /^(911|117|143|122|166)$/;
+
 export function classifyPhilippineNumber(input: DialingClassificationInput): NumberClassificationResult {
   const accessCode = input.trunkAccessCode ?? '9';
   const rawTrimmed = input.dialedNumber.trim();
@@ -165,7 +169,7 @@ export function classifyPhilippineNumber(input: DialingClassificationInput): Num
   }
 
   // Emergency & Special Service short codes (911, 117, 143, etc.)
-  if (/^(911|117|143|122|166)$/.test(digits)) {
+  if (specialService.test(digits)) {
     return {
       destinationType: 'SPECIAL_SERVICE',
       normalizedDigits: digits,
@@ -323,6 +327,20 @@ function extractOutboundDialedDigits(
   return dialedDigits;
 }
 
+// A shared channel can carry both PSTN and inter-PBX calls. Only infer a
+// private leg from a matching local station and a separate remote extension.
+// Seven-digit local numbers, service codes and access prefixes are ambiguous.
+export function privateTrunkPeer(calling: string, called: string, digits: string | null, ani?: string | null, dnis?: string | null) {
+  const station = (n: string) => /^[1-9]\d{2,5}$/.test(n) && !specialService.test(n) && !n.startsWith('1800');
+  const tokens = digits?.trim().split(/\s+/) ?? [];
+  if (tokens.length !== 2 || !tokens.every(station)) return null;
+  const [from, to] = tokens;
+  if (/^[TXC]/i.test(called.trim()) && from === calling.trim()) return to;
+  if (/^[TXC]/i.test(calling.trim()) && to === called.trim() &&
+      (!ani?.trim() || ani.trim() === from) && (!dnis?.trim() || dnis.trim() === to)) return from;
+  return null;
+}
+
 export function classifyCallLeg(params: {
   callingParty: string;
   calledParty: string;
@@ -347,6 +365,19 @@ export function classifyCallLeg(params: {
   const dnisClean = params.dnis?.trim() ?? '';
   const dialedTokens = (params.dialedDigits ?? '').trim().split(/\s+/).filter(Boolean);
 
+  const peer = privateTrunkPeer(params.callingParty, params.calledParty, params.dialedDigits, aniClean, dnisClean);
+  if (peer || (params.isPrivateTieTrunk && (callingIsTrunk || calledIsTrunk))) {
+    return {
+      direction: 'PRIVATE_TRUNK',
+      destinationType: 'PRIVATE_TRUNK',
+      outcome,
+      normalizedDigits: peer || (callingIsTrunk ? aniClean || dialedTokens[0] || params.calledParty
+        : extractOutboundDialedDigits(params.dialedDigits ?? '', params.callingParty, params.trunkAccessCode)),
+      matchedAreaCode: null,
+      reason: peer ? 'Inter-PBX extension pair routed through a trunk.' : 'Routed over a configured private trunk.',
+    };
+  }
+
   // Step 1: Classify direction from SMDR call fields & trunk mappings BEFORE numbering classification
   let direction: CallDirection = 'UNKNOWN';
   if (callingIsTrunk && calledIsTrunk) {
@@ -366,9 +397,9 @@ export function classifyCallLeg(params: {
 
     direction = hasMatchedAniAndExt || hasInboundDnisAndAni || hasAniOnly ? 'INBOUND' : 'TRANSIT';
   } else if (!callingIsTrunk && calledIsTrunk) {
-    direction = params.isPrivateTieTrunk ? 'INTERNAL' : 'OUTBOUND';
+    direction = 'OUTBOUND';
   } else if (callingIsTrunk && !calledIsTrunk) {
-    direction = params.isPrivateTieTrunk ? 'INTERNAL' : 'INBOUND';
+    direction = 'INBOUND';
   } else if (
     (isInternalExtensionToken(params.callingParty) && isInternalExtensionToken(params.calledParty)) ||
     params.completionStatus?.toUpperCase() === 'I'
@@ -379,20 +410,18 @@ export function classifyCallLeg(params: {
   if (direction === 'INTERNAL') {
     return {
       direction: 'INTERNAL',
-      destinationType: 'PRIVATE_NETWORK',
+      destinationType: 'INTERNAL',
       outcome,
       normalizedDigits: params.calledParty,
       matchedAreaCode: null,
-      reason: params.isPrivateTieTrunk
-        ? 'Routed over private inter-PBX tie trunk.'
-        : 'Internal station-to-station call.',
+      reason: 'Internal station-to-station call.',
     };
   }
 
   if (direction === 'TRANSIT') {
     return {
       direction: 'TRANSIT',
-      destinationType: 'PRIVATE_NETWORK',
+      destinationType: 'TRANSIT',
       outcome,
       normalizedDigits: params.dialedDigits ?? params.calledParty,
       matchedAreaCode: null,

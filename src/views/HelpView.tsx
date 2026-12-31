@@ -254,7 +254,7 @@ const MODULE_GUIDE: Array<{
     roles: 'All signed-in roles (Department Manager, Supervisor & Employee scoped to own department)',
     subTabs: ['All Calls', 'Unknown Extensions', 'Unknown Trunks', 'Unknown Account Codes', 'Zero Usage'],
     description:
-      'High-density correlated call log with Inbound/Outbound/Internal cards, independent Carrier Cost / Subscriber Subtotal / Total incl. Tax filters, Unknown Extensions & Zero Usage exception views (with site collection gap flags), and full rating calculation trace.',
+      'High-density correlated call log with Inbound, Outbound, Internal and Private Trunk cards, independent Carrier Cost / Subscriber Subtotal / Total incl. Tax filters, Unknown Extensions & Zero Usage exception views (with site collection gap flags), and full rating calculation trace.',
     keyActions: [
       'Switch to Unknown Extensions to catch calls from unregistered or unassigned extensions on the call date, or Zero Usage to find quiet assigned extensions. Internal recipients and transfer participants count as active. Check the extension’s PBX for collection gaps.',
       'In Unknown Extensions, choose Assign to select an employee or create one with a department. Review the start date. The assignment ends before any later assignment.',
@@ -494,9 +494,9 @@ const FAQ_ITEMS: Array<{ q: string; symptom: string; fix: string }> = [
     fix: 'Check Organization / PBX Systems settings: (1) Metro Manila (02) expects 8 subscriber digits while provincial Philippine area codes (032, 082, etc.) expect 7 digits. (2) Set Digit Input Mode to SMDR Trunk Digits when the MiVB strips the trunk access digit (e.g. 9) before outputting SMDR, or User Dialed if raw dialed digits still include the leading 9.',
   },
   {
-    q: 'Why do private inter-office tie-trunk calls show zero cost (₱0.00)?',
-    symptom: 'Calls routed over a trunk mapped to a Private Tie-Trunk group are marked FREE even when dialing external-looking digits.',
-    fix: 'This is intentional. Any SMDR trunk mapped to a Trunk Group with type = Private (Tie-Trunk / Inter-PBX) is automatically rated FREE (₱0.00) across live ingestion, tariff previews, version publishes, and markup updates so internal corporate tie lines never inflate carrier charges.',
+    q: 'What is the difference between Internal and Private Trunk calls?',
+    symptom: 'Both categories show FREE (₱0.00). Internal calls stay on one PBX. Private Trunk calls connect extensions across PBXs.',
+    fix: 'Use Private Trunk Call Detail to review inter-office traffic. MiCAS recognizes matching extension pairs in the SMDR digits, such as 2701 calling 5504 through T3. For dedicated links, select Private Inter-PBX Tie Trunk in Organization. That setting makes every call on the group free, so keep mixed PSTN channels public.',
   },
   {
     q: 'Why is an extension call not attributed to the new employee?',
@@ -757,7 +757,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                     {
                       step: 'Step 2 · Correlate & Classify',
                       detail:
-                        'Multi-leg transfers stitch via Call ID + Associated Call ID per controller. Calling/Called/DNIS determine INBOUND, OUTBOUND, or INTERNAL, and PH NTC rules classify LOCAL, NDD, MOBILE, IDD, or TOLL_FREE.',
+                        'Multi-leg transfers stitch via Call ID + Associated Call ID per controller. Calling/Called/DNIS determine INBOUND, OUTBOUND, INTERNAL or PRIVATE_TRUNK, and PH NTC rules classify LOCAL, NDD, MOBILE, IDD, or TOLL_FREE.',
                     },
                     {
                       step: 'Step 3 · Rate, Bill & Audit',

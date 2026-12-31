@@ -688,7 +688,7 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
               lc.billing_status, lc.direction, lc.destination_type, lc.outcome
        FROM logical_calls lc
        ${carrierLegJoin}
-       WHERE lc.direction != 'INTERNAL'
+       WHERE lc.direction NOT IN ('INTERNAL', 'PRIVATE_TRUNK')
          AND lc.outcome = 'ANSWERED'
          AND (
            lc.billing_period_id = ?
@@ -994,13 +994,13 @@ function reconciliationChanges(periodId: number) {
     LEFT JOIN logical_calls lc ON lc.id=ri.logical_call_id
     WHERE ci.billing_period_id=? AND ri.match_status!='carrier_only'
       AND (lc.id IS NULL OR lc.base_cost_centavos!=ri.smdr_base_cost_centavos
-        OR lc.outcome!='ANSWERED' OR lc.direction='INTERNAL')`).pluck().get(periodId) as number;
+        OR lc.outcome!='ANSWERED' OR lc.direction IN ('INTERNAL', 'PRIVATE_TRUNK'))`).pluck().get(periodId) as number;
   // Mirror the inclusion rules for unmatched SMDR calls, excluding boundary padding.
   const unreviewedCalls = db.prepare(`
     SELECT COUNT(*) FROM logical_calls lc
     WHERE (lc.billing_period_id=? OR (lc.billing_period_id IS NULL AND lc.started_at>=?
       AND lc.started_at<COALESCE(date(?, '+1 day'), '9999-12-31Z')))
-      AND lc.direction!='INTERNAL' AND lc.outcome='ANSWERED'
+      AND lc.direction NOT IN ('INTERNAL', 'PRIVATE_TRUNK') AND lc.outcome='ANSWERED'
       AND ((lc.billing_status='RATED' AND lc.base_cost_centavos>0)
         OR (lc.direction='OUTBOUND' AND lc.billing_status='UNRATED'))
       AND NOT EXISTS (

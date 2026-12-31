@@ -128,7 +128,7 @@ const VALID_SEARCH_OPS: ReadonlySet<string> = new Set<CallsSearchOp>([
   'exact',
 ]);
 
-const VALID_DIRECTIONS: ReadonlySet<string> = new Set(['ALL', 'OUTBOUND', 'INBOUND', 'INTERNAL', 'TRANSIT', 'UNKNOWN']);
+const VALID_DIRECTIONS: ReadonlySet<string> = new Set(['ALL', 'OUTBOUND', 'INBOUND', 'INTERNAL', 'PRIVATE_TRUNK', 'TRANSIT', 'UNKNOWN']);
 const VALID_DEST_TYPES: ReadonlySet<string> = new Set([
   'ALL',
   'LOCAL',
@@ -137,6 +137,9 @@ const VALID_DEST_TYPES: ReadonlySet<string> = new Set([
   'IDD',
   'TOLL_FREE',
   'PRIVATE_NETWORK',
+  'INTERNAL',
+  'PRIVATE_TRUNK',
+  'TRANSIT',
   'SPECIAL_SERVICE',
   'INVALID',
   'UNKNOWN',
@@ -251,7 +254,7 @@ export function parseRouteHash(rawHash: string): RouteState | null {
   }
   const dest = params.get('dest')?.toUpperCase();
   if (dest && VALID_DEST_TYPES.has(dest) && dest !== 'ALL') {
-    calls.destinationType = dest;
+    calls.destinationType = dest === 'PRIVATE_NETWORK' ? 'PRIVATE_TRUNK' : dest;
   }
   const outcome = params.get('outcome')?.toUpperCase();
   if (outcome && VALID_OUTCOMES.has(outcome) && outcome !== 'ALL') {

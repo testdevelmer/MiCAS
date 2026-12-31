@@ -8,7 +8,7 @@ import {
 
 describe('dashboard calendar trends', () => {
   const day = {
-    calls: 3, totalDurationSec: 120, outbound: 2, inbound: 1, internal: 0, noAnswerCalls: 1, baseCostCentavos: 500, chargeCentavos: 600,
+    calls: 3, totalDurationSec: 120, outbound: 2, inbound: 1, internal: 0, privateTrunk: 0, noAnswerCalls: 1, baseCostCentavos: 500, chargeCentavos: 600,
   };
   const range = { startDate: null, endDate: null };
 

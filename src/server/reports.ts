@@ -1,7 +1,8 @@
+import { callCategory } from '../lib/call-category.ts';
 import { logAudit } from './auth.ts';
 import { likeLiteral, literalSearch } from './search.ts';
 import { fixedReportGrouping, isNumericReportColumn } from '../lib/report-columns.ts';
-import { accountCodeJoinSql, callExtExpr, effectiveEmpIdSql, effectiveEmpNameSql } from './call-attribution.ts';
+import { accountCodeJoinSql, callDestinationSql, callExtExpr, effectiveEmpIdSql, effectiveEmpNameSql } from './call-attribution.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
 import writeXlsxFile, { type SheetData } from 'write-excel-file/node';
 import fs from 'fs';
@@ -48,7 +49,8 @@ export const REPORT_CATALOG: ReportDefinition[] = [
   { id: 'detailed_calls', name: 'Detailed Call Records', priority: 'P0', tierLabel: 'Core', category: 'Call Detail', defaultGroup: 'call', description: 'Complete correlated call log with direction, destination, duration, and charges.' },
   { id: 'outbound_detail', name: 'Outbound Call Detail', priority: 'P0', tierLabel: 'Core', category: 'Call Detail', defaultGroup: 'call', description: 'All outbound PSTN/SIP trunk calls with normalized digits and base tariff costs.' },
   { id: 'inbound_detail', name: 'Inbound Call Detail', priority: 'P0', tierLabel: 'Core', category: 'Call Detail', defaultGroup: 'call', description: 'Incoming trunk calls with ANI, DNIS, and answering extension.' },
-  { id: 'internal_detail', name: 'Internal Call Detail', priority: 'P0', tierLabel: 'Core', category: 'Call Detail', defaultGroup: 'call', description: 'Station-to-station and private tie-trunk internal traffic.' },
+  { id: 'internal_detail', name: 'Internal Call Detail', priority: 'P0', tierLabel: 'Core', category: 'Call Detail', defaultGroup: 'call', description: 'Station-to-station calls within the same PBX.' },
+  { id: 'private_trunk_detail', name: 'Private Trunk Call Detail', priority: 'P0', tierLabel: 'Core', category: 'Call Detail', defaultGroup: 'call', description: 'Free extension calls between PBXs over a private trunk.' },
   { id: 'unanswered_failed', name: 'Unanswered and Failed Calls', priority: 'P0', tierLabel: 'Core', category: 'Exceptions', defaultGroup: 'ext', description: 'Unanswered, busy, DND, toll-denied, and failed call attempts.' },
   { id: 'extension_summary', name: 'Extension Call Summary', priority: 'P0', tierLabel: 'Core', category: 'Summary', defaultGroup: 'ext', description: 'Call volume, talk time, base cost, and subscriber charge per extension.' },
   { id: 'employee_summary', name: 'Employee Call Summary', priority: 'P0', tierLabel: 'Core', category: 'Summary', defaultGroup: 'emp', description: 'Usage and internal chargeback totals attributed by effective-dated employee.' },
@@ -288,7 +290,7 @@ const TRUNK_LABEL_SQL =
   "CASE WHEN lc.trunk_group_id IS NOT NULL THEN COALESCE(tg.name, 'Trunk Group #' || lc.trunk_group_id) || CASE WHEN tg.group_code IS NOT NULL THEN ' (' || tg.group_code || ')' ELSE '' END WHEN NULLIF(TRIM(lc.trunk_identifier), '') IS NOT NULL THEN 'Unmapped Trunk ' || UPPER(TRIM(lc.trunk_identifier)) ELSE 'Internal / No Trunk' END";
 
 const DEST_LABEL_SQL =
-  "CASE lc.destination_type WHEN 'LOCAL' THEN 'Local' WHEN 'NDD' THEN 'National (NDD)' WHEN 'MOBILE' THEN 'Mobile' WHEN 'IDD' THEN 'International (IDD)' WHEN 'TOLL_FREE' THEN 'Toll-Free' WHEN 'SPECIAL_SERVICE' THEN 'Special Service' WHEN 'INVALID' THEN 'Invalid' WHEN 'UNKNOWN' THEN 'Unknown' ELSE 'Internal / Private' END";
+  `CASE ${callDestinationSql} WHEN 'LOCAL' THEN 'Local' WHEN 'NDD' THEN 'National (NDD)' WHEN 'MOBILE' THEN 'Mobile' WHEN 'IDD' THEN 'International (IDD)' WHEN 'TOLL_FREE' THEN 'Toll-Free' WHEN 'SPECIAL_SERVICE' THEN 'Special Service' WHEN 'INVALID' THEN 'Invalid' WHEN 'UNKNOWN' THEN 'Unknown' WHEN 'INTERNAL' THEN 'Internal' WHEN 'PRIVATE_TRUNK' THEN 'Private Trunk' WHEN 'TRANSIT' THEN 'Transit' ELSE 'Unknown' END`;
 
 export function buildReportWhereClause(
   reportType: string,
@@ -330,20 +332,20 @@ export function buildReportWhereClause(
   }
   if (filters.direction) {
     const normalizedDir = filters.direction.toUpperCase();
-    if (['OUTBOUND', 'INBOUND', 'INTERNAL', 'TRANSIT', 'UNKNOWN'].includes(normalizedDir)) {
+    if (['OUTBOUND', 'INBOUND', 'INTERNAL', 'PRIVATE_TRUNK', 'TRANSIT', 'UNKNOWN'].includes(normalizedDir)) {
       where.push('lc.direction = ?');
       params.push(normalizedDir);
     }
   }
   if (filters.destinationType) {
     const rawDest = filters.destinationType.toUpperCase();
-    const normalizedDest = rawDest === 'INTERNAL' ? 'PRIVATE_NETWORK' : rawDest;
+    const normalizedDest = rawDest === 'PRIVATE_NETWORK' ? 'PRIVATE_TRUNK' : rawDest;
     if (
-      ['LOCAL', 'NDD', 'MOBILE', 'IDD', 'TOLL_FREE', 'PRIVATE_NETWORK', 'SPECIAL_SERVICE', 'INVALID', 'UNKNOWN'].includes(
+      ['LOCAL', 'NDD', 'MOBILE', 'IDD', 'TOLL_FREE', 'INTERNAL', 'PRIVATE_TRUNK', 'TRANSIT', 'SPECIAL_SERVICE', 'INVALID', 'UNKNOWN'].includes(
         normalizedDest
       )
     ) {
-      where.push('lc.destination_type = ?');
+      where.push(`${callDestinationSql} = ?`);
       params.push(normalizedDest);
     }
   }
@@ -394,6 +396,9 @@ export function buildReportWhereClause(
       break;
     case 'inbound_detail':
       where.push("lc.direction = 'INBOUND'");
+      break;
+    case 'private_trunk_detail':
+      where.push("lc.direction = 'PRIVATE_TRUNK'");
       break;
     case 'internal_detail':
       where.push("lc.direction = 'INTERNAL'");
@@ -598,7 +603,7 @@ function buildReconciliationData(
 
   const destRows = db
     .prepare(
-      `SELECT lc.destination_type as dest_type,
+      `SELECT ${callDestinationSql} as dest_type,
               ${DEST_LABEL_SQL} as dest_label,
               COUNT(*) as calls,
               COALESCE(SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answered_calls,
@@ -610,7 +615,7 @@ function buildReconciliationData(
        JOIN pbx_systems p ON p.id = lc.pbx_id
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        WHERE ${whereSql}
-       GROUP BY lc.destination_type, dest_label
+       GROUP BY dest_type, dest_label
        ORDER BY calls DESC, base_c DESC, dest_label ASC`
     )
     .all(...params) as Array<{
@@ -646,7 +651,7 @@ function buildReconciliationData(
               COALESCE(s.name, 'Unknown Site') as site_name,
               ${TRUNK_KEY_SQL} as trunk_key,
               ${TRUNK_LABEL_SQL} as trunk_label,
-              lc.destination_type as dest_type,
+              ${callDestinationSql} as dest_type,
               ${DEST_LABEL_SQL} as dest_label,
               COUNT(*) as calls,
               COALESCE(SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answered_calls,
@@ -660,7 +665,7 @@ function buildReconciliationData(
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
        WHERE ${whereSql}
-       GROUP BY lc.site_id, site_name, trunk_key, trunk_label, lc.destination_type, dest_label
+       GROUP BY lc.site_id, site_name, trunk_key, trunk_label, dest_type, dest_label
        ORDER BY calls DESC, base_c DESC, site_name ASC, trunk_label ASC, dest_label ASC`
     )
     .all(...params) as Array<{
@@ -1026,7 +1031,7 @@ function buildUnprojectedReportDataset(
         r.pbx_name,
         r.emp_name ? `${r.emp_name} (${r.ext})` : r.ext,
         r.other_party,
-        `${r.direction} / ${r.destination_type}`,
+        callCategory(r.direction, r.destination_type),
         formatDuration(r.total_duration_sec),
         r.outcome,
         formatPhp(r.base_cost_centavos),

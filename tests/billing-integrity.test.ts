@@ -1079,3 +1079,64 @@ it('rejects malformed or ambiguous event cutoffs on both audit endpoints', async
     }
   }
 });
+
+it('keeps extension pairs on a shared T3 private, free and separate from local stations and public traffic', async () => {
+  const incoming = '02/04 13:26:40  0000:04:41 T3      0017 4207 2301                   2301                                  010   4207                 2301               M0100366 A';
+  const outgoing = '02/04 13:23:37  0000:02:54 2701         2701 5504                 A T3                                    010   102701                                  I0104297 A';
+  for (const line of [incoming, outgoing]) {
+    const result = ingestRawSmdrLine(pbx, line, 'import', { importYear: 2026, receivedAt: testToday, skipSpoolWrite: true });
+    expect(result.parseStatus).toBe('parsed');
+  }
+  captureLeg({ calling_party: '2701', called_party: '2301', dialed_digits: '2301', completion_status: 'I', call_identifier: 'S0100001' });
+  captureLeg({ calling_party: '2701', called_party: 'T3', dialed_digits: '2701 09551932863', call_identifier: 'P0100002' });
+  const check = async () => {
+    const filtered = await request('/calls?direction=PRIVATE_TRUNK');
+    expect(filtered.directionCounts).toMatchObject({ ALL: 4, PRIVATE_TRUNK: 2, INTERNAL: 1, OUTBOUND: 1 });
+    expect(filtered.total).toBe(2);
+    expect(filtered.directionSummary.PRIVATE_TRUNK).toMatchObject({ count: 2, durationSec: 455, subscriberChargeCentavos: 0 });
+    const rows = db.prepare(`SELECT extension_number, normalized_number, total_duration_sec, billable_duration_sec, trunk_identifier,
+      destination_type, billing_status, base_cost_centavos, subscriber_charge_centavos, tax_centavos
+      FROM logical_calls WHERE direction='PRIVATE_TRUNK' ORDER BY started_at`).raw().all();
+    expect(rows).toEqual([
+      ['2701', '5504', 174, 0, 'T3', 'PRIVATE_TRUNK', 'FREE', 0, 0, 0],
+      ['2301', '4207', 281, 0, 'T3', 'PRIVATE_TRUNK', 'FREE', 0, 0, 0],
+    ]);
+    expect((await request('/calls?destinationType=INTERNAL')).total).toBe(1);
+    expect((await request('/calls?destinationType=MOBILE')).total).toBe(1);
+    expect((await request('/reports/preview', { reportType: 'internal_detail' })).totalCalls).toBe(1);
+    expect((await request('/reports/preview', { reportType: 'private_trunk_detail' })).totalCalls).toBe(2);
+    expect((await request('/reports/preview', { reportType: 'detailed_calls', destinationType: 'PRIVATE_NETWORK' })).totalCalls).toBe(2);
+    const summary = await request('/dashboard/summary?startDate=2026-02-01&endDate=2026-02-28');
+    expect(summary.kpis).toMatchObject({ internalCalls: 1, privateTrunkCalls: 2, outboundCalls: 1 });
+  };
+  await check();
+  // A prior release stored the two types of trunk leg as inbound and outbound.
+  db.exec(`UPDATE logical_calls SET direction=CASE WHEN calling_party='T3' THEN 'INBOUND' ELSE 'OUTBOUND' END,
+    destination_type='INVALID', normalized_number=NULL, billing_status='UNRATED' WHERE direction='PRIVATE_TRUNK'`);
+  await request('/rating/rerate', { periodId: period });
+  await check();
+});
+
+it('splits the old combined category once and preserves locked calls during upgrade and re-rating', async () => {
+  const id = call('station');
+  const trunk = call('tie');
+  const locked = call('closed');
+  db.exec(`DELETE FROM system_settings WHERE key='separate_internal_calls_v1';
+    UPDATE logical_calls SET direction='INTERNAL', destination_type='PRIVATE_NETWORK',
+      billing_status='FREE', base_cost_centavos=0, subscriber_charge_centavos=0, tax_centavos=0;
+    UPDATE logical_calls SET called_party='2011' WHERE id=${id};
+    UPDATE logical_calls SET trunk_identifier='T001' WHERE id IN (${trunk},${locked});
+    INSERT INTO billing_periods(period_code,start_date,end_date,status) VALUES ('prior','2026-01-01','2026-01-31','locked');
+    UPDATE logical_calls SET started_at='2026-01-20T08:00:00Z', billing_period_id=NULL WHERE id=${locked}`);
+  const read = (key: number) => db.prepare('SELECT * FROM logical_calls WHERE id=?').get(key);
+  const original = read(locked);
+  initSchema();
+  expect(read(id)).toMatchObject({ direction: 'INTERNAL', destination_type: 'INTERNAL' });
+  expect(read(trunk)).toMatchObject({ direction: 'PRIVATE_TRUNK', destination_type: 'PRIVATE_TRUNK', billable_duration_sec: 0 });
+  expect(read(locked)).toEqual(original);
+  expect((await request('/calls?destinationType=INTERNAL')).total).toBe(2);
+  expect((await request('/reports/preview', { reportType: 'private_trunk_detail' })).totalCalls).toBe(1);
+  await request('/rating/rerate', {});
+  expect(read(locked)).toEqual(original);
+  expect(db.prepare('SELECT COUNT(*) FROM call_charges WHERE logical_call_id=?').pluck().get(locked)).toBe(0);
+});

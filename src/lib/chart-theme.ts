@@ -69,11 +69,12 @@ const seriesOrder: Record<UiThemeSettings['accentHue'], (keyof typeof seriesColo
 };
 
 // Category identity, not current rank, determines the legend and slice color in every report.
-const destinations = ['MOBILE', 'NDD', 'IDD', 'LOCAL', 'PRIVATE_NETWORK', 'TOLL_FREE', 'SPECIAL_SERVICE', 'INVALID', 'UNKNOWN'];
+const destinations = ['MOBILE', 'NDD', 'IDD', 'LOCAL', 'PRIVATE_TRUNK', 'TOLL_FREE', 'SPECIAL_SERVICE', 'INVALID', 'UNKNOWN', 'INTERNAL'];
 
 export function destinationColor(theme: ChartThemeTokens, type?: string | null): string {
-  const index = destinations.indexOf(type ?? 'UNKNOWN');
-  return theme.series[index < 0 ? destinations.length : index];
+  if (type === 'TRANSIT') return '#808080';
+  const index = destinations.indexOf(type === 'PRIVATE_NETWORK' ? 'INTERNAL' : type ?? 'UNKNOWN');
+  return theme.series[index < 0 ? destinations.indexOf('UNKNOWN') : index];
 }
 
 export function getChartTheme(

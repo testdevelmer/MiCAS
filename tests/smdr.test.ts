@@ -131,7 +131,7 @@ describe('Fixed-Width SMDR Parser Engine (All 8 MiVB Formats)', () => {
     });
     expect(classified).toMatchObject({
       direction: 'INTERNAL',
-      destinationType: 'PRIVATE_NETWORK',
+      destinationType: 'INTERNAL',
       outcome: 'ANSWERED',
     });
 
@@ -212,7 +212,7 @@ describe('Fixed-Width SMDR Parser Engine (All 8 MiVB Formats)', () => {
         },
         expectedClass: {
           direction: 'INTERNAL',
-          destinationType: 'PRIVATE_NETWORK',
+          destinationType: 'INTERNAL',
           outcome: 'ANSWERED',
           normalizedDigits: '7406',
         },
@@ -366,7 +366,7 @@ describe('Fixed-Width SMDR Parser Engine (All 8 MiVB Formats)', () => {
       areaCodes: DEFAULT_PH_AREA_CODES,
     });
     expect(transit.direction).toBe('TRANSIT');
-    expect(transit.destinationType).toBe('PRIVATE_NETWORK');
+    expect(transit.destinationType).toBe('TRANSIT');
   });
 
   it('strips Telnet IAC bytes (RFC 854) and handles Dec/Jan year rollover', () => {
@@ -903,7 +903,7 @@ describe('Pass 3 Audit Regression Guards', () => {
       areaCodes: DEFAULT_PH_AREA_CODES,
     });
     expect(res.direction).toBe('INTERNAL');
-    expect(res.destinationType).toBe('PRIVATE_NETWORK');
+    expect(res.destinationType).toBe('INTERNAL');
   });
 
   it('rejects malformed CSV rows with unexpected characters after a closing quote', () => {

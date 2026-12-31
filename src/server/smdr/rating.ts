@@ -84,10 +84,12 @@ export function rateClassifiedCall(params: {
     };
   }
 
-  if (params.direction === 'INTERNAL' || params.direction === 'TRANSIT') {
+  if (params.direction === 'INTERNAL' || params.direction === 'TRANSIT' ||
+      params.direction === 'PRIVATE_TRUNK' || params.destinationType === 'PRIVATE_TRUNK') {
     return {
       status: 'FREE',
-      reason: `${params.direction} call has no external trunk charge.`,
+      reason: params.direction === 'PRIVATE_TRUNK' || params.destinationType === 'PRIVATE_TRUNK'
+        ? 'Private trunk calls between PBXs are free.' : `${params.direction} call has no external trunk charge.`,
       matchedPatternId: null,
       matchedRateName: null,
       durationSec: params.durationSec,

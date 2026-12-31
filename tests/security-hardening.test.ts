@@ -727,7 +727,8 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
         groupOptions: Array<{ id: string; label: string }>;
         schedules: Array<{ id: number; enabled: number }>;
       };
-      expect(repCatalogJson.catalog.length).toBe(25);
+      expect(repCatalogJson.catalog.length).toBe(26);
+      expect(repCatalogJson.catalog.map(r => r.id)).toContain('private_trunk_detail');
       expect(repCatalogJson.groupOptions.length).toBe(12);
 
       const repPreviewGrouped = await fetch(`${baseUrl}/reports/preview`, {
@@ -919,11 +920,12 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
         expect(res.status).toBe(200);
       }
 
-      // Report destinationType filter supports PRIVATE_NETWORK (and maps INTERNAL -> PRIVATE_NETWORK)
-      const privReport = buildReportDataset('detailed_calls', { destinationType: 'PRIVATE_NETWORK' });
-      const internalAliasReport = buildReportDataset('detailed_calls', { destinationType: 'INTERNAL' });
-      expect(privReport.totalCalls).toBe(internalAliasReport.totalCalls);
-      expect(privReport.totalCalls).toBeGreaterThanOrEqual(1);
+      // Saved private-network filters follow the renamed destination only.
+      const privateReport = buildReportDataset('detailed_calls', { destinationType: 'PRIVATE_TRUNK' });
+      expect(buildReportDataset('detailed_calls', { destinationType: 'PRIVATE_NETWORK' }).totalCalls)
+        .toBe(privateReport.totalCalls);
+      expect(buildReportDataset('detailed_calls', { destinationType: 'INTERNAL' }).totalCalls)
+        .toBeGreaterThanOrEqual(1);
 
       // Accounting markup-preview & apply-markup both scope to the same open billing period
       const openPeriod = db
@@ -2113,7 +2115,7 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
         },
         {
           dir: 'INTERNAL',
-          dest: 'PRIVATE_NETWORK',
+          dest: 'INTERNAL',
           outcome: 'UNANSWERED',
           dur: 15,
           base: 0,
@@ -4439,7 +4441,7 @@ describe('Deep Dive Audit Fixes', () => {
         .get(pbxId) as { id: number; direction: string; destination_type: string; extension_number: string; total_duration_sec: number };
       expect(recoveredCall).toMatchObject({
         direction: 'INTERNAL',
-        destination_type: 'PRIVATE_NETWORK',
+        destination_type: 'INTERNAL',
         extension_number: '1001',
         total_duration_sec: 167,
       });

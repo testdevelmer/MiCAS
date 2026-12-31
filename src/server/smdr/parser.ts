@@ -527,7 +527,15 @@ export function selectParserProfile(
   };
 }
 
+// Copying native MiVB records from a console can remove the blank flag at
+// column zero. Require the native header and validate the shifted layout.
+function missingNativeFlag(line: string): boolean {
+  return /^\d{2}\/\d{2} \d{2}:\d{2}:\d{2}[ APap] \d{4}:\d{2}:\d{2} /.test(line)
+    && evaluateProfileFitness(' ' + line, SMDR_PROFILES.mivb_level2_207).valid;
+}
+
 export function isSmdrCallRecordHeader(cleanedLine: string): boolean {
+  if (missingNativeFlag(cleanedLine)) return true;
   return /^[ %+\-*]\d{2}\/\d{2}\s+\d{2}:\d{2}/.test(cleanedLine);
 }
 
@@ -651,8 +659,13 @@ export function parseSmdrRecord(
   receivedAt: Date = new Date(),
   options?: SmdrParseOptions
 ): ParsedSmdrResult {
-  const rawLine = cleanTelnetAndLineEndings(rawLineInput);
+  let rawLine = cleanTelnetAndLineEndings(rawLineInput);
   const diagnostics: string[] = [];
+  const restoredFlag = missingNativeFlag(rawLine);
+  if (restoredFlag) {
+    rawLine = ' ' + rawLine;
+    diagnostics.push('Restored the missing blank MiVB flag column for field extraction.');
+  }
 
   if (!rawLine || rawLine.length === 0) {
     return {
@@ -714,11 +727,13 @@ export function parseSmdrRecord(
     const rawSlice = rawLine.slice(spec.start, spec.end);
     const trimmed = rawSlice.trim();
     fieldMap[spec.name] = trimmed;
+    // Keep inspector offsets relative to the original captured text.
+    if (restoredFlag && spec.start === 0) continue;
     fields.push({
       name: spec.name,
       label: spec.label,
-      start: spec.start,
-      end: spec.end,
+      start: spec.start - Number(restoredFlag),
+      end: spec.end - Number(restoredFlag),
       rawSlice,
       value: trimmed,
       type: spec.type,

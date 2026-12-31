@@ -1,4 +1,4 @@
-import { callExtExpr } from './call-attribution.ts';
+import { callExtExpr, callIsOpenSql } from './call-attribution.ts';
 import { alertDestinationSql } from './alert-rules.ts';
 import crypto from 'crypto';
 import Database from 'better-sqlite3';
@@ -791,7 +791,26 @@ function initializeSchema(db: Database.Database): void {
   migrateUserSecurityFields(db);
   migrateCallLegRetention(db);
   migrateRawImportFields(db);
+  separateInternalCalls(db);
   db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('spool_scope', ?)").run(crypto.randomUUID());
+}
+
+// The previous classifier used PRIVATE_NETWORK for three different routes.
+// Only relabel open records. Leave charge history and closed periods intact.
+function separateInternalCalls(db: Database.Database) {
+  db.transaction(() => {
+    if (db.prepare("SELECT 1 FROM system_settings WHERE key='separate_internal_calls_v1'").get()) return;
+    const kind = `CASE WHEN lc.direction = 'TRANSIT' THEN 'TRANSIT'
+      WHEN lc.classification_reason = 'Routed over private inter-PBX tie trunk.'
+        OR (lc.trunk_identifier IS NOT NULL AND
+          (lc.calling_party GLOB '[TXCtxc]*' OR lc.called_party GLOB '[TXCtxc]*'))
+      THEN 'PRIVATE_TRUNK' ELSE 'INTERNAL' END`;
+    db.prepare(`UPDATE logical_calls AS lc SET direction = ${kind}, destination_type = ${kind},
+        billable_duration_sec = CASE WHEN (${kind}) = 'PRIVATE_TRUNK' THEN 0 ELSE billable_duration_sec END
+      WHERE lc.destination_type = 'PRIVATE_NETWORK' AND lc.direction IN ('INTERNAL','TRANSIT')
+        AND ${callIsOpenSql}`).run();
+    db.prepare("INSERT INTO system_settings (key,value) VALUES ('separate_internal_calls_v1','1')").run();
+  }).immediate();
 }
 
 function migrateRawImportFields(db: Database.Database): void {

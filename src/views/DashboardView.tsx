@@ -37,6 +37,7 @@ interface DashboardData extends DashboardTrendData {
     outboundCalls: number;
     inboundCalls: number;
     internalCalls: number;
+    privateTrunkCalls: number;
     noAnswerCalls: number;
     unratedCalls: number;
     totalDurationSec: number;
@@ -82,10 +83,10 @@ interface DashboardViewProps {
 const dateWindows = [['today', 'Today'], ['7d', '7 days'], ['30d', '30 days'], ['all', 'All time']] as const;
 type DateWindow = typeof dateWindows[number][0];
 
-const directionLabels: Record<string, string> = { OUTBOUND: 'Outbound', INBOUND: 'Inbound', INTERNAL: 'Internal', OTHER: 'Other' };
+const directionLabels: Record<string, string> = { OUTBOUND: 'Outbound', INBOUND: 'Inbound', INTERNAL: 'Internal', PRIVATE_TRUNK: 'Private Trunk', OTHER: 'Other' };
 const destinationLabels: Record<string, string> = {
   LOCAL: 'Local', NDD: 'Domestic LD', MOBILE: 'Mobile', IDD: 'International',
-  PRIVATE_NETWORK: 'Private net', TOLL_FREE: 'Toll-free', SPECIAL_SERVICE: 'Special',
+  INTERNAL: 'Internal', PRIVATE_TRUNK: 'Private Trunk', TRANSIT: 'Transit', PRIVATE_NETWORK: 'Internal (legacy)', TOLL_FREE: 'Toll-free', SPECIAL_SERVICE: 'Special',
   INVALID: 'Invalid', UNKNOWN: 'Unknown',
 };
 
@@ -338,7 +339,7 @@ export function DashboardView({
 
   const chartTheme = useMemo(() => getChartTheme(darkMode, accentHue), [darkMode, accentHue]);
   const directionColors = useMemo(
-    () => chartTheme.series.slice(0, 4),
+    () => chartTheme.series.slice(0, 5),
     [chartTheme]
   );
 
@@ -381,6 +382,7 @@ export function DashboardView({
               { name: 'Outbound', value: row.outbound.toLocaleString(), color: directionColors[0] },
               { name: 'Inbound', value: row.inbound.toLocaleString(), color: directionColors[1] },
               { name: 'Internal', value: row.internal.toLocaleString(), color: directionColors[2] },
+              { name: 'Private Trunk', value: row.privateTrunk.toLocaleString(), color: directionColors[3] },
               { name: '3-pt rolling avg', value: String(rollingAvg[idx] ?? 0), color: rollingColor },
             ]);
           }
@@ -419,8 +421,8 @@ export function DashboardView({
       },
       series: dimension === 'traffic'
         ? [
-            ...(['outbound', 'inbound', 'internal', 'other'] as const).map((direction, index) => ({
-              name: directionLabels[direction.toUpperCase()],
+            ...(['outbound', 'inbound', 'internal', 'privateTrunk', 'other'] as const).map((direction, index) => ({
+              name: directionLabels[direction === 'privateTrunk' ? 'PRIVATE_TRUNK' : direction.toUpperCase()],
               type: 'bar',
               stack: 'calls',
               barMaxWidth: 18,
@@ -431,7 +433,7 @@ export function DashboardView({
               emphasis: { focus: 'series' },
               data: series.map((row) =>
                 direction === 'other'
-                  ? Math.max(0, row.calls - row.outbound - row.inbound - row.internal)
+                  ? Math.max(0, row.calls - row.outbound - row.inbound - row.internal - row.privateTrunk)
                   : row[direction]
               ),
             })),
@@ -504,11 +506,12 @@ export function DashboardView({
       { id: 'OUTBOUND', count: data.kpis.outboundCalls },
       { id: 'INBOUND', count: data.kpis.inboundCalls },
       { id: 'INTERNAL', count: data.kpis.internalCalls },
+      { id: 'PRIVATE_TRUNK', count: data.kpis.privateTrunkCalls },
       {
         id: 'OTHER',
         count: Math.max(
           0,
-          data.kpis.totalCalls - data.kpis.outboundCalls - data.kpis.inboundCalls - data.kpis.internalCalls
+          data.kpis.totalCalls - data.kpis.outboundCalls - data.kpis.inboundCalls - data.kpis.internalCalls - data.kpis.privateTrunkCalls
         ),
       },
     ];

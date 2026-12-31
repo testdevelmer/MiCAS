@@ -6,7 +6,7 @@ import { activeAssignment, assignmentDay, checkDirectoryRevision, clearHolderLab
 import { fmtPhpCentavos } from '../lib/charge.ts';
 import { likeLiteral, literalSearch } from './search.ts';
 import { alertDestinationSql, callRuleCountsSql, repeatedDestinationsSql } from './alert-rules.ts';
-import { accountCenterSql, accountCodeJoinSql, callAttributionSql, callIsOpenSql, callExtExpr, effectiveEmpIdSql, effectiveEmpNameSql, resolvedExtSql, syncExtensionCallsSql } from './call-attribution.ts';
+import { accountCenterSql, accountCodeJoinSql, callAttributionSql, callDestinationSql, callIsOpenSql, callExtExpr, effectiveEmpIdSql, effectiveEmpNameSql, resolvedExtSql, syncExtensionCallsSql } from './call-attribution.ts';
 import { parseDelimitedRows } from './delimited.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
 import { phpToCentavos } from '../lib/money.ts';
@@ -65,7 +65,7 @@ import {
   getReportSchedule, listReportSchedules, scheduleRevision, scheduleFilters, normalizeReportCadence,
   reportRecipients, runReportSchedule, RECIPIENT_CONFLICT, SCHEDULE_CONFLICT, scheduleRunReceipt, withScheduleDeliveries,
 } from './report-scheduler.ts';
-import { classifyPhilippineNumber, getSmdrOutcome, type AreaCodeRule } from './smdr/classifier.ts';
+import { classifyPhilippineNumber, privateTrunkPeer, getSmdrOutcome, type AreaCodeRule } from './smdr/classifier.ts';
 import {
   dismissQuarantinedOverlapRecords,
   getSpoolStorageStats,
@@ -881,6 +881,7 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
               COUNT(CASE WHEN direction = 'OUTBOUND' THEN 1 END) as outboundCalls,
               COUNT(CASE WHEN direction = 'INBOUND' THEN 1 END) as inboundCalls,
               COUNT(CASE WHEN direction = 'INTERNAL' THEN 1 END) as internalCalls,
+              COUNT(CASE WHEN direction = 'PRIVATE_TRUNK' THEN 1 END) as privateTrunkCalls,
               COUNT(CASE WHEN outcome != 'ANSWERED' THEN 1 END) as unansweredCalls,
               COUNT(CASE WHEN outcome = 'UNANSWERED' THEN 1 END) as noAnswerCalls,
               COUNT(CASE WHEN billing_status = 'UNRATED' THEN 1 END) as unratedCalls,
@@ -894,11 +895,11 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
 
   const byDestination = db
     .prepare(
-      `SELECT destination_type as name, COUNT(*) as count,
+      `SELECT ${callDestinationSql} as name, COUNT(*) as count,
               COALESCE(SUM(base_cost_centavos), 0) as baseCostCentavos,
               COALESCE(SUM(subscriber_charge_centavos), 0) as subscriberChargeCentavos
-       FROM logical_calls WHERE ${whereSql}
-       GROUP BY destination_type ORDER BY subscriberChargeCentavos DESC`
+       FROM logical_calls lc WHERE ${whereSql}
+       GROUP BY name ORDER BY subscriberChargeCentavos DESC`
     )
     .all(...params);
 
@@ -908,6 +909,7 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
               COUNT(CASE WHEN direction = 'OUTBOUND' THEN 1 END) as outbound,
               COUNT(CASE WHEN direction = 'INBOUND' THEN 1 END) as inbound,
               COUNT(CASE WHEN direction = 'INTERNAL' THEN 1 END) as internal,
+              COUNT(CASE WHEN direction = 'PRIVATE_TRUNK' THEN 1 END) as privateTrunk,
               COALESCE(SUM(subscriber_charge_centavos), 0) as costCentavos,
               COALESCE(SUM(base_cost_centavos), 0) as baseCostCentavos,
               COALESCE(SUM(total_duration_sec), 0) as totalDurationSec,
@@ -925,6 +927,7 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
               COUNT(CASE WHEN direction = 'OUTBOUND' THEN 1 END) as outbound,
               COUNT(CASE WHEN direction = 'INBOUND' THEN 1 END) as inbound,
               COUNT(CASE WHEN direction = 'INTERNAL' THEN 1 END) as internal,
+              COUNT(CASE WHEN direction = 'PRIVATE_TRUNK' THEN 1 END) as privateTrunk,
               COALESCE(SUM(subscriber_charge_centavos), 0) as chargeCentavos,
               COALESCE(SUM(base_cost_centavos), 0) as baseCostCentavos,
               COALESCE(SUM(total_duration_sec), 0) as totalDurationSec,
@@ -1070,8 +1073,8 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   const baseParams: unknown[] = [];
 
   if (typeof req.query.destinationType === 'string' && req.query.destinationType !== 'ALL') {
-    baseWhere.push('lc.destination_type = ?');
-    baseParams.push(req.query.destinationType);
+    baseWhere.push(`${callDestinationSql} = ?`);
+    baseParams.push(req.query.destinationType === 'PRIVATE_NETWORK' ? 'PRIVATE_TRUNK' : req.query.destinationType);
   }
   if (typeof req.query.billingStatus === 'string' && req.query.billingStatus !== 'ALL') {
     baseWhere.push('lc.billing_status = ?');
@@ -1412,6 +1415,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     OUTBOUND: emptyBucket(),
     INBOUND: emptyBucket(),
     INTERNAL: emptyBucket(),
+    PRIVATE_TRUNK: emptyBucket(),
     TRANSIT: emptyBucket(),
     UNKNOWN: emptyBucket(),
   };
@@ -1430,7 +1434,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
     directionSummary.ALL.baseCostCentavos += bucket.baseCostCentavos;
     directionSummary.ALL.subscriberChargeCentavos += bucket.subscriberChargeCentavos;
     directionSummary.ALL.taxCentavos += bucket.taxCentavos;
-    if (row.direction === 'OUTBOUND' || row.direction === 'INBOUND' || row.direction === 'INTERNAL' ||
+    if (row.direction === 'OUTBOUND' || row.direction === 'INBOUND' || row.direction === 'INTERNAL' || row.direction === 'PRIVATE_TRUNK' ||
         row.direction === 'TRANSIT' || row.direction === 'UNKNOWN') {
       directionSummary[row.direction] = bucket;
     }
@@ -1439,7 +1443,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   const where = [...baseWhere];
   const params = [...baseParams];
   if (typeof req.query.direction === 'string' && req.query.direction !== 'ALL') {
-    const allowedDirections = new Set(['OUTBOUND', 'INBOUND', 'INTERNAL', 'TRANSIT', 'UNKNOWN']);
+    const allowedDirections = new Set(['OUTBOUND', 'INBOUND', 'INTERNAL', 'PRIVATE_TRUNK', 'TRANSIT', 'UNKNOWN']);
     if (!allowedDirections.has(req.query.direction)) {
       res.status(400).json({ error: 'Invalid direction query parameter' });
       return;
@@ -1504,6 +1508,7 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
       OUTBOUND: directionSummary.OUTBOUND.count,
       INBOUND: directionSummary.INBOUND.count,
       INTERNAL: directionSummary.INTERNAL.count,
+      PRIVATE_TRUNK: directionSummary.PRIVATE_TRUNK.count,
     },
     directionSummary,
   });
@@ -2518,6 +2523,7 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
 
   let callsSql =
     `SELECT lc.id, lc.pbx_id, lc.started_at, lc.direction, lc.destination_type, lc.outcome, lc.billable_duration_sec,
+            lc.calling_party, lc.called_party, lc.ani, lc.dnis, lc.dialed_digits, lc.leg_count,
             lc.normalized_number, lc.trunk_identifier, lc.trunk_group_id, bp.status as period_status
      FROM logical_calls lc
      LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
@@ -2555,6 +2561,12 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
     id: number;
     pbx_id: number;
     started_at: string;
+    calling_party: string;
+    called_party: string;
+    dialed_digits: string | null;
+    ani: string | null;
+    dnis: string | null;
+    leg_count: number;
     direction: string;
     destination_type: string;
     outcome: string;
@@ -2592,8 +2604,12 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
         }
       );
 
-      if (tariffCtx.isPrivateTieTrunk) {
-        if (enforcePrivateTieTrunkFree(c.id, c.billable_duration_sec)) rerated++;
+      // Revisit older single-leg captures on explicit open-period re-rating.
+      // A transfer may have a different billable leg from its original parties.
+      const peer = c.leg_count === 1
+        ? privateTrunkPeer(c.calling_party, c.called_party, c.dialed_digits, c.ani, c.dnis) : null;
+      if (tariffCtx.isPrivateTieTrunk || peer || c.direction === 'PRIVATE_TRUNK') {
+        if (enforcePrivateTieTrunkFree(c.id, c.billable_duration_sec, peer)) rerated++;
         continue;
       }
 
@@ -4253,7 +4269,12 @@ const draftPatternInputSchema = z.object({
   enabled: z.boolean().default(true),
 });
 
-function enforcePrivateTieTrunkFree(callId: number, durationSec = 0): boolean {
+function enforcePrivateTieTrunkFree(callId: number, durationSec = 0, peer: string | null = null): boolean {
+  const classified = db.prepare(`UPDATE logical_calls
+    SET direction = 'PRIVATE_TRUNK', destination_type = 'PRIVATE_TRUNK', billable_duration_sec = 0,
+        normalized_number = COALESCE(?, normalized_number),
+        classification_reason = 'Inter-PBX call over a private trunk.'
+    WHERE id = ? AND (direction != 'PRIVATE_TRUNK' OR destination_type != 'PRIVATE_TRUNK' OR billable_duration_sec != 0)`).run(peer, callId).changes;
   const current = db
     .prepare('SELECT billing_status, base_cost_centavos, subscriber_charge_centavos, tax_centavos FROM logical_calls WHERE id = ?')
     .get(callId) as
@@ -4281,7 +4302,7 @@ function enforcePrivateTieTrunkFree(callId: number, durationSec = 0): boolean {
       latestCharge!.subscriber_charge_centavos !== 0 ||
       latestCharge!.tax_centavos !== 0);
 
-  if (!callNeedsUpdate && !chargeNeedsUpdate) return false;
+  if (!callNeedsUpdate && !chargeNeedsUpdate) return classified > 0;
 
   saveRepricedCharge(callId, { tariffPlanId: null, rateVersionId: null }, {
     status: 'FREE',
@@ -4439,7 +4460,7 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, (req, res) => {
     }
     // Publication also clears old charges on newly private trunks, even
     // where a later version wins. Keep these separate from rate changes.
-    if (ctx.isPrivateTieTrunk) {
+    if (ctx.isPrivateTieTrunk || c.direction === 'PRIVATE_TRUNK') {
       const credit = c.subscriber_charge_centavos + c.tax_centavos;
       if (credit > 0) {
         privateCallsCredited++;
@@ -4521,11 +4542,12 @@ function reRateOpenCallsForVersion(
       }
     );
     // A later published tariff can supersede part of this date range.
-    if (!tariffCtx.isPrivateTieTrunk && tariffCtx.rateVersionId !== versionId) continue;
+    const isPrivate = tariffCtx.isPrivateTieTrunk || c.direction === 'PRIVATE_TRUNK';
+    if (!isPrivate && tariffCtx.rateVersionId !== versionId) continue;
     if (tariffCtx.trunkGroupId !== c.trunk_group_id) {
       db.prepare('UPDATE logical_calls SET trunk_group_id = ? WHERE id = ?').run(tariffCtx.trunkGroupId, c.id);
     }
-    if (tariffCtx.isPrivateTieTrunk) {
+    if (isPrivate) {
       if (enforcePrivateTieTrunkFree(c.id, c.billable_duration_sec)) rerated++;
       continue;
     }

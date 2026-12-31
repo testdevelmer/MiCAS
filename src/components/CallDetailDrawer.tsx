@@ -1,3 +1,4 @@
+import { callCategory, callingParty, calledParty } from '../lib/call-category.ts';
 import { Copy, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
@@ -273,7 +274,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
           </h2>
           {data && (
             <p className="text-xs text-muted mt-0.5 tabular-nums">
-              {data.call.direction} · {data.call.destination_type} · {formatTimestamp(data.call.started_at)} · {data.call.pbx_name}
+              {callCategory(data.call.direction, data.call.destination_type)} · {formatTimestamp(data.call.started_at)} · {data.call.pbx_name}
             </p>
           )}
         </div>
@@ -328,7 +329,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                     value={legIndex} onChange={event => selectLeg(Number(event.target.value))}>
                     {data.legs.map((leg, index) => (
                       <option key={leg.id} value={index}>
-                        Leg {index + 1} · {leg.calling_party} → {leg.called_party}{leg.id === data.timeline.chargeLegId ? ' · Charged' : ''}
+                        Leg {index + 1} · {leg.calling_party} → {leg.called_party}{leg.id === data.timeline.chargeLegId ? (data.call.billing_status === 'FREE' ? ' · Free' : ' · Rated leg') : ''}
                       </option>
                     ))}
                   </select>
@@ -341,27 +342,27 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                     <div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">Calling Party</div>
                       <div className="text-sm font-mono font-medium mt-0.5">
-                        {data.call.calling_party || '—'}
+                        {callingParty(data.call) || '—'}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">
                         {data.call.calling_employee_name ||
-                          (data.call.direction !== 'INBOUND' ? data.call.employee_name : null) ||
+                          (data.call.direction !== 'INBOUND' && data.call.calling_party !== data.call.trunk_identifier ? data.call.employee_name : null) ||
                           'External / Unassigned'}
                       </div>
                     </div>
                     <div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">Called / Trunk</div>
                       <div className="text-sm font-mono font-medium mt-0.5">
-                        {data.call.called_party || '—'}
+                        {calledParty(data.call) || '—'}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">
                         {data.call.called_employee_name ||
-                          (data.call.direction === 'INBOUND' ? data.call.employee_name : null) ||
+                          (data.call.direction === 'INBOUND' || (data.call.direction === 'PRIVATE_TRUNK' && data.call.calling_party === data.call.trunk_identifier) ? data.call.employee_name : null) ||
                           data.call.site_name}
                       </div>
                     </div>
                     <div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">Dialed / Normalized</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">{data.call.direction === 'PRIVATE_TRUNK' ? 'Remote extension' : 'Dialed / Normalized'}</div>
                       <div className="text-sm font-mono font-medium mt-0.5">
                         {data.call.normalized_number || data.call.dialed_digits || '—'}
                       </div>
@@ -420,7 +421,8 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                         <p className="font-mono text-sm">{leg.calling_party} → {leg.called_party}</p>
                         <dl className="mt-2 grid grid-cols-2 gap-2 text-xs">
                           <div><dt>Answering extension</dt><dd className="font-mono">{leg.answering_extension || '—'}</dd></div>
-                          <div><dt>{leg.trunk_type === 'private' ? 'Private trunk'
+                          <div><dt>{leg.trunk_type === 'private' || (data.call.direction === 'PRIVATE_TRUNK' &&
+                            leg.trunk_number && leg.trunk_number === data.call.trunk_identifier) ? 'Private Trunk'
                             : leg.trunk_type === 'public' || (leg.trunk_number && data.call.direction !== 'INTERNAL')
                               ? 'External trunk' : 'Reported trunk'}</dt>
                             <dd className="font-mono">{leg.trunk_number || '—'}</dd></div>
@@ -437,7 +439,8 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                         </button>
                         {leg.id === data.timeline.chargeLegId && (
                           <p className="mt-3 text-xs font-semibold text-[var(--dashboard-accent)]">
-                            This leg generated the current charge · {formatPhp(data.call.subscriber_charge_centavos)} internal charge
+                            {data.call.billing_status === 'FREE' ? 'This leg is free of charge.'
+                              : <>This leg generated the current charge · {formatPhp(data.call.subscriber_charge_centavos)} internal charge</>}
                           </p>
                         )}
                       </li>
@@ -454,7 +457,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                         <div>
                           <div className="text-slate-500 dark:text-slate-400">Tariff Plan</div>
                           <div className="font-medium text-slate-900 dark:text-slate-100 mt-0.5">
-                            {latestCharge.tariff_plan_name || 'Default'}
+                            {data.call.direction === 'PRIVATE_TRUNK' ? 'Private Trunk · Free' : latestCharge.tariff_plan_name || 'Default'}
                           </div>
                         </div>
                         <div>
@@ -653,7 +656,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                     <li>
                       <div className="font-semibold text-slate-900 dark:text-slate-100">3. Correlated call classification</div>
                       <div className="text-slate-600 dark:text-slate-400 mt-0.5">
-                        {data.call.direction} · {data.call.destination_type} · {data.call.classification_reason}
+                        {callCategory(data.call.direction, data.call.destination_type)} · {data.call.classification_reason}
                       </div>
                     </li>
                     <li>

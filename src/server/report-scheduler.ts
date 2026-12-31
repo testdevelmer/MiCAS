@@ -81,9 +81,9 @@ export const scheduleFilters = z.strictObject({
   siteId: z.number().int().positive().optional(),
   departmentId: z.number().int().positive().optional(),
   departmentUnassigned: z.boolean().optional(),
-  direction: z.string().toUpperCase().pipe(z.enum(['OUTBOUND', 'INBOUND', 'INTERNAL', 'TRANSIT', 'UNKNOWN'])).optional(),
+  direction: z.string().toUpperCase().pipe(z.enum(['OUTBOUND', 'INBOUND', 'INTERNAL', 'PRIVATE_TRUNK', 'TRANSIT', 'UNKNOWN'])).optional(),
   destinationType: z.string().toUpperCase().pipe(z.enum([
-    'LOCAL', 'NDD', 'MOBILE', 'IDD', 'TOLL_FREE', 'PRIVATE_NETWORK', 'INTERNAL', 'SPECIAL_SERVICE', 'INVALID', 'UNKNOWN',
+    'LOCAL', 'NDD', 'MOBILE', 'IDD', 'TOLL_FREE', 'PRIVATE_NETWORK', 'INTERNAL', 'PRIVATE_TRUNK', 'TRANSIT', 'SPECIAL_SERVICE', 'INVALID', 'UNKNOWN',
   ])).optional(),
   trunkKey: z.string().regex(/^(NONE|TG:[1-9]\d*|ID:\S.*)$/).optional(),
   search: z.string().max(80).optional(),

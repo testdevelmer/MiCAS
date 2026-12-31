@@ -1,3 +1,8 @@
+// Locked periods retain the combined destination code from earlier releases.
+// Use their recorded direction for consistent labels and drill-down filters.
+export const callDestinationSql = `CASE WHEN lc.destination_type = 'PRIVATE_NETWORK'
+  THEN lc.direction ELSE lc.destination_type END`;
+
 // Shared by the dashboard, reports and call list/detail queries. lc is the
 // logical call, emp and d are its recorded employee and department.
 export const callExtExpr =
