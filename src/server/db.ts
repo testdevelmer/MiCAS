@@ -310,6 +310,7 @@ function initializeSchema(db: Database.Database): void {
       effective_to TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_ext_assign_dates ON extension_assignments(extension_id, effective_from, effective_to);
+    CREATE INDEX IF NOT EXISTS idx_employee_assignments ON extension_assignments(employee_id, effective_from, effective_to);
 
     CREATE TABLE IF NOT EXISTS tariff_plans (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

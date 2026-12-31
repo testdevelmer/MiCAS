@@ -524,6 +524,10 @@ it('shows a supervisor only their current holder and withholds other departments
       assigned_employee: 'Present Employee', previous_employee: null, history_count: 0,
     });
     expect(JSON.stringify(scoped)).not.toContain('Scheduled Employee');
+    for (const row of [...scoped.extensions, ...scoped.employees]) {
+      expect(row).not.toHaveProperty('review');
+      expect(row).not.toHaveProperty('revision');
+    }
     const path = '/organization/extensions/' + ext + '/history';
     expect((await supervisor.request(path)).status).toBe(403);
     expect((await admin.json(path)).assignments).toHaveLength(3);

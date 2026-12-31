@@ -1,4 +1,5 @@
 import { db } from './db.ts';
+import { snapshotRevision } from './revision.ts';
 import { getBusinessTodayIso } from './smdr/tariffs.ts';
 
 // Use the configured business calendar day (site -> enterprise -> Asia/Manila)
@@ -16,11 +17,40 @@ export const holderLabelSql = `CASE WHEN EXISTS (
   WHERE labels.extension_id = ext.id AND LOWER(TRIM(ext.label)) = LOWER(TRIM(e.full_name))
 ) THEN COALESCE(emp.full_name, ext.extension_number) ELSE ext.label END`;
 
-export function directoryHolders(day: string, scope: { scoped: boolean; departmentId: number | null }) {
+// Use the same indexed projections when listing records and checking a write.
+// A future handoff can change without changing the current assignment ID.
+const employeeReview = `json_array(e.id, e.employee_code, e.full_name, e.email, e.department_id, e.cost_center_id, e.site_id,
+  (SELECT json_group_array(json_array(a.id, a.effective_from, a.effective_to, x.id, x.pbx_id, x.extension_number) ORDER BY a.id)
+   FROM extension_assignments a JOIN extensions x ON x.id = a.extension_id WHERE a.employee_id = e.id))`;
+const extensionReview = `json_array(ext.id, ext.pbx_id, ext.extension_number, ext.label, ext.extension_type,
+  (SELECT json_group_array(json_array(a.id, a.effective_from, a.effective_to, h.id, h.employee_code, h.full_name) ORDER BY a.id)
+   FROM extension_assignments a JOIN employees h ON h.id = a.employee_id WHERE a.extension_id = ext.id))`;
+
+function withRevision<T extends { review: string | null }>({ review, ...row }: T, day: string) {
+  return review === null ? row : { ...row, revision: snapshotRevision([day, review]) };
+}
+
+export function checkDirectoryRevision(kind: 'employee' | 'extension', id: number, expected: unknown) {
+  if (expected === undefined) return; // Older API clients omit the review.
+  if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) {
+    throw Object.assign(new Error('Invalid directory revision.'), { status: 400 });
+  }
+  const review = db.prepare(kind === 'employee'
+    ? `SELECT ${employeeReview} FROM employees e WHERE e.id = ?`
+    : `SELECT ${extensionReview} FROM extensions ext WHERE ext.id = ?`).pluck().get(id);
+  if (!review || snapshotRevision([assignmentDay(), review]) !== expected) {
+    throw Object.assign(new Error(`This ${kind} or its assignment history changed. Review the latest directory before continuing.`),
+      { status: 409 });
+  }
+}
+
+export function directoryHolders(day: string, scope: { scoped: boolean; departmentId: number | null }, editable = false) {
+  const review = editable && !scope.scoped;
   // Select one holder per extension, including the final day of a bounded assignment.
   // The same rows supply the Employees tab, so the two directory views cannot disagree.
   const extensions = db.prepare(`
     SELECT ext.id, ext.extension_number, ext.pbx_id, ext.extension_type,
+           ${review ? extensionReview : 'NULL'} AS review,
            p.name AS pbx_name, s.name AS site_name, emp.full_name AS assigned_employee,
            holder.id AS assignment_id, holder.employee_id AS assigned_employee_id,
            holder.effective_from, holder.effective_to,
@@ -52,7 +82,7 @@ export function directoryHolders(day: string, scope: { scoped: boolean; departme
     ORDER BY p.id, ext.extension_number
   `).all({ day, departmentId: scope.departmentId }) as Array<{
     id: number; extension_number: string; pbx_id: number; assignment_id: number | null;
-    assigned_employee_id: number | null; effective_from: string | null;
+    assigned_employee_id: number | null; effective_from: string | null; review: string | null;
   }>;
 
   const primary = new Map<number, typeof extensions[number]>();
@@ -63,22 +93,34 @@ export function directoryHolders(day: string, scope: { scoped: boolean; departme
     }
   }
   const employees = db.prepare(`
-    SELECT e.*, d.name AS department_name, cc.code AS cost_center_code, s.name AS site_name
+    SELECT e.*, d.name AS department_name, cc.code AS cost_center_code, s.name AS site_name,
+           ${review ? employeeReview : 'NULL'} AS review
     FROM employees e
     LEFT JOIN departments d ON d.id = e.department_id
     LEFT JOIN cost_centers cc ON cc.id = e.cost_center_id
     LEFT JOIN sites s ON s.id = e.site_id
     ${scope.scoped ? 'WHERE e.department_id = ?' : ''}
     ORDER BY e.full_name, e.id
-  `).all(...(scope.scoped ? [scope.departmentId] : [])) as Array<{ id: number }>;
+  `).all(...(scope.scoped ? [scope.departmentId] : [])) as Array<{ id: number; review: string | null }>;
   return {
-    extensions,
+    extensions: extensions.map(ext => withRevision(ext, day)),
     employees: employees.map(employee => {
       const ext = primary.get(employee.id);
-      return { ...employee, active_extension_id: ext?.id ?? null, active_extension: ext?.extension_number ?? null,
+      return { ...withRevision(employee, day), active_extension_id: ext?.id ?? null, active_extension: ext?.extension_number ?? null,
         active_pbx_id: ext?.pbx_id ?? null, active_effective_from: ext?.effective_from ?? null };
     }),
   };
+}
+
+// Once the last matching history row is gone, holderLabelSql can no longer
+// distinguish an automatically populated name from a custom desk label.
+export function clearHolderLabels(scope: 'employee' | 'site', id: number) {
+  const where = scope === 'employee' ? 'emp.id = @id'
+    : '(emp.site_id = @id OR emp.department_id IN (SELECT id FROM departments WHERE site_id = @id))';
+  db.prepare(`UPDATE extensions AS ext SET label = ext.extension_number
+    FROM extension_assignments ea JOIN employees emp ON emp.id = ea.employee_id
+    WHERE ea.extension_id = ext.id AND ${where}
+      AND LOWER(TRIM(ext.label)) = LOWER(TRIM(emp.full_name))`).run({ id });
 }
 
 // Called inside the transaction that also synchronizes open calls. Change only
@@ -108,6 +150,10 @@ export function setExtensionHolder(extensionId: number, employeeId: number | nul
   if (holder) {
     if (holder.effective_from > from) conflict('Choose a date on or after the current assignment starts.');
     if (holder.effective_from === from) {
+      db.prepare(`UPDATE extensions
+        SET label = COALESCE((SELECT full_name FROM employees WHERE id = ?), extension_number)
+        WHERE id = ? AND LOWER(TRIM(label)) = (SELECT LOWER(TRIM(full_name)) FROM employees WHERE id = ?)`)
+        .run(employeeId, extensionId, holder.employee_id);
       db.prepare('DELETE FROM extension_assignments WHERE id = ?').run(holder.id);
     } else {
       db.prepare("UPDATE extension_assignments SET effective_to = date(?, '-1 day') WHERE id = ?").run(from, holder.id);

@@ -169,6 +169,58 @@ it('distinguishes the current holder, scheduled handoff and completed assignment
   ]);
 });
 
+it('keeps employee edits and open call ownership intact when a stale profile is saved or deleted', async () => {
+  const { current } = await scheduleTransfer();
+  const path = '/organization/employees/' + current;
+  const employee = async () => (await directory()).employees.find((row: { id: number }) => row.id === current);
+  const { revision } = await employee();
+  expect(revision).toMatch(/^[a-f0-9]{64}$/);
+  const departmentId = Number(db.prepare("INSERT INTO departments(name,site_id) VALUES('Finance',?)").run(siteId).lastInsertRowid);
+  db.prepare(`INSERT INTO logical_calls(correlation_key, pbx_id, site_id, started_at, ended_at, direction,
+    destination_type, outcome, billing_status, calling_party, called_party, employee_id)
+    VALUES ('profile', ?, ?, '2025-02-01T10:00:00', '2025-02-01T10:01:00', 'INBOUND', 'LOCAL',
+      'ANSWERED','RATED','T004','5100',?)`).run(pbxId, siteId, current);
+  const profile = { siteId, employeeCode: 'NOW', fullName: 'Current Holder', departmentId, expectedRevision: revision };
+  expect((await send(path, profile, 'PUT')).status).toBe(200);
+  expect((await send(path, { ...profile, departmentId: null, fullName: 'Stale' }, 'PUT')).status).toBe(409);
+  expect((await send(path, { expectedRevision: revision }, 'DELETE')).status).toBe(409);
+  expect((await send(path, { expectedRevision: null }, 'DELETE')).status).toBe(400);
+  expect(await employee()).toMatchObject({ department_id: departmentId, full_name: 'Current Holder' });
+  expect(db.prepare("SELECT department_id FROM logical_calls WHERE correlation_key='profile'").pluck().get()).toBe(departmentId);
+  expect((await send(path, { ...profile, fullName: 'Reviewed', expectedRevision: (await employee()).revision }, 'PUT')).status).toBe(200);
+});
+
+it('detects scheduled changes even when the active assignment ID stays the same', async () => {
+  const { current, next, ext } = await scheduleTransfer();
+  const path = '/organization/extensions/' + ext;
+  const before = (await directory()).extensions[0];
+  const stale = { expectedRevision: before.revision };
+  expect(stale.expectedRevision).toMatch(/^[a-f0-9]{64}$/);
+  expect((await send(path + '/assign', { ...stale, employeeId: current, effectiveFrom: '2099-08-01' })).status).toBe(200);
+  const after = (await directory()).extensions[0];
+  expect(after.assignment_id).toBe(before.assignment_id);
+  expect(after.revision).not.toBe(before.revision);
+  expect((await send(path, { ...stale, expectedAssignmentId: before.assignment_id, pbxId, extensionNumber: '5100',
+    employeeId: next, effectiveFrom: '2099-08-01' }, 'PUT')).status).toBe(409);
+  expect((await send(path + '/unassign', stale)).status).toBe(409);
+  expect((await send(path, stale, 'DELETE')).status).toBe(409);
+  expect((await send(path, { expectedRevision: 'bad' }, 'DELETE')).status).toBe(400);
+  expect((await directory(path.slice('/organization'.length) + '/history')).assignments).toHaveLength(4);
+  expect((await send(path, { expectedRevision: after.revision }, 'DELETE')).status).toBe(200);
+});
+
+it('removes orphaned employee-name labels on same-day moves and deletion but preserves custom labels', async () => {
+  const profile = { siteId, pbxId, employeeCode: 'EMP106', fullName: 'Previous Holder', departmentId: null };
+  const { id } = await (await send('/organization/employees', { ...profile, extensionNumber: '8100' })).json();
+  const path = '/organization/employees/' + id;
+  expect((await send(path, { ...profile, extensionNumber: '8101' }, 'PUT')).status).toBe(200);
+  expect((await directory()).extensions[0]).toMatchObject({ label: '8100', assigned_employee: null });
+  expect((await send('/organization/extensions', { pbxId, employeeId: id, extensionNumber: '8102', label: 'Front Desk' })).status).toBe(201);
+  const person = (await directory()).employees.find((row: { id: number }) => row.id === id);
+  expect((await send(path, { expectedRevision: person.revision }, 'DELETE')).status).toBe(200);
+  expect((await directory()).extensions.map((row: {label: string}) => row.label)).toEqual(['8100','8101','Front Desk']);
+});
+
 it('unassigns today without dropping a scheduled handoff and caps a replacement at the next start', async () => {
   const { ext, next } = await scheduleTransfer();
   const path = '/organization/extensions/' + ext;

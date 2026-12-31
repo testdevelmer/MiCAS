@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { snapshotRevision } from './revision.ts';
 import { BACKUP_LIMIT, IMPORT_LIMIT } from '../lib/upload-limits.ts';
 import { WIZARD_STEPS, ACCEPTANCE_ITEMS, type CommissioningState } from '../lib/commissioning.ts';
-import { activeAssignment, assignmentDay, directoryHolders, holderLabelSql, setExtensionHolder } from './extension-assignments.ts';
+import { activeAssignment, assignmentDay, checkDirectoryRevision, clearHolderLabels, directoryHolders, holderLabelSql, setExtensionHolder } from './extension-assignments.ts';
 import { fmtPhpCentavos } from '../lib/charge.ts';
 import { likeLiteral, literalSearch } from './search.ts';
 import { alertDestinationSql, callRuleCountsSql, repeatedDestinationsSql } from './alert-rules.ts';
@@ -6632,7 +6632,8 @@ apiRouter.get('/organization', requireAuth, (req, res) => {
     )
     .all(...deptParams);
   const asOf = assignmentDay();
-  const { employees, extensions } = directoryHolders(asOf, scope);
+  const editable = req.user!.role === 'System Administrator' || req.user!.role === 'Super Administrator';
+  const { employees, extensions } = db.transaction(() => directoryHolders(asOf, scope, editable))();
   const trunkGroups = db
     .prepare(
       `SELECT tg.*, p.name as pbx_name, tp.name as tariff_plan_name,
@@ -6914,6 +6915,7 @@ apiRouter.delete('/organization/sites/:id', requireAuth, requireRole('System Adm
     db.prepare(`UPDATE employees SET cost_center_id = NULL WHERE cost_center_id IN (
       SELECT id FROM cost_centers WHERE department_id IN (SELECT id FROM departments WHERE site_id = ?)
     )`).run(id);
+    clearHolderLabels('site', id);
     db.prepare(
       'DELETE FROM extension_assignments WHERE employee_id IN (SELECT id FROM employees WHERE site_id = ? OR department_id IN (SELECT id FROM departments WHERE site_id = ?))'
     ).run(id, id);
@@ -7730,6 +7732,7 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
 
   let syncedCalls = 0;
   db.transaction(() => {
+    checkDirectoryRevision('employee', id, req.body?.expectedRevision);
     const costCenterUpdate = d.costCenterId === undefined ? existing.cost_center_id : d.costCenterId;
 
     db.prepare(
@@ -7834,6 +7837,7 @@ apiRouter.delete('/organization/employees/:id', requireAuth, requireRole('System
     return;
   }
   const result = db.transaction(() => {
+    checkDirectoryRevision('employee', id, req.body?.expectedRevision);
     const existing = db.prepare('SELECT id, employee_code, full_name FROM employees WHERE id = ?').get(id) as
       | { id: number; employee_code: string; full_name: string }
       | undefined;
@@ -7851,6 +7855,7 @@ apiRouter.delete('/organization/employees/:id', requireAuth, requireRole('System
 
     db.prepare('UPDATE logical_calls SET employee_id = NULL WHERE employee_id = ?').run(id);
     db.prepare('UPDATE billing_adjustments SET employee_id = NULL WHERE employee_id = ?').run(id);
+    clearHolderLabels('employee', id);
     db.prepare('DELETE FROM employees WHERE id = ?').run(id);
 
     for (const ext of affectedExtensions) {
@@ -8243,6 +8248,7 @@ apiRouter.put('/organization/extensions/:id', requireAuth, requireRole('System A
 
   let syncedCalls = 0;
   db.transaction(() => {
+    checkDirectoryRevision('extension', id, req.body?.expectedRevision);
     if (d.expectedAssignmentId !== undefined) {
       const current = db.prepare(`SELECT ea.id FROM extension_assignments ea
         WHERE extension_id = @id AND ${activeAssignment}
@@ -8293,6 +8299,7 @@ apiRouter.delete('/organization/extensions/:id', requireAuth, requireRole('Syste
   }
   let syncedCalls = 0;
   db.transaction(() => {
+    checkDirectoryRevision('extension', id, req.body?.expectedRevision);
     db.prepare('DELETE FROM extensions WHERE id = ?').run(id);
     syncedCalls = syncOpenCallsForExtension(existing.pbx_id, existing.extension_number);
     logAudit(
@@ -8337,6 +8344,7 @@ apiRouter.post('/organization/extensions/:id/assign', requireAuth, requireRole('
   }
   let syncedCalls = 0;
   db.transaction(() => {
+    checkDirectoryRevision('extension', id, req.body?.expectedRevision);
     const priorHolderNames = getActiveExtensionHolderNames(id);
     const effFrom = parsed.data.effectiveFrom || resolveDefaultEffectiveFrom(id, ext.pbx_id, ext.extension_number);
     setExtensionHolder(id, emp.id, effFrom, Boolean(parsed.data.effectiveFrom));
@@ -8363,6 +8371,7 @@ apiRouter.post('/organization/extensions/:id/unassign', requireAuth, requireRole
   let changes = 0;
   let syncedCalls = 0;
   db.transaction(() => {
+    checkDirectoryRevision('extension', id, req.body?.expectedRevision);
     const todayIso = assignmentDay();
     changes = setExtensionHolder(id, null, todayIso);
     syncedCalls = syncOpenCallsForExtension(ext.pbx_id, ext.extension_number);
