@@ -143,6 +143,10 @@ export function resolvePublishedRateVersionForDate(
 const DEFAULT_BUSINESS_TIMEZONE = 'Asia/Manila';
 
 export function isoDateInTimeZone(date: Date, timeZone?: string | null): string {
+  return businessCalendarDate(date, timeZone).asOf;
+}
+
+export function businessCalendarDate(date: Date, timeZone?: string | null) {
   const candidates = [timeZone?.trim(), DEFAULT_BUSINESS_TIMEZONE].filter(Boolean) as string[];
   for (const tz of candidates) {
     try {
@@ -155,12 +159,12 @@ export function isoDateInTimeZone(date: Date, timeZone?: string | null): string 
       const y = parts.find((p) => p.type === 'year')?.value;
       const m = parts.find((p) => p.type === 'month')?.value;
       const d = parts.find((p) => p.type === 'day')?.value;
-      if (y && m && d) return `${y}-${m}-${d}`;
+      if (y && m && d) return { asOf: `${y}-${m}-${d}`, timeZone: tz };
     } catch {
       // Try next fallback timezone
     }
   }
-  return date.toISOString().slice(0, 10);
+  return { asOf: date.toISOString().slice(0, 10), timeZone: 'UTC' };
 }
 
 export function getBusinessTimezone(scope?: { pbxId?: number | null; siteId?: number | null }): string {

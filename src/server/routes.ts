@@ -82,7 +82,7 @@ import {
   SMDR_PROFILES,
 } from './smdr/profiles.ts';
 import { calculateChargeFromRule, rateClassifiedCall, type RatingPatternRule } from './smdr/rating.ts';
-import { currentPublishedVersionIds, getBusinessTodayIso, rateStoredCall, refreshActiveRateVersionForPlan, resolveEffectiveTariffForCall, resolvePlanAndTrunkForControllerCall, saveRepricedCharge } from './smdr/tariffs.ts';
+import { businessCalendarDate, currentPublishedVersionIds, getBusinessTodayIso, getBusinessTimezone, rateStoredCall, refreshActiveRateVersionForPlan, resolveEffectiveTariffForCall, resolvePlanAndTrunkForControllerCall, saveRepricedCharge } from './smdr/tariffs.ts';
 import { emitSimulatedBurst, getSimulatorStatus } from './smdr/simulator.ts';
 import type { SmdrLiveCapture, SmdrLiveController } from '../types/smdr.ts';
 import { appearanceSchema, getUiThemeSettings, getUserAppearance, saveUiThemeSettings, saveUserAppearance } from './theme.ts';
@@ -6631,7 +6631,7 @@ apiRouter.get('/organization', requireAuth, (req, res) => {
        ORDER BY cc.code ASC`
     )
     .all(...deptParams);
-  const asOf = assignmentDay();
+  const { asOf, timeZone: assignmentTimeZone } = businessCalendarDate(new Date(), getBusinessTimezone());
   const editable = req.user!.role === 'System Administrator' || req.user!.role === 'Super Administrator';
   const { employees, extensions } = db.transaction(() => directoryHolders(asOf, scope, editable))();
   const trunkGroups = db
@@ -6717,6 +6717,7 @@ apiRouter.get('/organization', requireAuth, (req, res) => {
     departments,
     costCenters,
     asOf,
+    assignmentTimeZone,
     employees,
     extensions,
     trunkGroups,
@@ -7775,18 +7776,16 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
     if (cleanExt !== undefined && !current && currentAssigns.length > 1) {
       throw Object.assign(new Error('This employee has multiple extensions. Edit the specific extension in Extensions & History.'), { status: 409 });
     }
-    if (cleanExt === undefined || current) {
+    // Match the new profile name before a same-day move removes its history row.
+    if (cleanName !== existing.full_name) {
       for (const cur of currentAssigns) {
-        if (cur === current && d.effectiveFrom) {
-          if (setExtensionHolder(cur.extension_id, id, d.effectiveFrom, true)) {
-            syncedCalls += syncOpenCallsForExtension(cur.pbx_id, cur.extension_number);
-          }
-        }
-        if (cleanName !== existing.full_name) {
-          syncExtensionLabelForHolder(cur.extension_id, cleanName, [existing.full_name]);
-        }
+        syncExtensionLabelForHolder(cur.extension_id, cleanName, [existing.full_name]);
       }
-    } else {
+    }
+    if (current && d.effectiveFrom && setExtensionHolder(current.extension_id, id, d.effectiveFrom, true)) {
+      syncedCalls += syncOpenCallsForExtension(current.pbx_id, current.extension_number);
+    }
+    if (cleanExt !== undefined && !current) {
       // Moving an employee should not backdate the transfer to an unrelated
       // historical call on the new extension.
       const transferDate = d.effectiveFrom || assignmentDay();
@@ -8140,12 +8139,12 @@ apiRouter.get('/organization/extensions/:id/history', requireAuth, (req, res) =>
     res.status(404).json({ error: 'Extension not found.' });
     return;
   }
-  const day = assignmentDay();
+  const { asOf: day, timeZone } = businessCalendarDate(new Date(), getBusinessTimezone());
   const assignments = db.prepare(`SELECT ea.id, e.full_name, e.employee_code, ea.effective_from, ea.effective_to,
     CASE WHEN ea.effective_from > @day THEN 'scheduled' WHEN ea.effective_to < @day THEN 'past' ELSE 'current' END AS status
     FROM extension_assignments ea JOIN employees e ON e.id = ea.employee_id
     WHERE ea.extension_id = @id ORDER BY ea.effective_from DESC, ea.id DESC`).all({ id, day });
-  res.json({ asOf: day, assignments });
+  res.json({ asOf: day, timeZone, assignments });
 });
 
 apiRouter.post('/organization/extensions', requireAuth, requireRole('System Administrator'), (req, res) => {

@@ -169,6 +169,17 @@ it('distinguishes the current holder, scheduled handoff and completed assignment
   ]);
 });
 
+it('reports the enterprise assignment day and actual fallback time zone in both views', async () => {
+  const { ext } = await scheduleTransfer();
+  for (const zone of ['America/Los_Angeles', 'Invalid/Zone']) {
+    db.prepare('UPDATE enterprises SET timezone=?').run(zone);
+    const expected = zone === 'Invalid/Zone' ? 'Asia/Manila' : zone;
+    const org = await directory();
+    expect(org).toMatchObject({ asOf: today(), assignmentTimeZone: expected });
+    expect(await directory('/extensions/' + ext + '/history')).toMatchObject({ asOf: org.asOf, timeZone: expected });
+  }
+});
+
 it('keeps employee edits and open call ownership intact when a stale profile is saved or deleted', async () => {
   const { current } = await scheduleTransfer();
   const path = '/organization/employees/' + current;
@@ -213,7 +224,7 @@ it('removes orphaned employee-name labels on same-day moves and deletion but pre
   const profile = { siteId, pbxId, employeeCode: 'EMP106', fullName: 'Previous Holder', departmentId: null };
   const { id } = await (await send('/organization/employees', { ...profile, extensionNumber: '8100' })).json();
   const path = '/organization/employees/' + id;
-  expect((await send(path, { ...profile, extensionNumber: '8101' }, 'PUT')).status).toBe(200);
+  expect((await send(path, { ...profile, fullName: 'Renamed Holder', extensionNumber: '8101' }, 'PUT')).status).toBe(200);
   expect((await directory()).extensions[0]).toMatchObject({ label: '8100', assigned_employee: null });
   expect((await send('/organization/extensions', { pbxId, employeeId: id, extensionNumber: '8102', label: 'Front Desk' })).status).toBe(201);
   const person = (await directory()).employees.find((row: { id: number }) => row.id === id);
