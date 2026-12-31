@@ -1,4 +1,4 @@
-import { callLabel, callCategory, callingParty, calledParty } from '../lib/call-category.ts';
+import { callDirectionLabel, callLabel, callCategory, callingParty, calledParty } from '../lib/call-category.ts';
 import { escapeCsvCell, escapeTsvCell } from '../lib/csv.ts';
 import {
   AlertTriangle,
@@ -794,7 +794,7 @@ export function CallRecordsView({
       formatPartyWithEmployee(callingParty(c), c.calling_employee_name),
       formatPartyWithEmployee(calledParty(c), c.called_employee_name),
       c.normalized_number || c.dialed_digits || '',
-      callLabel(c.direction),
+      callDirectionLabel(c),
       callLabel(c.destination_type),
       c.outcome,
       c.billing_status,
@@ -1812,7 +1812,7 @@ export function CallRecordsView({
                         </span>
                       </span>
                       <span className="flex justify-between gap-2 items-center text-muted">
-                        <span>{formatCallOwnerExtension(c)} · {callLabel(c.direction).toLowerCase()} · {c.outcome.toLowerCase().replaceAll('_', ' ')}</span>
+                        <span>{formatCallOwnerExtension(c)} · {callDirectionLabel(c).toLowerCase()} · {c.outcome.toLowerCase().replaceAll('_', ' ')}</span>
                         <ChevronRight aria-hidden="true" className="shrink-0" size={16} />
                       </span>
                     </button>
@@ -1921,7 +1921,7 @@ export function CallRecordsView({
                           <td className="px-4 py-2.5 font-mono">
                             <div>{c.normalized_number || c.dialed_digits || '—'}</div>
                             <div className="text-muted">
-                              {c.trunk_group_name || c.trunk_identifier || 'Internal'} · {callCategory(c.direction, c.destination_type)}
+                              {c.trunk_group_name || c.trunk_identifier || 'Internal'} · {callCategory(c)}
                             </div>
                           </td>
                           <td className="px-4 py-2.5">
@@ -2343,7 +2343,7 @@ export function CallRecordsView({
                             {c.calling_party} → {c.called_party}
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {callCategory(c.direction, c.destination_type)}
+                            {callCategory(c)}
                           </div>
                         </td>
                         <td className="px-4 py-2.5 text-right font-mono tabular-nums">

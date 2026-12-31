@@ -7,19 +7,32 @@ export function callLabel(value: string) {
   return value;
 }
 
-export function callCategory(direction: string, destination: string) {
+type CallRoute = Pick<CallRecordRow, 'direction' | 'calling_party' | 'called_party'>;
+
+export function isTrunkToTrunk(call: CallRoute) {
+  return call.direction === 'OUTBOUND' && /^[TXC]/i.test(call.calling_party) && /^[TXC]/i.test(call.called_party);
+}
+
+export function callDirectionLabel(call: CallRoute) {
+  return isTrunkToTrunk(call) ? 'Outbound · Trunk-to-Trunk' : callLabel(call.direction);
+}
+
+export function callCategory(call: CallRoute & Pick<CallRecordRow, 'destination_type'>) {
+  const { direction, destination_type: destination } = call;
   if (direction === destination || destination === 'PRIVATE_NETWORK') return callLabel(direction);
-  return `${callLabel(direction)} / ${callLabel(destination)}`;
+  return `${callDirectionLabel(call)} / ${callLabel(destination)}`;
 }
 
 // Show the remote extension on the trunk side. Keep the captured parties
 // intact on the raw and per-leg views.
 export function callingParty(call: CallRecordRow) {
+  if (isTrunkToTrunk(call)) return call.extension_number || call.calling_party;
   return call.direction === 'PRIVATE_TRUNK' && call.calling_party === call.trunk_identifier
     ? call.normalized_number || call.calling_party : call.calling_party;
 }
 
 export function calledParty(call: CallRecordRow) {
+  if (isTrunkToTrunk(call)) return call.normalized_number || call.called_party;
   return call.direction === 'PRIVATE_TRUNK' && call.called_party === call.trunk_identifier
     ? call.normalized_number || call.called_party : call.called_party;
 }

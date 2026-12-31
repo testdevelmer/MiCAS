@@ -7,5 +7,20 @@ MiCAS is a self-contained enterprise call accounting platform engineered for Mit
 1. **SMDR Collection Engine (`src/server/smdr/collector.ts`)**: Persistent TCP client per MiVB controller (default port 1752), Telnet byte cleaning without trimming fixed-width spaces, packet fragmentation reassembly, exponential backoff + jitter reconnect, durable local disk spooling, and file checksum import deduplication.
 2. **Fixed-Width SMDR Parser Engine (`src/server/smdr/parser.ts`, `profiles.ts`)**: Exact character-offset slicing across all 8 documented MiVB layouts (90, 101, 112, 120, 131, 139, 169, 207 chars), Dec/Jan year rollover inference, special record handling (`* TIME CHANGE`, `? CLOCK MALFUNCTION`), and quarantine for unknown formats.
 3. **Call Correlation Engine (`src/server/smdr/correlator.ts`)**: Groups multi-leg transfers, forwards, conferences, and cluster hops via `call_identifier` and `associated_call_id`, preventing double counting and double charging.
-4. **Philippine Classification Engine (`src/server/smdr/classifier.ts`)**: Evaluates call direction (`OUTBOUND`, `INBOUND`, `INTERNAL`, `TRANSIT`) from SMDR call fields first, then classifies destination numbers (`LOCAL`, `NDD`, `MOBILE`, `IDD`, `TOLL_FREE`, `SPECIAL_SERVICE`, `INVALID`) using an editable NTC area-code directory in either `user` or `smdr` digit input mode.
+4. **Philippine Classification Engine (`src/server/smdr/classifier.ts`)**: Evaluates call direction (`OUTBOUND`, `INBOUND`, `INTERNAL`, `PRIVATE_TRUNK`, `TRANSIT`) from SMDR call fields first, then classifies destination numbers (`LOCAL`, `NDD`, `MOBILE`, `IDD`, `TOLL_FREE`, `SPECIAL_SERVICE`, `INVALID`) using an editable NTC area-code directory in either `user` or `smdr` digit input mode.
 5. **Decimal Call Rating Engine (`src/server/smdr/rating.ts`)**: Integer-centavo arithmetic supporting carrier-neutral Tariff Plans (NDD, Mobile, IDD, and optional free-in-plan Local calls), effective-dated rate versions, independent base tariff cost vs. subscriber chargebacks, billing period locking, and strict `UNRATED` handling for unmatched destinations.
+
+## Inter-PBX routing
+
+Map the incoming channel to **Private Inter-PBX Tie Trunk** and the outgoing channel to **Public PSTN / SIP Carrier** on the MiVB controller. Use the actual channel identifiers from SMDR.
+
+| MiVB record | Classification | Pricing |
+| --- | --- | --- |
+| Two stations on one PBX | Internal | Free |
+| Private trunk to MiVB station, e.g. 5501 → 2301 | Private Trunk | Free |
+| Private trunk to public trunk, e.g. 5501 → 84226888 | Outbound · Trunk-to-Trunk / Local for home area 02 | Outgoing carrier tariff, including its Local billing setting |
+| Two trunks with missing mappings or ambiguous digits | Existing inbound or transit rules | No new outbound charge |
+
+MiCAS accepts a remote extension and destination in the digits dialed or a destination with a separate caller ID (ANI). When the digits are empty, an extension in ANI and an external number in DNIS can supply the pair. Remote extension assignments use the recording controller's directory. Raw legs retain both trunk identifiers.
+
+After mapping, review older records before re-rating. Explicit open-period re-rating can reclassify eligible single-leg records. It skips locked periods and preserves the selected billing leg for multi-leg calls.

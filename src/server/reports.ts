@@ -993,7 +993,7 @@ function buildUnprojectedReportDataset(
                 COALESCE(NULLIF(${callExtExpr}, ''), 'Trunk/System') as ext,
                 COALESCE(${effectiveEmpNameSql}, '') as emp_name,
                 ${otherPartySql} as other_party,
-                lc.direction, lc.destination_type, lc.outcome,
+                lc.calling_party, lc.called_party, lc.direction, lc.destination_type, lc.outcome,
                 lc.total_duration_sec, lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.tax_centavos
          FROM logical_calls lc
          JOIN pbx_systems p ON p.id = lc.pbx_id
@@ -1008,6 +1008,8 @@ function buildUnprojectedReportDataset(
       ext: string;
       emp_name: string;
       other_party: string;
+      calling_party: string;
+      called_party: string;
       direction: string;
       destination_type: string;
       outcome: string;
@@ -1031,7 +1033,7 @@ function buildUnprojectedReportDataset(
         r.pbx_name,
         r.emp_name ? `${r.emp_name} (${r.ext})` : r.ext,
         r.other_party,
-        callCategory(r.direction, r.destination_type),
+        callCategory(r),
         formatDuration(r.total_duration_sec),
         r.outcome,
         formatPhp(r.base_cost_centavos),

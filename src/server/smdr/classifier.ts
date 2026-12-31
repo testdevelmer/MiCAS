@@ -47,6 +47,8 @@ export interface NumberClassificationResult {
 }
 
 export interface FullCallClassification {
+  // Present only for a confirmed private-to-provider route. The SMDR may omit the station.
+  originatingExtension?: string | null;
   direction: CallDirection;
   destinationType: DestinationType;
   outcome: CallOutcome;
@@ -341,6 +343,40 @@ export function privateTrunkPeer(calling: string, called: string, digits: string
   return null;
 }
 
+// Only call this for a mapped private ingress and a distinct public egress.
+// MiVB can put the remote station in the digits, in ANI, or in both.
+export function classifyTrunkToTrunk(params: Omit<DialingClassificationInput, 'dialedNumber'> & {
+  callingParty: string;
+  calledParty: string;
+  dialedDigits: string | null;
+  ani: string | null;
+  dnis?: string | null;
+  outcome: CallOutcome;
+}): FullCallClassification | null {
+  const tokens = params.dialedDigits?.trim().split(/\s+/).filter(Boolean) ?? [];
+  const ani = params.ani?.trim() || '';
+  const dnis = params.dnis?.trim() || '';
+  const station = (n: string) => /^[1-9]\d{2,5}$/.test(n) && n !== params.trunkAccessCode;
+  const pair = tokens.length === 2 && station(tokens[0]);
+  const origin = pair ? tokens[0] : ani;
+  // Leave external caller IDs, inbound DID signatures and conflicting stations
+  // to the existing inbound/transit rules. Never concatenate two extensions.
+  if ((ani && (!station(ani) || ani !== origin)) || (tokens.length > 1 && !pair)) return null;
+  const target = pair ? tokens[1] : tokens[0] || (origin ? dnis : '');
+  if (!/^\+?\d{7,}$/.test(target) || (dnis && dnis !== target)) return null;
+
+  const number = classifyPhilippineNumber({ ...params, dialedNumber: target });
+  return {
+    direction: 'OUTBOUND',
+    destinationType: number.destinationType,
+    outcome: params.outcome,
+    originatingExtension: origin || null,
+    normalizedDigits: number.normalizedDigits,
+    matchedAreaCode: number.matchedAreaCode,
+    reason: `Trunk-to-Trunk via private ${params.callingParty} and public ${params.calledParty}. ${number.reason}`,
+  };
+}
+
 export function classifyCallLeg(params: {
   callingParty: string;
   calledParty: string;
@@ -354,6 +390,7 @@ export function classifyCallLeg(params: {
   digitInputMode: 'user' | 'smdr';
   areaCodes: AreaCodeRule[];
   isPrivateTieTrunk?: boolean;
+  isPrivateToPublic?: boolean;
 }): FullCallClassification {
   const isTrunk = (p: string) => /^[TXC]/i.test(p.trim());
   const callingIsTrunk = isTrunk(params.callingParty);
@@ -364,6 +401,11 @@ export function classifyCallLeg(params: {
   const aniClean = params.ani?.trim() ?? '';
   const dnisClean = params.dnis?.trim() ?? '';
   const dialedTokens = (params.dialedDigits ?? '').trim().split(/\s+/).filter(Boolean);
+
+  if (callingIsTrunk && calledIsTrunk && params.isPrivateToPublic && !params.isPrivateTieTrunk) {
+    const outbound = classifyTrunkToTrunk({ ...params, outcome });
+    if (outbound) return outbound;
+  }
 
   const peer = privateTrunkPeer(params.callingParty, params.calledParty, params.dialedDigits, aniClean, dnisClean);
   if (peer || (params.isPrivateTieTrunk && (callingIsTrunk || calledIsTrunk))) {

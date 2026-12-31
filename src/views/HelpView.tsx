@@ -496,7 +496,12 @@ const FAQ_ITEMS: Array<{ q: string; symptom: string; fix: string }> = [
   {
     q: 'What is the difference between Internal and Private Trunk calls?',
     symptom: 'Both categories show FREE (₱0.00). Internal calls stay on one PBX. Private Trunk calls connect extensions across PBXs.',
-    fix: 'Use Private Trunk Call Detail to review inter-office traffic. MiCAS recognizes matching extension pairs in the SMDR digits, such as 2701 calling 5504 through T3. For dedicated links, select Private Inter-PBX Tie Trunk in Organization. That setting makes every call on the group free, so keep mixed PSTN channels public.',
+    fix: 'Use Private Trunk Call Detail to review inter-office traffic. MiCAS recognizes matching extension pairs in the SMDR digits, such as 2701 calling 5504 through T3. For dedicated links, select Private Inter-PBX Tie Trunk in Organization. Keep mixed PSTN channels public.',
+  },
+  {
+    q: 'How are Trunk-to-Trunk calls billed?',
+    symptom: 'An NEC extension such as 5501 can reach a MiVB extension for free or dial a landline such as 84226888 through the MiVB carrier.',
+    fix: 'In Organization, map the incoming trunk to Private Inter-PBX Tie Trunk and the outgoing trunk to Public PSTN / SIP Carrier. When MiVB reports both trunks and an external destination, look under Outbound in Call Records. Only the provider leg uses the carrier tariff. Local calls stay free if the plan has Local billing off. Review older single-leg transit records before re-rating open calls.',
   },
   {
     q: 'Why is an extension call not attributed to the new employee?',

@@ -22,7 +22,7 @@ const columns: Column[] = [
     return c.site_name + ' · ' + trunk;
   } },
   { label: 'Other Party', value: c => c.other_party, className: 'font-mono' },
-  { label: 'Dir / Dest', value: c => callCategory(c.direction, c.destination_type) },
+  { label: 'Dir / Dest', value: c => callCategory(c) },
   { label: 'Talk', numeric: true, value: c => formatDuration(c.total_duration_sec) },
   { label: 'Carrier Cost', numeric: true, value: c => formatPhp(c.base_cost_centavos) },
   { label: 'Internal', numeric: true, value: c => formatPhp(c.subscriber_charge_centavos) },

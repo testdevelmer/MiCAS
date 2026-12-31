@@ -1140,3 +1140,76 @@ it('splits the old combined category once and preserves locked calls during upgr
   expect(read(locked)).toEqual(original);
   expect(db.prepare('SELECT COUNT(*) FROM call_charges WHERE logical_call_id=?').pluck().get(locked)).toBe(0);
 });
+
+function mapNecAndCarrier() {
+  const plan = db.prepare('SELECT id FROM tariff_plans WHERE is_default=0').pluck().get() as number;
+  db.prepare('UPDATE tariff_plans SET local_calls_free=0 WHERE id=?').run(plan);
+  for (const [identifier, type, tariff] of [['T3', 'private', null], ['T001', 'public', plan]] as const) {
+    const group = db.prepare('INSERT INTO trunk_groups(pbx_id,group_code,name,trunk_type,tariff_plan_id) VALUES (?,?,?,?,?)')
+      .run(pbx, identifier, type, type, tariff);
+    db.prepare('INSERT INTO trunks(pbx_id,trunk_group_id,trunk_identifier) VALUES (?,?,?)')
+      .run(pbx, group.lastInsertRowid, identifier);
+  }
+  return plan;
+}
+
+const viaCarrier = { calling_party: 'T3', called_party: 'T001', dialed_digits: '5501 84226888' };
+const viaTie = { calling_party: 'T3', called_party: '2301', dialed_digits: '5501 2301', ani: '5501', dnis: '2301' };
+
+it('uses only the outgoing carrier plan for NEC 5501 to a landline and keeps a MiVB extension free', async () => {
+  const plan = mapNecAndCarrier();
+  const carrier = captureLeg(viaCarrier);
+  const tie = captureLeg({ ...viaTie, call_identifier: 'A0010043' });
+  const path = '/calls/' + carrier.logicalCallId;
+  const detail = await request(path);
+  expect(detail.call).toMatchObject({
+    direction: 'OUTBOUND', destination_type: 'LOCAL', extension_number: '5501', normalized_number: '84226888',
+    calling_party: 'T3', called_party: 'T001', trunk_identifier: 'T001', billing_status: 'RATED',
+    base_cost_centavos: 180, subscriber_charge_centavos: 207, tax_centavos: 25,
+  });
+  expect(detail.charges[0].tariff_plan_id).toBe(plan);
+  expect(detail.timeline.origin).toBe('5501');
+  expect((await request('/reports/preview', { reportType: 'detailed_calls' })).rows).toContainEqual(
+    expect.arrayContaining(['5501', '84226888', 'Outbound · Trunk-to-Trunk / LOCAL']));
+  expect((await request('/calls/' + tie.logicalCallId)).call).toMatchObject({
+    direction: 'PRIVATE_TRUNK', extension_number: '2301', normalized_number: '5501',
+    billing_status: 'FREE', billable_duration_sec: 0, subscriber_charge_centavos: 0,
+  });
+  expect((await request('/reports/preview', { reportType: 'private_trunk_detail' })).totalCalls).toBe(1);
+  expect((await request('/accounting/chargeback')).totals.totalDueCentavos).toBe(232);
+  db.prepare('UPDATE tariff_plans SET local_calls_free=1 WHERE id=?').run(plan);
+  await request('/rating/rerate', { periodId: period });
+  expect((await request(path)).call).toMatchObject({ direction: 'OUTBOUND', destination_type: 'LOCAL',
+    billing_status: 'FREE', subscriber_charge_centavos: 0, tax_centavos: 0 });
+});
+
+it.each([true, false])('charges just the outgoing leg in a correlated call (private first %s)', async (first) => {
+  mapNecAndCarrier();
+  const station = { ...viaTie, duration: '0000:00:25' };
+  const provider = { ...viaCarrier, dialed_digits: '84226888', ani: '5501' };
+  const a = captureLeg(first ? station : provider);
+  const b = captureLeg(first ? provider : station);
+  expect(a.logicalCallId).toBe(b.logicalCallId);
+  await request('/rating/rerate', { periodId: period });
+  const detail = await request('/calls/' + a.logicalCallId);
+  expect(detail.call).toMatchObject({ direction: 'OUTBOUND', extension_number: '5501', normalized_number: '84226888',
+    calling_party: 'T3', called_party: 'T001', leg_count: 2, billable_duration_sec: 90, subscriber_charge_centavos: 207 });
+  expect(detail.charges[0].computed_trace.sourceRawRecordId).toBe((first ? b : a).rawRecordId);
+  expect((await request('/accounting/chargeback')).totals.totalDueCentavos).toBe(232);
+});
+
+it('reclassifies legacy transit only after trunk mapping and explicit open-period re-rating', async () => {
+  const a = captureLeg(viaCarrier);
+  const b = captureLeg({ ...viaCarrier, date: '01/28', call_identifier: 'A0010043' });
+  const read = (id: number) => db.prepare('SELECT * FROM logical_calls WHERE id=?').get(id);
+  mapNecAndCarrier();
+  db.exec("INSERT INTO billing_periods(period_code,start_date,end_date,status) VALUES ('prior','2026-01-01','2026-01-31','locked')");
+  expect(read(a.logicalCallId!)).toMatchObject({ direction: 'TRANSIT', billing_status: 'FREE' });
+  const before = read(b.logicalCallId!);
+  for (let pass = 0; pass < 2; pass++) {
+    await request('/rating/rerate', {});
+    expect(read(a.logicalCallId!)).toMatchObject({ direction: 'OUTBOUND', extension_number: '5501',
+      normalized_number: '84226888', billing_status: 'RATED', subscriber_charge_centavos: 207 });
+    expect(read(b.logicalCallId!)).toEqual(before);
+  }
+});

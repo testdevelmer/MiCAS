@@ -25,6 +25,20 @@ export interface PublishedRateVersionSummary {
   status: string;
 }
 
+export function lookupControllerTrunk(pbxId: number, identifier: string) {
+  return db
+    .prepare(
+      `SELECT tg.id as trunk_group_id, tg.trunk_type, tg.tariff_plan_id
+       FROM trunks t
+       JOIN trunk_groups tg ON tg.id = t.trunk_group_id
+       WHERE t.pbx_id = ? AND UPPER(TRIM(t.trunk_identifier)) = UPPER(TRIM(?))
+       ORDER BY t.id LIMIT 1`
+    )
+    .get(pbxId, identifier) as
+    | { trunk_group_id: number; trunk_type: string; tariff_plan_id: number | null }
+    | undefined;
+}
+
 export function resolvePlanAndTrunkForControllerCall(
   params: {
     callId?: number;
@@ -45,18 +59,7 @@ export function resolvePlanAndTrunkForControllerCall(
   let isPrivateTieTrunk = false;
 
   if (params.trunkIdentifier && params.trunkIdentifier.trim()) {
-    const trunkRow = db
-      .prepare(
-        `SELECT tg.id as trunk_group_id, tg.trunk_type, tg.tariff_plan_id
-         FROM trunks t
-         JOIN trunk_groups tg ON tg.id = t.trunk_group_id
-         WHERE t.pbx_id = ? AND UPPER(TRIM(t.trunk_identifier)) = UPPER(TRIM(?))
-         ORDER BY t.id LIMIT 1`
-      )
-      .get(params.pbxId, params.trunkIdentifier) as
-      | { trunk_group_id: number; trunk_type: string; tariff_plan_id: number | null }
-      | undefined;
-
+    const trunkRow = lookupControllerTrunk(params.pbxId, params.trunkIdentifier);
     effectiveTrunkGroupId = trunkRow?.trunk_group_id ?? null;
     if (syncTrunkGroup && params.callId !== undefined && effectiveTrunkGroupId !== (params.trunkGroupId ?? null)) {
       db.prepare('UPDATE logical_calls SET trunk_group_id = ? WHERE id = ?').run(effectiveTrunkGroupId, params.callId);

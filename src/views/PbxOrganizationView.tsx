@@ -4115,7 +4115,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       </span>
                     </div>
                     <p className="text-xs text-slate-600 dark:text-slate-400">
-                      Configure SIP SBC endpoints, pilot DIDs, channel capacity, public vs. private tie-trunk classification, and tariff plan bindings
+                      Map inter-PBX links as private and provider trunks as public. Extension calls are free. Calls routed from a private trunk to a public trunk use the outgoing carrier tariff.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">

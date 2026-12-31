@@ -1,4 +1,4 @@
-import { callCategory, callingParty, calledParty } from '../lib/call-category.ts';
+import { isTrunkToTrunk, callCategory, callingParty, calledParty } from '../lib/call-category.ts';
 import { Copy, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
@@ -221,6 +221,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
   const parsedFields = fields?.filter(isParsedField) ?? [];
   const warnings = readArray(selectedLeg?.diagnostics_json);
   const diagnostics = warnings?.filter((item): item is string => typeof item === 'string') ?? [];
+  const providerRoute = data && isTrunkToTrunk(data.call);
   const latestCharge = data?.charges[0];
   const trace = latestCharge?.computed_trace;
   const activeHighlight = parsedFields.find(f => f.name === highlightField) ?? null;
@@ -274,7 +275,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
           </h2>
           {data && (
             <p className="text-xs text-muted mt-0.5 tabular-nums">
-              {callCategory(data.call.direction, data.call.destination_type)} · {formatTimestamp(data.call.started_at)} · {data.call.pbx_name}
+              {callCategory(data.call)} · {formatTimestamp(data.call.started_at)} · {data.call.pbx_name}
             </p>
           )}
         </div>
@@ -351,20 +352,20 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                       </div>
                     </div>
                     <div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">Called / Trunk</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">{providerRoute ? 'Destination' : 'Called / Trunk'}</div>
                       <div className="text-sm font-mono font-medium mt-0.5">
                         {calledParty(data.call) || '—'}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">
-                        {data.call.called_employee_name ||
+                        {providerRoute ? data.call.trunk_group_name : data.call.called_employee_name ||
                           (data.call.direction === 'INBOUND' || (data.call.direction === 'PRIVATE_TRUNK' && data.call.calling_party === data.call.trunk_identifier) ? data.call.employee_name : null) ||
                           data.call.site_name}
                       </div>
                     </div>
                     <div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">{data.call.direction === 'PRIVATE_TRUNK' ? 'Remote extension' : 'Dialed / Normalized'}</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">{providerRoute ? 'Private → Public' : data.call.direction === 'PRIVATE_TRUNK' ? 'Remote extension' : 'Dialed / Normalized'}</div>
                       <div className="text-sm font-mono font-medium mt-0.5">
-                        {data.call.normalized_number || data.call.dialed_digits || '—'}
+                        {providerRoute ? `${data.call.calling_party} → ${data.call.called_party}` : data.call.normalized_number || data.call.dialed_digits || '—'}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">{data.call.outcome}</div>
                     </div>
@@ -656,7 +657,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
                     <li>
                       <div className="font-semibold text-slate-900 dark:text-slate-100">3. Correlated call classification</div>
                       <div className="text-slate-600 dark:text-slate-400 mt-0.5">
-                        {callCategory(data.call.direction, data.call.destination_type)} · {data.call.classification_reason}
+                        {callCategory(data.call)} · {data.call.classification_reason}
                       </div>
                     </li>
                     <li>

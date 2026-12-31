@@ -933,3 +933,32 @@ describe('Pass 3 Audit Regression Guards', () => {
   });
 });
 
+
+describe('private-to-provider trunk routing', () => {
+  const route = {
+    callingParty: 'T3', calledParty: 'T001', dialedDigits: '5501 84226888', ani: null,
+    completionStatus: 'A', durationSec: 90, homeAreaCode: '02', trunkAccessCode: '9',
+    digitInputMode: 'smdr', areaCodes: DEFAULT_PH_AREA_CODES, isPrivateToPublic: true,
+  } as const;
+
+  it.each([
+    ['5501 84226888', null, null, 'LOCAL', '84226888'],
+    ['909175550199', '5501', null, 'MOBILE', '09175550199'],
+    [null, '5501', '0321234567', 'NDD', '0321234567'],
+    ['5501 0012121234567', '5501', null, 'IDD', '0012121234567'],
+  ])('separates the origin from the external destination %s', (dialedDigits, ani, dnis, destinationType, normalizedDigits) => {
+    expect(classifyCallLeg({ ...route, dialedDigits, ani, dnis })).toMatchObject({
+      direction: 'OUTBOUND', originatingExtension: '5501', destinationType, normalizedDigits,
+    });
+  });
+
+  it('keeps inbound caller IDs, conflicting fields and ambiguous routes out of outbound billing', () => {
+    for (const fields of [
+      { isPrivateToPublic: false }, { isPrivateTieTrunk: true }, { ani: '5502' }, { dnis: '2301' },
+      { dialedDigits: '5501 2301' }, { dialedDigits: '09175550199 2301', ani: '09175550199' },
+      { dialedDigits: '84226888', ani: '84226888' }, { dialedDigits: null, ani: '5501' },
+    ]) {
+      expect(classifyCallLeg({ ...route, ...fields }).direction).not.toBe('OUTBOUND');
+    }
+  });
+});

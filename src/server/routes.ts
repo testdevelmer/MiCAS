@@ -3,6 +3,7 @@ import { snapshotRevision } from './revision.ts';
 import { BACKUP_LIMIT, IMPORT_LIMIT } from '../lib/upload-limits.ts';
 import { WIZARD_STEPS, ACCEPTANCE_ITEMS, type CommissioningState } from '../lib/commissioning.ts';
 import { activeAssignment, assignmentDay, checkDirectoryRevision, clearHolderLabels, directoryHolders, holderLabelSql, setExtensionHolder } from './extension-assignments.ts';
+import { isTrunkToTrunk } from '../lib/call-category.ts';
 import { fmtPhpCentavos } from '../lib/charge.ts';
 import { likeLiteral, literalSearch } from './search.ts';
 import { alertDestinationSql, callRuleCountsSql, repeatedDestinationsSql } from './alert-rules.ts';
@@ -65,7 +66,8 @@ import {
   getReportSchedule, listReportSchedules, scheduleRevision, scheduleFilters, normalizeReportCadence,
   reportRecipients, runReportSchedule, RECIPIENT_CONFLICT, SCHEDULE_CONFLICT, scheduleRunReceipt, withScheduleDeliveries,
 } from './report-scheduler.ts';
-import { classifyPhilippineNumber, privateTrunkPeer, getSmdrOutcome, type AreaCodeRule } from './smdr/classifier.ts';
+import { reclassifyOpenTransit } from './smdr/correlator.ts';
+import { classifyPhilippineNumber, privateTrunkPeer, getSmdrOutcome, type CallOutcome, type AreaCodeRule } from './smdr/classifier.ts';
 import {
   dismissQuarantinedOverlapRecords,
   getSpoolStorageStats,
@@ -2285,7 +2287,8 @@ apiRouter.get('/calls/:id', requireAuth, (req, res) => {
     };
   });
 
-  const correlated = call as { leg_count: number; has_transfer: number; has_conference: number;
+  const correlated = call as { calling_party: string; called_party: string; direction: string; extension_number: string | null;
+    leg_count: number; has_transfer: number; has_conference: number;
     base_cost_centavos: number; subscriber_charge_centavos: number; tax_centavos: number };
   const knownCallIds = new Set(legs.map((leg) => leg.call_identifier).filter(Boolean));
   const sequenceByCall = new Map<string, number[]>();
@@ -2325,7 +2328,8 @@ apiRouter.get('/calls/:id', requireAuth, (req, res) => {
   const chargeLeg = hasCharge ? legs.find((leg) => leg.raw_record_id === chargeSourceRawId) : undefined;
   const first = legs[0];
   const firstPartyIsTrunk = first && (first.calling_party === first.trunk_number || /^[TXC]\d/i.test(first.calling_party));
-  const origin = firstPartyIsTrunk ? first.ani || null : first?.calling_party ?? null;
+  const origin = isTrunkToTrunk(correlated) ? correlated.extension_number
+    : firstPartyIsTrunk ? first.ani || null : first?.calling_party ?? null;
   if (firstPartyIsTrunk && !origin) gaps.push('The first reported party is a trunk and MiVB did not provide caller identification.');
   if (hasCharge && !chargeLeg) gaps.push('The latest charge has no stored link to a reported leg.');
 
@@ -2523,7 +2527,7 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
 
   let callsSql =
     `SELECT lc.id, lc.pbx_id, lc.started_at, lc.direction, lc.destination_type, lc.outcome, lc.billable_duration_sec,
-            lc.calling_party, lc.called_party, lc.ani, lc.dnis, lc.dialed_digits, lc.leg_count,
+            lc.calling_party, lc.called_party, lc.ani, lc.dnis, lc.dialed_digits, lc.leg_count, lc.total_duration_sec, lc.account_code,
             lc.normalized_number, lc.trunk_identifier, lc.trunk_group_id, bp.status as period_status
      FROM logical_calls lc
      LEFT JOIN billing_periods bp ON bp.id = lc.billing_period_id
@@ -2569,7 +2573,9 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
     leg_count: number;
     direction: string;
     destination_type: string;
-    outcome: string;
+    outcome: CallOutcome;
+    total_duration_sec: number;
+    account_code: string | null;
     billable_duration_sec: number;
     normalized_number: string | null;
     trunk_identifier: string | null;
@@ -2606,6 +2612,10 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
 
       // Revisit older single-leg captures on explicit open-period re-rating.
       // A transfer may have a different billable leg from its original parties.
+      if (c.leg_count === 1 && tariffCtx.tariffPlanId && ['TRANSIT', 'INBOUND', 'PRIVATE_TRUNK'].includes(c.direction)) {
+        const route = reclassifyOpenTransit(c, tariffCtx);
+        if (route) Object.assign(c, route);
+      }
       const peer = c.leg_count === 1
         ? privateTrunkPeer(c.calling_party, c.called_party, c.dialed_digits, c.ani, c.dnis) : null;
       if (tariffCtx.isPrivateTieTrunk || peer || c.direction === 'PRIVATE_TRUNK') {

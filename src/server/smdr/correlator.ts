@@ -1,11 +1,12 @@
+import { isTrunkToTrunk } from '../../lib/call-category.ts';
 import { alertDestinationSql } from '../alert-rules.ts';
 import { accountCenterSql } from '../call-attribution.ts';
 import { db } from '../db.ts';
-import { classifyCallLeg, type AreaCodeRule } from './classifier.ts';
+import { classifyCallLeg, classifyTrunkToTrunk, type CallOutcome, type FullCallClassification, type AreaCodeRule } from './classifier.ts';
 import type { ParsedSmdrResult } from './parser.ts';
 import { rateClassifiedCall } from './rating.ts';
 import { enqueueEventNotifications } from '../notifications.ts';
-import { rateStoredCall, resolveEffectiveTariffForCall, saveRepricedCharge } from './tariffs.ts';
+import { lookupControllerTrunk, type EffectiveTariffResolution, rateStoredCall, resolveEffectiveTariffForCall, saveRepricedCharge } from './tariffs.ts';
 
 function getActiveAreaCodes(): AreaCodeRule[] {
   return db
@@ -61,6 +62,48 @@ function resolveAccountCodeCostCenter(accountCode: string | null): number | null
     .prepare(accountCenterSql)
     .get(accountCode) as { cost_center_id: number | null } | undefined;
   return row?.cost_center_id ?? null;
+}
+
+// The parser selects the called trunk for rating when both parties are trunks.
+// Require explicit mappings on this PBX before treating transit as outbound.
+function isPrivateToPublic(pbxId: number, from: string, to: string, ctx: EffectiveTariffResolution) {
+  return ctx.trunkGroupId != null && !ctx.isPrivateTieTrunk &&
+    /^[TXC]/i.test(from) && /^[TXC]/i.test(to) &&
+    lookupControllerTrunk(pbxId, from)?.trunk_type === 'private';
+}
+
+// When replacing a prior private leg or a legacy transit record, the owner is
+// the remote caller, never the station that first answered on the local PBX.
+function applyProviderRoute(id: number, pbxId: number, startedAt: string, from: string, to: string,
+  route: FullCallClassification, accountCode: string | null) {
+  const owner = resolveEmployeeForExtension(pbxId, route.originatingExtension ?? '', startedAt);
+  db.prepare(`UPDATE logical_calls SET calling_party=?, called_party=?, extension_number=?,
+    employee_id=?, department_id=?, cost_center_id=? WHERE id=?`).run(
+    from, to, route.originatingExtension ?? null, owner.employeeId, owner.departmentId,
+    resolveAccountCodeCostCenter(accountCode) ?? owner.costCenterId, id);
+}
+
+export function reclassifyOpenTransit(c: {
+  id: number; pbx_id: number; started_at: string; calling_party: string; called_party: string;
+  trunk_identifier: string | null; dialed_digits: string | null; ani: string | null; dnis: string | null;
+  account_code: string | null; outcome: CallOutcome; total_duration_sec: number;
+}, ctx: EffectiveTariffResolution) {
+  if (c.called_party !== c.trunk_identifier || !isPrivateToPublic(c.pbx_id, c.calling_party, c.called_party, ctx)) return;
+  const dialing = db.prepare(`SELECT home_area_code AS homeAreaCode, trunk_access_code AS trunkAccessCode,
+    digit_input_mode AS digitInputMode FROM pbx_systems WHERE id=?`).get(c.pbx_id) as {
+    homeAreaCode: string; trunkAccessCode: string; digitInputMode: 'user' | 'smdr';
+  };
+  const route = classifyTrunkToTrunk({
+    ...dialing, areaCodes: getActiveAreaCodes(), callingParty: c.calling_party, calledParty: c.called_party,
+    dialedDigits: c.dialed_digits, ani: c.ani, dnis: c.dnis, outcome: c.outcome,
+  });
+  if (!route) return;
+  applyProviderRoute(c.id, c.pbx_id, c.started_at, c.calling_party, c.called_party, route, c.account_code);
+  db.prepare(`UPDATE logical_calls SET direction=?, destination_type=?, normalized_number=?,
+    classification_reason=?, billable_duration_sec=total_duration_sec WHERE id=?`).run(
+    route.direction, route.destinationType, route.normalizedDigits, route.reason, c.id);
+  return { direction: route.direction, destination_type: route.destinationType,
+    normalized_number: route.normalizedDigits, billable_duration_sec: c.total_duration_sec };
 }
 
 interface BillingPeriodInfo {
@@ -223,6 +266,9 @@ export function processAndCorrelateParsedLeg(params: {
           billing_status: string;
           department_id: number | null;
           classification_reason: string | null;
+          account_code: string | null;
+          calling_party: string;
+          called_party: string;
         }
       | undefined;
 
@@ -241,7 +287,7 @@ export function processAndCorrelateParsedLeg(params: {
                 lc.has_conference, lc.started_at, lc.ended_at, lc.direction, lc.destination_type,
                 lc.outcome, lc.normalized_number, lc.trunk_identifier, lc.trunk_group_id,
                 lc.base_cost_centavos, lc.subscriber_charge_centavos, lc.billing_period_id, lc.billing_status, lc.department_id,
-                lc.classification_reason
+                lc.classification_reason, lc.account_code, lc.calling_party, lc.called_party
          FROM matching_calls m JOIN logical_calls lc ON lc.id = m.id
          WHERE julianday(lc.started_at) <= julianday(@latestStart)
            AND julianday(lc.ended_at) >= julianday(@earliestEnd)
@@ -300,6 +346,7 @@ export function processAndCorrelateParsedLeg(params: {
       digitInputMode: params.digitInputMode,
       areaCodes,
       isPrivateTieTrunk: ratingCtx.isPrivateTieTrunk,
+      isPrivateToPublic: isPrivateToPublic(params.pbxId, parsed.callingParty ?? '', parsed.calledParty ?? '', ratingCtx),
     });
 
     const dialedTokens = (parsed.dialedDigits ?? '').trim().split(/\s+/).filter(Boolean);
@@ -308,7 +355,8 @@ export function processAndCorrelateParsedLeg(params: {
       (dialedTokens.length >= 2 && /^\d{3,7}$/.test(dialedTokens[1]) && (!parsed.ani || dialedTokens[0] === parsed.ani.trim())
         ? dialedTokens[1]
         : '');
-    const primaryExt =
+    const providerRoute = classification.originatingExtension !== undefined;
+    const primaryExt = providerRoute ? classification.originatingExtension ?? '' :
       classification.direction === 'INBOUND' ||
       (classification.direction === 'PRIVATE_TRUNK' && /^[TXC]/i.test(parsed.callingParty ?? ''))
         ? (!/^[TXC]/i.test(parsed.calledParty ?? '') && parsed.calledParty) ||
@@ -352,6 +400,7 @@ export function processAndCorrelateParsedLeg(params: {
       // Avoid double-charging internal transfer segments: prefer external trunk leg metadata & charges even when FREE (e.g. local/toll-free/inbound)
       const shouldUpgradeFromTransferLeg =
         (logicalCall.base_cost_centavos === 0 && rateResult.baseSubtotalCentavos > 0) ||
+        (providerRoute && logicalCall.direction === 'TRANSIT') ||
         (logicalCall.direction === 'INTERNAL' && classification.direction !== 'INTERNAL') ||
         (logicalCall.direction === 'PRIVATE_TRUNK' && ['INBOUND', 'OUTBOUND'].includes(classification.direction));
 
@@ -404,6 +453,11 @@ export function processAndCorrelateParsedLeg(params: {
           logicalCallId
         );
 
+        if (providerRoute) {
+          applyProviderRoute(logicalCallId, params.pbxId, minStart, parsed.callingParty!, parsed.calledParty!,
+            classification, logicalCall.account_code?.trim() || parsed.accountCode || null);
+        }
+
         db.prepare(
           `INSERT INTO call_charges (
             logical_call_id, tariff_plan_id, rate_version_id, digit_pattern_id,
@@ -434,6 +488,8 @@ export function processAndCorrelateParsedLeg(params: {
           }
         );
       } else {
+        // A later free station leg cannot supply the provider caller's identity.
+        const retainOrigin = isTrunkToTrunk(logicalCall);
         db.prepare(
           `UPDATE logical_calls
            SET started_at = ?, ended_at = ?, billing_period_id = ?, total_duration_sec = ?,
@@ -460,11 +516,11 @@ export function processAndCorrelateParsedLeg(params: {
           parsed.trunkNumber ?? null,
           ratingCtx.trunkGroupId,
           parsed.accountCode ?? null,
-          primaryExt || null,
-          owner.employeeId,
-          owner.departmentId,
+          retainOrigin ? null : primaryExt || null,
+          retainOrigin ? null : owner.employeeId,
+          retainOrigin ? null : owner.departmentId,
           accountCodeCostCenterId,
-          resolvedCostCenterId,
+          retainOrigin ? null : resolvedCostCenterId,
           logicalCallId
         );
         // Late internal legs can move the logical start into a different tariff day.
