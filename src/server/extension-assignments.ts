@@ -116,7 +116,7 @@ export function directoryHolders(day: string, scope: { scoped: boolean; departme
 // distinguish an automatically populated name from a custom desk label.
 export function clearHolderLabels(scope: 'employee' | 'site', id: number) {
   const where = scope === 'employee' ? 'emp.id = @id'
-    : '(emp.site_id = @id OR emp.department_id IN (SELECT id FROM departments WHERE site_id = @id))';
+    : '(emp.site_id = @id OR (emp.site_id IS NULL AND emp.department_id IN (SELECT id FROM departments WHERE site_id = @id)))';
   db.prepare(`UPDATE extensions AS ext SET label = ext.extension_number
     FROM extension_assignments ea JOIN employees emp ON emp.id = ea.employee_id
     WHERE ea.extension_id = ext.id AND ${where}

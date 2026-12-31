@@ -753,10 +753,23 @@ apiRouter.put('/auth/password', requireAuth, (req, res) => {
     return;
   }
 
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  const rateKey = `pwd-change:${req.user!.id}`;
+  const rateStatus = checkLoginRateLimit(clientIp, rateKey);
+  if (!rateStatus.allowed) {
+    res.setHeader('Retry-After', String(rateStatus.retryAfterSec));
+    res.status(429).json({
+      error: `Too many failed password attempts. Please try again in ${Math.ceil(rateStatus.retryAfterSec / 60)} minute(s).`,
+    });
+    return;
+  }
+
   if (!verifyPassword(currentPassword, row.password_hash)) {
+    recordLoginFailure(clientIp, rateKey);
     res.status(400).json({ error: 'Current password is incorrect.' });
     return;
   }
+  clearLoginFailures(clientIp, rateKey);
 
   if (!savePassword(row, newPassword, row.username, 'CHANGE_OWN_PASSWORD')) {
     res.status(409).json({ error: 'Account changed. Sign in again before changing your password.' });
@@ -5030,9 +5043,18 @@ apiRouter.post(
         invoiceDate: z.string().trim().optional().refine((val) => !val || isValidIsoDate(val), {
           message: 'Invoice date must match YYYY-MM-DD.',
         }),
-        timeToleranceSec: z.coerce.number().int().min(0).max(3600).default(120),
-        durationToleranceSec: z.coerce.number().int().min(0).max(600).default(10),
-        amountTolerancePhp: z.coerce.number().finite().min(0).max(10000).default(0.5),
+        timeToleranceSec: z.preprocess(
+          (val) => (val === '' || val === null ? undefined : val),
+          z.coerce.number().int().min(0).max(3600).default(120)
+        ),
+        durationToleranceSec: z.preprocess(
+          (val) => (val === '' || val === null ? undefined : val),
+          z.coerce.number().int().min(0).max(600).default(10)
+        ),
+        amountTolerancePhp: z.preprocess(
+          (val) => (val === '' || val === null ? undefined : val),
+          z.coerce.number().finite().min(0).max(10000).default(0.5)
+        ),
       });
       const metaParsed = metaSchema.safeParse(req.body);
       if (!metaParsed.success) {
@@ -6888,7 +6910,7 @@ function lockedDeletionError(
   id: number
 ): string | null {
   const siteDepartments = 'SELECT id FROM departments WHERE site_id = @id';
-  const siteEmployees = `SELECT id FROM employees WHERE site_id = @id OR department_id IN (${siteDepartments})`;
+  const siteEmployees = `SELECT id FROM employees WHERE site_id = @id OR (site_id IS NULL AND department_id IN (${siteDepartments}))`;
   const siteReferences = `department_id IN (${siteDepartments}) OR employee_id IN (${siteEmployees})`;
   const callFilter = kind === 'site'
     ? `${siteReferences} OR cost_center_id IN (SELECT id FROM cost_centers WHERE department_id IN (${siteDepartments}))`
@@ -6931,12 +6953,14 @@ apiRouter.delete('/organization/sites/:id', requireAuth, requireRole('System Adm
     db.prepare(
       'UPDATE account_codes SET cost_center_id = NULL WHERE cost_center_id IN (SELECT id FROM cost_centers WHERE department_id IN (SELECT id FROM departments WHERE site_id = ?))'
     ).run(id);
+    const deletedEmployees =
+      'SELECT id FROM employees WHERE site_id = ? OR (site_id IS NULL AND department_id IN (SELECT id FROM departments WHERE site_id = ?))';
     db.prepare(
       `UPDATE logical_calls
-       SET employee_id = CASE WHEN employee_id IN (SELECT id FROM employees WHERE site_id = ? OR department_id IN (SELECT id FROM departments WHERE site_id = ?)) THEN NULL ELSE employee_id END,
+       SET employee_id = CASE WHEN employee_id IN (${deletedEmployees}) THEN NULL ELSE employee_id END,
            department_id = CASE WHEN department_id IN (SELECT id FROM departments WHERE site_id = ?) THEN NULL ELSE department_id END,
            cost_center_id = CASE WHEN cost_center_id IN (SELECT id FROM cost_centers WHERE department_id IN (SELECT id FROM departments WHERE site_id = ?)) THEN NULL ELSE cost_center_id END
-       WHERE employee_id IN (SELECT id FROM employees WHERE site_id = ? OR department_id IN (SELECT id FROM departments WHERE site_id = ?))
+       WHERE employee_id IN (${deletedEmployees})
           OR department_id IN (SELECT id FROM departments WHERE site_id = ?)
           OR cost_center_id IN (SELECT id FROM cost_centers WHERE department_id IN (SELECT id FROM departments WHERE site_id = ?))`
     ).run(id, id, id, id, id, id, id, id);
@@ -6944,15 +6968,16 @@ apiRouter.delete('/organization/sites/:id', requireAuth, requireRole('System Adm
     db.prepare(`UPDATE billing_adjustments SET department_id = NULL
       WHERE department_id IN (SELECT id FROM departments WHERE site_id = ?)`).run(id);
     db.prepare(`UPDATE billing_adjustments SET employee_id = NULL
-      WHERE employee_id IN (SELECT id FROM employees WHERE site_id = ? OR department_id IN (SELECT id FROM departments WHERE site_id = ?))`).run(id, id);
+      WHERE employee_id IN (${deletedEmployees})`).run(id, id);
     db.prepare(`UPDATE employees SET cost_center_id = NULL WHERE cost_center_id IN (
       SELECT id FROM cost_centers WHERE department_id IN (SELECT id FROM departments WHERE site_id = ?)
     )`).run(id);
+    db.prepare(`UPDATE employees SET department_id = NULL
+      WHERE site_id IS NOT NULL AND site_id != ?
+        AND department_id IN (SELECT id FROM departments WHERE site_id = ?)`).run(id, id);
     clearHolderLabels('site', id);
-    db.prepare(
-      'DELETE FROM extension_assignments WHERE employee_id IN (SELECT id FROM employees WHERE site_id = ? OR department_id IN (SELECT id FROM departments WHERE site_id = ?))'
-    ).run(id, id);
-    db.prepare('DELETE FROM employees WHERE site_id = ? OR department_id IN (SELECT id FROM departments WHERE site_id = ?)').run(id, id);
+    db.prepare(`DELETE FROM extension_assignments WHERE employee_id IN (${deletedEmployees})`).run(id, id);
+    db.prepare(`DELETE FROM employees WHERE id IN (${deletedEmployees})`).run(id, id);
     db.prepare('DELETE FROM cost_centers WHERE department_id IN (SELECT id FROM departments WHERE site_id = ?)').run(id);
     db.prepare('DELETE FROM departments WHERE site_id = ?').run(id);
     db.prepare('DELETE FROM sites WHERE id = ?').run(id);
@@ -7682,45 +7707,43 @@ apiRouter.post('/organization/employees', requireAuth, requireRole('System Admin
     return;
   }
   const d = parsed.data;
-  if (db.prepare('SELECT id FROM employees WHERE LOWER(TRIM(employee_code)) = LOWER(?)').get(d.employeeCode.trim())) {
-    res.status(409).json({ error: `Employee code "${d.employeeCode.trim()}" already exists.` });
-    return;
-  }
-  if (!db.prepare('SELECT id FROM sites WHERE id = ?').get(d.siteId)) {
-    res.status(404).json({ error: 'Target enterprise site not found.' });
-    return;
-  }
-  if (d.departmentId !== null && !db.prepare('SELECT id FROM departments WHERE id = ?').get(d.departmentId)) {
-    res.status(404).json({ error: 'Selected department not found.' });
-    return;
-  }
-  if (d.extensionNumber && !d.pbxId) {
-    res.status(400).json({ error: 'Select a PBX controller for the extension.' });
-    return;
-  }
-  if (d.pbxId && d.extensionNumber && !db.prepare('SELECT id FROM pbx_systems WHERE id = ?').get(d.pbxId)) {
-    res.status(404).json({ error: 'Selected PBX controller not found.' });
-    return;
-  }
-  const empId = db.transaction(() => {
+  const result = db.transaction(() => {
+    if (db.prepare('SELECT id FROM employees WHERE LOWER(TRIM(employee_code)) = LOWER(?)').get(d.employeeCode.trim())) {
+      return { status: 409 as const, error: `Employee code "${d.employeeCode.trim()}" already exists.` };
+    }
+    if (!db.prepare('SELECT id FROM sites WHERE id = ?').get(d.siteId)) {
+      return { status: 404 as const, error: 'Target enterprise site not found.' };
+    }
+    if (d.departmentId !== null && !db.prepare('SELECT id FROM departments WHERE id = ?').get(d.departmentId)) {
+      return { status: 404 as const, error: 'Selected department not found.' };
+    }
+    if (d.extensionNumber && !d.pbxId) {
+      return { status: 400 as const, error: 'Select a PBX controller for the extension.' };
+    }
+    if (d.pbxId && d.extensionNumber) {
+      const pbx = db.prepare('SELECT site_id FROM pbx_systems WHERE id = ?').get(d.pbxId) as { site_id: number } | undefined;
+      if (!pbx) {
+        return { status: 404 as const, error: 'Selected PBX controller not found.' };
+      }
+      if (pbx.site_id !== d.siteId) {
+        return { status: 400 as const, error: 'Selected PBX controller belongs to a different site.' };
+      }
+    }
     const id = insertEmployee(d);
     logAudit(req.user!.username, 'CREATE_EMPLOYEE', 'employees', id, `${d.fullName} (${d.employeeCode})`);
-    return id;
+    return { status: 201 as const, id };
   }).immediate();
-  res.status(201).json({ id: empId });
+  if ('error' in result) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.status(201).json({ id: result.id });
 });
 
 apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Administrator'), (req, res) => {
   const id = parsePositiveInt(req.params.id);
   if (!id) {
     res.status(400).json({ error: 'Invalid employee ID.' });
-    return;
-  }
-  const existing = db.prepare('SELECT id, employee_code, full_name, department_id, cost_center_id FROM employees WHERE id = ?').get(id) as
-    | { id: number; employee_code: string; full_name: string; department_id: number | null; cost_center_id: number | null }
-    | undefined;
-  if (!existing) {
-    res.status(404).json({ error: 'Employee not found.' });
     return;
   }
   const schema = z.object({
@@ -7748,34 +7771,41 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
     res.status(400).json({ error: 'Extension number must be at least 2 characters.' });
     return;
   }
-  if (db.prepare('SELECT id FROM employees WHERE LOWER(TRIM(employee_code)) = LOWER(?) AND id != ?').get(cleanCode, id)) {
-    res.status(409).json({ error: `Employee code "${cleanCode}" is already assigned to another employee.` });
-    return;
-  }
-  if (!db.prepare('SELECT id FROM sites WHERE id = ?').get(d.siteId)) {
-    res.status(404).json({ error: 'Target enterprise site not found.' });
-    return;
-  }
-  if (d.departmentId !== null && !db.prepare('SELECT id FROM departments WHERE id = ?').get(d.departmentId)) {
-    res.status(404).json({ error: 'Selected department not found.' });
-    return;
-  }
-  if (d.costCenterId !== undefined && d.costCenterId !== null && !db.prepare('SELECT id FROM cost_centers WHERE id = ?').get(d.costCenterId)) {
-    res.status(404).json({ error: 'Selected cost center not found.' });
-    return;
-  }
-  if (cleanExt && d.pbxId && !db.prepare('SELECT id FROM pbx_systems WHERE id = ?').get(d.pbxId)) {
-    res.status(404).json({ error: 'Selected PBX controller not found.' });
-    return;
-  }
   if (cleanExt && !d.pbxId) {
     res.status(400).json({ error: 'Select a PBX controller for the extension.' });
     return;
   }
 
   let syncedCalls = 0;
-  db.transaction(() => {
+  const conflict = db.transaction(() => {
+    const existing = db.prepare('SELECT id, employee_code, full_name, department_id, cost_center_id FROM employees WHERE id = ?').get(id) as
+      | { id: number; employee_code: string; full_name: string; department_id: number | null; cost_center_id: number | null }
+      | undefined;
+    if (!existing) {
+      return { status: 404 as const, error: 'Employee not found.' };
+    }
     checkDirectoryRevision('employee', id, req.body?.expectedRevision);
+    if (db.prepare('SELECT id FROM employees WHERE LOWER(TRIM(employee_code)) = LOWER(?) AND id != ?').get(cleanCode, id)) {
+      return { status: 409 as const, error: `Employee code "${cleanCode}" is already assigned to another employee.` };
+    }
+    if (!db.prepare('SELECT id FROM sites WHERE id = ?').get(d.siteId)) {
+      return { status: 404 as const, error: 'Target enterprise site not found.' };
+    }
+    if (d.departmentId !== null && !db.prepare('SELECT id FROM departments WHERE id = ?').get(d.departmentId)) {
+      return { status: 404 as const, error: 'Selected department not found.' };
+    }
+    if (d.costCenterId !== undefined && d.costCenterId !== null && !db.prepare('SELECT id FROM cost_centers WHERE id = ?').get(d.costCenterId)) {
+      return { status: 404 as const, error: 'Selected cost center not found.' };
+    }
+    if (cleanExt && d.pbxId) {
+      const pbx = db.prepare('SELECT site_id FROM pbx_systems WHERE id = ?').get(d.pbxId) as { site_id: number } | undefined;
+      if (!pbx) {
+        return { status: 404 as const, error: 'Selected PBX controller not found.' };
+      }
+      if (pbx.site_id !== d.siteId) {
+        return { status: 400 as const, error: 'Selected PBX controller belongs to a different site.' };
+      }
+    }
     const costCenterUpdate = d.costCenterId === undefined ? existing.cost_center_id : d.costCenterId;
 
     db.prepare(
@@ -7868,6 +7898,10 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
     }
     logAudit(req.user!.username, 'UPDATE_EMPLOYEE', 'employees', id, `Updated employee ${cleanName} (${cleanCode})`);
   }).immediate();
+  if (conflict) {
+    res.status(conflict.status).json({ error: conflict.error });
+    return;
+  }
   res.json({ ok: true, syncedCalls });
 });
 
@@ -8433,14 +8467,6 @@ apiRouter.post('/organization/employees/import', requireAuth, requireRole('Syste
     return;
   }
   const { rowsText, siteId, pbxId } = parsed.data;
-  if (!db.prepare('SELECT id FROM sites WHERE id = ?').get(siteId)) {
-    res.status(404).json({ error: 'Target site not found.' });
-    return;
-  }
-  if (pbxId && !db.prepare('SELECT id FROM pbx_systems WHERE id = ?').get(pbxId)) {
-    res.status(404).json({ error: 'Target PBX controller not found.' });
-    return;
-  }
 
   const firstLine = rowsText.split(/\r?\n|\r/).find(line => line.trim()) ?? '';
   const delimiter = firstLine.replace(/"(?:[^"]|"")*"/g, '').includes('\t') ? '\t' : ',';
@@ -8466,7 +8492,6 @@ apiRouter.post('/organization/employees/import', requireAuth, requireRole('Syste
 
   // Avoid a full employee table scan for each pasted row. Keep SQLite's
   // case folding consistent with the single-employee duplicate check.
-  const knownCodes = new Set(db.prepare('SELECT LOWER(TRIM(employee_code)) FROM employees').pluck().all());
   const foldCode = db.prepare('SELECT LOWER(?)').pluck();
   const findDepartments = db.prepare('SELECT id FROM departments WHERE site_id = ? AND LOWER(TRIM(name)) = LOWER(?) LIMIT 2');
   const assigned = db.prepare(`SELECT 1 FROM extensions ext JOIN extension_assignments ea ON ext.id = ea.extension_id
@@ -8476,7 +8501,20 @@ apiRouter.post('/organization/employees/import', requireAuth, requireRole('Syste
   const rejected: string[] = [];
   const columnOrder = fields.map((key, index) => header ? headings.indexOf(key) : index);
 
-  const imported = db.transaction(() => {
+  const txResult = db.transaction(() => {
+    if (!db.prepare('SELECT id FROM sites WHERE id = ?').get(siteId)) {
+      return { status: 404 as const, error: 'Target site not found.' };
+    }
+    if (pbxId) {
+      const pbx = db.prepare('SELECT site_id FROM pbx_systems WHERE id = ?').get(pbxId) as { site_id: number } | undefined;
+      if (!pbx) {
+        return { status: 404 as const, error: 'Target PBX controller not found.' };
+      }
+      if (pbx.site_id !== siteId) {
+        return { status: 400 as const, error: 'Target PBX controller belongs to a different site.' };
+      }
+    }
+    const knownCodes = new Set(db.prepare('SELECT LOWER(TRIM(employee_code)) FROM employees').pluck().all());
     for (const { values, raw, line } of rows) {
       const skip = (reason: string) => {
         if (errors.length < 20) errors.push(`Line ${line}: ${reason}`);
@@ -8528,11 +8566,15 @@ apiRouter.post('/organization/employees/import', requireAuth, requireRole('Syste
     const skipped = rejected.length;
     const imported = rows.length - skipped;
     logAudit(req.user!.username, 'IMPORT_EMPLOYEES', 'employees', null, `Bulk imported ${imported} employee(s), skipped ${skipped}`);
-    return imported;
+    return { status: 201 as const, imported };
   }).immediate();
+  if ('error' in txResult) {
+    res.status(txResult.status).json({ error: txResult.error });
+    return;
+  }
   const skipped = rejected.length;
   const retryText = skipped && header ? [header.raw, ...rejected].join('\n') : rejected.join('\n');
-  res.status(201).json({ imported, skipped, errors, retryText });
+  res.status(201).json({ imported: txResult.imported, skipped, errors, retryText });
 });
 
 // Reports & Exports
@@ -9498,16 +9540,15 @@ apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), 
     return;
   }
   const d = parsed.data;
-  if (db.prepare('SELECT id FROM users WHERE username = ?').get(d.username)) {
-    res.status(409).json({ error: `Username "${d.username}" already exists.` });
-    return;
-  }
   if (isDepartmentScopedRole(d.role) && !d.departmentId) {
     res.status(400).json({ error: `Please assign a department for ${d.role} accounts.` });
     return;
   }
   const hash = hashPassword(d.password);
   const result = db.transaction(() => {
+    if (db.prepare('SELECT id FROM users WHERE username = ?').get(d.username)) {
+      return { status: 409 as const, error: `Username "${d.username}" already exists.` };
+    }
     if (d.departmentId) {
       const conflict = checkAccessDepartment(d.departmentId, d.expectedDepartmentRevision);
       if (conflict) return conflict;

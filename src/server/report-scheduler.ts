@@ -1,12 +1,12 @@
 import { snapshotRevision } from './revision.ts';
 import { logAudit } from './auth.ts';
-import { spawn } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { db, isDatabaseRestoreInProgress, REPORTS_DIR, runDatabaseTask } from './db.ts';
 import { z } from 'zod';
+import { isSendmailConfigured as hasSendmailTransport, submitSendmailMessage } from './sendmail.ts';
 import { writeReportExportFile, REPORT_CATALOG, REPORT_GROUP_SET, type ReportGroupBy } from './reports.ts';
 import {
   enqueueDelivery,
@@ -182,51 +182,24 @@ export function scheduleRunReceipt(scheduleId: number, manualKey: string) {
   return { finished: !!row.finished_at, receipt: { runId: row.id, status, error, replayed: true } };
 }
 
+const isValidReportFrom = (from: string) => reportRecipients(from)?.[0] === from.toLowerCase().trim();
+
 function isSendmailConfigured(): boolean {
-  const command = process.env.SMDR_REPORT_SENDMAIL;
-  const from = process.env.SMDR_REPORT_FROM;
-  return Boolean(command && from && reportRecipients(from)?.[0] === from.toLowerCase().trim());
+  return hasSendmailTransport(isValidReportFrom);
 }
 
 async function submitReportMail(recipient: string, name: string, fileName: string, file: Buffer) {
-  const command = process.env.SMDR_REPORT_SENDMAIL;
-  const from = process.env.SMDR_REPORT_FROM;
-  if (!command || !from || !isSendmailConfigured()) {
-    return 'unconfigured';
-  }
-  const safeFrom = from.trim();
-  const safeTo = recipient.trim();
-  if (/[\r\n]/.test(safeFrom) || /[\r\n]/.test(safeTo)) {
-    throw new Error('Invalid email header characters.');
-  }
-  const safeAttachName = path.basename(fileName).replace(/["\r\n]/g, '_');
-  const boundary = randomUUID();
-  const subject = Buffer.from(name).toString('base64');
-  const attachment = file.toString('base64').match(/.{1,76}/g)?.join('\r\n') ?? '';
-  const message = [
-    `From: ${safeFrom}`, `To: ${safeTo}`, `Subject: =?UTF-8?B?${subject}?=`,
-    'MIME-Version: 1.0', `Content-Type: multipart/mixed; boundary="${boundary}"`, '',
-    `--${boundary}`, 'Content-Type: text/plain; charset=UTF-8', '', 'Your scheduled MiCAS report is attached.',
-    `--${boundary}`, 'Content-Type: application/octet-stream',
-    `Content-Disposition: attachment; filename="${safeAttachName}"`, 'Content-Transfer-Encoding: base64', '',
-    attachment, `--${boundary}--`, '',
-  ].join('\r\n');
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(command, ['-i', '-t'], { stdio: ['pipe', 'ignore', 'ignore'], timeout: 30_000 });
-    child.on('error', reject);
-    child.stdin.on('error', reject);
-    child.on('close', (code, signal) => {
-      if (code === 0) {
-        resolve();
-      } else if (signal === 'SIGTERM' || child.killed) {
-        reject(new Error('Mail transport timed out.'));
-      } else {
-        reject(new Error('Mail transport rejected the message.'));
-      }
-    });
-    child.stdin.end(message);
-  });
-  return 'submitted';
+  const sent = await submitSendmailMessage(
+    {
+      to: recipient,
+      subject: name,
+      text: 'Your scheduled MiCAS report is attached.',
+      attachment: { filename: fileName, content: file },
+      transportLabel: 'Mail transport',
+    },
+    isValidReportFrom
+  );
+  return sent ? 'submitted' : 'unconfigured';
 }
 
 function scheduleTimezone() {
@@ -388,8 +361,10 @@ async function executeReportSchedule(
             : 'unconfigured';
           deliveries.push({ recipient, status, at: new Date().toISOString() });
         } catch (error) {
-          deliveries.push({ recipient, status: 'failed', at: new Date().toISOString(),
-            error: error instanceof Error && 'code' in error ? String(error.code) : 'Mail transport failed' });
+          const safeError = error instanceof Error
+            ? ('code' in error && error.code ? String(error.code) : error.message.slice(0, 200) || 'Mail transport failed')
+            : 'Mail transport failed';
+          deliveries.push({ recipient, status: 'failed', at: new Date().toISOString(), error: safeError });
         }
       }
       db.prepare('UPDATE report_schedule_runs SET delivery_json = ? WHERE id = ?').run(JSON.stringify(deliveries), id);

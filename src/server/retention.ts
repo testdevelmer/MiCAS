@@ -407,29 +407,87 @@ export function previewDataRetention(
 }
 
 const SQLITE_CHUNK_SIZE = 400;
+const ARCHIVE_BUFFER_BYTES = 256 * 1024;
 
-function selectRowsByIds(table: string, ids: number[]): unknown[] {
-  if (ids.length === 0) return [];
-  const rows: unknown[] = [];
+function* iterateRowsByIds(table: string, ids: number[]): Generator<unknown[]> {
   for (let i = 0; i < ids.length; i += SQLITE_CHUNK_SIZE) {
     const chunk = ids.slice(i, i + SQLITE_CHUNK_SIZE);
     const placeholders = chunk.map(() => '?').join(',');
-    rows.push(...db.prepare(`SELECT * FROM ${table} WHERE id IN (${placeholders})`).all(...chunk));
+    yield db.prepare(`SELECT * FROM ${table} WHERE id IN (${placeholders})`).all(...chunk);
   }
-  return rows;
+}
+
+function* iterateByForeignColumn<T = unknown>(
+  table: string, column: string, fkIds: number[], projection = '*', condition = '1=1'
+): Generator<T[]> {
+  for (let i = 0; i < fkIds.length; i += SQLITE_CHUNK_SIZE) {
+    const chunk = fkIds.slice(i, i + SQLITE_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(',');
+    yield db.prepare(`SELECT ${projection} FROM ${table} WHERE ${column} IN (${placeholders}) AND ${condition}`).all(...chunk) as T[];
+  }
 }
 
 function selectByForeignColumn<T = unknown>(
   table: string, column: string, fkIds: number[], projection = '*', condition = '1=1'
 ): T[] {
-  if (fkIds.length === 0) return [];
   const rows: T[] = [];
-  for (let i = 0; i < fkIds.length; i += SQLITE_CHUNK_SIZE) {
-    const chunk = fkIds.slice(i, i + SQLITE_CHUNK_SIZE);
-    const placeholders = chunk.map(() => '?').join(',');
-    rows.push(...db.prepare(`SELECT ${projection} FROM ${table} WHERE ${column} IN (${placeholders}) AND ${condition}`).all(...chunk) as T[]);
+  for (const chunk of iterateByForeignColumn<T>(table, column, fkIds, projection, condition)) {
+    rows.push(...chunk);
   }
   return rows;
+}
+
+// Writes a valid RFC 1952 multi-member gzip JSON archive using bounded chunks so
+// large retention runs never materialize the entire JSON string or gzip buffer in RAM.
+function writeArchiveGzipChunked(
+  tmpPath: string,
+  meta: {
+    archivedAt: string;
+    triggeredBy: string;
+    policy: DataRetentionPolicy;
+    counts: Record<string, number>;
+  },
+  tables: Array<[string, () => Generator<unknown[]>]>
+): void {
+  const fd = fs.openSync(tmpPath, 'wx', 0o600);
+  let pending = '';
+  const flush = (force = false) => {
+    if (!pending || (!force && pending.length < ARCHIVE_BUFFER_BYTES)) return;
+    const gzChunk = zlib.gzipSync(Buffer.from(pending, 'utf8'));
+    fs.writeSync(fd, gzChunk);
+    pending = '';
+  };
+  const write = (text: string) => {
+    pending += text;
+    if (pending.length >= ARCHIVE_BUFFER_BYTES) flush(true);
+  };
+  try {
+    write(
+      `{"format":${JSON.stringify('smdr-insight-archive-v1')}` +
+      `,"archivedAt":${JSON.stringify(meta.archivedAt)}` +
+      `,"triggeredBy":${JSON.stringify(meta.triggeredBy)}` +
+      `,"policy":${JSON.stringify(meta.policy)}` +
+      `,"counts":${JSON.stringify(meta.counts)}` +
+      `,"tables":{`
+    );
+    tables.forEach(([tableName, nextChunks], tableIdx) => {
+      if (tableIdx > 0) write(',');
+      write(`${JSON.stringify(tableName)}:[`);
+      let firstRow = true;
+      for (const chunk of nextChunks()) {
+        for (const row of chunk) {
+          write(firstRow ? JSON.stringify(row) : `,${JSON.stringify(row)}`);
+          firstRow = false;
+        }
+      }
+      write(']');
+    });
+    write('}}');
+    flush(true);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function deleteRowsByIds(table: string, ids: number[]) {
@@ -523,42 +581,37 @@ export function runDataRetention(options?: {
         throw new Error('Invalid archive destination path');
       }
 
-      const callLegs = selectRowsByIds('call_legs', eligible.callLegIds);
-      const callCharges = selectRowsByIds('call_charges', eligible.callChargeIds);
-      const linkedParseErrors = selectByForeignColumn('smdr_parse_errors', 'raw_record_id', eligible.rawRecordIds);
-
-      const archiveDoc = {
-        format: 'smdr-insight-archive-v1',
-        archivedAt: executedAt,
-        triggeredBy: actor,
-        policy,
-        counts: {
-          rawRecords: eligible.rawRecordIds.length,
-          callLegs: callLegs.length,
-          callRecords: eligible.logicalCallIds.length,
-          callCharges: callCharges.length,
-          parseErrors: eligible.parseErrorIds.length,
-          pbxEvents: eligible.pbxEventIds.length,
-          acknowledgedAlerts: eligible.acknowledgedAlertIds.length,
-          auditLogs: eligible.auditLogIds.length,
-        },
-        tables: {
-          raw_smdr_records: selectRowsByIds('raw_smdr_records', eligible.rawRecordIds),
-          call_legs: callLegs,
-          logical_calls: selectRowsByIds('logical_calls', eligible.logicalCallIds),
-          call_charges: callCharges,
-          smdr_parse_errors: selectRowsByIds('smdr_parse_errors', eligible.parseErrorIds),
-          linked_smdr_parse_errors: linkedParseErrors,
-          pbx_connection_events: selectRowsByIds('pbx_connection_events', eligible.pbxEventIds),
-          alert_events: selectRowsByIds('alert_events', eligible.acknowledgedAlertIds),
-          audit_logs: selectRowsByIds('audit_logs', eligible.auditLogIds),
-        },
-      };
-
-      const gzBuffer = zlib.gzipSync(Buffer.from(JSON.stringify(archiveDoc), 'utf8'));
       const tmpPath = `${destPath}.tmp`;
       try {
-        fs.writeFileSync(tmpPath, gzBuffer, { flag: 'wx', mode: 0o600, flush: true });
+        writeArchiveGzipChunked(
+          tmpPath,
+          {
+            archivedAt: executedAt,
+            triggeredBy: actor,
+            policy,
+            counts: {
+              rawRecords: eligible.rawRecordIds.length,
+              callLegs: eligible.callLegIds.length,
+              callRecords: eligible.logicalCallIds.length,
+              callCharges: eligible.callChargeIds.length,
+              parseErrors: eligible.parseErrorIds.length,
+              pbxEvents: eligible.pbxEventIds.length,
+              acknowledgedAlerts: eligible.acknowledgedAlertIds.length,
+              auditLogs: eligible.auditLogIds.length,
+            },
+          },
+          [
+            ['raw_smdr_records', () => iterateRowsByIds('raw_smdr_records', eligible.rawRecordIds)],
+            ['call_legs', () => iterateRowsByIds('call_legs', eligible.callLegIds)],
+            ['logical_calls', () => iterateRowsByIds('logical_calls', eligible.logicalCallIds)],
+            ['call_charges', () => iterateRowsByIds('call_charges', eligible.callChargeIds)],
+            ['smdr_parse_errors', () => iterateRowsByIds('smdr_parse_errors', eligible.parseErrorIds)],
+            ['linked_smdr_parse_errors', () => iterateByForeignColumn('smdr_parse_errors', 'raw_record_id', eligible.rawRecordIds)],
+            ['pbx_connection_events', () => iterateRowsByIds('pbx_connection_events', eligible.pbxEventIds)],
+            ['alert_events', () => iterateRowsByIds('alert_events', eligible.acknowledgedAlertIds)],
+            ['audit_logs', () => iterateRowsByIds('audit_logs', eligible.auditLogIds)],
+          ]
+        );
         fs.renameSync(tmpPath, destPath);
         archiveSizeBytes = fs.statSync(destPath).size;
         if (archiveSizeBytes === 0) {

@@ -590,7 +590,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
             {smtp && (
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
                 Sendmail fallback: {smtp.sendmailFallbackConfigured ? 'Configured via environment' : 'Not configured'}.
-                {!smtp.secretsKeyConfigured && ' Set SMDR_SECRETS_KEY or SMDR_SMTP_PASSWORD in server env so stored secrets persist across restarts.'}
+                {!smtp.secretsKeyConfigured && ' Set SMDR_SECRETS_KEY (>= 16 chars) to save SMTP passwords in production, or supply SMDR_SMTP_PASSWORD in server env.'}
               </div>
             )}
             </fieldset>

@@ -154,12 +154,16 @@ describe('Audit Pass 39 lifecycle and double-submit regressions', () => {
     const tariffsSource = read('src/views/AccountingTariffsView.tsx');
     const helpSource = read('src/views/HelpView.tsx');
 
-    expect(tariffsSource).toContain('Local: Free in Plan');
-    expect(tariffsSource).toContain('Local: Bill by Rules');
+    expect(tariffsSource).toContain('Local: Free');
+    expect(tariffsSource).toContain('Local: Billed');
+    expect(tariffsSource).not.toContain('Local: Free in Plan');
+    expect(tariffsSource).not.toContain('Local: Bill by Rules');
     expect(tariffsSource).not.toContain('Charge by rules');
     expect(tariffsSource).not.toContain('Local landline calls are free in this plan');
 
-    expect(helpSource).toContain('Local: Free in Plan');
-    expect(helpSource).toContain('Local: Bill by Rules');
+    expect(helpSource).toContain('Local: Free');
+    expect(helpSource).toContain('Local: Billed');
+    expect(helpSource).not.toContain('Local: Free in Plan');
+    expect(helpSource).not.toContain('Local: Bill by Rules');
   });
 });

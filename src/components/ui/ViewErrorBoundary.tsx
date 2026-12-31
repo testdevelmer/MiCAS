@@ -43,16 +43,25 @@ export class ViewErrorBoundary extends Component<ViewErrorBoundaryProps, ViewErr
             <span>This view failed to load</span>
           </div>
           <p className="text-xs text-muted leading-relaxed">
-            {this.state.message} A newer version of MiCAS may have been deployed, or the browser lost its connection while fetching this module.
+            {this.state.message} Try loading the view again, or reload the page if a newer version of MiCAS was deployed or your connection dropped.
           </p>
-          <button
-            type="button"
-            onClick={() => window.location.reload()}
-            className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
-          >
-            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Reload</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => this.setState({ hasError: false, message: '' })}
+              className="glass-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
+            >
+              <span>Try again</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
+            >
+              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Reload</span>
+            </button>
+          </div>
         </div>
       );
     }

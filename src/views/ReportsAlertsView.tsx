@@ -2197,12 +2197,21 @@ export function ReportsAlertsView({
                                     </td>
                                   );
                                 })}
-                                {detail && (
+                                {breakdown && (
                                   <td className="px-3 py-2 text-right whitespace-nowrap">
-                                    <button type="button" className="text-[var(--dashboard-accent)] font-medium hover:underline"
-                                      aria-label={`Inspect calls for ${detail.label}`}>
-                                      Calls
-                                    </button>
+                                    {detail && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          inspect?.();
+                                        }}
+                                        className="text-[var(--dashboard-accent)] font-medium hover:underline"
+                                        aria-label={`Inspect calls for ${detail.label}`}
+                                      >
+                                        Calls
+                                      </button>
+                                    )}
                                   </td>
                                 )}
                               </tr>

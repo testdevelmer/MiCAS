@@ -17,6 +17,9 @@ async function bootstrapServer() {
   const production = process.env.NODE_ENV === 'production';
   const host = process.env.SMDR_HTTP_HOST?.trim() || '127.0.0.1';
   const port = Number(process.env.PORT || 3000);
+  if (production && (process.env.SMDR_SESSION_SECRET?.trim().length ?? 0) < 16) {
+    throw new Error('Set SMDR_SESSION_SECRET to a persistent random secret of at least 16 characters.');
+  }
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error('PORT must be an integer between 0 and 65535.');
   }

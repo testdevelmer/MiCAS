@@ -1,6 +1,6 @@
 import { logAudit } from './auth.ts';
 import { snapshotRevision } from './revision.ts';
-import { spawn } from 'node:child_process';
+import { submitSendmailMessage } from './sendmail.ts';
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import { lstat, readFile } from 'node:fs/promises';
@@ -125,7 +125,8 @@ export function decryptSecret(encoded: string | null | undefined): string | null
     const iv = Buffer.from(parts[0], 'base64');
     const tag = Buffer.from(parts[1], 'base64');
     const data = Buffer.from(parts[2], 'base64');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', ENCRYPTION_KEY, iv);
+    if (iv.length !== 12 || tag.length !== 16) return null;
+    const decipher = crypto.createDecipheriv('aes-256-gcm', ENCRYPTION_KEY, iv, { authTagLength: 16 });
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
   } catch {
@@ -288,7 +289,10 @@ export function saveSmtpSettings(input: z.infer<typeof smtpSettingsSchema>): Smt
       setSetting('notif_smtp_password_enc', '');
     } else if (input.password && input.password.length > 0) {
       if (process.env.NODE_ENV === 'production' && !hasConfiguredSecretsKey) {
-        console.warn('[MiCAS] Storing SMTP password without SMDR_SECRETS_KEY; set SMDR_SECRETS_KEY or SMDR_SMTP_PASSWORD for persistence across restarts.');
+        throw new SmtpSettingsError(
+          'Set SMDR_SECRETS_KEY (at least 16 characters) before saving an SMTP password in production, or supply SMDR_SMTP_PASSWORD via server env.',
+          400
+        );
       }
       setSetting('notif_smtp_password_enc', encryptSecret(input.password));
     }
@@ -568,10 +572,13 @@ export async function createWebhook(
   createdBy: string
 ): Promise<WebhookPublic> {
   await validateWebhookUrl(input.url);
-  const enc = input.signingSecret && input.signingSecret.length > 0 ? encryptSecret(input.signingSecret) : null;
-  if (enc && process.env.NODE_ENV === 'production' && !hasConfiguredSecretsKey) {
-    console.warn('[MiCAS] Storing webhook secret without SMDR_SECRETS_KEY; set SMDR_SECRETS_KEY or SMDR_WEBHOOK_SECRET for persistence across restarts.');
+  if (input.signingSecret && input.signingSecret.length > 0 && process.env.NODE_ENV === 'production' && !hasConfiguredSecretsKey) {
+    throw new WebhookRequestError(
+      'Set SMDR_SECRETS_KEY (at least 16 characters) before saving a webhook signing secret in production, or supply SMDR_WEBHOOK_SECRET via server env.',
+      400
+    );
   }
+  const enc = input.signingSecret && input.signingSecret.length > 0 ? encryptSecret(input.signingSecret) : null;
   return db.transaction(() => {
     const info = db
       .prepare(
@@ -614,11 +621,14 @@ export async function updateWebhook(
     const existing = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(id) as WebhookRow | undefined;
     if (!existing) return null;
     checkWebhookRevision(existing, input.expectedRevision);
+    if (!input.clearSecret && input.signingSecret && process.env.NODE_ENV === 'production' && !hasConfiguredSecretsKey) {
+      throw new WebhookRequestError(
+        'Set SMDR_SECRETS_KEY (at least 16 characters) before saving a webhook signing secret in production, or supply SMDR_WEBHOOK_SECRET via server env.',
+        400
+      );
+    }
     const nextSecretEnc = input.clearSecret ? null : input.signingSecret
       ? encryptSecret(input.signingSecret) : existing.signing_secret_enc;
-    if (!input.clearSecret && input.signingSecret && process.env.NODE_ENV === 'production' && !hasConfiguredSecretsKey) {
-      console.warn('[MiCAS] Storing webhook secret without SMDR_SECRETS_KEY; set SMDR_SECRETS_KEY or SMDR_WEBHOOK_SECRET for persistence across restarts.');
-    }
     if (existing.url !== input.url) {
       retireWebhookDeliveries(id, 'Delivery stopped because the webhook URL changed.');
     } else {
@@ -717,60 +727,10 @@ async function sendViaSendmail(opts: {
   text: string;
   attachment?: { filename: string; content: Buffer };
 }): Promise<boolean> {
-  const command = process.env.SMDR_REPORT_SENDMAIL;
-  const from = process.env.SMDR_REPORT_FROM;
-  if (!command || !from || !isSingleEmailAddress(from)) {
-    return false;
-  }
-  const safeFrom = from.trim();
-  const safeTo = opts.to.trim();
-  if (/[\r\n]/.test(safeFrom) || /[\r\n]/.test(safeTo)) {
-    throw new Error('Invalid email header characters.');
-  }
-  const boundary = crypto.randomUUID();
-  const encodedSubject = Buffer.from(opts.subject).toString('base64');
-  const lines = [
-    `From: ${safeFrom}`,
-    `To: ${safeTo}`,
-    `Subject: =?UTF-8?B?${encodedSubject}?=`,
-    'MIME-Version: 1.0',
-    `Content-Type: multipart/mixed; boundary="${boundary}"`,
-    '',
-    `--${boundary}`,
-    'Content-Type: text/plain; charset=UTF-8',
-    '',
-    opts.text,
-  ];
-  if (opts.attachment) {
-    const safeAttachName = path.basename(opts.attachment.filename).replace(/["\r\n]/g, '_');
-    const b64 = opts.attachment.content.toString('base64').match(/.{1,76}/g)?.join('\r\n') ?? '';
-    lines.push(
-      `--${boundary}`,
-      'Content-Type: application/octet-stream',
-      `Content-Disposition: attachment; filename="${safeAttachName}"`,
-      'Content-Transfer-Encoding: base64',
-      '',
-      b64
-    );
-  }
-  lines.push(`--${boundary}--`, '');
-
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(command, ['-i', '-t'], { stdio: ['pipe', 'ignore', 'ignore'], timeout: 30_000 });
-    child.on('error', reject);
-    child.stdin.on('error', reject);
-    child.on('close', (code, signal) => {
-      if (code === 0) {
-        resolve();
-      } else if (signal === 'SIGTERM' || child.killed) {
-        reject(new Error('Sendmail transport timed out.'));
-      } else {
-        reject(new Error('Sendmail transport rejected the message.'));
-      }
-    });
-    child.stdin.end(lines.join('\r\n'));
-  });
-  return true;
+  return submitSendmailMessage(
+    { ...opts, transportLabel: 'Sendmail transport' },
+    isSingleEmailAddress
+  );
 }
 
 function postPinnedWebhook(

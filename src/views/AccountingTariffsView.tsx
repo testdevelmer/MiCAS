@@ -492,10 +492,13 @@ function CentavosInput({
   const [focused, setFocused] = useState(false);
 
   useEffect(() => {
-    if (!focused) {
+    if (disabled && focused) {
+      setFocused(false);
+    }
+    if (!focused || disabled) {
       setText((centavos / 100).toFixed(2));
     }
-  }, [centavos, focused]);
+  }, [centavos, focused, disabled]);
 
   return (
     <input
@@ -552,10 +555,13 @@ function DraftNumberInput({
   const [focused, setFocused] = useState(false);
 
   useEffect(() => {
-    if (!focused) {
+    if (disabled && focused) {
+      setFocused(false);
+    }
+    if (!focused || disabled) {
       setText(String(value));
     }
-  }, [value, focused]);
+  }, [value, focused, disabled]);
 
   const normalize = (raw: string): number => {
     const trimmed = raw.trim();
@@ -1320,9 +1326,15 @@ export function AccountingTariffsView({
       if (!mountedRef.current) return;
       if (update === 'delete') setNotice(`Deleted tariff plan “${plan.name}”.`);
       else if ('isDefault' in update) setNotice(`“${plan.name}” is now the enterprise default.`);
-      else setNotice(update.localCallsFree
-        ? `“${plan.name}” now includes Local calls free (₱0.00).`
-        : `“${plan.name}” now bills Local calls using active Local tariff rules.`);
+      else {
+        setData(prev => prev && ({
+          ...prev,
+          plans: prev.plans.map(p => (p.id === plan.id ? { ...p, local_calls_free: update.localCallsFree ? 1 : 0 } : p)),
+        }));
+        setNotice(update.localCallsFree
+          ? `“${plan.name}” set to Local: Free (₱0.00). Saved local rates are preserved.`
+          : `“${plan.name}” set to Local: Billed using active Local tariff rules.`);
+      }
       await loadData(update === 'delete' ? null : plan.id);
     });
   }
@@ -1435,7 +1447,14 @@ export function AccountingTariffsView({
   }
 
   function updateDraftRule(draftKey: string, patch: Partial<DraftTariffRule>) {
-    setDraftPatterns((prev) => prev.map((r) => (r.draftKey === draftKey ? { ...r, ...patch } : r)));
+    const activePlan = data?.plans.find((p) => p.id === selectedPlanId) ?? data?.plans[0] ?? null;
+    setDraftPatterns((prev) =>
+      prev.map((r) => {
+        if (r.draftKey !== draftKey) return r;
+        if (r.call_type === 'LOCAL' && activePlan?.local_calls_free) return r;
+        return { ...r, ...patch };
+      })
+    );
   }
 
   // A successful write must never be retried just because the subsequent GET failed.
@@ -1518,6 +1537,9 @@ export function AccountingTariffsView({
 
   const selectedDraftRule =
     draftPatterns.find((r) => r.draftKey === selectedDraftKey) ?? draftPatterns[0] ?? null;
+  const isSelectedLocalFree =
+    selectedDraftRule?.call_type === 'LOCAL' && Boolean(selectedPlan?.local_calls_free);
+  const tariffFieldsDisabled = !canManageTariffs || isSelectedLocalFree;
 
   const iddProfiles = draftPatterns.filter((r) => r.call_type === 'IDD');
   const iddDefault = iddProfiles.find((r) => r.pattern === '^00') ?? iddProfiles.find((r) => r.pattern === '*');
@@ -2740,30 +2762,39 @@ export function AccountingTariffsView({
 
             {selectedPlan && tariffTab === 'rates' && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                {canManageTariffs ? (
-                  <div className="glass-seg" role="group" aria-label="Local billing policy">
-                    <button
-                      type="button"
-                      aria-pressed={Boolean(selectedPlan.local_calls_free)}
-                      onClick={() => changePlan(selectedPlan, { localCallsFree: true })}
-                      className="glass-seg-btn text-slate-700 dark:text-slate-300"
-                    >
-                      Local: Free in Plan
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={!selectedPlan.local_calls_free}
-                      onClick={() => changePlan(selectedPlan, { localCallsFree: false })}
-                      className="glass-seg-btn text-slate-700 dark:text-slate-300"
-                    >
-                      Local: Bill by Rules
-                    </button>
-                  </div>
-                ) : (
-                  <span className="text-slate-600 dark:text-slate-400">
-                    {selectedPlan.local_calls_free ? 'Local: Free in Plan' : 'Local: Billed by Rules'}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="Local call billing"
+                  aria-checked={!selectedPlan.local_calls_free}
+                  disabled={!canManageTariffs || Boolean(planAction) || savingVersion || rerating}
+                  onClick={() => changePlan(selectedPlan, { localCallsFree: !selectedPlan.local_calls_free })}
+                  className="glass-seg glass-seg-switch"
+                >
+                  <span aria-hidden="true" className="glass-seg-thumb" />
+                  <span
+                    data-active={selectedPlan.local_calls_free ? 'true' : undefined}
+                    className={`glass-seg-switch-label ${
+                      selectedPlan.local_calls_free ? '' : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    <span aria-hidden="true" className="invisible col-start-1 row-start-1 font-[650]">
+                      Local: Free
+                    </span>
+                    <span className="col-start-1 row-start-1">Local: Free</span>
                   </span>
-                )}
+                  <span
+                    data-active={!selectedPlan.local_calls_free ? 'true' : undefined}
+                    className={`glass-seg-switch-label ${
+                      !selectedPlan.local_calls_free ? '' : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    <span aria-hidden="true" className="invisible col-start-1 row-start-1 font-[650]">
+                      Local: Billed
+                    </span>
+                    <span className="col-start-1 row-start-1">Local: Billed</span>
+                  </span>
+                </button>
                 {canManageTariffs && !selectedPlan.is_default && (
                   <>
                     <button
@@ -3105,8 +3136,9 @@ export function AccountingTariffsView({
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono tabular-nums">{formatPhp(sample.baseCostCentavos)}</td>
                               <td className="px-3 py-2.5 text-right font-mono tabular-nums">
-                                {r.subscriber_markup_pct}%
-                                {r.fixed_fee_centavos > 0 ? ` + ${formatPhp(r.fixed_fee_centavos)}` : ''}
+                                {localFree
+                                  ? '0%'
+                                  : `${r.subscriber_markup_pct}%${r.fixed_fee_centavos > 0 ? ` + ${formatPhp(r.fixed_fee_centavos)}` : ''}`}
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
                                 {formatPhp(sample.totalCentavos)}
@@ -3219,12 +3251,12 @@ export function AccountingTariffsView({
                           <label className="flex flex-col gap-1">
                             <span className="text-[11px] text-slate-600 dark:text-slate-400">Initial charge (PHP)</span>
                             <CentavosInput
-                              centavos={selectedDraftRule.initial_charge_centavos}
-                              disabled={!canManageTariffs}
+                              centavos={isSelectedLocalFree ? 0 : selectedDraftRule.initial_charge_centavos}
+                              disabled={tariffFieldsDisabled}
                               onChangeCentavos={(next) =>
                                 updateDraftRule(selectedDraftRule.draftKey, { initial_charge_centavos: next })
                               }
-                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
                             />
                           </label>
                           <label className="flex flex-col gap-1">
@@ -3234,25 +3266,25 @@ export function AccountingTariffsView({
                               step={1}
                               integer
                               fallback={1}
-                              disabled={!canManageTariffs}
+                              disabled={tariffFieldsDisabled}
                               value={selectedDraftRule.initial_interval_sec}
                               onChangeValue={(next) =>
                                 updateDraftRule(selectedDraftRule.draftKey, {
                                   initial_interval_sec: next,
                                 })
                               }
-                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
                             />
                           </label>
                           <label className="flex flex-col gap-1">
                             <span className="text-[11px] text-slate-600 dark:text-slate-400">Then per interval (PHP)</span>
                             <CentavosInput
-                              centavos={selectedDraftRule.subsequent_charge_centavos}
-                              disabled={!canManageTariffs}
+                              centavos={isSelectedLocalFree ? 0 : selectedDraftRule.subsequent_charge_centavos}
+                              disabled={tariffFieldsDisabled}
                               onChangeCentavos={(next) =>
                                 updateDraftRule(selectedDraftRule.draftKey, { subsequent_charge_centavos: next })
                               }
-                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
                             />
                           </label>
                           <label className="flex flex-col gap-1">
@@ -3262,36 +3294,36 @@ export function AccountingTariffsView({
                               step={1}
                               integer
                               fallback={1}
-                              disabled={!canManageTariffs}
+                              disabled={tariffFieldsDisabled}
                               value={selectedDraftRule.subsequent_interval_sec}
                               onChangeValue={(next) =>
                                 updateDraftRule(selectedDraftRule.draftKey, {
                                   subsequent_interval_sec: next,
                                 })
                               }
-                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
                             />
                           </label>
                           <label className="flex flex-col gap-1">
                             <span className="text-[11px] text-slate-600 dark:text-slate-400">Connection fee (PHP)</span>
                             <CentavosInput
-                              centavos={selectedDraftRule.connection_fee_centavos}
-                              disabled={!canManageTariffs}
+                              centavos={isSelectedLocalFree ? 0 : selectedDraftRule.connection_fee_centavos}
+                              disabled={tariffFieldsDisabled}
                               onChangeCentavos={(next) =>
                                 updateDraftRule(selectedDraftRule.draftKey, { connection_fee_centavos: next })
                               }
-                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
                             />
                           </label>
                           <label className="flex flex-col gap-1">
                             <span className="text-[11px] text-slate-600 dark:text-slate-400">Minimum charge (PHP)</span>
                             <CentavosInput
-                              centavos={selectedDraftRule.minimum_charge_centavos}
-                              disabled={!canManageTariffs}
+                              centavos={isSelectedLocalFree ? 0 : selectedDraftRule.minimum_charge_centavos}
+                              disabled={tariffFieldsDisabled}
                               onChangeCentavos={(next) =>
                                 updateDraftRule(selectedDraftRule.draftKey, { minimum_charge_centavos: next })
                               }
-                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
                             />
                           </label>
                           <label className="flex flex-col gap-1">
@@ -3301,14 +3333,14 @@ export function AccountingTariffsView({
                               step={1}
                               integer
                               fallback={0}
-                              disabled={!canManageTariffs}
+                              disabled={tariffFieldsDisabled}
                               value={selectedDraftRule.min_duration_sec}
                               onChangeValue={(next) =>
                                 updateDraftRule(selectedDraftRule.draftKey, {
                                   min_duration_sec: next,
                                 })
                               }
-                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
                             />
                             <span className="text-[11px] text-slate-500 dark:text-slate-400">
                               Calls shorter than this are not billed
@@ -3317,14 +3349,14 @@ export function AccountingTariffsView({
                           <label className="flex flex-col gap-1">
                             <span className="text-[11px] text-slate-600 dark:text-slate-400">Rounding</span>
                             <select
-                              disabled={!canManageTariffs}
+                              disabled={tariffFieldsDisabled}
                               value={selectedDraftRule.rounding_mode}
                               onChange={(e) =>
                                 updateDraftRule(selectedDraftRule.draftKey, {
                                   rounding_mode: e.target.value as 'ceil' | 'proportional',
                                 })
                               }
-                              className="glass-input px-2.5 py-1.5 rounded-[11px]"
+                              className="glass-input px-2.5 py-1.5 rounded-[11px] disabled:opacity-60"
                             >
                               <option value="ceil">Round up</option>
                               <option value="proportional">Exact seconds</option>
@@ -3348,14 +3380,14 @@ export function AccountingTariffsView({
                               max={300}
                               step="0.01"
                               fallback={0}
-                              disabled={!canManageTariffs}
-                              value={selectedDraftRule.subscriber_markup_pct}
+                              disabled={tariffFieldsDisabled}
+                              value={isSelectedLocalFree ? 0 : selectedDraftRule.subscriber_markup_pct}
                               onChangeValue={(next) =>
                                 updateDraftRule(selectedDraftRule.draftKey, {
                                   subscriber_markup_pct: next,
                                 })
                               }
-                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
                             />
                             <span className="text-[11px] text-slate-500 dark:text-slate-400">
                               Added to the cost of each call
@@ -3364,12 +3396,12 @@ export function AccountingTariffsView({
                           <label className="flex flex-col gap-1">
                             <span className="text-[11px] text-slate-600 dark:text-slate-400">Fixed fee per call (PHP)</span>
                             <CentavosInput
-                              centavos={selectedDraftRule.fixed_fee_centavos}
-                              disabled={!canManageTariffs}
+                              centavos={isSelectedLocalFree ? 0 : selectedDraftRule.fixed_fee_centavos}
+                              disabled={tariffFieldsDisabled}
                               onChangeCentavos={(next) =>
                                 updateDraftRule(selectedDraftRule.draftKey, { fixed_fee_centavos: next })
                               }
-                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
                             />
                             <span className="text-[11px] text-slate-500 dark:text-slate-400">
                               Added after the percentage
@@ -3382,14 +3414,14 @@ export function AccountingTariffsView({
                               max={50}
                               step="0.01"
                               fallback={0}
-                              disabled={!canManageTariffs}
-                              value={selectedDraftRule.tax_percent}
+                              disabled={tariffFieldsDisabled}
+                              value={isSelectedLocalFree ? 0 : selectedDraftRule.tax_percent}
                               onChangeValue={(next) =>
                                 updateDraftRule(selectedDraftRule.draftKey, {
                                   tax_percent: next,
                                 })
                               }
-                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums"
+                              className="glass-input px-2.5 py-1.5 rounded-[11px] font-mono tabular-nums disabled:opacity-60"
                             />
                             <span className="text-[11px] text-slate-500 dark:text-slate-400">
                               Applied to subscriber charge
@@ -3438,7 +3470,7 @@ export function AccountingTariffsView({
                               <th className="text-left px-4 py-2.5 font-medium">Call length</th>
                               <th className="text-right px-3 py-2.5 font-medium">Cost</th>
                               <th className="text-right px-3 py-2.5 font-medium">Markup</th>
-                              <th className="text-right px-3 py-2.5 font-medium">VAT ({selectedDraftRule.tax_percent}%)</th>
+                              <th className="text-right px-3 py-2.5 font-medium">VAT ({isSelectedLocalFree ? 0 : selectedDraftRule.tax_percent}%)</th>
                               <th className="text-right px-4 py-2.5 font-medium">Billed price</th>
                             </tr>
                           </thead>

@@ -402,7 +402,9 @@ export function PhoneTouchscreen({
       remember && user.trim()
         ? window.localStorage.setItem(REMEMBERED_USERNAME_KEY, user.trim())
         : window.localStorage.removeItem(REMEMBERED_USERNAME_KEY);
-    } catch {}
+    } catch {
+      // Ignore blocked or full localStorage (e.g., private browsing).
+    }
   }
   async function executeSubmit() {
     if (!submitting) {

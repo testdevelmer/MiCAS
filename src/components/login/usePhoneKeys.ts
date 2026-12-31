@@ -57,7 +57,9 @@ export function usePhoneKeys({
         e.start();
         e.stop(n.currentTime + 0.17);
       }
-    } catch {}
+    } catch {
+      // Ignore Web Audio errors when autoplay is blocked or unsupported.
+    }
   }
   function pressDigit(digit: string) {
     play(frequencies[digit]);

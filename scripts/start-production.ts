@@ -8,9 +8,13 @@ if ((process.env.SMDR_SESSION_SECRET?.trim().length ?? 0) < 16) {
 if (!process.env.SMDR_DATA_DIR?.trim()) {
   throw new Error('Set SMDR_DATA_DIR to a persistent, writable data directory.');
 }
-if ((process.env.SMDR_SECRETS_KEY?.trim().length ?? 0) < 16) {
+const rawSecretsKey = process.env.SMDR_SECRETS_KEY?.trim() ?? '';
+if (rawSecretsKey.length > 0 && rawSecretsKey.length < 16) {
+  throw new Error('SMDR_SECRETS_KEY must be at least 16 characters long.');
+}
+if (rawSecretsKey.length === 0) {
   console.warn(
-    '[MiCAS] SMDR_SECRETS_KEY is missing or shorter than 16 characters; UI-saved SMTP passwords and webhook signing secrets will not persist across restarts.'
+    '[MiCAS] SMDR_SECRETS_KEY is not set; saving SMTP passwords or webhook signing secrets in the UI is disabled in production. Use SMDR_SECRETS_KEY or env overrides (SMDR_SMTP_PASSWORD, SMDR_WEBHOOK_SECRET).'
   );
 }
 

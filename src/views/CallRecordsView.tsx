@@ -2351,6 +2351,7 @@ export function CallRecordsView({
               </span>
               <div className="flex items-center gap-1.5">
                 <button
+                  type="button"
                   disabled={unknownPage <= 1}
                   onClick={() => loadExceptions(unknownPage - 1)}
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
@@ -2359,6 +2360,7 @@ export function CallRecordsView({
                   <ChevronLeft aria-hidden="true" className="w-3.5 h-3.5" />
                 </button>
                 <button
+                  type="button"
                   disabled={unknownPage >= unknownTotalPages}
                   onClick={() => loadExceptions(unknownPage + 1)}
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
@@ -2655,6 +2657,7 @@ export function CallRecordsView({
               </span>
               <div className="flex items-center gap-1.5">
                 <button
+                  type="button"
                   disabled={zeroPage <= 1}
                   onClick={() => loadZeroUsage(zeroPage - 1)}
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
@@ -2663,6 +2666,7 @@ export function CallRecordsView({
                   <ChevronLeft aria-hidden="true" className="w-3.5 h-3.5" />
                 </button>
                 <button
+                  type="button"
                   disabled={zeroPage >= zeroTotalPages}
                   onClick={() => loadZeroUsage(zeroPage + 1)}
                   className="glass-btn-secondary p-1.5 disabled:opacity-40"
