@@ -7971,7 +7971,7 @@ apiRouter.post('/organization/departments', requireAuth, requireRole('System Adm
     if (!db.prepare('SELECT id FROM sites WHERE id = ?').get(d.siteId)) {
       return { status: 404 as const, error: 'Target site not found.' };
     }
-    if (ccCode && db.prepare('SELECT id FROM cost_centers WHERE code = ?').get(ccCode)) {
+    if (ccCode && db.prepare('SELECT id FROM cost_centers WHERE UPPER(code) = ?').get(ccCode)) {
       return { status: 409 as const, error: `Cost center code "${ccCode}" already exists.` };
     }
     const ins = db

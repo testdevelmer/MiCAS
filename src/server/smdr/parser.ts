@@ -454,7 +454,7 @@ export function selectParserProfile(
   const allProfiles = Object.values(SMDR_PROFILES);
 
   // 1. Check explicit configured profile first when not in Auto-Detect mode
-  if (!isAuto && SMDR_PROFILES[configuredProfileCode]) {
+  if (!isAuto && Object.prototype.hasOwnProperty.call(SMDR_PROFILES, configuredProfileCode)) {
     const cfg = SMDR_PROFILES[configuredProfileCode];
     const fit = evaluateProfileFitness(rawLine, cfg);
     if (cfg.recordLength === len && fit.valid) {

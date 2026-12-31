@@ -190,7 +190,7 @@ export function readCommittedSpoolIds(pbxId: number): Set<string> {
 // A crash can leave the final JSON or acknowledgement line unterminated.
 // Preserve those bytes for inspection and start the next entry on its own line.
 function appendLines(file: string, lines: string): void {
-  const fd = fs.openSync(file, 'a+');
+  const fd = fs.openSync(file, 'a+', 0o600);
   try {
     const size = fs.fstatSync(fd).size;
     if (size > 0) {
@@ -495,7 +495,7 @@ function compactSpoolAckFile(pbxId: number): void {
 
   const tmpPath = `${ackPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
   try {
-    fs.writeFileSync(tmpPath, Array.from(liveCommitted).join('\n') + '\n', 'utf8');
+    fs.writeFileSync(tmpPath, Array.from(liveCommitted).join('\n') + '\n', { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmpPath, ackPath);
   } catch (err) {
     fs.rmSync(tmpPath, { force: true });

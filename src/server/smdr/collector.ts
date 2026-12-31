@@ -1615,7 +1615,11 @@ export function reprocessQuarantinedRecords(
           stillFailing++;
           continue;
         }
-        db.transaction(() => {
+        const updated = db.transaction(() => {
+          const current = db.prepare('SELECT resolved FROM smdr_parse_errors WHERE id = ?').get(errRow.id) as
+            | { resolved: number }
+            | undefined;
+          if (!current || current.resolved !== 0) return false;
           db.prepare('UPDATE raw_smdr_records SET detected_profile = ? WHERE id = ?').run(
             groupCheck.profileCode ?? profileToUse,
             errRow.raw_record_id
@@ -1625,8 +1629,9 @@ export function reprocessQuarantinedRecords(
             groupCheck.errorMessage,
             errRow.id
           );
+          return true;
         }).immediate();
-        stillFailing++;
+        if (updated) stillFailing++;
         continue;
       }
       parsed = groupCheck.parsed;
@@ -1636,6 +1641,11 @@ export function reprocessQuarantinedRecords(
 
     if (parsed.ok) {
       const outcome = db.transaction(() => {
+        const current = db.prepare('SELECT resolved FROM smdr_parse_errors WHERE id = ?').get(errRow.id) as
+          | { resolved: number }
+          | undefined;
+        if (!current || current.resolved !== 0) return 'skipped' as const;
+
         // Always guard locked periods BEFORE occurrence reconciliation so relocked totals never change
         const lockBlock = findLockedPeriodBlockForParsed(errRow.pbx_id, parsed);
         if (lockBlock) {
@@ -1925,13 +1935,17 @@ export function reprocessQuarantinedRecords(
         return true;
       }).immediate();
 
-      if (outcome) resolved++;
-      else stillFailing++;
+      if (outcome === true) resolved++;
+      else if (outcome === false) stillFailing++;
     } else if (overlap) {
       holdRepeat(parsed.errorMessage ?? 'Unable to parse the original capture.');
       stillFailing++;
     } else {
-      db.transaction(() => {
+      const updated = db.transaction(() => {
+        const current = db.prepare('SELECT resolved FROM smdr_parse_errors WHERE id = ?').get(errRow.id) as
+          | { resolved: number }
+          | undefined;
+        if (!current || current.resolved !== 0) return false;
         db.prepare('UPDATE raw_smdr_records SET detected_profile = ? WHERE id = ?').run(
           parsed.profileCode ?? profileToUse,
           errRow.raw_record_id
@@ -1941,8 +1955,9 @@ export function reprocessQuarantinedRecords(
           parsed.errorMessage ?? 'SMDR record could not be parsed.',
           errRow.id
         );
+        return true;
       }).immediate();
-      stillFailing++;
+      if (updated) stillFailing++;
     }
   }
 
@@ -2009,7 +2024,11 @@ export async function testTcpConnectivity(
     socket.once('connect', () => finish(true, `TCP connection to ${host}:${port} succeeded.`));
     socket.once('timeout', () => finish(false, `Timed out after ${timeoutMs}ms connecting to ${host}:${port}.`));
     socket.once('error', (err) => finish(false, err.message));
-    socket.connect(port, host);
+    try {
+      socket.connect(port, host);
+    } catch (err) {
+      finish(false, err instanceof Error ? err.message : String(err));
+    }
   });
 }
 
