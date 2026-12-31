@@ -778,6 +778,10 @@ function initializeSchema(db: Database.Database): void {
   migrateAlertRuleDefaults(db);
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_trunks_normalized ON trunks(pbx_id, UPPER(TRIM(trunk_identifier)));
+    CREATE INDEX IF NOT EXISTS idx_calls_trunk_mapping ON logical_calls(pbx_id, UPPER(TRIM(trunk_identifier)))
+      WHERE trunk_identifier IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_calls_account_mapping ON logical_calls(LOWER(TRIM(account_code)))
+      WHERE account_code IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_outbound_target ON logical_calls(pbx_id, ${alertDestinationSql})
       WHERE direction = 'OUTBOUND';
     CREATE INDEX IF NOT EXISTS idx_calls_directory ON logical_calls(pbx_id, ${callExtExpr.replaceAll('lc.', '')}, substr(started_at, 1, 10));

@@ -6608,6 +6608,34 @@ apiRouter.get('/organization/sites', requireAuth, (_req, res) => {
   res.json({ sites });
 });
 
+// Only include persisted mapping fields and the group size seen when confirming
+// an unlink. Joined display labels may change independently of the mapping.
+const mappingFields = {
+  'trunk group': ['id', 'pbx_id', 'group_code', 'name', 'trunk_type', 'tariff_plan_id',
+    'sip_host', 'pilot_did', 'channel_count', 'transport', 'notes', 'trunk_count'],
+  trunk: ['id', 'pbx_id', 'trunk_identifier', 'description', 'trunk_group_id'],
+  'account code': ['id', 'code', 'description', 'cost_center_id', 'billable'],
+};
+type MappingKind = keyof typeof mappingFields;
+
+function mappingRevision(kind: MappingKind, row: Record<string, unknown>) {
+  return snapshotRevision([kind, ...mappingFields[kind].map(field => row[field])]);
+}
+
+// Run after reading the current row inside the immediate write transaction.
+function checkMappingRevision(kind: MappingKind, row: Record<string, unknown>, expected: unknown) {
+  if (expected === undefined) return; // Older clients omit the review.
+  if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) {
+    throw Object.assign(new Error('Invalid mapping revision.'), { status: 400 });
+  }
+  if (mappingRevision(kind, row) !== expected) {
+    throw Object.assign(new Error(`This ${kind} changed. Review the latest mapping before continuing.`), { status: 409 });
+  }
+}
+
+const groupForUpdate = `SELECT tg.*, (SELECT COUNT(*) FROM trunks t WHERE t.trunk_group_id = tg.id) AS trunk_count
+  FROM trunk_groups tg WHERE tg.id = ?`;
+
 apiRouter.get('/organization', requireAuth, (req, res) => {
   const scope = getDepartmentScope(req.user);
   const deptParams = scope.scoped ? [scope.departmentId] : [];
@@ -6634,6 +6662,7 @@ apiRouter.get('/organization', requireAuth, (req, res) => {
   const { asOf, timeZone: assignmentTimeZone } = businessCalendarDate(new Date(), getBusinessTimezone());
   const editable = req.user!.role === 'System Administrator' || req.user!.role === 'Super Administrator';
   const { employees, extensions } = db.transaction(() => directoryHolders(asOf, scope, editable))();
+  const billingEditor = editable || req.user!.role === 'Billing Administrator';
   const trunkGroups = db
     .prepare(
       `SELECT tg.*, p.name as pbx_name, tp.name as tariff_plan_name,
@@ -6645,7 +6674,8 @@ apiRouter.get('/organization', requireAuth, (req, res) => {
        GROUP BY tg.id
        ORDER BY tg.pbx_id ASC, tg.group_code ASC`
     )
-    .all();
+    .all() as Record<string, unknown>[];
+  if (billingEditor) for (const row of trunkGroups) row.revision = mappingRevision('trunk group', row);
   const trunks = db
     .prepare(
       `SELECT t.*, p.name as pbx_name,
@@ -6655,7 +6685,8 @@ apiRouter.get('/organization', requireAuth, (req, res) => {
        LEFT JOIN trunk_groups tg ON tg.id = t.trunk_group_id
        ORDER BY t.pbx_id ASC, t.trunk_identifier ASC`
     )
-    .all();
+    .all() as Record<string, unknown>[];
+  if (editable) for (const row of trunks) row.revision = mappingRevision('trunk', row);
   const unmappedTrunks = scope.scoped ? [] : db
     .prepare(
       `SELECT src.pbx_id, p.name as pbx_name, src.trunk_identifier,
@@ -6688,7 +6719,8 @@ apiRouter.get('/organization', requireAuth, (req, res) => {
        ${scope.scoped ? 'WHERE cc.department_id = ?' : ''}
        ORDER BY ac.code ASC`
     )
-    .all(...deptParams);
+    .all(...deptParams) as Record<string, unknown>[];
+  if (billingEditor) for (const row of accountCodes) row.revision = mappingRevision('account code', row);
   const unmappedAccountCodes = scope.scoped ? [] : db
     .prepare(
       `SELECT src.code, COUNT(DISTINCT src.call_ref) as call_count, MAX(src.started_at) as last_seen_at
@@ -6947,8 +6979,11 @@ apiRouter.put('/organization/trunk-groups/:id/tariff-plan', requireAuth, require
     return;
   }
   const result = db.transaction(() => {
-    if (!db.prepare('SELECT id FROM trunk_groups WHERE id = ?').get(id)) {
-      return { status: 404 as const, error: 'Trunk group not found' };
+    const group = db.prepare(groupForUpdate).get(id) as { trunk_type: string } | undefined;
+    if (!group) return { status: 404 as const, error: 'Trunk group not found' };
+    checkMappingRevision('trunk group', group, req.body?.expectedRevision);
+    if (group.trunk_type === 'private' && parsed.data.tariffPlanId !== null) {
+      return { status: 409 as const, error: 'Private tie trunks are zero-rated and cannot use a tariff plan.' };
     }
     if (parsed.data.tariffPlanId !== null && !db.prepare('SELECT id FROM tariff_plans WHERE id = ?').get(parsed.data.tariffPlanId)) {
       return { status: 404 as const, error: 'Selected tariff plan not found' };
@@ -7047,16 +7082,16 @@ apiRouter.put('/organization/trunk-groups/:id', requireAuth, requireRole('System
   const cleanCode = d.groupCode.toUpperCase();
   const effectivePlanId = d.trunkType === 'private' ? null : (d.tariffPlanId ?? null);
   const result = db.transaction(() => {
-    const existing = db.prepare('SELECT id, pbx_id, group_code FROM trunk_groups WHERE id = ?').get(id) as
-      | { id: number; pbx_id: number; group_code: string }
+    const existing = db.prepare(groupForUpdate).get(id) as
+      | { id: number; pbx_id: number; group_code: string; trunk_count: number }
       | undefined;
     if (!existing) return { status: 404 as const, error: 'Trunk group not found.' };
+    checkMappingRevision('trunk group', existing, req.body?.expectedRevision);
     if (!db.prepare('SELECT id FROM pbx_systems WHERE id = ?').get(d.pbxId)) {
       return { status: 404 as const, error: 'Selected PBX controller not found.' };
     }
     if (d.pbxId !== existing.pbx_id) {
-      const linkedTrunks = (db.prepare('SELECT COUNT(*) as c FROM trunks WHERE trunk_group_id = ?').get(id) as { c: number }).c;
-      if (linkedTrunks > 0) {
+      if (existing.trunk_count > 0) {
         return {
           status: 409 as const,
           error: 'Reassign or remove mapped trunks in this trunk group before moving it to another controller.',
@@ -7114,10 +7149,11 @@ apiRouter.delete('/organization/trunk-groups/:id', requireAuth, requireRole('Sys
     return;
   }
   const result = db.transaction(() => {
-    const existing = db.prepare('SELECT id, group_code, name FROM trunk_groups WHERE id = ?').get(id) as
+    const existing = db.prepare(groupForUpdate).get(id) as
       | { id: number; group_code: string; name: string }
       | undefined;
     if (!existing) return { status: 404 as const, error: 'Trunk group not found.' };
+    checkMappingRevision('trunk group', existing, req.body?.expectedRevision);
     const lockErr = lockedDeletionError('trunk_group', id);
     if (lockErr) return { status: 409 as const, error: lockErr };
     db.prepare('UPDATE logical_calls SET trunk_group_id = NULL WHERE trunk_group_id = ?').run(id);
@@ -7143,10 +7179,11 @@ const trunkMutationSchema = z.object({
 function syncTrunkGroup(pbxId: number, identifier: string, groupId: number | null) {
   return db.prepare(`
     UPDATE logical_calls AS lc SET trunk_group_id = ?
-    WHERE lc.pbx_id = ? AND UPPER(TRIM(lc.trunk_identifier)) = ?
+    WHERE lc.pbx_id = ? AND lc.trunk_identifier IS NOT NULL AND UPPER(TRIM(lc.trunk_identifier)) = ?
+      AND lc.trunk_group_id IS NOT ?
       AND COALESCE((SELECT status FROM billing_periods WHERE id = lc.billing_period_id), 'open') = 'open'
       AND ${callIsOpenSql}
-  `).run(groupId, pbxId, identifier.trim().toUpperCase()).changes;
+  `).run(groupId, pbxId, identifier.trim().toUpperCase(), groupId).changes;
 }
 
 apiRouter.post('/organization/trunks', requireAuth, requireRole('System Administrator'), (req, res) => {
@@ -7208,10 +7245,11 @@ apiRouter.put('/organization/trunks/:id', requireAuth, requireRole('System Admin
   const d = parsed.data;
   const cleanTrunkId = d.trunkIdentifier.toUpperCase();
   const result = db.transaction(() => {
-    const existing = db.prepare('SELECT id, pbx_id, trunk_identifier FROM trunks WHERE id = ?').get(id) as
+    const existing = db.prepare('SELECT * FROM trunks WHERE id = ?').get(id) as
       | { id: number; pbx_id: number; trunk_identifier: string }
       | undefined;
     if (!existing) return { status: 404 as const, error: 'Trunk configuration not found.' };
+    checkMappingRevision('trunk', existing, req.body?.expectedRevision);
     if (!db.prepare('SELECT id FROM pbx_systems WHERE id = ?').get(d.pbxId)) {
       return { status: 404 as const, error: 'Selected PBX controller not found.' };
     }
@@ -7238,10 +7276,11 @@ apiRouter.put('/organization/trunks/:id', requireAuth, requireRole('System Admin
       d.description,
       id
     );
+    let syncedCalls = 0;
     if (existing.pbx_id !== d.pbxId || existing.trunk_identifier.trim().toUpperCase() !== cleanTrunkId) {
-      syncTrunkGroup(existing.pbx_id, existing.trunk_identifier, null);
+      syncedCalls += syncTrunkGroup(existing.pbx_id, existing.trunk_identifier, null);
     }
-    const syncedCalls = syncTrunkGroup(d.pbxId, cleanTrunkId, d.trunkGroupId);
+    syncedCalls += syncTrunkGroup(d.pbxId, cleanTrunkId, d.trunkGroupId);
     logAudit(
       req.user!.username,
       'UPDATE_TRUNK',
@@ -7265,10 +7304,11 @@ apiRouter.delete('/organization/trunks/:id', requireAuth, requireRole('System Ad
     return;
   }
   const result = db.transaction(() => {
-    const existing = db.prepare('SELECT id, pbx_id, trunk_identifier FROM trunks WHERE id = ?').get(id) as
+    const existing = db.prepare('SELECT * FROM trunks WHERE id = ?').get(id) as
       | { id: number; pbx_id: number; trunk_identifier: string }
       | undefined;
     if (!existing) return { status: 404 as const, error: 'Trunk configuration not found.' };
+    checkMappingRevision('trunk', existing, req.body?.expectedRevision);
     syncTrunkGroup(existing.pbx_id, existing.trunk_identifier, null);
     db.prepare('DELETE FROM trunks WHERE id = ?').run(id);
     logAudit(req.user!.username, 'DELETE_TRUNK', 'trunks', id, `Removed SMDR trunk "${existing.trunk_identifier}"`);
@@ -7301,7 +7341,7 @@ function syncAccountCenter(code: string, previous: number | null, next: number |
   return db.prepare(`
     UPDATE logical_calls AS lc
     SET cost_center_id = COALESCE(@next, ${inherited})
-    WHERE LOWER(TRIM(lc.account_code)) = LOWER(TRIM(@code))
+    WHERE lc.account_code IS NOT NULL AND LOWER(TRIM(lc.account_code)) = LOWER(TRIM(@code))
       AND (lc.cost_center_id = @previous OR
            (@next IS NOT NULL AND (lc.cost_center_id IS NULL OR lc.cost_center_id = ${inherited})))
       AND lc.cost_center_id IS NOT COALESCE(@next, ${inherited})
@@ -7361,10 +7401,11 @@ apiRouter.put('/organization/account-codes/:id', requireAuth, requireRole('Syste
   const cleanCode = d.code.trim();
   const costCenterId = d.costCenterId ?? null;
   const result = db.transaction(() => {
-    const existing = db.prepare('SELECT id, code, cost_center_id FROM account_codes WHERE id = ?').get(id) as
+    const existing = db.prepare('SELECT * FROM account_codes WHERE id = ?').get(id) as
       | { id: number; code: string; cost_center_id: number | null }
       | undefined;
     if (!existing) return { status: 404 as const, error: 'Account code not found.' };
+    checkMappingRevision('account code', existing, req.body?.expectedRevision);
     if (costCenterId !== null && !db.prepare('SELECT id FROM cost_centers WHERE id = ?').get(costCenterId)) {
       return { status: 404 as const, error: 'Selected cost center not found.' };
     }
@@ -7405,10 +7446,11 @@ apiRouter.delete('/organization/account-codes/:id', requireAuth, requireRole('Sy
     return;
   }
   const result = db.transaction(() => {
-    const existing = db.prepare('SELECT id, code, description, cost_center_id FROM account_codes WHERE id = ?').get(id) as
+    const existing = db.prepare('SELECT * FROM account_codes WHERE id = ?').get(id) as
       | { id: number; code: string; description: string; cost_center_id: number | null }
       | undefined;
     if (!existing) return { status: 404 as const, error: 'Account code not found.' };
+    checkMappingRevision('account code', existing, req.body?.expectedRevision);
     db.prepare('DELETE FROM account_codes WHERE id = ?').run(id);
     const syncedCalls = syncAccountCenter(existing.code, existing.cost_center_id, null);
     logAudit(

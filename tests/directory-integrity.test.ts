@@ -482,3 +482,64 @@ it('keeps the controller, sites, history and collector intact when PBX auditing 
     stop.mockRestore();
   }
 });
+
+it('rejects stale mapping writes before they can retag calls or append audit entries', async () => {
+  const { id: trunkGroupId } = await (await send('/organization/trunk-groups', { pbxId, groupCode: 'G1', name: 'Group' })).json();
+  const { id: costCenterId } = await (await send('/organization/cost-centers', { code: 'CC', name: 'Center' })).json();
+  db.prepare(`INSERT INTO logical_calls(correlation_key,pbx_id,site_id,started_at,ended_at,direction,
+    destination_type,outcome,billing_status,calling_party,called_party,trunk_identifier,account_code)
+    VALUES ('review',?,?,'2024-01-01','2024-01-01','OUTBOUND','LOCAL','ANSWERED','RATED','5100','T077',' t77 ',' ac77 ')`).run(pbxId,siteId);
+  const trunk = { pbxId, trunkIdentifier: 'T77', description: 'Line', trunkGroupId: null };
+  const account = { code: 'AC77', description: 'Work', costCenterId: null };
+  const { id: tid } = await (await send('/organization/trunks', trunk)).json();
+  const { id: aid } = await (await send('/organization/account-codes', account)).json();
+  const before = await directory();
+  const trunkPath = '/organization/trunks/' + tid;
+  const accountPath = '/organization/account-codes/' + aid;
+  for (const [path, original, update, expectedRevision] of [
+    [trunkPath, trunk, { trunkGroupId }, before.trunks.find((t: { id: number }) => t.id === tid).revision],
+    [accountPath, account, { costCenterId }, before.accountCodes.find((a: { id: number }) => a.id === aid).revision],
+  ] as const) {
+    expect(expectedRevision).toMatch(/^[a-f0-9]{64}$/);
+    const saved = await send(path, { ...original, ...update, expectedRevision }, 'PUT');
+    expect(await saved.json()).toMatchObject({ syncedCalls: 1 });
+    const count = () => db.prepare('SELECT COUNT(*) FROM audit_logs').pluck().get();
+    const events = count();
+    expect((await send(path, { ...original, expectedRevision }, 'PUT')).status).toBe(409);
+    expect((await send(path, { expectedRevision }, 'DELETE')).status).toBe(409);
+    expect((await send(path, { expectedRevision: null }, 'DELETE')).status).toBe(400);
+    expect(count()).toBe(events);
+  }
+  const latest = await directory();
+  const current = latest.trunks.find((t: { id: number }) => t.id === tid);
+  const edit = await send(trunkPath, { ...trunk, trunkGroupId, description: 'Updated', expectedRevision: current.revision }, 'PUT');
+  expect(await edit.json()).toMatchObject({ syncedCalls: 0 });
+  expect(db.prepare("SELECT trunk_group_id,cost_center_id FROM logical_calls WHERE correlation_key='review'").raw().get())
+    .toEqual([trunkGroupId, costCenterId]);
+  const rename = await send(trunkPath, { ...trunk, trunkGroupId, trunkIdentifier: 'T78' }, 'PUT');
+  expect(await rename.json()).toMatchObject({ syncedCalls: 1 });
+  const code = latest.accountCodes.find((a: { id: number }) => a.id === aid);
+  expect((await send(accountPath, { expectedRevision: code.revision }, 'DELETE')).status).toBe(200);
+  expect(db.prepare("SELECT trunk_group_id,cost_center_id FROM logical_calls WHERE correlation_key='review'").raw().get())
+    .toEqual([null, null]);
+});
+
+it('reviews the group and channel count for deletes and plan changes and keeps private ties zero-rated', async () => {
+  const group = { pbxId, groupCode: 'G2', name: 'Public' };
+  const { id } = await (await send('/organization/trunk-groups', group)).json();
+  const path = '/organization/trunk-groups/' + id;
+  const plan = path + '/tariff-plan';
+  const tariffPlanId = db.prepare('SELECT id FROM tariff_plans LIMIT 1').pluck().get();
+  const review = async () => (await directory()).trunkGroups.find((g: { id: number }) => g.id === id).revision;
+  const first = await review();
+  expect((await send('/organization/trunks', { pbxId, trunkIdentifier: 'T8', trunkGroupId: id })).status).toBe(201);
+  expect((await send(path, { expectedRevision: first }, 'DELETE')).status).toBe(409);
+  const expectedRevision = await review();
+  expect((await send(plan, { tariffPlanId, expectedRevision }, 'PUT')).status).toBe(200);
+  expect((await send(path, { ...group, expectedRevision }, 'PUT')).status).toBe(409);
+  expect((await send(plan, { tariffPlanId: null, expectedRevision }, 'PUT')).status).toBe(409);
+  expect((await send(path, { ...group, trunkType: 'private', expectedRevision: await review() }, 'PUT')).status).toBe(200);
+  expect((await send(plan, { tariffPlanId }, 'PUT')).status).toBe(409);
+  expect(db.prepare('SELECT tariff_plan_id FROM trunk_groups WHERE id=?').pluck().get(id)).toBeNull();
+  expect((await send(path, { expectedRevision: await review() }, 'DELETE')).status).toBe(200);
+});
