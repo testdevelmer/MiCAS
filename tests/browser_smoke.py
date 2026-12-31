@@ -2215,6 +2215,76 @@ def check_ui(page, url, password, layouts=False):
     expect(directory.get_by_role("button", name="Confirm", exact=True)).to_have_count(0)
     expect(page.get_by_role("alert")).to_contain_text("assignment history changed")
     button("Refresh").click()
+    # Mapping editors must preserve drafts through refreshes, conflicts and canceled navigation.
+    page.get_by_role("tab", name="Trunks & Account Codes").click()
+    resize(320)
+    button("Edit trunk group TG1").click()
+    expect(page.get_by_label("Group Code", exact=True)).to_be_focused()
+    group_name = page.get_by_label("Trunk Group Name")
+    group_name.fill("Unfinished name")
+    button("Edit trunk group TG2").click()
+    expect(button("Keep editing")).to_be_focused()
+    button("Keep editing").press("Enter")
+    expect(group_name).to_have_value("Unfinished name")
+    button("Cancel").click()
+    button("Discard changes").click()
+    button("Edit account code 1001").click()
+    description = page.get_by_label("Account description", exact=True)
+    description.fill("Unfinished description")
+    navigate("#/dashboard")
+    button("Stay on page").click()
+    expect(description).to_have_value("Unfinished description")
+    expect(button("Delete account code 1001")).to_be_disabled()
+    org = page.request.get(org_url).json()
+    code = next(a for a in org["accountCodes"] if a["code"] == "1001")
+    code_url = org_url + "/account-codes/" + str(code["id"])
+    assert page.request.put(code_url, headers=headers, data={
+        "code": code["code"], "description": "Concurrent edit", "costCenterId": code["cost_center_id"],
+        "expectedRevision": code["revision"], "billable": False,
+    }).ok
+    pending_mapping = []
+    page.route(code_url, lambda route: pending_mapping.append(route), times=1)
+    with page.expect_request(code_url):
+        button("Save Code").press("Enter")
+    expect(description).to_be_disabled()
+    expect(button("Edit account code 2001")).to_be_disabled()
+    expect(page.get_by_label("Assign trunk group for T002")).to_be_disabled()
+    expect(button("Refresh")).to_be_disabled()
+    assert pending_mapping[0].request.post_data_json["expectedRevision"] == code["revision"]
+    with page.expect_response(code_url) as stale_code:
+        pending_mapping[0].continue_()
+    assert stale_code.value.status == 409
+    expect(description).to_have_value("Unfinished description")
+    expect(button("Save Code")).to_be_disabled()
+    button("Load latest account code").click()
+    button("Keep editing").press("Enter")
+    expect(description).to_have_value("Unfinished description")
+    button("Load latest account code").click()
+    button("Discard changes").press("Enter")
+    expect(page.get_by_label("Account cost center", exact=True)).to_be_focused()
+    expect(description).to_have_value("Concurrent edit")
+    expect(page.get_by_label("Billable to Client / Cost Center")).not_to_be_checked()
+    button("Cancel Edit").click()
+    resize(768)
+    trunk = next(t for t in org["trunks"] if t["trunk_identifier"] == "T002")
+    trunk_url = org_url + "/trunks/" + str(trunk["id"])
+    assert page.request.put(trunk_url, headers=headers, data={
+        "pbxId": trunk["pbx_id"], "trunkIdentifier": "T002", "trunkGroupId": trunk["trunk_group_id"],
+        "description": "Updated channel", "expectedRevision": trunk["revision"],
+    }).ok
+    quick = page.get_by_label("Assign trunk group for T002")
+    with page.expect_response(trunk_url) as stale_trunk:
+        quick.select_option("")
+    assert stale_trunk.value.status == 409
+    expect(page.get_by_role("alert")).to_contain_text("This trunk changed")
+    expect(quick).to_have_value(str(trunk["trunk_group_id"]))
+    button("Edit trunk mapping T002").click()
+    expect(page.get_by_label("Trunk description")).to_have_value("Updated channel")
+    expect(quick).to_be_disabled()
+    button("Cancel Edit").click()
+    button("Refresh").click()
+    resize(1440)
+    # End mapping checks
     page.get_by_role("tab", name="PH Numbering & Classifier").click()
     button("Mobile").click()
     expect(page.get_by_label("Dialed Number", exact=True)).to_have_value("8109989448018")

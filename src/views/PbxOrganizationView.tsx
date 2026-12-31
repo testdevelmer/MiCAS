@@ -167,6 +167,7 @@ export interface OrgData {
   }>;
   trunkGroups: Array<{
     id: number;
+    revision?: string;
     pbx_id: number;
     group_code: string;
     name: string;
@@ -183,6 +184,7 @@ export interface OrgData {
   }>;
   trunks?: Array<{
     id: number;
+    revision?: string;
     pbx_id: number;
     pbx_name: string;
     trunk_group_id: number | null;
@@ -202,6 +204,7 @@ export interface OrgData {
   areaCodes: Array<{ id: number; area_code: string; area_name: string; region: string; subscriber_length: number; status: string }>;
   accountCodes?: Array<{
     id: number;
+    revision?: string;
     code: string;
     description: string;
     cost_center_id: number | null;
@@ -225,8 +228,36 @@ interface PbxOrganizationViewProps {
   onEnterpriseUpdated?: (name: string) => void;
 }
 
+type TrunkGroup = OrgData['trunkGroups'][number];
+type Trunk = NonNullable<OrgData['trunks']>[number];
+type AccountCode = NonNullable<OrgData['accountCodes']>[number];
+
+// Pin the reviewed row until the operator explicitly replaces the draft.
+// A topology refresh can update the list while another editor is still open.
+function useMappingDraft<Row extends { id: number; revision?: string }, Form extends Record<string, string | boolean>>(
+  rows: Row[] | undefined, toForm: (row: Row | null) => Form,
+) {
+  const [original, setOriginal] = useState<Row | null>(null);
+  const [form, setForm] = useState(() => toForm(null));
+  const [error, setError] = useState('');
+  const baseline = toForm(original);
+  const dirty = Object.keys(baseline).some(key => baseline[key] !== form[key]);
+  const latest = original && rows?.find(row => row.id === original.id);
+  const changed = !!original && (!latest || latest.revision !== original.revision);
+  function open(row: Row | null, defaults?: Partial<Form>) {
+    setOriginal(row);
+    setForm({ ...toForm(row), ...defaults });
+    setError('');
+  }
+  const message = changed
+    ? latest ? 'This record changed. Your draft is still here. Review the saved values in the table before reloading.'
+      : 'This record was deleted. Copy any details you need before canceling the edit.'
+    : error;
+  return { form, setForm, open, dirty, changed, latest, message, setError, id: original?.id, revision: original?.revision };
+}
+
 function DirectoryFeedback({ message, reload, kind, busy }: {
-  message: string; reload?: () => void; kind: 'employee' | 'extension'; busy: boolean;
+  message: string; reload?: () => void; kind: 'employee' | 'extension' | 'trunk group' | 'trunk' | 'account code'; busy: boolean;
 }) {
   const feedback = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -355,6 +386,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   const [extensionQuery, setExtensionQuery] = useState('');
   const mountedRef = useRef(true);
   const savingSiteRef = useRef(false);
+  const groupCodeRef = useRef<HTMLInputElement>(null);
   const trunkGroupRef = useRef<HTMLSelectElement>(null);
   const accountCenterRef = useRef<HTMLSelectElement>(null);
   const employeeCodeRef = useRef<HTMLInputElement>(null);
@@ -462,42 +494,43 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
 
   // SIP Trunk Groups CRUD state
   const [showTrunkGroupForm, setShowTrunkGroupForm] = useState(false);
-  const [editingTrunkGroupId, setEditingTrunkGroupId] = useState<number | null>(null);
-  const [tgForm, setTgForm] = useState({
-    pbxId: '',
-    groupCode: '',
-    name: '',
-    trunkType: 'public' as 'public' | 'private',
-    tariffPlanId: '',
-    sipHost: '',
-    pilotDid: '',
-    channelCount: '30',
-    transport: 'UDP' as 'UDP' | 'TCP' | 'TLS' | 'PRI',
-    notes: '',
-  });
+  const defaultPbx = String(pbxData?.controllers[0]?.id ?? '');
+  const groupDraft = useMappingDraft(orgData?.trunkGroups, (tg: TrunkGroup | null) => ({
+    pbxId: tg ? String(tg.pbx_id) : defaultPbx,
+    groupCode: tg?.group_code ?? '',
+    name: tg?.name ?? '',
+    trunkType: tg?.trunk_type ?? 'public',
+    tariffPlanId: String(tg?.tariff_plan_id ?? ''),
+    sipHost: tg?.sip_host ?? '',
+    pilotDid: tg?.pilot_did ?? '',
+    channelCount: String(tg?.channel_count ?? 30),
+    transport: tg?.transport || 'UDP',
+    notes: tg?.notes ?? '',
+  }));
+  const { id: editingTrunkGroupId, form: tgForm, setForm: setTgForm } = groupDraft;
   const [savingTrunkGroup, setSavingTrunkGroup] = useState(false);
   const [confirmDeleteTgId, setConfirmDeleteTgId] = useState<number | null>(null);
 
   // Individual Trunks / SMDR Channel Mapping CRUD state
-  const [editingTrunkId, setEditingTrunkId] = useState<number | null>(null);
-  const [trunkForm, setTrunkForm] = useState({
-    pbxId: '',
-    trunkGroupId: '',
-    trunkIdentifier: '',
-    description: '',
-  });
+  const trunkDraft = useMappingDraft(orgData?.trunks, (t: Trunk | null) => ({
+    pbxId: t ? String(t.pbx_id) : defaultPbx,
+    trunkGroupId: String(t?.trunk_group_id ?? ''),
+    trunkIdentifier: t?.trunk_identifier ?? '',
+    description: t?.description ?? '',
+  }));
+  const { id: editingTrunkId, form: trunkForm, setForm: setTrunkForm } = trunkDraft;
   const [savingTrunk, setSavingTrunk] = useState(false);
   const [confirmDeleteTrunkId, setConfirmDeleteTrunkId] = useState<number | null>(null);
   const [reratingCalls, setReratingCalls] = useState(false);
 
   // Project & Account Codes CRUD state
-  const [editingAccountCodeId, setEditingAccountCodeId] = useState<number | null>(null);
-  const [acForm, setAcForm] = useState({
-    code: '',
-    description: '',
-    costCenterId: '',
-    billable: true,
-  });
+  const accountDraft = useMappingDraft(orgData?.accountCodes, (ac: AccountCode | null) => ({
+    code: ac?.code ?? '',
+    description: ac?.description ?? '',
+    costCenterId: String(ac?.cost_center_id ?? ''),
+    billable: ac ? Boolean(ac.billable) : true,
+  }));
+  const { id: editingAccountCodeId, form: acForm, setForm: setAcForm } = accountDraft;
   const [savingAccountCode, setSavingAccountCode] = useState(false);
   const [confirmDeleteAcId, setConfirmDeleteAcId] = useState<number | null>(null);
 
@@ -605,7 +638,9 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     )
   );
 
-  const directoryBusy = savingEmployee || savingExt || importing || deletingKey !== null || loadingTopology;
+  const [assigning, setAssigning] = useState(false);
+  const mappingBusy = savingTrunkGroup || savingTrunk || savingAccountCode || assigning || reratingCalls;
+  const directoryBusy = mappingBusy || savingEmployee || savingExt || importing || deletingKey !== null || loadingTopology;
   const latestEmployee = originalEmployee && orgData?.employees.find(e => e.id === originalEmployee.id);
   const latestExtension = originalExtension && orgData?.extensions.find(e => e.id === originalExtension.id);
   const employeeChanged = !!originalEmployee && (!latestEmployee || latestEmployee.revision !== originalEmployee.revision);
@@ -633,7 +668,10 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   }
 
   useUnsavedChanges(
-    (mode === 'organization' && canManageInfra && (employeeDirty || extensionDirty || !!bulkRowsText)) ||
+    (mode === 'organization' && (
+      (canManageInfra && (employeeDirty || extensionDirty || !!bulkRowsText || (showTrunkGroupForm && groupDraft.dirty) || trunkDraft.dirty)) ||
+      (canManageAccountCodes && accountDraft.dirty)
+    )) ||
     pbxFormDirty || newSiteEdited || enterpriseDirty || siteEditDirty || deptEditDirty || ccEditDirty,
     `pbx-org-${mode}`,
   );
@@ -684,6 +722,9 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       // A confirmation is only valid for the rows displayed when it opened.
       setConfirmDeleteEmployeeId(null);
       setConfirmDeleteExtId(null);
+      setConfirmDeleteTgId(null);
+      setConfirmDeleteTrunkId(null);
+      setConfirmDeleteAcId(null);
       orgDataRef.current = o;
       setPbxData(p);
       setOrgData(o);
@@ -1447,64 +1488,57 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     }
   }
 
-  async function handleAssignTrunkPlan(trunkGroupId: number, tariffPlanId: number | null) {
+  async function mappingFailure(err: unknown, fallback: string, report: (message: string) => void = setErrorMsg) {
+    if (!mountedRef.current) return;
+    report(err instanceof Error ? err.message : fallback);
+    if (err instanceof ApiError && [404, 409].includes(err.status)) await loadAll();
+  }
+
+  async function handleAssignTrunkPlan({ id: trunkGroupId, revision }: TrunkGroup, tariffPlanId: number | null) {
+    if (directoryBusy) return;
+    setAssigning(true);
     setErrorMsg('');
+    setNotice('');
     try {
       await apiFetch(`/api/v1/organization/trunk-groups/${trunkGroupId}/tariff-plan`, {
         method: 'PUT',
-        body: JSON.stringify({ tariffPlanId }),
+        body: JSON.stringify({ tariffPlanId, expectedRevision: revision }),
       });
       if (!mountedRef.current) return;
       setNotice('Updated tariff plan assignment for trunk group.');
       await loadAll();
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to assign trunk group tariff plan');
+      await mappingFailure(err, 'Unable to assign trunk group tariff plan');
+    } finally {
+      if (mountedRef.current) setAssigning(false);
     }
   }
 
   function resetTrunkGroupForm() {
-    setEditingTrunkGroupId(null);
+    groupDraft.open(null);
     setShowTrunkGroupForm(false);
-    setTgForm({
-      pbxId: pbxData?.controllers[0] ? String(pbxData.controllers[0].id) : '',
-      groupCode: '',
-      name: '',
-      trunkType: 'public',
-      tariffPlanId: '',
-      sipHost: '',
-      pilotDid: '',
-      channelCount: '30',
-      transport: 'UDP',
-      notes: '',
-    });
   }
 
-  function startEditTrunkGroup(tg: OrgData['trunkGroups'][number]) {
-    setEditingTrunkGroupId(tg.id);
+  function startEditTrunkGroup(tg: TrunkGroup) {
+    groupDraft.open(tg);
     setShowTrunkGroupForm(true);
     setConfirmDeleteTgId(null);
-    setTgForm({
-      pbxId: String(tg.pbx_id),
-      groupCode: tg.group_code,
-      name: tg.name,
-      trunkType: tg.trunk_type === 'private' ? 'private' : 'public',
-      tariffPlanId: tg.tariff_plan_id ? String(tg.tariff_plan_id) : '',
-      sipHost: tg.sip_host ?? '',
-      pilotDid: tg.pilot_did ?? '',
-      channelCount: String(tg.channel_count ?? 30),
-      transport: (tg.transport as 'UDP' | 'TCP' | 'TLS' | 'PRI') || 'UDP',
-      notes: tg.notes ?? '',
-    });
   }
+
+  useEffect(() => {
+    if (showTrunkGroupForm) groupCodeRef.current?.focus();
+  }, [showTrunkGroupForm, editingTrunkGroupId, groupDraft.revision]);
 
   async function handleSaveTrunkGroup(e: FormEvent) {
     e.preventDefault();
-    if (savingTrunkGroup) return;
+    if (directoryBusy || groupDraft.changed) return;
+    groupDraft.setError('');
     setErrorMsg('');
     setNotice('');
     setSavingTrunkGroup(true);
     try {
       const payload = {
+        expectedRevision: groupDraft.revision,
         pbxId: Number(tgForm.pbxId),
         groupCode: tgForm.groupCode.trim().toUpperCase(),
         name: tgForm.name.trim(),
@@ -1534,73 +1568,60 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       resetTrunkGroupForm();
       await loadAll();
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to save trunk group configuration');
+      await mappingFailure(err, 'Unable to save trunk group configuration', groupDraft.setError);
     } finally {
       if (mountedRef.current) setSavingTrunkGroup(false);
     }
   }
 
-  async function handleDeleteTrunkGroup(id: number, label: string) {
-    if (deletingKey !== null) return;
+  async function handleDeleteTrunkGroup({ id, revision, group_code: label }: TrunkGroup) {
+    if (directoryBusy || (editingTrunkGroupId === id && groupDraft.dirty)) return;
     setErrorMsg('');
     setNotice('');
     setDeletingKey(`tg:${id}`);
     try {
-      await apiFetch(`/api/v1/organization/trunk-groups/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/v1/organization/trunk-groups/${id}`, {
+        method: 'DELETE', body: JSON.stringify({ expectedRevision: revision }),
+      });
       if (!mountedRef.current) return;
       setConfirmDeleteTgId(null);
       if (editingTrunkGroupId === id) resetTrunkGroupForm();
       setNotice(`Removed trunk group ${label}. Mapped trunk channels and historical calls were unlinked safely.`);
       await loadAll();
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to delete trunk group');
+      await mappingFailure(err, 'Unable to delete trunk group');
     } finally {
       if (mountedRef.current) setDeletingKey(null);
     }
   }
 
   function resetTrunkForm() {
-    const defaultPbxId = pbxData?.controllers[0] ? String(pbxData.controllers[0].id) : '';
-    setEditingTrunkId(null);
-    setTrunkForm({
-      pbxId: defaultPbxId,
-      trunkGroupId: '',
-      trunkIdentifier: '',
-      description: '',
-    });
+    trunkDraft.open(null);
   }
 
-  function startEditTrunk(t: NonNullable<OrgData['trunks']>[number]) {
-    trunkGroupRef.current?.focus();
-    setEditingTrunkId(t.id);
+  function startEditTrunk(t: Trunk) {
+    trunkDraft.open(t);
     setConfirmDeleteTrunkId(null);
-    setTrunkForm({
-      pbxId: String(t.pbx_id),
-      trunkGroupId: t.trunk_group_id ? String(t.trunk_group_id) : '',
-      trunkIdentifier: t.trunk_identifier,
-      description: t.description ?? '',
-    });
+    requestAnimationFrame(() => trunkGroupRef.current?.focus());
   }
 
   function prefillUnmappedTrunk(u: NonNullable<OrgData['unmappedTrunks']>[number]) {
-    trunkGroupRef.current?.focus();
-    setEditingTrunkId(null);
-    setTrunkForm({
-      pbxId: String(u.pbx_id),
-      trunkGroupId: '',
-      trunkIdentifier: u.trunk_identifier,
-      description: `SIP Trunk ${u.trunk_identifier}`,
+    trunkDraft.open(null, {
+      pbxId: String(u.pbx_id), trunkIdentifier: u.trunk_identifier, description: `SIP Trunk ${u.trunk_identifier}`,
     });
+    requestAnimationFrame(() => trunkGroupRef.current?.focus());
   }
 
   async function handleSaveTrunk(e: FormEvent) {
     e.preventDefault();
-    if (savingTrunk) return;
+    if (directoryBusy || trunkDraft.changed) return;
+    trunkDraft.setError('');
     setErrorMsg('');
     setNotice('');
     setSavingTrunk(true);
     try {
       const payload = {
+        expectedRevision: trunkDraft.revision,
         pbxId: Number(trunkForm.pbxId),
         trunkGroupId: trunkForm.trunkGroupId ? Number(trunkForm.trunkGroupId) : null,
         trunkIdentifier: trunkForm.trunkIdentifier.trim().toUpperCase(),
@@ -1628,33 +1649,35 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       resetTrunkForm();
       await loadAll();
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to save trunk channel mapping');
+      await mappingFailure(err, 'Unable to save trunk channel mapping', trunkDraft.setError);
     } finally {
       if (mountedRef.current) setSavingTrunk(false);
     }
   }
 
-  async function handleDeleteTrunk(id: number, identifier: string) {
-    if (deletingKey !== null) return;
+  async function handleDeleteTrunk({ id, revision, trunk_identifier: identifier }: Trunk) {
+    if (directoryBusy || (editingTrunkId === id && trunkDraft.dirty)) return;
     setErrorMsg('');
     setNotice('');
     setDeletingKey(`trunk:${id}`);
     try {
-      await apiFetch(`/api/v1/organization/trunks/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/v1/organization/trunks/${id}`, {
+        method: 'DELETE', body: JSON.stringify({ expectedRevision: revision }),
+      });
       if (!mountedRef.current) return;
       setConfirmDeleteTrunkId(null);
       if (editingTrunkId === id) resetTrunkForm();
       setNotice(`Removed SMDR trunk mapping ${identifier}.`);
       await loadAll();
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to delete trunk mapping');
+      await mappingFailure(err, 'Unable to delete trunk mapping');
     } finally {
       if (mountedRef.current) setDeletingKey(null);
     }
   }
 
   async function handleRerateOpenCallsForTrunks() {
-    if (reratingCalls) return;
+    if (directoryBusy) return;
     setErrorMsg('');
     setNotice('');
     setReratingCalls(true);
@@ -1677,12 +1700,15 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     t: NonNullable<OrgData['trunks']>[number],
     trunkGroupIdValue: string
   ) {
+    if (directoryBusy) return;
+    setAssigning(true);
     setErrorMsg('');
     setNotice('');
     try {
       const res = await apiFetch<{ syncedCalls: number }>(`/api/v1/organization/trunks/${t.id}`, {
         method: 'PUT',
         body: JSON.stringify({
+          expectedRevision: t.revision,
           pbxId: t.pbx_id,
           trunkGroupId: trunkGroupIdValue ? Number(trunkGroupIdValue) : null,
           trunkIdentifier: t.trunk_identifier,
@@ -1695,53 +1721,40 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       );
       await loadAll();
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to assign trunk group');
+      await mappingFailure(err, 'Unable to assign trunk group');
+    } finally {
+      if (mountedRef.current) setAssigning(false);
     }
   }
 
   function resetAccountCodeForm() {
-    setEditingAccountCodeId(null);
-    setAcForm({
-      code: '',
-      description: '',
-      costCenterId: '',
-      billable: true,
-    });
+    accountDraft.open(null);
   }
 
-  function startEditAccountCode(ac: NonNullable<OrgData['accountCodes']>[number]) {
-    accountCenterRef.current?.focus();
-    setEditingAccountCodeId(ac.id);
+  function startEditAccountCode(ac: AccountCode) {
+    accountDraft.open(ac);
     setConfirmDeleteAcId(null);
-    setAcForm({
-      code: ac.code,
-      description: ac.description,
-      costCenterId: ac.cost_center_id ? String(ac.cost_center_id) : '',
-      billable: Boolean(ac.billable),
-    });
+    requestAnimationFrame(() => accountCenterRef.current?.focus());
   }
 
   function prefillUnmappedAccountCode(u: NonNullable<OrgData['unmappedAccountCodes']>[number]) {
-    accountCenterRef.current?.focus();
-    setEditingAccountCodeId(null);
-    setAcForm({
-      code: u.code,
-      description: `Account ${u.code}`,
-      costCenterId: '',
-      billable: true,
-    });
+    accountDraft.open(null, { code: u.code, description: `Account ${u.code}` });
+    requestAnimationFrame(() => accountCenterRef.current?.focus());
   }
 
   async function handleQuickAssignAccountCodeCostCenter(
     ac: NonNullable<OrgData['accountCodes']>[number],
     costCenterIdValue: string
   ) {
+    if (directoryBusy) return;
+    setAssigning(true);
     setErrorMsg('');
     setNotice('');
     try {
       const res = await apiFetch<{ syncedCalls?: number }>(`/api/v1/organization/account-codes/${ac.id}`, {
         method: 'PUT',
         body: JSON.stringify({
+          expectedRevision: ac.revision,
           code: ac.code,
           description: ac.description,
           costCenterId: costCenterIdValue ? Number(costCenterIdValue) : null,
@@ -1756,18 +1769,22 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       );
       await loadAll();
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to assign cost center to account code');
+      await mappingFailure(err, 'Unable to assign cost center to account code');
+    } finally {
+      if (mountedRef.current) setAssigning(false);
     }
   }
 
   async function handleSaveAccountCode(e: FormEvent) {
     e.preventDefault();
-    if (savingAccountCode) return;
+    if (directoryBusy || accountDraft.changed) return;
+    accountDraft.setError('');
     setErrorMsg('');
     setNotice('');
     setSavingAccountCode(true);
     try {
       const payload = {
+        expectedRevision: accountDraft.revision,
         code: acForm.code.trim(),
         description: acForm.description.trim(),
         costCenterId: acForm.costCenterId ? Number(acForm.costCenterId) : null,
@@ -1799,26 +1816,28 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       resetAccountCodeForm();
       await loadAll();
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to save account code');
+      await mappingFailure(err, 'Unable to save account code', accountDraft.setError);
     } finally {
       if (mountedRef.current) setSavingAccountCode(false);
     }
   }
 
-  async function handleDeleteAccountCode(id: number, code: string) {
-    if (deletingKey !== null) return;
+  async function handleDeleteAccountCode({ id, revision, code }: AccountCode) {
+    if (directoryBusy || (editingAccountCodeId === id && accountDraft.dirty)) return;
     setErrorMsg('');
     setNotice('');
     setDeletingKey(`ac:${id}`);
     try {
-      const { syncedCalls } = await apiFetch<{ syncedCalls: number }>(`/api/v1/organization/account-codes/${id}`, { method: 'DELETE' });
+      const { syncedCalls } = await apiFetch<{ syncedCalls: number }>(`/api/v1/organization/account-codes/${id}`, {
+        method: 'DELETE', body: JSON.stringify({ expectedRevision: revision }),
+      });
       if (!mountedRef.current) return;
       setConfirmDeleteAcId(null);
       if (editingAccountCodeId === id) resetAccountCodeForm();
       setNotice(`Removed account code ${code}. Updated ${syncedCalls} open calls. Recorded codes are unchanged.`);
       await loadAll();
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to delete account code');
+      await mappingFailure(err, 'Unable to delete account code');
     } finally {
       if (mountedRef.current) setDeletingKey(null);
     }
@@ -1902,7 +1921,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   const topologyFailure = topologyError && (
     <div role="alert" className="glass-panel rounded-[18px] p-4 text-xs text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-3">
       <span className="[overflow-wrap:anywhere]">{topologyError}</span>
-      <button type="button" onClick={refreshTopology} disabled={loadingTopology || (mode === 'pbx' && pbxBusy)}
+      <button type="button" onClick={refreshTopology} disabled={mode === 'pbx' ? pbxBusy : directoryBusy}
         className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium text-strong">
         Retry
       </button>
@@ -2110,7 +2129,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={loadingTopology || (mode === 'pbx' && pbxBusy)}
+            disabled={mode === 'pbx' ? pbxBusy : directoryBusy}
             onClick={refreshTopology}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
             title="Reload topology and collector status"
@@ -4082,7 +4101,9 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           )}
 
           {orgTab === 'trunks' && (
-            <div className="space-y-5">
+            <fieldset disabled={directoryBusy} aria-label="Trunk and account mappings" aria-busy={directoryBusy}
+              className="space-y-5 min-w-0">
+              {assigning && <span role="status" className="sr-only">Saving assignment…</span>}
               {/* 1. SIP Trunk Groups & Routing Configuration */}
               <div className="glass-panel rounded-[18px] overflow-hidden">
                 <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-3">
@@ -4112,26 +4133,10 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                     {canManageInfra && (
                       <button
                         type="button"
-                        onClick={() => {
-                          if (showTrunkGroupForm && !editingTrunkGroupId) {
-                            resetTrunkGroupForm();
-                          } else {
-                            setEditingTrunkGroupId(null);
-                            setTgForm({
-                              pbxId: pbxData.controllers[0] ? String(pbxData.controllers[0].id) : '',
-                              groupCode: '',
-                              name: '',
-                              trunkType: 'public',
-                              tariffPlanId: '',
-                              sipHost: '',
-                              pilotDid: '',
-                              channelCount: '30',
-                              transport: 'UDP',
-                              notes: '',
-                            });
-                            setShowTrunkGroupForm(true);
-                          }
-                        }}
+                        onClick={() => replaceDraft('trunk group edits', groupDraft.dirty, () => {
+                          groupDraft.open(null);
+                          setShowTrunkGroupForm(!showTrunkGroupForm || !!editingTrunkGroupId);
+                        })}
                         className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-[11px] text-xs font-semibold"
                       >
                         <Plus aria-hidden="true" className="w-3.5 h-3.5" />
@@ -4144,15 +4149,18 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                 {canManageInfra && showTrunkGroupForm && (
                   <form
                     onSubmit={handleSaveTrunkGroup}
+                    onChange={() => groupDraft.setError('')}
                     className="p-4 border-b border-[var(--glass-line)] glass-subsurface space-y-3 text-xs"
                   >
+                    <DirectoryFeedback kind="trunk group" busy={directoryBusy} message={groupDraft.message}
+                      reload={groupDraft.changed && groupDraft.latest ? () => replaceDraft('trunk group edits', groupDraft.dirty, () => startEditTrunkGroup(groupDraft.latest!)) : undefined} />
                     <div className="flex items-center justify-between">
                       <span className="font-semibold text-slate-900 dark:text-slate-100">
                         {editingTrunkGroupId ? 'Edit SIP Trunk Group' : 'New SIP Trunk Group'}
                       </span>
                       <button
                         type="button"
-                        onClick={resetTrunkGroupForm}
+                        onClick={() => replaceDraft('trunk group edits', groupDraft.dirty, resetTrunkGroupForm)}
                         className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
                       >
                         Cancel
@@ -4178,7 +4186,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       <div>
                         <label htmlFor="org-tgForm-groupCode" className="block text-slate-600 dark:text-slate-400 mb-1">Group Code</label>
                         <input
-                          id="org-tgForm-groupCode"
+                          id="org-tgForm-groupCode" ref={groupCodeRef} maxLength={20}
                           type="text"
                           required
                           placeholder="e.g. TG1 or SIP1"
@@ -4190,7 +4198,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       <div className="lg:col-span-2">
                         <label htmlFor="org-tgForm-name" className="block text-slate-600 dark:text-slate-400 mb-1">Trunk Group Name</label>
                         <input
-                          id="org-tgForm-name"
+                          id="org-tgForm-name" minLength={2} maxLength={100}
                           type="text"
                           required
                           placeholder="e.g. Primary SIP Trunk (Carrier SBC)"
@@ -4240,7 +4248,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       <div className="lg:col-span-2">
                         <label htmlFor="org-tgForm-sipHost" className="block text-slate-600 dark:text-slate-400 mb-1">SIP Proxy / SBC Endpoint</label>
                         <input
-                          id="org-tgForm-sipHost"
+                          id="org-tgForm-sipHost" maxLength={120}
                           type="text"
                           placeholder="e.g. 10.20.1.10:5060 or sbc.carrier.ph"
                           value={tgForm.sipHost}
@@ -4251,7 +4259,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       <div>
                         <label htmlFor="org-tgForm-pilotDid" className="block text-slate-600 dark:text-slate-400 mb-1">Pilot / Main DID</label>
                         <input
-                          id="org-tgForm-pilotDid"
+                          id="org-tgForm-pilotDid" maxLength={40}
                           type="text"
                           placeholder="e.g. 0288102000"
                           value={tgForm.pilotDid}
@@ -4296,7 +4304,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       <div className="flex-1 min-w-[220px]">
                         <label htmlFor="org-tgForm-notes" className="block text-slate-600 dark:text-slate-400 mb-1">Route / ARS Notes (Optional)</label>
                         <input
-                          id="org-tgForm-notes"
+                          id="org-tgForm-notes" maxLength={240}
                           type="text"
                           placeholder="e.g. ARS Route 1 — Outbound NDD/IDD via Carrier SBC"
                           value={tgForm.notes}
@@ -4306,7 +4314,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       </div>
                       <button
                         type="submit"
-                        disabled={savingTrunkGroup}
+                        disabled={savingTrunkGroup || groupDraft.changed}
                         className="glass-btn-primary px-4 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                       >
                         {savingTrunkGroup
@@ -4382,10 +4390,11 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                 <span className="text-slate-500 dark:text-slate-400">Zero-Rated Tie Trunk</span>
                               ) : canAssignTariffs ? (
                                 <select
+                                  disabled={editingTrunkGroupId === tg.id}
                                   aria-label={`Tariff plan for trunk group ${tg.group_code}`}
                                   value={tg.tariff_plan_id ?? ''}
                                   onChange={(e) =>
-                                    handleAssignTrunkPlan(tg.id, e.target.value ? Number(e.target.value) : null)
+                                    handleAssignTrunkPlan(tg, e.target.value ? Number(e.target.value) : null)
                                   }
                                   className="glass-input w-full max-w-[200px] px-2 py-1 rounded-[11px]"
                                 >
@@ -4406,8 +4415,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                   <span className="inline-flex items-center gap-1.5">
                                     <button
                                       type="button"
-                                      disabled={deletingKey !== null}
-                                      onClick={() => handleDeleteTrunkGroup(tg.id, tg.group_code)}
+                                      disabled={editingTrunkGroupId === tg.id && groupDraft.dirty}
+                                      onClick={() => handleDeleteTrunkGroup(tg)}
                                       className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
                                     >
                                       {deletingKey === `tg:${tg.id}` ? 'Removing…' : 'Confirm'}
@@ -4426,7 +4435,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                       type="button"
                                       title="Edit SIP Trunk Group"
                                       aria-label={`Edit trunk group ${tg.group_code}`}
-                                      onClick={() => startEditTrunkGroup(tg)}
+                                      onClick={() => replaceDraft('trunk group edits', groupDraft.dirty, () => startEditTrunkGroup(tg))}
                                       className="glass-btn-secondary p-1.5 rounded-[9px] text-slate-700 dark:text-slate-200"
                                     >
                                       <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
@@ -4435,6 +4444,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                       type="button"
                                       title="Delete Trunk Group"
                                       aria-label={`Delete trunk group ${tg.group_code}`}
+                                      disabled={editingTrunkGroupId === tg.id && groupDraft.dirty}
                                       onClick={() => setConfirmDeleteTgId(tg.id)}
                                       className="glass-btn-secondary p-1.5 rounded-[9px] text-red-600 dark:text-red-400"
                                     >
@@ -4482,7 +4492,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                             key={`${u.pbx_id}:${u.trunk_identifier}`}
                             type="button"
                             disabled={!canManageInfra}
-                            onClick={() => prefillUnmappedTrunk(u)}
+                            onClick={() => replaceDraft('trunk edits', trunkDraft.dirty, () => prefillUnmappedTrunk(u))}
                             className="glass-btn-secondary px-2 py-0.5 rounded-[9px] font-mono text-[11px] text-amber-800 dark:text-amber-200 disabled:opacity-70"
                             title={`Map ${u.trunk_identifier} (${u.call_count} call(s) on ${u.pbx_name})`}
                           >
@@ -4523,6 +4533,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                               <td className="px-3.5 py-2.5">
                                 {canManageInfra ? (
                                   <select
+                                    disabled={editingTrunkId === t.id}
                                     aria-label={`Assign trunk group for ${t.trunk_identifier}`}
                                     value={t.trunk_group_id ? String(t.trunk_group_id) : ''}
                                     onChange={(e) => handleQuickAssignTrunkGroup(t, e.target.value)}
@@ -4557,8 +4568,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                     <span className="inline-flex items-center gap-1.5">
                                       <button
                                         type="button"
-                                        disabled={deletingKey !== null}
-                                        onClick={() => handleDeleteTrunk(t.id, t.trunk_identifier)}
+                                        disabled={editingTrunkId === t.id && trunkDraft.dirty}
+                                        onClick={() => handleDeleteTrunk(t)}
                                         className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
                                       >
                                         {deletingKey === `trunk:${t.id}` ? 'Removing…' : 'Confirm'}
@@ -4577,7 +4588,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                         type="button"
                                         title="Edit Trunk Mapping"
                                         aria-label={`Edit trunk mapping ${t.trunk_identifier}`}
-                                        onClick={() => startEditTrunk(t)}
+                                        onClick={() => replaceDraft('trunk edits', trunkDraft.dirty, () => startEditTrunk(t))}
                                         className="glass-btn-secondary p-1.5 rounded-[9px] text-slate-700 dark:text-slate-200"
                                       >
                                         <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
@@ -4586,6 +4597,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                         type="button"
                                         title="Delete Trunk Mapping"
                                         aria-label={`Delete trunk mapping ${t.trunk_identifier}`}
+                                        disabled={editingTrunkId === t.id && trunkDraft.dirty}
                                         onClick={() => setConfirmDeleteTrunkId(t.id)}
                                         className="glass-btn-secondary p-1.5 rounded-[9px] text-red-600 dark:text-red-400"
                                       >
@@ -4605,16 +4617,19 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                   {canManageInfra && (
                     <form
                       onSubmit={handleSaveTrunk}
+                      onChange={() => trunkDraft.setError('')}
                       className="p-3.5 border-t border-[var(--glass-line)] glass-subsurface space-y-2 text-xs"
                     >
+                      <DirectoryFeedback kind="trunk" busy={directoryBusy} message={trunkDraft.message}
+                        reload={trunkDraft.changed && trunkDraft.latest ? () => replaceDraft('trunk edits', trunkDraft.dirty, () => startEditTrunk(trunkDraft.latest!)) : undefined} />
                       <div className="flex items-center justify-between">
-                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        <span className="min-w-0 [overflow-wrap:anywhere] font-semibold text-slate-800 dark:text-slate-200">
                           {editingTrunkId ? `Edit Trunk ${trunkForm.trunkIdentifier}` : 'Map SMDR Trunk Identifier'}
                         </span>
-                        {editingTrunkId && (
+                        {(editingTrunkId || trunkDraft.dirty) && (
                           <button
                             type="button"
-                            onClick={resetTrunkForm}
+                            onClick={() => replaceDraft('trunk edits', trunkDraft.dirty, resetTrunkForm)}
                             className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
                           >
                             Cancel Edit
@@ -4634,7 +4649,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                               trunkGroupId: '',
                             });
                           }}
-                          className="glass-input sm:col-span-3 px-2.5 py-1.5 rounded-[11px]"
+                          className="glass-input w-full min-w-0 sm:col-span-3 px-2.5 py-1.5 rounded-[11px]"
                         >
                           {pbxData.controllers.map((c) => (
                             <option key={c.id} value={String(c.id)}>
@@ -4645,19 +4660,19 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                         <input
                           type="text"
                           required
-                          aria-label="Trunk ID"
+                          aria-label="Trunk ID" maxLength={20}
                           placeholder="Trunk ID (e.g. T004)"
                           value={trunkForm.trunkIdentifier}
                           onChange={(e) =>
                             setTrunkForm({ ...trunkForm, trunkIdentifier: e.target.value.toUpperCase() })
                           }
-                          className="glass-input sm:col-span-2 px-2.5 py-1.5 rounded-[11px] font-mono uppercase"
+                          className="glass-input w-full min-w-0 sm:col-span-2 px-2.5 py-1.5 rounded-[11px] font-mono uppercase"
                         />
                         <select
                           ref={trunkGroupRef} aria-label="Trunk group"
                           value={trunkForm.trunkGroupId}
                           onChange={(e) => setTrunkForm({ ...trunkForm, trunkGroupId: e.target.value })}
-                          className="glass-input sm:col-span-3 px-2.5 py-1.5 rounded-[11px]"
+                          className="glass-input w-full min-w-0 sm:col-span-3 px-2.5 py-1.5 rounded-[11px]"
                         >
                           <option value="">Unassigned</option>
                           {orgData.trunkGroups
@@ -4670,15 +4685,15 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                         </select>
                         <input
                           type="text"
-                          aria-label="Trunk description"
+                          aria-label="Trunk description" maxLength={120}
                           placeholder="Description (e.g. Carrier SIP Ch 3)"
                           value={trunkForm.description}
                           onChange={(e) => setTrunkForm({ ...trunkForm, description: e.target.value })}
-                          className="glass-input sm:col-span-2 px-2.5 py-1.5 rounded-[11px]"
+                          className="glass-input w-full min-w-0 sm:col-span-2 px-2.5 py-1.5 rounded-[11px]"
                         />
                         <button
                           type="submit"
-                          disabled={savingTrunk}
+                          disabled={savingTrunk || trunkDraft.changed}
                           className="glass-btn-primary sm:col-span-2 px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                         >
                           {savingTrunk ? 'Saving...' : editingTrunkId ? 'Save Trunk' : 'Add Trunk'}
@@ -4716,7 +4731,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                             key={u.code}
                             type="button"
                             disabled={!canManageAccountCodes}
-                            onClick={() => prefillUnmappedAccountCode(u)}
+                            onClick={() => replaceDraft('account code edits', accountDraft.dirty, () => prefillUnmappedAccountCode(u))}
                             className="glass-btn-secondary px-2 py-0.5 rounded-[9px] font-mono text-[11px] text-amber-800 dark:text-amber-200 disabled:opacity-70"
                             title={`Configure account code ${u.code} (${u.call_count} call(s))`}
                           >
@@ -4756,6 +4771,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                               <td className="px-3.5 py-2.5 whitespace-nowrap">
                                 {canManageAccountCodes ? (
                                   <select
+                                    disabled={editingAccountCodeId === ac.id}
                                     aria-label={`Assign cost center for account code ${ac.code}`}
                                     value={ac.cost_center_id ? String(ac.cost_center_id) : ''}
                                     onChange={(e) => handleQuickAssignAccountCodeCostCenter(ac, e.target.value)}
@@ -4791,8 +4807,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                     <span className="inline-flex items-center gap-1.5">
                                       <button
                                         type="button"
-                                        disabled={deletingKey !== null}
-                                        onClick={() => handleDeleteAccountCode(ac.id, ac.code)}
+                                        disabled={editingAccountCodeId === ac.id && accountDraft.dirty}
+                                        onClick={() => handleDeleteAccountCode(ac)}
                                         className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
                                       >
                                         {deletingKey === `ac:${ac.id}` ? 'Removing…' : 'Confirm'}
@@ -4811,7 +4827,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                         type="button"
                                         title="Edit Account Code"
                                         aria-label={`Edit account code ${ac.code}`}
-                                        onClick={() => startEditAccountCode(ac)}
+                                        onClick={() => replaceDraft('account code edits', accountDraft.dirty, () => startEditAccountCode(ac))}
                                         className="glass-btn-secondary p-1.5 rounded-[9px] text-slate-700 dark:text-slate-200"
                                       >
                                         <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
@@ -4820,6 +4836,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                         type="button"
                                         title="Delete Account Code"
                                         aria-label={`Delete account code ${ac.code}`}
+                                        disabled={editingAccountCodeId === ac.id && accountDraft.dirty}
                                         onClick={() => setConfirmDeleteAcId(ac.id)}
                                         className="glass-btn-secondary p-1.5 rounded-[9px] text-red-600 dark:text-red-400"
                                       >
@@ -4839,16 +4856,19 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                   {canManageAccountCodes && (
                     <form
                       onSubmit={handleSaveAccountCode}
+                      onChange={() => accountDraft.setError('')}
                       className="p-3.5 border-t border-[var(--glass-line)] glass-subsurface space-y-2 text-xs"
                     >
+                      <DirectoryFeedback kind="account code" busy={directoryBusy} message={accountDraft.message}
+                        reload={accountDraft.changed && accountDraft.latest ? () => replaceDraft('account code edits', accountDraft.dirty, () => startEditAccountCode(accountDraft.latest!)) : undefined} />
                       <div className="flex items-center justify-between">
-                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        <span className="min-w-0 [overflow-wrap:anywhere] font-semibold text-slate-800 dark:text-slate-200">
                           {editingAccountCodeId ? `Edit Account Code ${acForm.code}` : 'Add Account Code'}
                         </span>
-                        {editingAccountCodeId && (
+                        {(editingAccountCodeId || accountDraft.dirty) && (
                           <button
                             type="button"
-                            onClick={resetAccountCodeForm}
+                            onClick={() => replaceDraft('account code edits', accountDraft.dirty, resetAccountCodeForm)}
                             className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
                           >
                             Cancel Edit
@@ -4859,26 +4879,26 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                         <input
                           type="text"
                           required
-                          aria-label="Account code"
+                          aria-label="Account code" maxLength={30}
                           placeholder="Code (e.g. 4001)"
                           value={acForm.code}
                           onChange={(e) => setAcForm({ ...acForm, code: e.target.value })}
-                          className="glass-input sm:col-span-3 px-2.5 py-1.5 rounded-[11px] font-mono"
+                          className="glass-input w-full min-w-0 sm:col-span-3 px-2.5 py-1.5 rounded-[11px] font-mono"
                         />
                         <input
                           type="text"
                           required
-                          aria-label="Account description"
+                          aria-label="Account description" minLength={2} maxLength={120}
                           placeholder="Project / Client Description"
                           value={acForm.description}
                           onChange={(e) => setAcForm({ ...acForm, description: e.target.value })}
-                          className="glass-input sm:col-span-5 px-2.5 py-1.5 rounded-[11px]"
+                          className="glass-input w-full min-w-0 sm:col-span-5 px-2.5 py-1.5 rounded-[11px]"
                         />
                         <select
                           ref={accountCenterRef} aria-label="Account cost center"
                           value={acForm.costCenterId}
                           onChange={(e) => setAcForm({ ...acForm, costCenterId: e.target.value })}
-                          className="glass-input sm:col-span-4 px-2.5 py-1.5 rounded-[11px]"
+                          className="glass-input w-full min-w-0 sm:col-span-4 px-2.5 py-1.5 rounded-[11px]"
                         >
                           <option value="">No Cost Center</option>
                           {(orgData.costCenters ?? []).map((cc) => (
@@ -4900,7 +4920,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                         </label>
                         <button
                           type="submit"
-                          disabled={savingAccountCode}
+                          disabled={savingAccountCode || accountDraft.changed}
                           className="glass-btn-primary px-3.5 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                         >
                           {savingAccountCode
@@ -4914,7 +4934,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                   )}
                 </div>
               </div>
-            </div>
+            </fieldset>
           )}
           </div>
         </div>
