@@ -23,4 +23,6 @@ Map the incoming channel to **Private Inter-PBX Tie Trunk** and the outgoing cha
 
 MiCAS accepts a remote extension and destination in the digits dialed or a destination with a separate caller ID (ANI). When the digits are empty, an extension in ANI and an external number in DNIS can supply the pair. Remote extension assignments use the recording controller's directory. Raw legs retain both trunk identifiers.
 
-After mapping, review older records before re-rating. Explicit open-period re-rating can reclassify eligible single-leg records. It skips locked periods and preserves the selected billing leg for multi-leg calls.
+**Call Records → Unknown Trunks** lists unmapped channels on both sides of a trunk-to-trunk call. Each channel counts once per logical call on its controller.
+
+Save the mappings and review older records before using **Organization → Trunks & Account Codes → Sync & Re-rate Open Calls**. Confirming this action re-rates open calls across all sites. Correcting a route can add or remove a carrier charge on eligible single-leg calls. MiCAS skips locked periods and preserves the selected billing leg for multi-leg calls.

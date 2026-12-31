@@ -383,20 +383,18 @@ export function classifyCallLeg(params: {
   dialedDigits: string | null;
   ani: string | null;
   dnis?: string | null;
-  completionStatus: string;
-  durationSec: number;
   homeAreaCode: string;
   trunkAccessCode: string;
   digitInputMode: 'user' | 'smdr';
   areaCodes: AreaCodeRule[];
   isPrivateTieTrunk?: boolean;
   isPrivateToPublic?: boolean;
-}): FullCallClassification {
+} & ({ completionStatus: string; durationSec: number } | { outcome: CallOutcome })): FullCallClassification {
   const isTrunk = (p: string) => /^[TXC]/i.test(p.trim());
   const callingIsTrunk = isTrunk(params.callingParty);
   const calledIsTrunk = isTrunk(params.calledParty);
 
-  const outcome = getSmdrOutcome(params.completionStatus, params.durationSec);
+  const outcome = 'outcome' in params ? params.outcome : getSmdrOutcome(params.completionStatus, params.durationSec);
 
   const aniClean = params.ani?.trim() ?? '';
   const dnisClean = params.dnis?.trim() ?? '';
@@ -444,7 +442,7 @@ export function classifyCallLeg(params: {
     direction = 'INBOUND';
   } else if (
     (isInternalExtensionToken(params.callingParty) && isInternalExtensionToken(params.calledParty)) ||
-    params.completionStatus?.toUpperCase() === 'I'
+    ('completionStatus' in params && params.completionStatus?.toUpperCase() === 'I')
   ) {
     direction = 'INTERNAL';
   }

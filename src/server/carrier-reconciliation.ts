@@ -1,3 +1,4 @@
+import { isTrunkToTrunk } from '../lib/call-category.ts';
 import { parseDelimitedRows } from './delimited.ts';
 import crypto from 'crypto';
 import { phpToCentavos } from '../lib/money.ts';
@@ -520,6 +521,7 @@ interface CandidateSmdrCall {
   called_norm_set: string[];
   duration_sec: number;
   calling_party: string;
+  extension_number: string | null;
   trunk_identifier: string | null;
   logical_start: string;
   base_cost_centavos: number;
@@ -681,7 +683,7 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
     .prepare(
       `SELECT lc.id, lc.billing_period_id, lc.started_at AS logical_start, ${carrierTime} AS started_at,
               COALESCE(billed.called_party, lc.called_party) AS called_party,
-              COALESCE(billed.calling_party, lc.calling_party) AS calling_party,
+              COALESCE(billed.calling_party, lc.calling_party) AS calling_party, lc.extension_number,
               COALESCE(billed.trunk_number, lc.trunk_identifier) AS trunk_identifier,
               COALESCE(billed.dialed_digits, lc.dialed_digits) AS dialed_digits, lc.normalized_number,
               ${carrierDuration} AS duration_sec, lc.base_cost_centavos,
@@ -799,7 +801,7 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
         phonePenalty,
         // Optional carrier labels may differ from PBX conventions. Use only
         // affirmative matches to distinguish otherwise equally good calls.
-        tieBreak: Number(!!caller && caller === normalizePhoneForMatch(call.calling_party))
+        tieBreak: Number(!!caller && caller === normalizePhoneForMatch(isTrunkToTrunk(call) ? call.extension_number : call.calling_party))
           + Number(!!trunk && trunk === call.trunk_identifier?.trim().toUpperCase()),
       });
     }

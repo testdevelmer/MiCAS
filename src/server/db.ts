@@ -786,6 +786,7 @@ function initializeSchema(db: Database.Database): void {
       WHERE direction = 'OUTBOUND';
     CREATE INDEX IF NOT EXISTS idx_calls_directory ON logical_calls(pbx_id, ${callExtExpr.replaceAll('lc.', '')}, substr(started_at, 1, 10));
     CREATE INDEX IF NOT EXISTS idx_extensions_directory ON extensions(pbx_id, TRIM(extension_number));
+    CREATE INDEX IF NOT EXISTS idx_centers_department ON cost_centers(department_id);
     CREATE INDEX IF NOT EXISTS idx_department_spend ON logical_calls(department_id, subscriber_charge_centavos);
   `);
   migrateUserSecurityFields(db);

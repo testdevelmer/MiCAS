@@ -39,7 +39,7 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
     setError('');
     setDirectory(undefined);
     apiFetch<OrgData>('/api/v1/organization', { signal: controller.signal })
-      .then(setDirectory)
+      .then(data => { if (!controller.signal.aborted) setDirectory(data); })
       .catch((err) => {
         if (!controller.signal.aborted) {
           setError(err instanceof Error ? err.message : 'Unable to load directory.');
@@ -95,6 +95,10 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
           ? await create('trunks', { pbxId: target.pbxId, trunkIdentifier: identifier, description, trunkGroupId: Number(selection) })
           : await create('account-codes', { code: identifier, description, costCenterId: Number(selection), billable: data.has('billable') });
       const through = result.effectiveTo ? ' through ' + result.effectiveTo : '';
+      if (isTrunk) {
+        onSaved(`Mapped trunk ${identifier} on ${target.pbxName}. Prices stay unchanged until you re-rate open calls.`);
+        return;
+      }
       onSaved(`Mapped ${kind} ${identifier}${through}. ${result.syncedCalls ?? 0} open calls synced.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save the directory entry.');
@@ -162,7 +166,7 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
               <div key="map-entry" className="space-y-3">
                 <label className={field}>Description<input key="description" name="description" className={input} required={!isTrunk} minLength={isTrunk ? 0 : 2} maxLength={120}/></label>
                 {!isTrunk && <label className="flex items-center gap-2"><input type="checkbox" name="billable" defaultChecked/> Billable</label>}
-                <p className="text-muted">{isTrunk ? 'Maps open calls on this PBX. Re-rate separately if prices should change.' : 'Applies across all sites to open calls with a missing or employee-default cost center.'} Locked calls keep their existing tags.</p>
+                <p className="text-muted">{isTrunk ? 'Maps this channel on the selected PBX. For a two-trunk route, map both channels before re-rating open calls.' : 'Applies across all sites to open calls with a missing or employee-default cost center.'} Locked calls keep their existing tags.</p>
               </div>
             )}
           </fieldset>

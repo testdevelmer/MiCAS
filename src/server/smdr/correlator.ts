@@ -2,7 +2,7 @@ import { isTrunkToTrunk } from '../../lib/call-category.ts';
 import { alertDestinationSql } from '../alert-rules.ts';
 import { accountCenterSql } from '../call-attribution.ts';
 import { db } from '../db.ts';
-import { classifyCallLeg, classifyTrunkToTrunk, type CallOutcome, type FullCallClassification, type AreaCodeRule } from './classifier.ts';
+import { classifyCallLeg, type CallOutcome, type AreaCodeRule } from './classifier.ts';
 import type { ParsedSmdrResult } from './parser.ts';
 import { rateClassifiedCall } from './rating.ts';
 import { enqueueEventNotifications } from '../notifications.ts';
@@ -74,36 +74,64 @@ function isPrivateToPublic(pbxId: number, from: string, to: string, ctx: Effecti
 
 // When replacing a prior private leg or a legacy transit record, the owner is
 // the remote caller, never the station that first answered on the local PBX.
-function applyProviderRoute(id: number, pbxId: number, startedAt: string, from: string, to: string,
-  route: FullCallClassification, accountCode: string | null) {
-  const owner = resolveEmployeeForExtension(pbxId, route.originatingExtension ?? '', startedAt);
+function applyTrunkOrigin(id: number, pbxId: number, startedAt: string, from: string, to: string,
+  extension: string | null, accountCode: string | null) {
+  const owner = resolveEmployeeForExtension(pbxId, extension ?? '', startedAt);
   db.prepare(`UPDATE logical_calls SET calling_party=?, called_party=?, extension_number=?,
     employee_id=?, department_id=?, cost_center_id=? WHERE id=?`).run(
-    from, to, route.originatingExtension ?? null, owner.employeeId, owner.departmentId,
+    from, to, extension, owner.employeeId, owner.departmentId,
     resolveAccountCodeCostCenter(accountCode) ?? owner.costCenterId, id);
 }
 
-export function reclassifyOpenTransit(c: {
-  id: number; pbx_id: number; started_at: string; calling_party: string; called_party: string;
-  trunk_identifier: string | null; dialed_digits: string | null; ani: string | null; dnis: string | null;
-  account_code: string | null; outcome: CallOutcome; total_duration_sec: number;
-}, ctx: EffectiveTariffResolution) {
-  if (c.called_party !== c.trunk_identifier || !isPrivateToPublic(c.pbx_id, c.calling_party, c.called_party, ctx)) return;
-  const dialing = db.prepare(`SELECT home_area_code AS homeAreaCode, trunk_access_code AS trunkAccessCode,
-    digit_input_mode AS digitInputMode FROM pbx_systems WHERE id=?`).get(c.pbx_id) as {
-    homeAreaCode: string; trunkAccessCode: string; digitInputMode: 'user' | 'smdr';
+// Use a fresh cache for each explicit re-rating transaction. The stored
+// outcome remains authoritative even after raw SMDR retention has run.
+export function createRouteReview() {
+  type Dialing = { homeAreaCode: string; trunkAccessCode: string; digitInputMode: 'user' | 'smdr' };
+  const settings = new Map<number, Dialing>();
+  let areaCodes: AreaCodeRule[] | undefined;
+  return function review(c: {
+    id: number; pbx_id: number; started_at: string; calling_party: string; called_party: string;
+    trunk_identifier: string | null; dialed_digits: string | null; ani: string | null; dnis: string | null;
+    account_code: string | null; outcome: CallOutcome; total_duration_sec: number; direction: string;
+  }, ctx: EffectiveTariffResolution) {
+    if (ctx.isPrivateTieTrunk || !c.trunk_identifier) return;
+    const from = c.calling_party.trim();
+    const to = c.called_party.trim();
+    const incoming = /^[TXC]/i.test(from);
+    const outgoing = /^[TXC]/i.test(to);
+    const channel = outgoing ? to : incoming ? from : null;
+    if (channel?.toUpperCase() !== c.trunk_identifier.trim().toUpperCase()) return;
+
+    const tandem = incoming && outgoing;
+    // A former private station leg requires a positive public mapping.
+    // A provider leg that lost its mapping falls back to inbound/transit.
+    const becamePublic = c.direction === 'PRIVATE_TRUNK' && ctx.trunkGroupId !== null;
+    if (!tandem && !becamePublic) return;
+    const isPrivateToProvider = tandem && isPrivateToPublic(c.pbx_id, from, to, ctx);
+    if (!isPrivateToProvider && !becamePublic && c.direction !== 'OUTBOUND') return;
+
+    let dialing = settings.get(c.pbx_id);
+    if (!dialing) {
+      dialing = db.prepare(`SELECT home_area_code AS homeAreaCode, trunk_access_code AS trunkAccessCode,
+        digit_input_mode AS digitInputMode FROM pbx_systems WHERE id=?`).get(c.pbx_id) as Dialing;
+      settings.set(c.pbx_id, dialing);
+    }
+    const route = classifyCallLeg({
+      ...dialing, areaCodes: areaCodes ??= getActiveAreaCodes(), callingParty: from, calledParty: to,
+      dialedDigits: c.dialed_digits, ani: c.ani, dnis: c.dnis, outcome: c.outcome,
+      isPrivateToPublic: isPrivateToProvider,
+    });
+    if (route.direction === c.direction || route.direction === 'PRIVATE_TRUNK') return;
+    if (tandem) {
+      const extension = route.direction === 'INBOUND' ? c.dnis?.trim() : route.originatingExtension;
+      applyTrunkOrigin(c.id, c.pbx_id, c.started_at, from, to, extension || null, c.account_code);
+    }
+    db.prepare(`UPDATE logical_calls SET direction=?, destination_type=?, normalized_number=?,
+      classification_reason=?, billable_duration_sec=total_duration_sec WHERE id=?`).run(
+      route.direction, route.destinationType, route.normalizedDigits || null, route.reason, c.id);
+    return { direction: route.direction, destination_type: route.destinationType,
+      normalized_number: route.normalizedDigits || null, billable_duration_sec: c.total_duration_sec };
   };
-  const route = classifyTrunkToTrunk({
-    ...dialing, areaCodes: getActiveAreaCodes(), callingParty: c.calling_party, calledParty: c.called_party,
-    dialedDigits: c.dialed_digits, ani: c.ani, dnis: c.dnis, outcome: c.outcome,
-  });
-  if (!route) return;
-  applyProviderRoute(c.id, c.pbx_id, c.started_at, c.calling_party, c.called_party, route, c.account_code);
-  db.prepare(`UPDATE logical_calls SET direction=?, destination_type=?, normalized_number=?,
-    classification_reason=?, billable_duration_sec=total_duration_sec WHERE id=?`).run(
-    route.direction, route.destinationType, route.normalizedDigits, route.reason, c.id);
-  return { direction: route.direction, destination_type: route.destinationType,
-    normalized_number: route.normalizedDigits, billable_duration_sec: c.total_duration_sec };
 }
 
 interface BillingPeriodInfo {
@@ -454,8 +482,8 @@ export function processAndCorrelateParsedLeg(params: {
         );
 
         if (providerRoute) {
-          applyProviderRoute(logicalCallId, params.pbxId, minStart, parsed.callingParty!, parsed.calledParty!,
-            classification, logicalCall.account_code?.trim() || parsed.accountCode || null);
+          applyTrunkOrigin(logicalCallId, params.pbxId, minStart, parsed.callingParty!, parsed.calledParty!,
+            primaryExt || null, logicalCall.account_code?.trim() || parsed.accountCode || null);
         }
 
         db.prepare(

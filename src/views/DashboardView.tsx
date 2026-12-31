@@ -61,7 +61,7 @@ interface DashboardData extends DashboardTrendData {
     recordsReceived: number; errorCount: number; lastRecordAt: string | null;
   }>;
   recentCalls: Array<{
-    id: number; startedAt: string; callingParty: string; calledParty: string;
+    id: number; startedAt: string; displayFrom: string; displayTo: string; billingStatus: string;
     direction: string; outcome: string; chargeCentavos: number;
   }>;
   openQuarantine: number;
@@ -1360,10 +1360,10 @@ export function DashboardView({
                         {call.direction === 'INBOUND' ? <ArrowDownLeft size={15} aria-hidden="true" /> : call.direction === 'OUTBOUND' ? <ArrowUpRight size={15} aria-hidden="true" /> : <ArrowRight size={15} aria-hidden="true" />}
                       </span>
                       <span className="min-w-0">
-                        <strong className="block truncate">{call.callingParty} → {call.calledParty}</strong>
+                        <strong className="block truncate">{call.displayFrom} → {call.displayTo}</strong>
                         <small>{formatTimestamp(call.startedAt)} · {call.outcome.toLowerCase().replaceAll('_', ' ')}</small>
                       </span>
-                      <strong className="dash-event-charge">{formatPhp(call.chargeCentavos)}</strong>
+                      <strong className="dash-event-charge">{call.billingStatus === 'UNRATED' ? 'Unrated' : formatPhp(call.chargeCentavos)}</strong>
                     </button>
                   </li>
                 ))}

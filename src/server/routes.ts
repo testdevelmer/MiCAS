@@ -3,7 +3,7 @@ import { snapshotRevision } from './revision.ts';
 import { BACKUP_LIMIT, IMPORT_LIMIT } from '../lib/upload-limits.ts';
 import { WIZARD_STEPS, ACCEPTANCE_ITEMS, type CommissioningState } from '../lib/commissioning.ts';
 import { activeAssignment, assignmentDay, checkDirectoryRevision, clearHolderLabels, directoryHolders, holderLabelSql, setExtensionHolder } from './extension-assignments.ts';
-import { isTrunkToTrunk } from '../lib/call-category.ts';
+import { calledParty, callingParty, isTrunkToTrunk, type CallParties } from '../lib/call-category.ts';
 import { fmtPhpCentavos } from '../lib/charge.ts';
 import { likeLiteral, literalSearch } from './search.ts';
 import { alertDestinationSql, callRuleCountsSql, repeatedDestinationsSql } from './alert-rules.ts';
@@ -66,7 +66,7 @@ import {
   getReportSchedule, listReportSchedules, scheduleRevision, scheduleFilters, normalizeReportCadence,
   reportRecipients, runReportSchedule, RECIPIENT_CONFLICT, SCHEDULE_CONFLICT, scheduleRunReceipt, withScheduleDeliveries,
 } from './report-scheduler.ts';
-import { reclassifyOpenTransit } from './smdr/correlator.ts';
+import { createRouteReview } from './smdr/correlator.ts';
 import { classifyPhilippineNumber, privateTrunkPeer, getSmdrOutcome, type CallOutcome, type AreaCodeRule } from './smdr/classifier.ts';
 import {
   dismissQuarantinedOverlapRecords,
@@ -1023,12 +1023,21 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
     `SELECT COUNT(*) as count FROM smdr_parse_errors WHERE resolved = 0 ${quarantineSite}`
   ).get(...(siteId ? [siteId] : [])) as { count: number }).count;
 
-  const recentCalls = db.prepare(
-    `SELECT id, started_at AS startedAt, calling_party AS callingParty,
-            called_party AS calledParty, direction, outcome, subscriber_charge_centavos AS chargeCentavos
+  const recent = db.prepare(
+    `SELECT id, started_at AS startedAt, calling_party, called_party, normalized_number,
+            extension_number, trunk_identifier, direction, outcome, billing_status AS billingStatus,
+            subscriber_charge_centavos AS chargeCentavos
      FROM logical_calls WHERE ${whereSql}
      ORDER BY started_at DESC, id DESC LIMIT 6`
-  ).all(...params);
+  ).all(...params) as Array<CallParties & {
+    id: number; startedAt: string; outcome: string; chargeCentavos: number; billingStatus: string;
+  }>;
+  const recentCalls = recent.map(call => ({
+    id: call.id, startedAt: call.startedAt, direction: call.direction, outcome: call.outcome,
+    chargeCentavos: call.chargeCentavos, billingStatus: call.billingStatus,
+    callingParty: call.calling_party, calledParty: call.called_party,
+    displayFrom: callingParty(call), displayTo: calledParty(call),
+  }));
 
   const openAlerts = countOpenAlerts(siteId, deptScope);
 
@@ -1516,6 +1525,20 @@ apiRouter.get('/calls', requireAuth, (req, res) => {
   });
 });
 
+// MiVB stores the egress in trunk_number. A second, incoming channel is
+// observable on tandem calls even if neither group has been configured yet.
+// Keep the logical call as the counting and authorization boundary.
+const observedTrunksSql = `
+  SELECT id AS call_id, pbx_id, trunk_identifier AS value, started_at FROM logical_calls
+  UNION ALL
+  SELECT COALESCE(logical_call_id, -raw_record_id), pbx_id, trunk_number, started_at FROM call_legs
+  UNION ALL
+  SELECT id, pbx_id, calling_party, started_at FROM logical_calls
+    WHERE calling_party GLOB '[TtXxCc][0-9]*' AND called_party GLOB '[TtXxCc][0-9]*'
+  UNION ALL
+  SELECT COALESCE(logical_call_id, -raw_record_id), pbx_id, calling_party, started_at FROM call_legs
+    WHERE calling_party GLOB '[TtXxCc][0-9]*' AND called_party GLOB '[TtXxCc][0-9]*'`;
+
 apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
   const view = typeof req.query.view === 'string' ? req.query.view : 'unknown_extensions';
   if (!['unknown_extensions', 'unknown_trunks', 'unknown_account_codes', 'zero_usage'].includes(view)) {
@@ -1593,12 +1616,10 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     }
     // Include secondary legs on transferred calls. Count each logical call only once per identifier.
     const grouped = `
-      WITH src AS (
-        SELECT id AS call_id, pbx_id, ${trunk ? 'trunk_identifier' : 'account_code'} AS value FROM logical_calls
+      WITH src AS (${trunk ? observedTrunksSql : `
+        SELECT id AS call_id, pbx_id, account_code AS value FROM logical_calls
         UNION ALL
-        SELECT logical_call_id, pbx_id, ${trunk ? 'trunk_number' : 'account_code'} FROM call_legs
-        WHERE logical_call_id IS NOT NULL
-      )
+        SELECT logical_call_id, pbx_id, account_code FROM call_legs WHERE logical_call_id IS NOT NULL`})
       SELECT ${trunk ? 'src.pbx_id' : 'NULL'} AS pbxId,
              ${trunk ? 'p.name' : 'NULL'} AS pbxName, ${trunk ? 's.name' : 'NULL'} AS siteName,
              ${trunk ? 'UPPER(TRIM(src.value))' : 'MIN(TRIM(src.value))'} AS identifier,
@@ -2561,7 +2582,7 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
     scope.push(`${callIds.length} selected call(s)`);
   }
   const scopeLabel = scope.join(', ') || 'all open calls';
-  const calls = db.prepare(callsSql).all(...params) as Array<{
+  type OpenCall = {
     id: number;
     pbx_id: number;
     started_at: string;
@@ -2580,7 +2601,7 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
     normalized_number: string | null;
     trunk_identifier: string | null;
     trunk_group_id: number | null;
-  }>;
+  };
 
   const now = new Date();
   const todayByPbx = new Map<number, string>();
@@ -2594,28 +2615,27 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
   let rerated = 0;
   let overrideAppliedCount = 0;
   db.transaction(() => {
+    const calls = db.prepare(callsSql).all(...params) as OpenCall[];
+    const review = createRouteReview();
+    const tariffs = new Map<string, ReturnType<typeof resolveEffectiveTariffForCall>>();
     for (const c of calls) {
-      const tariffCtx = resolveEffectiveTariffForCall(
-        {
-          callId: c.id,
-          pbxId: c.pbx_id,
-          trunkIdentifier: c.trunk_identifier,
-          trunkGroupId: c.trunk_group_id,
-          callStartedAt: c.started_at,
-        },
-        {
-          syncTrunkGroup: true,
-          useCurrentActiveTariff,
-          todayIso: getTodayForPbx(c.pbx_id),
-        }
-      );
-
-      // Revisit older single-leg captures on explicit open-period re-rating.
-      // A transfer may have a different billable leg from its original parties.
-      if (c.leg_count === 1 && tariffCtx.tariffPlanId && ['TRANSIT', 'INBOUND', 'PRIVATE_TRUNK'].includes(c.direction)) {
-        const route = reclassifyOpenTransit(c, tariffCtx);
-        if (route) Object.assign(c, route);
+      const key = JSON.stringify([c.pbx_id, c.trunk_identifier, c.trunk_group_id, c.started_at.slice(0, 10)]);
+      let tariffCtx = tariffs.get(key);
+      if (!tariffCtx) {
+        tariffCtx = resolveEffectiveTariffForCall({
+          pbxId: c.pbx_id, trunkIdentifier: c.trunk_identifier,
+          trunkGroupId: c.trunk_group_id, callStartedAt: c.started_at,
+        }, { useCurrentActiveTariff, todayIso: getTodayForPbx(c.pbx_id) });
+        // Bound memory on large backfills with many dates and trunk identifiers.
+        if (tariffs.size >= 512) tariffs.clear();
+        tariffs.set(key, tariffCtx);
       }
+      if (tariffCtx.trunkGroupId !== c.trunk_group_id) {
+        db.prepare('UPDATE logical_calls SET trunk_group_id=? WHERE id=?').run(tariffCtx.trunkGroupId, c.id);
+      }
+      // For transfers the billable leg can differ from the original parties.
+      const route = c.leg_count === 1 ? review(c, tariffCtx) : undefined;
+      if (route) Object.assign(c, route);
       const peer = c.leg_count === 1
         ? privateTrunkPeer(c.calling_party, c.called_party, c.dialed_digits, c.ani, c.dnis) : null;
       if (tariffCtx.isPrivateTieTrunk || peer || c.direction === 'PRIVATE_TRUNK') {
@@ -2623,7 +2643,7 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
         continue;
       }
 
-      if (!tariffCtx.tariffPlanId) continue;
+      if (!tariffCtx.tariffPlanId && !route) continue;
 
       const tariffOverrideNote = useCurrentActiveTariff && tariffCtx.rateVersionId ? overrideReason : null;
       const trace = rateStoredCall(c, tariffCtx, tariffOverrideNote);
@@ -4312,7 +4332,7 @@ function enforcePrivateTieTrunkFree(callId: number, durationSec = 0, peer: strin
       latestCharge!.subscriber_charge_centavos !== 0 ||
       latestCharge!.tax_centavos !== 0);
 
-  if (!callNeedsUpdate && !chargeNeedsUpdate) return classified > 0;
+  if (!classified && !callNeedsUpdate && !chargeNeedsUpdate) return false;
 
   saveRepricedCharge(callId, { tariffPlanId: null, rateVersionId: null }, {
     status: 'FREE',
@@ -6665,6 +6685,8 @@ apiRouter.get('/organization/sites', requireAuth, (_req, res) => {
 // Only include persisted mapping fields and the group size seen when confirming
 // an unlink. Joined display labels may change independently of the mapping.
 const mappingFields = {
+  department: ['id', 'name', 'site_id', 'division', 'manager_name', 'cost_center_id', 'cost_center_code', 'cost_center_count'],
+  'cost center': ['id', 'code', 'name', 'department_id'],
   'trunk group': ['id', 'pbx_id', 'group_code', 'name', 'trunk_type', 'tariff_plan_id',
     'sip_host', 'pilot_did', 'channel_count', 'transport', 'notes', 'trunk_count'],
   trunk: ['id', 'pbx_id', 'trunk_identifier', 'description', 'trunk_group_id'],
@@ -6690,6 +6712,15 @@ function checkMappingRevision(kind: MappingKind, row: Record<string, unknown>, e
 const groupForUpdate = `SELECT tg.*, (SELECT COUNT(*) FROM trunks t WHERE t.trunk_group_id = tg.id) AS trunk_count
   FROM trunk_groups tg WHERE tg.id = ?`;
 
+// The department shortcut may manage one link. Additional links are
+// independent entries, edited explicitly in the cost center directory.
+const departmentFields = `d.*, cc.id AS cost_center_id, cc.code AS cost_center_code,
+  (SELECT COUNT(*) FROM cost_centers linked WHERE linked.department_id=d.id) AS cost_center_count`;
+const departmentFrom = `FROM departments d LEFT JOIN cost_centers cc ON cc.id = (
+  SELECT MIN(linked.id) FROM cost_centers linked WHERE linked.department_id=d.id
+)`;
+const departmentForUpdate = `SELECT ${departmentFields} ${departmentFrom} WHERE d.id=?`;
+
 apiRouter.get('/organization', requireAuth, (req, res) => {
   const scope = getDepartmentScope(req.user);
   const deptParams = scope.scoped ? [scope.departmentId] : [];
@@ -6697,13 +6728,12 @@ apiRouter.get('/organization', requireAuth, (req, res) => {
   const sites = db.prepare('SELECT * FROM sites').all();
   const departments = db
     .prepare(
-      `SELECT d.*, s.name as site_name,
-              (SELECT cc.code FROM cost_centers cc WHERE cc.department_id = d.id LIMIT 1) as cost_center_code
-       FROM departments d
+      `SELECT ${departmentFields}, s.name as site_name
+       ${departmentFrom}
        LEFT JOIN sites s ON s.id = d.site_id
        ${scope.scoped ? 'WHERE d.id = ?' : ''}`
     )
-    .all(...deptParams);
+    .all(...deptParams) as Record<string, unknown>[];
   const costCenters = db
     .prepare(
       `SELECT cc.*, d.name as department_name
@@ -6712,11 +6742,13 @@ apiRouter.get('/organization', requireAuth, (req, res) => {
        ${scope.scoped ? 'WHERE cc.department_id = ?' : ''}
        ORDER BY cc.code ASC`
     )
-    .all(...deptParams);
+    .all(...deptParams) as Record<string, unknown>[];
   const { asOf, timeZone: assignmentTimeZone } = businessCalendarDate(new Date(), getBusinessTimezone());
   const editable = req.user!.role === 'System Administrator' || req.user!.role === 'Super Administrator';
   const { employees, extensions } = db.transaction(() => directoryHolders(asOf, scope, editable))();
   const billingEditor = editable || req.user!.role === 'Billing Administrator';
+  if (editable) for (const row of departments) row.revision = mappingRevision('department', row);
+  if (billingEditor) for (const row of costCenters) row.revision = mappingRevision('cost center', row);
   const trunkGroups = db
     .prepare(
       `SELECT tg.*, p.name as pbx_name, tp.name as tariff_plan_name,
@@ -6743,23 +6775,16 @@ apiRouter.get('/organization', requireAuth, (req, res) => {
   if (editable) for (const row of trunks) row.revision = mappingRevision('trunk', row);
   const unmappedTrunks = scope.scoped ? [] : db
     .prepare(
-      `SELECT src.pbx_id, p.name as pbx_name, src.trunk_identifier,
-              COUNT(DISTINCT src.call_ref) as call_count, MAX(src.started_at) as last_seen_at
-       FROM (
-         SELECT lc.pbx_id, UPPER(TRIM(lc.trunk_identifier)) as trunk_identifier, lc.id as call_ref, lc.started_at
-         FROM logical_calls lc
-         WHERE lc.trunk_identifier IS NOT NULL AND TRIM(lc.trunk_identifier) != ''
-         UNION ALL
-         SELECT cl.pbx_id, UPPER(TRIM(cl.trunk_number)) as trunk_identifier, COALESCE(cl.logical_call_id, -cl.raw_record_id) as call_ref, cl.started_at
-         FROM call_legs cl
-         WHERE cl.trunk_number IS NOT NULL AND TRIM(cl.trunk_number) != ''
-       ) src
+      `SELECT src.pbx_id, p.name as pbx_name, UPPER(TRIM(src.value)) AS trunk_identifier,
+              COUNT(DISTINCT src.call_id) as call_count, MAX(src.started_at) as last_seen_at
+       FROM (${observedTrunksSql}) src
        JOIN pbx_systems p ON p.id = src.pbx_id
-       WHERE NOT EXISTS (
-         SELECT 1 FROM trunks t
-         WHERE t.pbx_id = src.pbx_id AND UPPER(TRIM(t.trunk_identifier)) = src.trunk_identifier
-       )
-       GROUP BY src.pbx_id, src.trunk_identifier
+       WHERE TRIM(src.value) != '' AND UPPER(TRIM(src.value)) NOT IN ('UNKNOWN', 'SYSTEM')
+         AND NOT EXISTS (
+           SELECT 1 FROM trunks t
+           WHERE t.pbx_id = src.pbx_id AND UPPER(TRIM(t.trunk_identifier)) = UPPER(TRIM(src.value))
+         )
+       GROUP BY src.pbx_id, UPPER(TRIM(src.value))
        ORDER BY call_count DESC
        LIMIT 30`
     )
@@ -8044,14 +8069,17 @@ apiRouter.put('/organization/departments/:id', requireAuth, requireRole('System 
   const d = parsed.data;
   const ccCode = d.costCenterCode?.trim().toUpperCase() || '';
   const result = db.transaction(() => {
-    if (!db.prepare('SELECT id FROM departments WHERE id = ?').get(id)) {
-      return { status: 404 as const, error: 'Department not found.' };
-    }
+    const current = db.prepare(departmentForUpdate).get(id) as {
+      cost_center_count: number; cost_center_id: number | null; cost_center_code: string | null;
+    } | undefined;
+    if (!current) return { status: 404 as const, error: 'Department not found.' };
+    checkMappingRevision('department', current, req.body?.expectedRevision);
+    const changeLink = d.costCenterCode !== undefined && ccCode !== (current.cost_center_code ?? '').toUpperCase();
     if (!db.prepare('SELECT id FROM sites WHERE id = ?').get(d.siteId)) {
       return { status: 404 as const, error: 'Target site not found.' };
     }
     let unlinkedExistingCcId: number | null = null;
-    if (ccCode) {
+    if (changeLink && ccCode) {
       const existingCc = db.prepare('SELECT id, department_id FROM cost_centers WHERE UPPER(code) = ?').get(ccCode) as
         | { id: number; department_id: number | null }
         | undefined;
@@ -8062,6 +8090,9 @@ apiRouter.put('/organization/departments/:id', requireAuth, requireRole('System 
         unlinkedExistingCcId = existingCc.id;
       }
     }
+    if (changeLink && current.cost_center_count > 1 && unlinkedExistingCcId === null) {
+      return { status: 409 as const, error: 'This department has multiple cost centers. Edit individual links in Cost Centers.' };
+    }
     db.prepare('UPDATE departments SET site_id = ?, name = ?, division = ?, manager_name = ? WHERE id = ?').run(
       d.siteId,
       d.name,
@@ -8069,27 +8100,18 @@ apiRouter.put('/organization/departments/:id', requireAuth, requireRole('System 
       d.managerName?.trim() || null,
       id
     );
-    if (ccCode) {
-      const currentCc = db.prepare('SELECT id FROM cost_centers WHERE department_id = ? LIMIT 1').get(id) as
-        | { id: number }
-        | undefined;
+    if (changeLink) {
+      // A department label is not a replacement for a separately named center.
+      if (current.cost_center_count === 1 && (!ccCode || unlinkedExistingCcId !== null)) {
+        db.prepare('UPDATE cost_centers SET department_id=NULL WHERE id=?').run(current.cost_center_id);
+      }
       if (unlinkedExistingCcId !== null) {
-        if (currentCc && currentCc.id !== unlinkedExistingCcId) {
-          db.prepare('UPDATE cost_centers SET department_id = NULL WHERE id = ?').run(currentCc.id);
-        }
-        db.prepare('UPDATE cost_centers SET code = ?, name = ?, department_id = ? WHERE id = ?').run(
-          ccCode,
-          d.name,
-          id,
-          unlinkedExistingCcId
-        );
-      } else if (currentCc) {
-        db.prepare('UPDATE cost_centers SET code = ?, name = ? WHERE id = ?').run(ccCode, d.name, currentCc.id);
-      } else {
+        db.prepare('UPDATE cost_centers SET department_id=? WHERE id=?').run(id, unlinkedExistingCcId);
+      } else if (ccCode && current.cost_center_id) {
+        db.prepare('UPDATE cost_centers SET code=? WHERE id=?').run(ccCode, current.cost_center_id);
+      } else if (ccCode) {
         db.prepare('INSERT INTO cost_centers (code, name, department_id) VALUES (?, ?, ?)').run(ccCode, d.name, id);
       }
-    } else if (d.costCenterCode !== undefined) {
-      db.prepare('UPDATE cost_centers SET department_id = NULL WHERE department_id = ?').run(id);
     }
     logAudit(req.user!.username, 'UPDATE_DEPARTMENT', 'departments', id, `Updated department ${d.name} (${d.division})`);
     return { status: 200 as const };
@@ -8108,10 +8130,11 @@ apiRouter.delete('/organization/departments/:id', requireAuth, requireRole('Syst
     return;
   }
   const result = db.transaction(() => {
-    const existing = db.prepare('SELECT id, name FROM departments WHERE id = ?').get(id) as
+    const existing = db.prepare(departmentForUpdate).get(id) as
       | { id: number; name: string }
       | undefined;
     if (!existing) return { status: 404 as const, error: 'Department not found.' };
+    checkMappingRevision('department', existing, req.body?.expectedRevision);
     const lockErr = lockedDeletionError('department', id);
     if (lockErr) return { status: 409 as const, error: lockErr };
     db.prepare('UPDATE users SET department_id = NULL, token_version = token_version + 1 WHERE department_id = ?').run(id);
@@ -8185,9 +8208,9 @@ apiRouter.put('/organization/cost-centers/:id', requireAuth, requireRole('System
   const cleanCode = d.code.trim().toUpperCase();
   const departmentId = d.departmentId ?? null;
   const result = db.transaction(() => {
-    if (!db.prepare('SELECT id FROM cost_centers WHERE id = ?').get(id)) {
-      return { status: 404 as const, error: 'Cost center not found.' };
-    }
+    const current = db.prepare('SELECT * FROM cost_centers WHERE id=?').get(id) as Record<string, unknown> | undefined;
+    if (!current) return { status: 404 as const, error: 'Cost center not found.' };
+    checkMappingRevision('cost center', current, req.body?.expectedRevision);
     if (departmentId !== null && !db.prepare('SELECT id FROM departments WHERE id = ?').get(departmentId)) {
       return { status: 404 as const, error: 'Selected department not found.' };
     }
@@ -8212,10 +8235,11 @@ apiRouter.delete('/organization/cost-centers/:id', requireAuth, requireRole('Sys
     return;
   }
   const result = db.transaction(() => {
-    const existing = db.prepare('SELECT id, code, name FROM cost_centers WHERE id = ?').get(id) as
+    const existing = db.prepare('SELECT * FROM cost_centers WHERE id = ?').get(id) as
       | { id: number; code: string; name: string }
       | undefined;
     if (!existing) return { status: 404 as const, error: 'Cost center not found.' };
+    checkMappingRevision('cost center', existing, req.body?.expectedRevision);
     const lockErr = lockedDeletionError('cost_center', id);
     if (lockErr) return { status: 409 as const, error: lockErr };
     db.prepare('UPDATE account_codes SET cost_center_id = NULL WHERE cost_center_id = ?').run(id);

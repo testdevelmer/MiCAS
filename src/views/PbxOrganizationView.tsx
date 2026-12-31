@@ -115,6 +115,8 @@ export interface OrgData {
   sites: Array<{ id: number; name: string; site_code: string; home_area_code: string; timezone: string }>;
   departments: Array<{
     id: number;
+    revision?: string;
+    cost_center_count?: number;
     site_id: number;
     name: string;
     division: string;
@@ -160,6 +162,7 @@ export interface OrgData {
   }>;
   costCenters?: Array<{
     id: number;
+    revision?: string;
     code: string;
     name: string;
     department_id?: number | null;
@@ -257,7 +260,7 @@ function useMappingDraft<Row extends { id: number; revision?: string }, Form ext
 }
 
 function DirectoryFeedback({ message, reload, kind, busy }: {
-  message: string; reload?: () => void; kind: 'employee' | 'extension' | 'trunk group' | 'trunk' | 'account code'; busy: boolean;
+  message: string; reload?: () => void; kind: 'department' | 'cost center' | 'employee' | 'extension' | 'trunk group' | 'trunk' | 'account code'; busy: boolean;
 }) {
   const feedback = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -355,10 +358,13 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   const [deptDivision, setDeptDivision] = useState('Operations');
   const [deptManager, setDeptManager] = useState('');
   const [deptCostCenter, setDeptCostCenter] = useState('');
-  const [editingDeptId, setEditingDeptId] = useState<number | null>(null);
+  const [savedEditDept, setSavedEditDept] = useState<OrgData['departments'][number] | null>(null);
+  const editingDeptId = savedEditDept?.id ?? null;
+  const multipleCenters = (savedEditDept?.cost_center_count ?? 0) > 1;
   const [confirmDeleteDeptId, setConfirmDeleteDeptId] = useState<number | null>(null);
 
-  const [editingCostCenterId, setEditingCostCenterId] = useState<number | null>(null);
+  const [savedEditCc, setSavedEditCc] = useState<NonNullable<OrgData['costCenters']>[number] | null>(null);
+  const editingCostCenterId = savedEditCc?.id ?? null;
   const [confirmDeleteCcId, setConfirmDeleteCcId] = useState<number | null>(null);
   const [savingCostCenter, setSavingCostCenter] = useState(false);
   const [ccForm, setCcForm] = useState({
@@ -521,6 +527,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   const { id: editingTrunkId, form: trunkForm, setForm: setTrunkForm } = trunkDraft;
   const [savingTrunk, setSavingTrunk] = useState(false);
   const [confirmDeleteTrunkId, setConfirmDeleteTrunkId] = useState<number | null>(null);
+  const [confirmRerate, setConfirmRerate] = useState(false);
   const [reratingCalls, setReratingCalls] = useState(false);
 
   // Project & Account Codes CRUD state
@@ -612,35 +619,26 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     )
   );
 
-  const savedEditDept = editingDeptId !== null ? orgData?.departments.find((d) => d.id === editingDeptId) ?? null : null;
-  const deptEditDirty = Boolean(
-    canManageInfra &&
-    mode === 'organization' &&
-    savedEditDept &&
-    (
-      deptName !== savedEditDept.name ||
-      deptDivision !== savedEditDept.division ||
-      deptManager !== (savedEditDept.manager_name ?? '') ||
-      deptCostCenter !== (savedEditDept.cost_center_code ?? '') ||
-      deptSiteId !== String(savedEditDept.site_id)
-    )
+  const latestDept = savedEditDept && orgData?.departments.find(row => row.id === savedEditDept.id);
+  const latestCc = savedEditCc && orgData?.costCenters?.find(row => row.id === savedEditCc.id);
+  const deptChanged = !!savedEditDept && (!latestDept || savedEditDept.revision !== latestDept.revision);
+  const ccChanged = !!savedEditCc && (!latestCc || savedEditCc.revision !== latestCc.revision);
+  const deptEditDirty = canManageInfra && mode === 'organization' && (
+    deptName !== (savedEditDept?.name ?? '') ||
+    deptDivision !== (savedEditDept?.division ?? 'Operations') ||
+    deptManager !== (savedEditDept?.manager_name ?? '') ||
+    deptCostCenter !== (savedEditDept?.cost_center_code ?? '') ||
+    deptSiteId !== String(savedEditDept?.site_id ?? orgData?.sites[0]?.id ?? '')
   );
-
-  const savedEditCc = editingCostCenterId !== null ? orgData?.costCenters?.find((c) => c.id === editingCostCenterId) ?? null : null;
-  const ccEditDirty = Boolean(
-    canManageInfra &&
-    mode === 'organization' &&
-    savedEditCc &&
-    (
-      ccForm.code !== savedEditCc.code ||
-      ccForm.name !== savedEditCc.name ||
-      ccForm.departmentId !== (savedEditCc.department_id != null ? String(savedEditCc.department_id) : '')
-    )
+  const ccEditDirty = canManageAccountCodes && mode === 'organization' && (
+    ccForm.code !== (savedEditCc?.code ?? '') || ccForm.name !== (savedEditCc?.name ?? '') ||
+    ccForm.departmentId !== String(savedEditCc?.department_id ?? '')
   );
 
   const [assigning, setAssigning] = useState(false);
   const mappingBusy = savingTrunkGroup || savingTrunk || savingAccountCode || assigning || reratingCalls;
-  const directoryBusy = mappingBusy || savingEmployee || savingExt || importing || deletingKey !== null || loadingTopology;
+  const directoryBusy = savingDept || savingCostCenter || mappingBusy || savingEmployee || savingExt || importing || deletingKey !== null || loadingTopology;
+  const routingDirty = (showTrunkGroupForm && groupDraft.dirty) || trunkDraft.dirty;
   const latestEmployee = originalEmployee && orgData?.employees.find(e => e.id === originalEmployee.id);
   const latestExtension = originalExtension && orgData?.extensions.find(e => e.id === originalExtension.id);
   const employeeChanged = !!originalEmployee && (!latestEmployee || latestEmployee.revision !== originalEmployee.revision);
@@ -720,6 +718,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       if (signal.aborted) return;
       const previousOrgData = orgDataRef.current;
       // A confirmation is only valid for the rows displayed when it opened.
+      setConfirmDeleteDeptId(null);
+      setConfirmDeleteCcId(null);
       setConfirmDeleteEmployeeId(null);
       setConfirmDeleteExtId(null);
       setConfirmDeleteTgId(null);
@@ -1038,7 +1038,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   }
 
   function resetDepartmentForm() {
-    setEditingDeptId(null);
+    setSavedEditDept(null);
     setDeptSiteId(orgData?.sites[0] ? String(orgData.sites[0].id) : '');
     setDeptName('');
     setDeptDivision('Operations');
@@ -1047,7 +1047,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   }
 
   function startEditDepartment(d: OrgData['departments'][number]) {
-    setEditingDeptId(d.id);
+    setErrorMsg('');
+    setSavedEditDept(d);
     setConfirmDeleteDeptId(null);
     setDeptSiteId(String(d.site_id || orgData?.sites[0]?.id || ''));
     setDeptName(d.name);
@@ -1058,7 +1059,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
 
   async function handleSaveDepartment(e: FormEvent) {
     e.preventDefault();
-    if (savingDept) return;
+    if (directoryBusy || deptChanged) return;
     setErrorMsg('');
     setNotice('');
     setSavingDept(true);
@@ -1068,7 +1069,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
         name: deptName.trim(),
         division: deptDivision.trim(),
         managerName: deptManager.trim(),
-        costCenterCode: deptCostCenter.trim(),
+        costCenterCode: multipleCenters ? undefined : deptCostCenter.trim(),
+        expectedRevision: savedEditDept?.revision,
       };
       if (editingDeptId) {
         await apiFetch(`/api/v1/organization/departments/${editingDeptId}`, {
@@ -1088,38 +1090,44 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       resetDepartmentForm();
       await loadAll();
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to save department.');
+      if (!mountedRef.current) return;
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save department.');
+      if (editingDeptId && err instanceof ApiError && [404, 409].includes(err.status)) await loadAll();
     } finally {
       if (mountedRef.current) setSavingDept(false);
     }
   }
 
   async function handleDeleteDepartment(id: number, name: string) {
-    if (deletingKey !== null) return;
+    if (directoryBusy || (editingDeptId === id && deptEditDirty)) return;
     setErrorMsg('');
     setNotice('');
     setDeletingKey(`dept:${id}`);
     try {
-      await apiFetch(`/api/v1/organization/departments/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/v1/organization/departments/${id}`, { method: 'DELETE',
+        body: JSON.stringify({ expectedRevision: orgData?.departments?.find(row => row.id === id)?.revision }) });
       if (!mountedRef.current) return;
       setConfirmDeleteDeptId(null);
       if (editingDeptId === id) resetDepartmentForm();
       setNotice(`Removed department "${name}".`);
       await loadAll();
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to delete department.');
+      if (!mountedRef.current) return;
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete department.');
+      if (err instanceof ApiError && [404, 409].includes(err.status)) await loadAll();
     } finally {
       if (mountedRef.current) setDeletingKey(null);
     }
   }
 
   function resetCostCenterForm() {
-    setEditingCostCenterId(null);
+    setSavedEditCc(null);
     setCcForm({ code: '', name: '', departmentId: '' });
   }
 
   function startEditCostCenter(cc: NonNullable<OrgData['costCenters']>[number]) {
-    setEditingCostCenterId(cc.id);
+    setErrorMsg('');
+    setSavedEditCc(cc);
     setConfirmDeleteCcId(null);
     setCcForm({
       code: cc.code,
@@ -1131,12 +1139,14 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   async function handleSaveCostCenter(e: FormEvent) {
     e.preventDefault();
     if (savingCostCenter) return;
+    if (directoryBusy || ccChanged) return;
     setErrorMsg('');
     setNotice('');
     setSavingCostCenter(true);
     try {
       const payload = {
         code: ccForm.code.trim().toUpperCase(),
+        expectedRevision: savedEditCc?.revision,
         name: ccForm.name.trim(),
         departmentId: ccForm.departmentId ? Number(ccForm.departmentId) : null,
       };
@@ -1158,26 +1168,31 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       resetCostCenterForm();
       await loadAll();
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to save cost center.');
+      if (!mountedRef.current) return;
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save cost center.');
+      if (editingCostCenterId && err instanceof ApiError && [404, 409].includes(err.status)) await loadAll();
     } finally {
       if (mountedRef.current) setSavingCostCenter(false);
     }
   }
 
   async function handleDeleteCostCenter(id: number, code: string) {
-    if (deletingKey !== null) return;
+    if (directoryBusy || (editingCostCenterId === id && ccEditDirty)) return;
     setErrorMsg('');
     setNotice('');
     setDeletingKey(`cc:${id}`);
     try {
-      await apiFetch(`/api/v1/organization/cost-centers/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/v1/organization/cost-centers/${id}`, { method: 'DELETE',
+        body: JSON.stringify({ expectedRevision: orgData?.costCenters?.find(row => row.id === id)?.revision }) });
       if (!mountedRef.current) return;
       setConfirmDeleteCcId(null);
       if (editingCostCenterId === id) resetCostCenterForm();
       setNotice(`Removed cost center ${code}.`);
       await loadAll();
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to delete cost center.');
+      if (!mountedRef.current) return;
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete cost center.');
+      if (err instanceof ApiError && [404, 409].includes(err.status)) await loadAll();
     } finally {
       if (mountedRef.current) setDeletingKey(null);
     }
@@ -1678,6 +1693,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
 
   async function handleRerateOpenCallsForTrunks() {
     if (directoryBusy) return;
+    if (routingDirty) return;
+    setConfirmRerate(false);
     setErrorMsg('');
     setNotice('');
     setReratingCalls(true);
@@ -2168,6 +2185,17 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           {errorMsg}
         </div>
       )}
+
+      <Modal open={confirmRerate} onClose={() => setConfirmRerate(false)}
+        ariaLabelledBy="confirm-trunk-rerate" size="sm" panelClassName="p-5 space-y-4">
+        <h2 id="confirm-trunk-rerate" className="font-semibold">Re-rate all open calls?</h2>
+        <p className="text-sm app-muted">This uses saved trunk mappings across all sites and can add or remove charges in every open billing period. Locked periods stay unchanged.</p>
+        <div className="flex flex-wrap justify-end gap-2 text-xs">
+          <button type="button" autoFocus className="glass-btn-secondary px-3 py-2" onClick={() => setConfirmRerate(false)}>Cancel</button>
+          <button type="button" className="glass-btn-primary px-3 py-2" disabled={directoryBusy || routingDirty}
+            onClick={handleRerateOpenCallsForTrunks}>Re-rate all open calls</button>
+        </div>
+      </Modal>
 
       <Modal open={!!discardDraft} onClose={() => setDiscardDraft(null)}
         ariaLabelledBy="directory-discard-title" size="sm" panelClassName="p-5 space-y-4">
@@ -3075,7 +3103,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                             <tr key={d.id} className="hover:bg-[var(--glass-hover)]">
                               <td className="px-4 py-2 font-medium">{d.name}</td>
                               <td className="px-4 py-2 text-slate-600 dark:text-slate-400">{d.division}</td>
-                              <td className="px-4 py-2 font-mono">{d.cost_center_code || '—'}</td>
+                              <td className="px-4 py-2 font-mono">{(d.cost_center_count ?? 0) > 1 ? `${d.cost_center_count} centers` : d.cost_center_code || '—'}</td>
                               <td className="px-4 py-2">{d.site_name || '—'}</td>
                               {canManageInfra && (
                                 <td className="px-4 py-2 text-right whitespace-nowrap">
@@ -3083,7 +3111,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                     <span className="inline-flex items-center gap-1.5">
                                       <button
                                         type="button"
-                                        disabled={deletingKey !== null}
+                                        disabled={directoryBusy || (editingDeptId === d.id && deptEditDirty)}
                                         onClick={() => handleDeleteDepartment(d.id, d.name)}
                                         className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
                                       >
@@ -3103,7 +3131,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                         type="button"
                                         title="Edit Department"
                                         aria-label={`Edit department ${d.name}`}
-                                        onClick={() => startEditDepartment(d)}
+                                        disabled={directoryBusy}
+                                        onClick={() => replaceDraft('department edits', deptEditDirty, () => startEditDepartment(d))}
                                         className="glass-btn-secondary p-1 rounded-[8px] text-slate-700 dark:text-slate-200"
                                       >
                                         <Pencil className="w-3 h-3" aria-hidden="true" />
@@ -3112,6 +3141,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                         type="button"
                                         title="Delete Department"
                                         aria-label={`Delete department ${d.name}`}
+                                        disabled={directoryBusy || (editingDeptId === d.id && deptEditDirty)}
                                         onClick={() => setConfirmDeleteDeptId(d.id)}
                                         className="glass-btn-secondary p-1 rounded-[8px] text-red-600 dark:text-red-400"
                                       >
@@ -3128,64 +3158,71 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                     </table>
                   </div>
                   {canManageInfra && (
-                    <form onSubmit={handleSaveDepartment} className="p-3 border-t border-[var(--glass-line)] glass-subsurface space-y-2 text-xs">
-                      {editingDeptId && (
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-slate-800 dark:text-slate-200">
-                            Editing Department: {deptName}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={resetDepartmentForm}
-                            className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+                    <form onSubmit={handleSaveDepartment} className="p-3 border-t border-[var(--glass-line)] glass-subsurface text-xs">
+                      {deptChanged && <DirectoryFeedback kind="department" busy={directoryBusy}
+                        message={latestDept ? 'Saved values changed. Your draft is still here.' : 'This department was deleted. Copy your changes before canceling.'}
+                        reload={latestDept ? () => replaceDraft('department edits', deptEditDirty, () => startEditDepartment(latestDept)) : undefined} />}
+                      <fieldset disabled={directoryBusy} className="min-w-0 space-y-2">
+                        {editingDeptId && (
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold text-slate-800 dark:text-slate-200">
+                              Editing Department: {deptName}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => replaceDraft('department edits', deptEditDirty, resetDepartmentForm)}
+                              className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+                            >
+                              Cancel Edit
+                            </button>
+                          </div>
+                        )}
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                          <select
+                            aria-label="Department site"
+                            value={deptSiteId}
+                            onChange={(e) => setDeptSiteId(e.target.value)}
+                            className="glass-input px-2 py-1.5 rounded-[11px]"
                           >
-                            Cancel Edit
+                            {orgData.sites.map((s) => (
+                              <option key={s.id} value={String(s.id)}>
+                                {s.site_code}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="text"
+                            required
+                            aria-label="Department name"
+                            placeholder="Dept Name"
+                            value={deptName}
+                            onChange={(e) => setDeptName(e.target.value)}
+                            className="glass-input px-2 py-1.5 rounded-[11px]"
+                          />
+                          <input
+                            type="text"
+                            required
+                            aria-label="Division"
+                            placeholder="Division"
+                            value={deptDivision}
+                            onChange={(e) => setDeptDivision(e.target.value)}
+                            className="glass-input px-2 py-1.5 rounded-[11px]"
+                          />
+                          <input
+                            type="text"
+                            aria-label="Department cost center"
+                            disabled={multipleCenters}
+                            placeholder={multipleCenters ? 'Multiple centers' : 'Cost Center (CC-10)'}
+                            value={multipleCenters ? '' : deptCostCenter}
+                            onChange={(e) => setDeptCostCenter(e.target.value.toUpperCase())}
+                            className="glass-input px-2 py-1.5 rounded-[11px] font-mono uppercase"
+                          />
+                          <button type="submit" disabled={deptChanged} className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-50">
+                            {savingDept ? 'Saving…' : editingDeptId ? 'Save Dept' : 'Add Dept'}
                           </button>
                         </div>
-                      )}
-                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                        <select
-                          aria-label="Department site"
-                          value={deptSiteId}
-                          onChange={(e) => setDeptSiteId(e.target.value)}
-                          className="glass-input px-2 py-1.5 rounded-[11px]"
-                        >
-                          {orgData.sites.map((s) => (
-                            <option key={s.id} value={String(s.id)}>
-                              {s.site_code}
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          type="text"
-                          required
-                          aria-label="Department name"
-                          placeholder="Dept Name"
-                          value={deptName}
-                          onChange={(e) => setDeptName(e.target.value)}
-                          className="glass-input px-2 py-1.5 rounded-[11px]"
-                        />
-                        <input
-                          type="text"
-                          required
-                          aria-label="Division"
-                          placeholder="Division"
-                          value={deptDivision}
-                          onChange={(e) => setDeptDivision(e.target.value)}
-                          className="glass-input px-2 py-1.5 rounded-[11px]"
-                        />
-                        <input
-                          type="text"
-                          aria-label="Department cost center"
-                          placeholder="Cost Center (CC-10)"
-                          value={deptCostCenter}
-                          onChange={(e) => setDeptCostCenter(e.target.value.toUpperCase())}
-                          className="glass-input px-2 py-1.5 rounded-[11px] font-mono uppercase"
-                        />
-                        <button type="submit" disabled={savingDept} className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-50">
-                          {savingDept ? 'Saving…' : editingDeptId ? 'Save Dept' : 'Add Dept'}
-                        </button>
-                      </div>
+                        {multipleCenters && <p className="text-muted">This department has multiple cost centers. Manage each link under Cost Centers.</p>}
+                      </fieldset>
                     </form>
                   )}
                 </div>
@@ -3233,7 +3270,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                   <span className="inline-flex items-center gap-1.5">
                                     <button
                                       type="button"
-                                      disabled={deletingKey !== null}
+                                      disabled={directoryBusy || (editingCostCenterId === cc.id && ccEditDirty)}
                                       onClick={() => handleDeleteCostCenter(cc.id, cc.code)}
                                       className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
                                     >
@@ -3253,7 +3290,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                       type="button"
                                       title="Edit Cost Center"
                                       aria-label={`Edit cost center ${cc.code}`}
-                                      onClick={() => startEditCostCenter(cc)}
+                                      disabled={directoryBusy}
+                                      onClick={() => replaceDraft('cost center edits', ccEditDirty, () => startEditCostCenter(cc))}
                                       className="glass-btn-secondary p-1 rounded-[8px] text-slate-700 dark:text-slate-200"
                                     >
                                       <Pencil className="w-3 h-3" aria-hidden="true" />
@@ -3262,6 +3300,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                       type="button"
                                       title="Delete Cost Center"
                                       aria-label={`Delete cost center ${cc.code}`}
+                                      disabled={directoryBusy || (editingCostCenterId === cc.id && ccEditDirty)}
                                       onClick={() => setConfirmDeleteCcId(cc.id)}
                                       className="glass-btn-secondary p-1 rounded-[8px] text-red-600 dark:text-red-400"
                                     >
@@ -3278,61 +3317,66 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                   </table>
                 </div>
                 {canManageAccountCodes && (
-                  <form onSubmit={handleSaveCostCenter} className="p-3 border-t border-[var(--glass-line)] glass-subsurface space-y-2 text-xs">
-                    {editingCostCenterId && (
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-slate-800 dark:text-slate-200">
-                          Editing Cost Center: {ccForm.code}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={resetCostCenterForm}
-                          className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+                  <form onSubmit={handleSaveCostCenter} className="p-3 border-t border-[var(--glass-line)] glass-subsurface text-xs">
+                    {ccChanged && <DirectoryFeedback kind="cost center" busy={directoryBusy}
+                      message={latestCc ? 'Saved values changed. Your draft is still here.' : 'This cost center was deleted. Copy your changes before canceling.'}
+                      reload={latestCc ? () => replaceDraft('cost center edits', ccEditDirty, () => startEditCostCenter(latestCc)) : undefined} />}
+                    <fieldset disabled={directoryBusy} className="min-w-0 space-y-2">
+                      {editingCostCenterId && (
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                            Editing Cost Center: {ccForm.code}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => replaceDraft('cost center edits', ccEditDirty, resetCostCenterForm)}
+                            className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+                          >
+                            Cancel Edit
+                          </button>
+                        </div>
+                      )}
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                        <input
+                          type="text"
+                          required
+                          aria-label="Cost center code"
+                          placeholder="Code (e.g. CC-100)"
+                          value={ccForm.code}
+                          onChange={(e) => setCcForm({ ...ccForm, code: e.target.value.toUpperCase() })}
+                          className="glass-input sm:col-span-3 px-2.5 py-1.5 rounded-[11px] font-mono uppercase"
+                        />
+                        <input
+                          type="text"
+                          required
+                          aria-label="Cost center name"
+                          placeholder="Cost Center Name"
+                          value={ccForm.name}
+                          onChange={(e) => setCcForm({ ...ccForm, name: e.target.value })}
+                          className="glass-input sm:col-span-4 px-2.5 py-1.5 rounded-[11px]"
+                        />
+                        <select
+                          aria-label="Linked department"
+                          value={ccForm.departmentId}
+                          onChange={(e) => setCcForm({ ...ccForm, departmentId: e.target.value })}
+                          className="glass-input sm:col-span-3 px-2.5 py-1.5 rounded-[11px]"
                         >
-                          Cancel Edit
+                          <option value="">No Department Link</option>
+                          {orgData.departments.map((d) => (
+                            <option key={d.id} value={String(d.id)}>
+                              {d.name} ({d.division})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="submit"
+                          disabled={ccChanged}
+                          className="glass-btn-primary sm:col-span-2 px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
+                        >
+                          {savingCostCenter ? 'Saving...' : editingCostCenterId ? 'Save Center' : 'Add Center'}
                         </button>
                       </div>
-                    )}
-                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                      <input
-                        type="text"
-                        required
-                        aria-label="Cost center code"
-                        placeholder="Code (e.g. CC-100)"
-                        value={ccForm.code}
-                        onChange={(e) => setCcForm({ ...ccForm, code: e.target.value.toUpperCase() })}
-                        className="glass-input sm:col-span-3 px-2.5 py-1.5 rounded-[11px] font-mono uppercase"
-                      />
-                      <input
-                        type="text"
-                        required
-                        aria-label="Cost center name"
-                        placeholder="Cost Center Name"
-                        value={ccForm.name}
-                        onChange={(e) => setCcForm({ ...ccForm, name: e.target.value })}
-                        className="glass-input sm:col-span-4 px-2.5 py-1.5 rounded-[11px]"
-                      />
-                      <select
-                        aria-label="Linked department"
-                        value={ccForm.departmentId}
-                        onChange={(e) => setCcForm({ ...ccForm, departmentId: e.target.value })}
-                        className="glass-input sm:col-span-3 px-2.5 py-1.5 rounded-[11px]"
-                      >
-                        <option value="">No Department Link</option>
-                        {orgData.departments.map((d) => (
-                          <option key={d.id} value={String(d.id)}>
-                            {d.name} ({d.division})
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="submit"
-                        disabled={savingCostCenter}
-                        className="glass-btn-primary sm:col-span-2 px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
-                      >
-                        {savingCostCenter ? 'Saving...' : editingCostCenterId ? 'Save Center' : 'Add Center'}
-                      </button>
-                    </div>
+                    </fieldset>
                   </form>
                 )}
               </div>
@@ -4117,13 +4161,15 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                     <p className="text-xs text-slate-600 dark:text-slate-400">
                       Map inter-PBX links as private and provider trunks as public. Extension calls are free. Calls routed from a private trunk to a public trunk use the outgoing carrier tariff.
                     </p>
+                    {routingDirty && canAssignTariffs && <p role="status" className="text-xs text-muted">Save or discard trunk edits before re-rating.</p>}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {canAssignTariffs && (
                       <button
                         type="button"
-                        disabled={reratingCalls}
-                        onClick={handleRerateOpenCallsForTrunks}
+                        disabled={directoryBusy || routingDirty}
+                        aria-haspopup="dialog"
+                        onClick={() => setConfirmRerate(true)}
                         className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-medium disabled:opacity-60"
                       >
                         <RefreshCw aria-hidden="true" className={`w-3.5 h-3.5 ${reratingCalls ? 'animate-spin' : ''}`} />

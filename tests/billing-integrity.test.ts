@@ -1213,3 +1213,96 @@ it('reclassifies legacy transit only after trunk mapping and explicit open-perio
     expect(read(b.logicalCallId!)).toEqual(before);
   }
 });
+
+it('reverses and restores carrier billing after the incoming trunk mapping is corrected', async () => {
+  mapNecAndCarrier();
+  const id = captureLeg(viaCarrier).logicalCallId!;
+  const read = () => db.prepare('SELECT * FROM logical_calls WHERE id=?').get(id);
+  expect(read()).toMatchObject({ direction: 'OUTBOUND', extension_number: '5501', subscriber_charge_centavos: 207 });
+  db.exec("UPDATE trunk_groups SET trunk_type='public' WHERE group_code='T3'");
+  await request('/rating/rerate', { periodId: period });
+  expect(read()).toMatchObject({ direction: 'TRANSIT', billing_status: 'FREE', subscriber_charge_centavos: 0,
+    extension_number: null, employee_id: null, department_id: null, tax_centavos: 0 });
+  db.exec("UPDATE trunk_groups SET trunk_type='private' WHERE group_code='T3'");
+  await request('/rating/rerate', { periodId: period });
+  expect(read()).toMatchObject({ direction: 'OUTBOUND', extension_number: '5501', subscriber_charge_centavos: 207 });
+});
+
+it('recovers a public tariff from a mistaken tie mapping without charging private extension pairs', async () => {
+  mapNecAndCarrier();
+  db.exec("UPDATE trunk_groups SET trunk_type='private' WHERE group_code='T001'");
+  const id = captureLeg({ dialed_digits: '84226888' }).logicalCallId!;
+  const other = captureLeg({ dialed_digits: '1001 5501', call_identifier: 'A0010043' }).logicalCallId!;
+  const read = (key: number) => db.prepare('SELECT * FROM logical_calls WHERE id=?').get(key);
+  expect(read(id)).toMatchObject({ direction: 'PRIVATE_TRUNK', billable_duration_sec: 0 });
+  db.exec("UPDATE trunk_groups SET trunk_type='public' WHERE group_code='T001'");
+  await request('/rating/rerate', { periodId: period });
+  expect(read(id)).toMatchObject({ direction: 'OUTBOUND', normalized_number: '84226888', destination_type: 'LOCAL',
+    billable_duration_sec: 90, subscriber_charge_centavos: 207, tax_centavos: 25 });
+  expect(read(other)).toMatchObject({ direction: 'PRIVATE_TRUNK', billable_duration_sec: 0, subscriber_charge_centavos: 0 });
+});
+
+it('preserves named centers and rejects ambiguous or stale department and center writes', async () => {
+  const directory = () => request('/organization');
+  const change = (path: string, body: object, method = 'PUT') => fetch(base + '/organization/' + path, {
+    method, headers: { Authorization: 'Bearer ' + admin, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }).then(res => res.status);
+  const add = db.prepare('INSERT INTO cost_centers(code,name,department_id) VALUES (?,?,?)');
+  const center = add.run('HQ', 'Operations HQ', dept).lastInsertRowid;
+  const path = 'departments/' + dept;
+  const ccPath = 'cost-centers/' + center;
+  const current = async () => (await directory()).departments.find((row: { id: number }) => row.id === dept);
+  const initial = await current();
+  const form = { siteId: site, division: 'East', name: 'New name', costCenterCode: 'HQ', expectedRevision: initial.revision };
+  expect(await change(path, form)).toBe(200);
+  expect(await change(path, { ...form, name: 'Stale' })).toBe(409);
+  expect(await change(path, form, 'DELETE')).toBe(409);
+  const latest = await current();
+  const cc = (await directory()).costCenters.find((row: { id: number }) => row.id === center);
+  expect(cc.name).toBe('Operations HQ');
+  add.run('WH', 'Warehouse', dept);
+  expect(await change(path, { ...form, expectedRevision: latest.revision })).toBe(409);
+  const multiple = await current();
+  expect(multiple.cost_center_count).toBe(2);
+  for (const code of ['', 'OTHER', 'WH']) {
+    expect(await change(path, { ...form, costCenterCode: code, expectedRevision: multiple.revision })).toBe(409);
+  }
+  expect((await current()).cost_center_count).toBe(2);
+  expect(await change(path, { ...form, expectedRevision: multiple.revision, costCenterCode: undefined })).toBe(200);
+  const edit = { code: 'HQ', name: 'Current name', departmentId: dept, expectedRevision: cc.revision };
+  expect(await change(ccPath, edit)).toBe(200);
+  expect(await change(ccPath, { ...edit, name: 'Stale' })).toBe(409);
+  expect(await change(ccPath, edit, 'DELETE')).toBe(409);
+  expect(db.prepare('SELECT name FROM cost_centers WHERE department_id=? ORDER BY id').pluck().all(dept))
+    .toEqual(['Current name', 'Warehouse']);
+});
+
+it('discovers both trunk endpoints once per logical call and keeps department and date filters', async () => {
+  const id = captureLeg(viaCarrier).logicalCallId!;
+  const exceptions = '/calls/exceptions?view=unknown_trunks';
+  const rows = (await request(exceptions)).items;
+  expect(rows).toHaveLength(2);
+  for (const identifier of ['T3', 'T001']) {
+    expect(rows).toContainEqual(expect.objectContaining({ identifier, callCount: 1, pbxId: pbx }));
+    expect((await request('/organization')).unmappedTrunks).toContainEqual(
+      expect.objectContaining({ trunk_identifier: identifier, call_count: 1, pbx_id: pbx }));
+  }
+  expect((await request(exceptions, undefined, supervisor)).total).toBe(0);
+  db.prepare('UPDATE logical_calls SET department_id=? WHERE id=?').run(dept, id);
+  expect((await request(exceptions + '&search=t3', undefined, supervisor)).total).toBe(1);
+  expect((await request(exceptions + '&endDate=2026-02-27')).total).toBe(0);
+  mapNecAndCarrier();
+  expect((await request(exceptions)).total).toBe(0);
+  expect((await request('/organization')).unmappedTrunks).toHaveLength(0);
+});
+
+it('shows the same extension and destination on the dashboard and preserves the captured route', async () => {
+  mapNecAndCarrier();
+  const carrier = captureLeg(viaCarrier);
+  const station = captureLeg({ ...viaTie, call_identifier: 'A0010043' });
+  const { recentCalls } = await request('/dashboard/summary');
+  expect(recentCalls).toContainEqual(expect.objectContaining({ id: carrier.logicalCallId,
+    callingParty: 'T3', calledParty: 'T001', displayFrom: '5501', displayTo: '84226888', billingStatus: 'RATED' }));
+  expect(recentCalls).toContainEqual(expect.objectContaining({ id: station.logicalCallId,
+    callingParty: 'T3', calledParty: '2301', displayFrom: '5501', displayTo: '2301', billingStatus: 'FREE' }));
+});

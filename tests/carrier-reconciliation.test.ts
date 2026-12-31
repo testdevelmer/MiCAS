@@ -788,3 +788,18 @@ it('keeps paging and exports on the reviewed version until a refresh', async () 
     expect(await latest.text()).toContain('Changed');
   }
 });
+
+it('uses the remote extension to resolve simultaneous calls sharing the same trunk pair', async () => {
+  for (const ext of ['5501', '5502']) {
+    const id = insertCall({ key: ext, startedAt: '2026-11-01T10:00:00Z', calledParty: '84226888',
+      durationSec: 20, baseCostCentavos: 300, subscriberChargeCentavos: 400, extensionNumber: ext, destinationType: 'LOCAL' });
+    db.prepare("UPDATE logical_calls SET calling_party='T3', called_party='T001', trunk_identifier='T001' WHERE id=?").run(id);
+  }
+  const url = await reconcileLines([
+    '2026-11-01 10:00,84226888,20,3.00,Second,5502,T001',
+    '2026-11-01 10:00,84226888,20,3.00,First,5501,T001',
+  ]);
+  const { items } = await (await fetch(url + '/items', { headers: reviewHeaders() })).json();
+  expect(items).toContainEqual(expect.objectContaining({ carrier_ref: 'Second', smdr_extension: '5502' }));
+  expect(items).toContainEqual(expect.objectContaining({ carrier_ref: 'First', smdr_extension: '5501' }));
+});

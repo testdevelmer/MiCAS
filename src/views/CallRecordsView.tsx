@@ -1050,6 +1050,7 @@ export function CallRecordsView({
     return sortDir === 'asc' ? 'ascending' : 'descending';
   }
 
+  const focusMappedResults = useRef(false);
   const exceptionResultsRef = useRef<HTMLHeadingElement>(null);
   function filterExceptionGroup({ pbxId, extensionNumber }: UnknownExtensionSummaryItem) {
     setExceptionGroup({ pbxId, extensionNumber });
@@ -1057,6 +1058,11 @@ export function CallRecordsView({
   }
 
   const pendingExceptions = loading || search !== debouncedSearch;
+  useEffect(() => {
+    if (!focusMappedResults.current || mapping || pendingExceptions) return;
+    focusMappedResults.current = false;
+    if (document.activeElement === document.body) exceptionResultsRef.current?.focus();
+  }, [mapping, pendingExceptions]);
   const hasExceptionFilters = Boolean(search || startDate || endDate || overrideSiteId);
   const scopeTotals = directionSummary[direction as keyof CallDirectionSummary] ?? EMPTY_BUCKET;
   const scopeTotalWithTax = scopeTotals.subscriberChargeCentavos + scopeTotals.taxCentavos;
@@ -1996,6 +2002,7 @@ export function CallRecordsView({
 
       {mapping && (
         <ResolveDirectoryEntry target={mapping} onClose={() => setMapping(null)} onSaved={(message) => {
+          focusMappedResults.current = true;
           setMapping(null);
           toast.success(message);
           void loadExceptions();
@@ -2165,7 +2172,8 @@ export function CallRecordsView({
                             {grp.extensionNumber}
                           </button>
                           {canEditOrganization && (
-                            <button type="button" disabled={loading} className="glass-btn-secondary ml-2 px-2 py-1 font-sans"
+                            <button type="button" aria-haspopup="dialog" aria-label={`Assign extension ${grp.extensionNumber} on ${grp.pbxName}`}
+                              disabled={loading} className="glass-btn-secondary ml-2 px-2 py-1 font-sans"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setMapping({ kind: 'extension', ...grp, identifier: grp.extensionNumber });
@@ -2213,7 +2221,7 @@ export function CallRecordsView({
           <div className="glass-panel overflow-hidden">
             {!isExtensionView ? (
               <div tabIndex={0} role="region" aria-label={isTrunkView ? 'Unmapped trunks table' : 'Unmapped account codes table'} className="overflow-x-auto">
-                <h2 className="px-4 py-3 text-sm font-semibold">{isTrunkView ? 'Unmapped trunks by PBX' : 'Unmapped account codes'}</h2>
+                <h2 ref={exceptionResultsRef} tabIndex={-1} className="px-4 py-3 text-sm font-semibold scroll-mt-24">{isTrunkView ? 'Unmapped trunks by PBX' : 'Unmapped account codes'}</h2>
                 <table className="w-full text-xs whitespace-nowrap text-left">
                   <thead className="glass-subsurface text-muted"><tr>
                     <th className="p-3">{isTrunkView ? 'Trunk' : 'Account code'}</th>
@@ -2225,7 +2233,7 @@ export function CallRecordsView({
                   </tr></thead>
                   <tbody className="divide-y divide-[var(--glass-line)]">
                     {pendingExceptions || !unknownIdentifiers.length ? (
-                      <tr><td colSpan={6} className="text-center p-6 text-muted">
+                      <tr><td colSpan={4 + Number(isTrunkView) + Number(canMap)} className="text-center p-6 text-muted">
                         {pendingExceptions ? 'Loading…' : errorMsg ? 'Data unavailable' : 'No unknown identifiers in this range.'}
                       </td></tr>
                     ) : unknownIdentifiers.map((row) => (
@@ -2237,6 +2245,8 @@ export function CallRecordsView({
                         <td className="p-3">{formatTimestamp(row.lastSeenAt)}</td>
                         {canMap && <td className="p-3 text-right">
                           <button type="button" className="glass-btn-secondary px-3 py-1.5"
+                            aria-haspopup="dialog"
+                            aria-label={`Add to Organization · ${isTrunkView ? 'trunk' : 'account code'} ${row.identifier}${row.pbxName ? ' on ' + row.pbxName : ''}`}
                             onClick={() => setMapping(isTrunkView
                               ? { kind: 'trunk', identifier: row.identifier, pbxId: row.pbxId!, pbxName: row.pbxName! }
                               : { kind: 'account code', identifier: row.identifier })}>
@@ -2305,7 +2315,8 @@ export function CallRecordsView({
                         <td className="px-4 py-2.5 font-mono font-semibold text-slate-900 dark:text-slate-100">
                           {c.resolved_extension}
                           {canEditOrganization && (
-                            <button type="button" disabled={loading} className="glass-btn-secondary ml-2 px-2 py-1 font-sans"
+                            <button type="button" aria-haspopup="dialog" aria-label={`Assign extension ${c.resolved_extension} on ${c.pbx_name}`}
+                              disabled={loading} className="glass-btn-secondary ml-2 px-2 py-1 font-sans"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setMapping({ kind: 'extension', pbxId: c.pbx_id, siteId: c.site_id, pbxName: c.pbx_name,
