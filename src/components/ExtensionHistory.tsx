@@ -4,6 +4,7 @@ import { Modal } from './ui/Modal.tsx';
 
 interface History {
   asOf: string;
+  timeZone: string;
   assignments: Array<{
     id: number;
     full_name: string;
@@ -36,7 +37,7 @@ export function ExtensionHistory({ id, number, controller, onClose }: {
       <div className="flex items-start justify-between gap-2">
         <div>
           <h3 id="assignment-title" className="text-sm font-semibold">Assignments for {number}</h3>
-          <p className="app-muted">{controller}{data && ` · As of ${data.asOf} UTC`}</p>
+          <p className="app-muted">{controller}{data && ` · As of ${data.asOf} (${data.timeZone})`}</p>
         </div>
         <button type="button" className="glass-btn-secondary shrink-0 whitespace-nowrap px-3 py-2" onClick={onClose}>Close</button>
       </div>

@@ -110,6 +110,7 @@ interface EmployeeImportResult {
 
 export interface OrgData {
   asOf?: string;
+  assignmentTimeZone: string;
   enterprise: { name: string; currency: string; timezone: string };
   sites: Array<{ id: number; name: string; site_code: string; home_area_code: string; timezone: string }>;
   departments: Array<{
@@ -123,6 +124,7 @@ export interface OrgData {
   }>;
   employees: Array<{
     id: number;
+    revision?: string;
     employee_code: string;
     full_name: string;
     email: string | null;
@@ -138,6 +140,7 @@ export interface OrgData {
   }>;
   extensions: Array<{
     id: number;
+    revision?: string;
     pbx_id?: number;
     extension_number: string;
     label?: string | null;
@@ -220,6 +223,26 @@ interface PbxOrganizationViewProps {
   onRouteTabChange?: (tab: string) => void;
   onSitesChanged?: () => void;
   onEnterpriseUpdated?: (name: string) => void;
+}
+
+function DirectoryFeedback({ message, reload, kind, busy }: {
+  message: string; reload?: () => void; kind: 'employee' | 'extension'; busy: boolean;
+}) {
+  const feedback = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (busy || !message || document.activeElement !== document.body) return;
+    feedback.current?.focus({ preventScroll: true });
+    feedback.current?.scrollIntoView({ block: 'nearest' });
+  }, [busy, message]);
+  if (!message) return null;
+  return (
+    <div ref={feedback} role="alert" tabIndex={-1}
+      className="glass-notice flex flex-wrap items-center gap-2 rounded-xl p-3 scroll-mt-24 [overflow-wrap:anywhere]">
+      <span className="min-w-0">{message}</span>
+      {reload && <button type="button" disabled={busy} className="glass-btn-secondary px-3 py-2"
+        onClick={reload}>Load latest {kind}</button>}
+    </div>
+  );
 }
 
 function DirectorySearch({ label, placeholder, value, onChange, count, total }: {
@@ -325,6 +348,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   const [discardDraft, setDiscardDraft] = useState<{ name: string; proceed: () => void } | null>(null);
   const editingEmployeeId = originalEmployee?.id ?? null;
   const [confirmDeleteEmployeeId, setConfirmDeleteEmployeeId] = useState<number | null>(null);
+  const [employeeError, setEmployeeError] = useState('');
+  const [extensionError, setExtensionError] = useState('');
   const [savingEmployee, setSavingEmployee] = useState(false);
   const [employeeQuery, setEmployeeQuery] = useState('');
   const [extensionQuery, setExtensionQuery] = useState('');
@@ -355,6 +380,15 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   const [originalExtension, setOriginalExtension] = useState<OrgData['extensions'][number] | null>(null);
   const editingExtId = originalExtension?.id ?? null;
   const canReadHistory = !isDepartmentScopedRole(userRole);
+
+  // Run after the discard dialog restores its trigger, without deferring focus
+  // to a later frame where it could redirect typing from another field.
+  useEffect(() => {
+    if (originalEmployee && document.activeElement?.matches('body, button')) employeeCodeRef.current?.focus();
+  }, [originalEmployee]);
+  useEffect(() => {
+    if (originalExtension && document.activeElement?.matches('body, button')) extensionNumberRef.current?.focus();
+  }, [originalExtension]);
 
   // Inline PBX configuration editor state (synced when selected controller changes)
   const [pbxForm, setPbxForm] = useState({
@@ -571,7 +605,11 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     )
   );
 
-  const directoryBusy = savingEmployee || savingExt || importing || deletingKey !== null;
+  const directoryBusy = savingEmployee || savingExt || importing || deletingKey !== null || loadingTopology;
+  const latestEmployee = originalEmployee && orgData?.employees.find(e => e.id === originalEmployee.id);
+  const latestExtension = originalExtension && orgData?.extensions.find(e => e.id === originalExtension.id);
+  const employeeChanged = !!originalEmployee && (!latestEmployee || latestEmployee.revision !== originalEmployee.revision);
+  const extensionChanged = !!originalExtension && (!latestExtension || latestExtension.revision !== originalExtension.revision);
   const employeeDirty = originalEmployee
     ? empCode !== originalEmployee.employee_code || empName !== originalEmployee.full_name ||
       empEmail !== (originalEmployee.email ?? '') || empDeptId !== String(originalEmployee.department_id ?? '') ||
@@ -643,6 +681,9 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       ]);
       if (signal.aborted) return;
       const previousOrgData = orgDataRef.current;
+      // A confirmation is only valid for the rows displayed when it opened.
+      setConfirmDeleteEmployeeId(null);
+      setConfirmDeleteExtId(null);
       orgDataRef.current = o;
       setPbxData(p);
       setOrgData(o);
@@ -1102,6 +1143,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   }
 
   function resetEmployeeForm() {
+    setEmployeeError('');
     setErrorMsg('');
     setOriginalEmployee(null);
     setEmpCode('');
@@ -1118,6 +1160,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   }
 
   function editEmployee(emp: OrgData['employees'][number]) {
+    setEmployeeError('');
     setErrorMsg('');
     setConfirmDeleteEmployeeId(null);
     setEmpCode(emp.employee_code);
@@ -1129,12 +1172,12 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     const assignmentId = orgData?.extensions.find(ext => ext.id === emp.active_extension_id)?.assignment_id ?? null;
     setOriginalEmployee({ ...emp, assignmentId });
     setEmpExtension(emp.active_extension ?? '');
-    requestAnimationFrame(() => employeeCodeRef.current?.focus());
   }
 
   async function handleSaveEmployee(e: FormEvent) {
     e.preventDefault();
-    if (directoryBusy || occupiedDesk) return;
+    if (directoryBusy || employeeChanged || occupiedDesk) return;
+    setEmployeeError('');
     setErrorMsg('');
     setNotice('');
     setSavingEmployee(true);
@@ -1153,6 +1196,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
             departmentId: empDeptId ? Number(empDeptId) : null,
             siteId: Number(empSiteId),
             pbxId: changeAssignment && empPbxId ? Number(empPbxId) : undefined,
+            expectedRevision: originalEmployee.revision,
             expectedAssignmentId: changeAssignment ? originalEmployee.assignmentId : undefined,
             extensionNumber: changeAssignment ? trimmedExt : undefined,
           }),
@@ -1178,26 +1222,33 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       resetEmployeeForm();
       await loadAll();
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to save employee.');
+      if (!mountedRef.current) return;
+      setEmployeeError(err instanceof Error ? err.message : 'Unable to save employee.');
+      if (originalEmployee && err instanceof ApiError && [404, 409].includes(err.status)) await loadAll();
     } finally {
       if (mountedRef.current) setSavingEmployee(false);
     }
   }
 
-  async function handleDeleteEmployee(id: number, fullName: string) {
+  async function handleDeleteEmployee({ id, revision, full_name: fullName }: OrgData['employees'][number]) {
     if (deletingKey !== null) return;
     setErrorMsg('');
     setNotice('');
     setDeletingKey(`emp:${id}`);
     try {
-      await apiFetch(`/api/v1/organization/employees/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/v1/organization/employees/${id}`, {
+        method: 'DELETE', body: JSON.stringify({ expectedRevision: revision }),
+      });
       if (!mountedRef.current) return;
       setConfirmDeleteEmployeeId(null);
       if (editingEmployeeId === id) resetEmployeeForm();
       setNotice(`Removed employee "${fullName}".`);
       await loadAll();
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to delete employee.');
+      if (!mountedRef.current) return;
+      setConfirmDeleteEmployeeId(null);
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete employee.');
+      if (err instanceof ApiError && [404, 409].includes(err.status)) await loadAll();
     } finally {
       if (mountedRef.current) setDeletingKey(null);
     }
@@ -1236,6 +1287,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   }
 
   function resetExtensionForm() {
+    setExtensionError('');
     setErrorMsg('');
     setOriginalExtension(null);
     setNewExtPbxId(pbxData?.controllers[0] ? String(pbxData.controllers[0].id) : '');
@@ -1251,7 +1303,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   }
 
   function editExtension(ext: OrgData['extensions'][number]) {
-    setOriginalExtension(ext);
+    setOriginalExtension({ ...ext });
+    setExtensionError('');
     setErrorMsg('');
     setConfirmDeleteExtId(null);
     setNewExtPbxId(ext.pbx_id ? String(ext.pbx_id) : pbxData?.controllers[0] ? String(pbxData.controllers[0].id) : '');
@@ -1263,14 +1316,14 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     );
     setExtEmployeeId(ext.assigned_employee_id ? String(ext.assigned_employee_id) : '');
     setExtEffectiveFrom(ext.effective_from ?? '');
-    requestAnimationFrame(() => extensionNumberRef.current?.focus());
   }
 
   async function handleSaveExtension(e: FormEvent) {
     e.preventDefault();
+    setExtensionError('');
     setErrorMsg('');
     setNotice('');
-    if (directoryBusy) return;
+    if (directoryBusy || extensionChanged) return;
     setSavingExt(true);
     try {
       const original = originalExtension;
@@ -1281,6 +1334,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
         extensionNumber: newExtNumber.trim(),
         label: newExtLabel.trim(),
         extensionType: newExtType,
+        expectedRevision: original?.revision,
         expectedAssignmentId: original ? original.assignment_id ?? null : undefined,
         employeeId: changed ? (extEmployeeId ? Number(extEmployeeId) : null) : undefined,
         effectiveFrom: changed && extEmployeeId && extEffectiveFrom ? extEffectiveFrom : undefined,
@@ -1303,26 +1357,33 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       resetExtensionForm();
       await loadAll();
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to save extension.');
+      if (!mountedRef.current) return;
+      setExtensionError(err instanceof Error ? err.message : 'Unable to save extension.');
+      if (originalExtension && err instanceof ApiError && [404, 409].includes(err.status)) await loadAll();
     } finally {
       if (mountedRef.current) setSavingExt(false);
     }
   }
 
-  async function handleDeleteExtension(id: number, extNumber: string) {
+  async function handleDeleteExtension({ id, revision, extension_number: extNumber }: OrgData['extensions'][number]) {
     if (deletingKey !== null) return;
     setErrorMsg('');
     setNotice('');
     setDeletingKey(`ext:${id}`);
     try {
-      await apiFetch(`/api/v1/organization/extensions/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/v1/organization/extensions/${id}`, {
+        method: 'DELETE', body: JSON.stringify({ expectedRevision: revision }),
+      });
       if (!mountedRef.current) return;
       setConfirmDeleteExtId(null);
       if (editingExtId === id) resetExtensionForm();
       setNotice(`Removed extension ${extNumber}.`);
       await loadAll();
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to delete extension.');
+      if (!mountedRef.current) return;
+      setConfirmDeleteExtId(null);
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete extension.');
+      if (err instanceof ApiError && [404, 409].includes(err.status)) await loadAll();
     } finally {
       if (mountedRef.current) setDeletingKey(null);
     }
@@ -1819,7 +1880,15 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     ].some(value => value?.toLowerCase().includes(query)));
   }, [orgData, extensionQuery]);
 
+  const directoryAlert = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (mode === 'organization' && errorMsg && !directoryBusy && document.activeElement === document.body) {
+      directoryAlert.current?.focus();
+    }
+  }, [mode, errorMsg, directoryBusy]);
+
   function refreshTopology() {
+    if (mode === 'organization') setErrorMsg('');
     if (mode !== 'pbx' || !pbxData) {
       void loadAll();
       return;
@@ -2076,7 +2145,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
 
       {topologyFailure}
       {errorMsg && confirmRemovePbxId === null && (
-        <div role="alert" className="px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+        <div role="alert" ref={directoryAlert} tabIndex={-1} className="scroll-mt-24 [overflow-wrap:anywhere] px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
           {errorMsg}
         </div>
       )}
@@ -3398,11 +3467,12 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                           {canManageInfra && (
                             <td className="px-4 py-2 text-right @max-[920px]:col-span-2">
                               {confirmDeleteEmployeeId === e.id ? (
-                                <span className="inline-flex items-center gap-1.5">
+                                <span className="inline-flex flex-wrap items-center gap-1.5">
+                                  <span>Delete {e.employee_code} and their assignments?</span>
                                   <button
                                     type="button"
                                     disabled={directoryBusy}
-                                    onClick={() => handleDeleteEmployee(e.id, e.full_name)}
+                                    onClick={() => handleDeleteEmployee(e)}
                                     className="px-2 py-0.5 rounded-[9px] bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
                                   >
                                     {deletingKey === `emp:${e.id}` ? 'Removing…' : 'Confirm'}
@@ -3450,8 +3520,15 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
               {canManageInfra && (
                 <form
                   onSubmit={handleSaveEmployee}
+                  onChange={() => setEmployeeError('')}
                   className="p-4 border-t border-[var(--glass-line)] glass-subsurface space-y-2 text-xs"
                 >
+                  <DirectoryFeedback kind="employee" busy={directoryBusy}
+                    message={employeeChanged ? latestEmployee
+                      ? `Employee or assignments changed. Saved profile · ${latestEmployee.full_name} (${latestEmployee.employee_code}) · ${latestEmployee.email || 'No email'} · ${latestEmployee.department_name || 'No department'} · ${latestEmployee.site_name || 'No site'} · ${holders.get(latestEmployee.id)?.join(', ') || 'Unassigned'}. Your draft is preserved.`
+                      : 'This employee was removed. Your draft is preserved. Cancel the edit to start again.'
+                      : employeeError}
+                    reload={employeeChanged && latestEmployee ? () => startEditEmployee(latestEmployee) : undefined} />
                   <fieldset disabled={directoryBusy} className="min-w-0 space-y-2" aria-label="Employee details">
                     {(editingEmployeeId || employeeDirty) && (
                       <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
@@ -3547,7 +3624,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       />
                       <button
                         type="submit"
-                        disabled={directoryBusy || !!occupiedDesk}
+                        disabled={directoryBusy || employeeChanged || !!occupiedDesk}
                         className="glass-btn-primary inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-[11px] font-semibold whitespace-nowrap disabled:opacity-60"
                       >
                         {!editingEmployeeId && <Plus aria-hidden="true" className="w-3.5 h-3.5" />}
@@ -3570,7 +3647,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
               <div className="px-4 py-3 border-b border-[var(--glass-line)] flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold">Directory Extensions &amp; Assignment History</h2>
                 <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-                  {orgData.extensions.length} extensions · As of {orgData.asOf} UTC
+                  {orgData.extensions.length} extensions · As of {orgData.asOf} ({orgData.assignmentTimeZone})
                 </span>
               </div>
               <DirectorySearch label="Search extensions" placeholder="Number, label, holder, PBX or site"
@@ -3635,7 +3712,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                               {confirmDeleteExtId === ext.id ? (
                                 <>
                                   <span>Delete {ext.extension_number} and its history?</span>
-                                  <button type="button" disabled={directoryBusy} onClick={() => handleDeleteExtension(ext.id, ext.extension_number)}
+                                  <button type="button" disabled={directoryBusy} onClick={() => handleDeleteExtension(ext)}
                                     className="px-3 py-2 rounded-[9px] bg-red-700 text-white font-semibold disabled:opacity-50">{deletingKey === `ext:${ext.id}` ? 'Removing…' : 'Confirm'}</button>
                                   <button type="button" onClick={() => setConfirmDeleteExtId(null)} className="glass-btn-secondary px-3 py-2">Cancel</button>
                                 </>
@@ -3667,6 +3744,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
               {canManageInfra && (
                 <form
                   onSubmit={handleSaveExtension}
+                  onChange={() => setExtensionError('')}
                   className="p-4 border-t border-[var(--glass-line)] glass-subsurface space-y-2 text-xs"
                 >
                   {(editingExtId || extensionDirty) && (
@@ -3684,7 +3762,13 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       </button>
                     </div>
                   )}
-                  {originalExtension?.next_effective_from && (
+                  <DirectoryFeedback kind="extension" busy={directoryBusy}
+                    message={extensionChanged ? latestExtension
+                      ? `Extension or assignments changed. Saved extension · ${latestExtension.extension_number} on ${latestExtension.pbx_name} · ${latestExtension.label || 'No label'} · ${latestExtension.assigned_employee || 'Unassigned'}${latestExtension.next_employee ? ' · Next ' + latestExtension.next_employee + ' from ' + latestExtension.next_effective_from : ''}. Your draft is preserved.`
+                      : 'This extension was removed. Your draft is preserved. Cancel the edit to start again.'
+                      : extensionError}
+                    reload={extensionChanged && latestExtension ? () => startEditExtension(latestExtension) : undefined} />
+                  {!extensionChanged && originalExtension?.next_effective_from && (
                     <p className="glass-notice rounded-xl p-3">
                       {originalExtension.next_employee} is scheduled from {originalExtension.next_effective_from}.
                       An earlier assignment will end before this handoff.
@@ -3782,7 +3866,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                     </p>
                     <button
                       type="submit"
-                      disabled={directoryBusy}
+                      disabled={directoryBusy || extensionChanged}
                       className="glass-btn-primary px-3 py-1.5 rounded-[11px] font-semibold disabled:opacity-60"
                     >
                       {savingExt ? 'Saving...' : editingExtId ? 'Save Extension' : 'Add Extension'}

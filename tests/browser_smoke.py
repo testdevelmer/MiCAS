@@ -2122,11 +2122,41 @@ def check_ui(page, url, password, layouts=False):
     expect(desk).to_be_disabled()
     expect(employee).to_be_disabled()
     assert pending_moves[0].request.post_data_json["expectedAssignmentId"]
+    assert pending_moves[0].request.post_data_json["expectedRevision"]
     pending_moves[0].fulfill(status=409, json={"error": "Assignment changed"})
     expect(page.get_by_role("alert")).to_contain_text("Assignment changed")
     expect(desk).to_have_value("9902")
     button("Cancel Edit").click()
     button("Discard changes").click()
+    # Saving an older profile must not undo a concurrent department or email edit.
+    employee.click()
+    name_input = page.get_by_label("Employee full name", exact=True)
+    name_input.fill("My unfinished edit")
+    expect(code_field).to_have_value("NEW01")
+    org_url = url + "/api/v1/organization"
+    org = page.request.get(org_url).json()
+    person = next(e for e in org["employees"] if e["employee_code"] == "NEW01")
+    employee_url = org_url + "/employees/" + str(person["id"])
+    assert page.request.put(employee_url, headers=headers, data={
+        "expectedRevision": person["revision"], "employeeCode": person["employee_code"],
+        "fullName": person["full_name"], "departmentId": person["department_id"],
+        "siteId": person["site_id"], "email": "latest@example.test",
+    }).ok
+    with page.expect_response(employee_url) as stale_employee:
+        button("Save Employee").press("Enter")
+    assert stale_employee.value.status == 409
+    expect(page.get_by_role("alert")).to_contain_text("latest@example.test")
+    expect(name_input).to_have_value("My unfinished edit")
+    expect(button("Save Employee")).to_be_disabled()
+    button("Load latest employee").press("Enter")
+    button("Keep editing").press("Enter")
+    expect(name_input).to_have_value("My unfinished edit")
+    button("Load latest employee").press("Enter")
+    button("Discard changes").press("Enter")
+    expect(code_field).to_be_focused()
+    expect(page.get_by_label("Employee email", exact=True)).to_have_value("latest@example.test")
+    button("Cancel Edit").click()
+    resize(320)
     page.get_by_role("tab", name="Extensions & History").click()
     page.get_by_role("searchbox", name="Search extensions").fill("9901")
     page.get_by_role("button", name=re.compile("^Edit extension 9901 on")).click()
@@ -2150,6 +2180,7 @@ def check_ui(page, url, password, layouts=False):
     with page.expect_response(lambda r: "/organization/extensions/" in r.url and r.request.method == "PUT") as saved:
         button("Save Extension").click()
     assert saved.value.ok and saved.value.request.post_data_json["expectedAssignmentId"]
+    assert saved.value.request.post_data_json["expectedRevision"]
     expect(directory).to_contain_text("Through 2099-06-30")
     expect(directory).to_contain_text("Next · Clarissa Mendoza")
     expect(directory).to_contain_text("Santos, Maria")
@@ -2160,6 +2191,7 @@ def check_ui(page, url, password, layouts=False):
     history = page.get_by_role("dialog", name="Assignments for 9901")
     expect(history.get_by_role("alert")).to_contain_text("Assignments offline")
     history.get_by_role("button", name="Retry history").click()
+    expect(history).to_contain_text(f"As of {org['asOf']} ({org['assignmentTimeZone']})")
     expect(history.get_by_role("listitem")).to_have_count(2)
     expect(history.get_by_role("listitem").first).to_contain_text("2099-07-01")
     expect(history.get_by_role("listitem").last).to_contain_text("Santos, Maria")
@@ -2168,6 +2200,21 @@ def check_ui(page, url, password, layouts=False):
     expect(view_history).to_be_focused()
     resize(1440)
     expect(directory.get_by_role("cell").filter(has_text="Santos, Maria")).to_have_count(1)
+    # A delayed delete confirmation must not remove a newer extension.
+    directory.get_by_role("button", name=re.compile("^Delete extension 9901 on")).click()
+    desk_row = next(x for x in page.request.get(org_url).json()["extensions"] if x["extension_number"] == "9901")
+    desk_url = org_url + "/extensions/" + str(desk_row["id"])
+    assert page.request.put(desk_url, headers=headers, data={
+        "expectedRevision": desk_row["revision"], "pbxId": desk_row["pbx_id"],
+        "extensionNumber": "9901", "label": "New desk label",
+    }).ok
+    with page.expect_response(desk_url) as stale_delete:
+        directory.get_by_role("button", name="Confirm", exact=True).click()
+    assert stale_delete.value.status == 409
+    expect(directory).to_contain_text("New desk label")
+    expect(directory.get_by_role("button", name="Confirm", exact=True)).to_have_count(0)
+    expect(page.get_by_role("alert")).to_contain_text("assignment history changed")
+    button("Refresh").click()
     page.get_by_role("tab", name="PH Numbering & Classifier").click()
     button("Mobile").click()
     expect(page.get_by_label("Dialed Number", exact=True)).to_have_value("8109989448018")
