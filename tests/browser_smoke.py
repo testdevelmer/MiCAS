@@ -2133,6 +2133,17 @@ def check_ui(page, url, password, layouts=False):
     page.remove_listener("request", track_removal)
     assert len(deletions) == 1
 
+    org_tabs = page.get_by_role("tablist", name="Organization workspace tabs")
+    notice = page.get_by_role("status").filter(has_text="Removed site Removal check.")
+    expect(notice).to_be_visible()
+    resize(1440)
+    tabs_box, notice_box = org_tabs.bounding_box(), notice.bounding_box()
+    assert notice_box["x"] >= tabs_box["x"] + tabs_box["width"]
+    assert abs(notice_box["y"] - tabs_box["y"]) < 2
+    resize(320)
+    assert notice.bounding_box()["y"] >= org_tabs.bounding_box()["y"] + org_tabs.bounding_box()["height"]
+    resize(1440)
+
     # Replacing either new form must preserve its draft when canceled.
     for field, edit in [("Department name", "Edit department IT Infrastructure"),
                         ("Cost center name", "Edit cost center CC-100-IT")]:

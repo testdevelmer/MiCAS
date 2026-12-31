@@ -1955,6 +1955,23 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     </div>
   );
 
+  const feedback = (
+    <>
+      {notice && (
+        <div role="status" className="glass-notice [overflow-wrap:anywhere] px-3 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
+          {notice}
+        </div>
+      )}
+
+      {topologyFailure}
+      {errorMsg && confirmRemovePbxId === null && (
+        <div role="alert" ref={directoryAlert} tabIndex={-1} className="scroll-mt-24 [overflow-wrap:anywhere] px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
+          {errorMsg}
+        </div>
+      )}
+    </>
+  );
+
   const title = mode === 'pbx' ? 'PBX Systems' : 'Enterprise Organization & Philippine Numbering';
   if (!pbxData || !orgData) return <ViewState title={title} loading="Loading topology and directory…"
     error={topologyError || errorMsg} onRetry={refreshTopology} busy={mode === 'pbx' ? pbxBusy : directoryBusy} />;
@@ -2187,13 +2204,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
         </div>
       </div>
 
-      {notice && (
-        <div role="status" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] text-slate-900 dark:text-slate-100">
-          {notice}
-        </div>
-      )}
+      {mode === 'pbx' && feedback}
 
-      {topologyFailure}
       <Modal open={!!siteToRemove} size="sm" ariaLabelledBy="remove-site-title"
         onClose={() => { if (!deletingKey) setSiteToRemove(null); }} panelClassName="p-5 space-y-4">
         <h2 id="remove-site-title" className="font-semibold break-words">Remove {siteToRemove?.name}?</h2>
@@ -2212,11 +2224,6 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           </button>
         </div>
       </Modal>
-      {errorMsg && confirmRemovePbxId === null && (
-        <div role="alert" ref={directoryAlert} tabIndex={-1} className="scroll-mt-24 [overflow-wrap:anywhere] px-4 py-2.5 text-xs rounded-[14px] border border-red-400/40 bg-red-500/15 backdrop-blur-sm text-red-900 dark:text-red-200">
-          {errorMsg}
-        </div>
-      )}
 
       <Modal open={confirmRerate} onClose={() => setConfirmRerate(false)}
         ariaLabelledBy="confirm-trunk-rerate" size="sm" panelClassName="p-5 space-y-4">
@@ -2974,19 +2981,26 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
         </div>
       ) : (
         <div className="space-y-5">
-          <Tabs<typeof orgTab>
-            idPrefix="organization"
-            ariaLabel="Organization workspace tabs"
-            value={orgTab}
-            onChange={setOrgTab}
-            items={[
-              { id: 'structure', label: 'Structure & Sites' },
-              { id: 'employees', label: canManageInfra ? 'Employees & Import' : 'Employees' },
-              { id: 'extensions', label: 'Extensions & History' },
-              { id: 'numbering', label: 'PH Numbering & Classifier' },
-              { id: 'trunks', label: 'Trunks & Account Codes' },
-            ]}
-          />
+          <div className="flex flex-wrap items-center gap-3">
+            <Tabs<typeof orgTab>
+              idPrefix="organization"
+              ariaLabel="Organization workspace tabs"
+              value={orgTab}
+              onChange={setOrgTab}
+              items={[
+                { id: 'structure', label: 'Structure & Sites' },
+                { id: 'employees', label: canManageInfra ? 'Employees & Import' : 'Employees' },
+                { id: 'extensions', label: 'Extensions & History' },
+                { id: 'numbering', label: 'PH Numbering & Classifier' },
+                { id: 'trunks', label: 'Trunks & Account Codes' },
+              ]}
+            />
+            {(notice || errorMsg || topologyError) && (
+              <div className="min-w-0 flex-1 basis-48 space-y-2">
+                {feedback}
+              </div>
+            )}
+          </div>
 
           <div {...tabPanelProps('organization', orgTab)} key={orgTab} className="ui-view-enter">
             {orgTab === 'structure' && (
