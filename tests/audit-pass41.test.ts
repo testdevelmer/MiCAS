@@ -1,3 +1,5 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { ViewErrorBoundary } from '../src/components/ui/ViewErrorBoundary.tsx';
 import express from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -269,7 +271,15 @@ describe('Audit Pass 41 integrity, concurrency, diagnostics, and UI regressions'
   it('includes in-place retry in ViewErrorBoundary and explicit button types on CallRecordsView pagination', () => {
     const boundarySrc = fs.readFileSync(path.resolve('src/components/ui/ViewErrorBoundary.tsx'), 'utf8');
     expect(boundarySrc).toContain('Try again');
-    expect(boundarySrc).toContain("this.setState({ hasError: false, message: '' })");
+    expect(boundarySrc).toContain('this.setState({ hasError: false, chunkFailed: false })');
+    const view = new ViewErrorBoundary({ viewKey: 'accounting', children: null });
+    view.state = ViewErrorBoundary.getDerivedStateFromError(new Error('Unexpected private details'));
+    const fallback = renderToStaticMarkup(view.render());
+    expect(fallback).toContain('MiCAS could not display this view');
+    expect(fallback).not.toContain('Unexpected private details');
+    expect(fallback).not.toContain('latest version');
+    view.state = ViewErrorBoundary.getDerivedStateFromError(new Error('Failed to fetch dynamically imported module'));
+    expect(renderToStaticMarkup(view.render())).toContain('latest version');
 
     const callRecordsSrc = fs.readFileSync(path.resolve('src/views/CallRecordsView.tsx'), 'utf8');
     const paginationLabels = [

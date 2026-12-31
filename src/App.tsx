@@ -853,7 +853,7 @@ function AppShell() {
                 const badge = id === 'alerts' && openAlertsCount > 0 ? openAlertsCount : null;
                 return (
                   <button type="button" key={id} title={item.label}
-                    aria-label={badge !== null ? `${item.label}, ${badge} open` : item.label}
+                    aria-label={badge !== null ? `${item.label} ${badge > 99 ? '99+, ' : ''}${badge} open` : item.label}
                     aria-current={activeTab === id ? 'page' : undefined}
                     onMouseEnter={() => preloadNavModule(id)}
                     onFocus={() => preloadNavModule(id)}
@@ -864,7 +864,7 @@ function AppShell() {
                     className={`app-nav-item ${collapsed ? 'app-nav-item-collapsed' : ''}`}>
                     <Icon size={16} strokeWidth={1.9} aria-hidden="true" />
                     {!collapsed && <span className="truncate">{item.label}</span>}
-                    {badge !== null && <span className="app-nav-badge" aria-hidden="true">{badge > 99 ? '99+' : badge}</span>}
+                    {badge !== null && <span className="app-nav-badge" aria-hidden="true"> {badge > 99 ? '99+' : badge}</span>}
                   </button>
                 );
               })}

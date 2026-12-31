@@ -1173,13 +1173,13 @@ export function ReportsAlertsView({
                           aria-label={`Enable ${r.name}`}
                           disabled={!canManageSchedules || loadingAlerts || savingRuleId !== null}
                           onClick={() => void changeRule(r, 'toggle')}
-                          className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
+                          className={`relative inline-flex items-center h-6 w-10 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
                             r.enabled ? 'bg-[var(--accent-primary)]' : 'bg-slate-300 dark:bg-slate-700'
                           }`}
                         >
                           <span
-                            className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform mt-0.5 ${
-                              r.enabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                            className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                              r.enabled ? 'translate-x-5' : 'translate-x-1'
                             }`}
                           />
                         </button>
@@ -1233,13 +1233,13 @@ export function ReportsAlertsView({
                     aria-label={`Enable ${deptRule.name}`}
                     disabled={!canManageSchedules || loadingAlerts || savingRuleId !== null}
                     onClick={() => void changeRule(deptRule, 'toggle')}
-                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
+                    className={`relative inline-flex items-center h-6 w-10 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 mt-0.5 ${
                       deptRule.enabled ? 'bg-[var(--accent-primary)]' : 'bg-slate-300 dark:bg-slate-700'
                     }`}
                   >
                     <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform mt-0.5 ${
-                        deptRule.enabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                        deptRule.enabled ? 'translate-x-5' : 'translate-x-1'
                       }`}
                     />
                   </button>
@@ -1553,7 +1553,7 @@ export function ReportsAlertsView({
                     className="px-2 py-0.5 rounded-[6px] text-[11px] font-medium shrink-0"
                     style={{
                       backgroundColor: 'var(--accent-soft)',
-                      color: 'var(--dashboard-accent)',
+                      color: 'var(--workspace-ink)',
                     }}
                   >
                     {tier}
@@ -1611,7 +1611,7 @@ export function ReportsAlertsView({
               </form>
               <div className="flex flex-wrap items-center gap-2 @min-[1050px]:border-l @min-[1050px]:border-[var(--glass-line)] @min-[1050px]:pl-3">
                 {hasColumns && (
-                  <button type="button" aria-label={`Report columns, ${visibleColumns.length} of ${availableColumns.length} selected`} aria-expanded={columnsOpen} aria-controls="report-column-options"
+                  <button type="button" aria-expanded={columnsOpen} aria-controls="report-column-options"
                     className="glass-btn-secondary inline-flex flex-auto justify-center items-center gap-1.5 px-3 h-9 font-medium aria-expanded:ring-1 ring-[var(--dashboard-accent)]"
                     onClick={() => setColumnsOpen(!columnsOpen)}>
                     <Columns3 className="hidden size-3.5 @min-[310px]:block" aria-hidden="true" />
@@ -1621,7 +1621,7 @@ export function ReportsAlertsView({
                     <ChevronDown className={`size-3.5 ${columnsOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
                   </button>
                 )}
-                <button type="button" aria-pressed={comparePeriods} aria-label="Compare with previous period"
+                <button type="button" aria-pressed={comparePeriods}
                   className="glass-btn-secondary inline-flex flex-auto justify-center items-center gap-1.5 px-3 h-9 font-medium aria-pressed:ring-1 ring-[var(--dashboard-accent)]"
                   onClick={() => setComparePeriods(!comparePeriods)}>
                   <GitCompareArrows className="hidden size-3.5 @min-[310px]:block" aria-hidden="true" />
@@ -1870,7 +1870,7 @@ export function ReportsAlertsView({
               {/* Scope summary line */}
               <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600 dark:text-slate-400">
                 <span role="status">
-                  {currentDef?.name || preview?.title}, {dateRangeLabel}, {currentSiteLabel}.{' '}
+                  {[currentDef?.name || preview?.title, dateRangeLabel, currentSiteLabel].filter(Boolean).join(', ')}.{' '}
                   {preview && <strong className="font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                     {preview.totalCalls.toLocaleString()} {preview.totalCalls === 1 ? 'call' : 'calls'} in scope
                   </strong>}

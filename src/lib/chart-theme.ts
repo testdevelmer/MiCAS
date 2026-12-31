@@ -14,10 +14,13 @@ export interface ChartThemeTokens {
   trackBg: string;
   cardBg: string;
   good: string;
+  goodText: string;
   goodSoft: string;
   warn: string;
+  warnText: string;
   warnSoft: string;
   danger: string;
+  dangerText: string;
   dangerSoft: string;
   series: string[];
   tooltip: {
@@ -101,10 +104,13 @@ export function getChartTheme(
     trackBg: dark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.06)',
     cardBg: dark ? '#130b11' : '#ffffff',
     good: emerald,
+    goodText: dark ? emerald : '#066146',
     goodSoft: dark ? 'rgba(52, 211, 153, 0.16)' : 'rgba(5, 150, 105, 0.12)',
     warn: amber,
+    warnText: dark ? amber : '#92400e',
     warnSoft: dark ? 'rgba(251, 191, 36, 0.16)' : 'rgba(217, 119, 6, 0.12)',
     danger: dark ? '#fb7185' : '#e11d48',
+    dangerText: dark ? '#fda4af' : '#9f1239',
     dangerSoft: dark ? 'rgba(251, 113, 133, 0.16)' : 'rgba(225, 29, 72, 0.12)',
     series,
     tooltip: {

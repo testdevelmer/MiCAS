@@ -270,6 +270,7 @@ interface PhoneTouchscreenProps {
   onModeChange: (mode: 'bootstrap' | 'login') => void;
   phoneState: PhoneAuthState;
   error: string;
+  errorField: string;
   shakeTick: number;
   submitting: boolean;
   offHook: boolean;
@@ -283,7 +284,7 @@ interface PhoneTouchscreenProps {
   onToggleColorMode: () => void;
   onInputFocusChange: (focused: boolean) => void;
   onClearError: () => void;
-  onValidationError: (msg: string) => void;
+  onValidationError: (msg: string, field: string) => void;
   onSubmitLogin: (username: string, password: string) => Promise<void>;
   onSubmitBootstrap: (payload: {
     username: string;
@@ -338,6 +339,7 @@ export function PhoneTouchscreen({
   onModeChange,
   phoneState,
   error,
+  errorField,
   shakeTick,
   submitting,
   offHook,
@@ -393,6 +395,18 @@ export function PhoneTouchscreen({
   React.useEffect(() => {
     offHook && usernameInputRef.current?.focus();
   }, [offHook]);
+  React.useEffect(() => {
+    if (!error || submitting) return;
+    const invalid = formRef.current?.elements.namedItem(errorField);
+    if (invalid instanceof HTMLElement) invalid.focus();
+    else document.getElementById('micas-login-error')?.focus();
+  }, [error, errorField, submitting, shakeTick]);
+
+  function fieldProps(name: string) {
+    const invalid = Boolean(error && name === errorField);
+    return { name, 'aria-invalid': invalid, 'aria-describedby': invalid ? 'micas-login-error' : undefined };
+  }
+
   function bumpActivity() {
     setActivityTick((e) => e + 1);
   }
@@ -409,18 +423,23 @@ export function PhoneTouchscreen({
   async function executeSubmit() {
     if (!submitting) {
       onClearError();
+      const invalid = formRef.current?.querySelector<HTMLInputElement | HTMLSelectElement>('input:invalid, select:invalid');
+      if (invalid) {
+        onValidationError(invalid.validationMessage, invalid.name);
+        return;
+      }
       if (mode === 'bootstrap') {
         if (password !== confirmPassword) {
-          onValidationError('Passwords do not match.');
+          onValidationError('Passwords do not match.', 'confirmPassword');
           return;
         }
         if (password.length < 8) {
-          onValidationError('Password must be at least 8 characters.');
+          onValidationError('Password must be at least 8 characters.', 'password');
           return;
         }
         const parsedPort = Number(pbxSmdrPort.trim());
         if (!pbxSmdrPort.trim() || !Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
-          onValidationError('SMDR port must be an integer between 1 and 65535.');
+          onValidationError('SMDR port must be an integer between 1 and 65535.', 'pbxSmdrPort');
           return;
         }
         await onSubmitBootstrap({
@@ -718,10 +737,10 @@ export function PhoneTouchscreen({
                   ref={formRef}
                   onSubmit={handleSubmit}
                   className="space-y-3.5"
-                  noValidate={false}
+                  noValidate
                 >
                   {mode === 'bootstrap' && (
-                    <fieldset disabled={submitting} className="space-y-3.5 min-w-0">
+                    <fieldset disabled={submitting} onChange={onClearError} className="space-y-3.5 min-w-0">
                       <div className="glass-subsurface border rounded-xl p-3 space-y-2.5">
                         <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                           {'Company & MiVoice Business Endpoint'}
@@ -732,7 +751,7 @@ export function PhoneTouchscreen({
                               {'Company Name'}
                             </label>
                             <input
-                              id="micas-boot-company"
+                              id="micas-boot-company" {...fieldProps('enterpriseName')}
                               type="text"
                               required={true}
                               value={entName}
@@ -751,7 +770,7 @@ export function PhoneTouchscreen({
                               {'MiVoice Business Location'}
                             </label>
                             <input
-                              id="micas-boot-location"
+                              id="micas-boot-location" {...fieldProps('pbxLocation')}
                               type="text"
                               required={true}
                               value={pbxLocation}
@@ -775,7 +794,7 @@ export function PhoneTouchscreen({
                             {'Location PH Area Code (Local vs. NDD Classification)'}
                           </label>
                           <select
-                            id="micas-boot-area"
+                            id="micas-boot-area" {...fieldProps('pbxHomeAreaCode')}
                             value={pbxHomeAreaCode}
                             onFocus={() => onInputFocusChange(true)}
                             onBlur={() => onInputFocusChange(false)}
@@ -803,7 +822,7 @@ export function PhoneTouchscreen({
                               {'MiVoice Business IP Address'}
                             </label>
                             <input
-                              id="micas-boot-ip"
+                              id="micas-boot-ip" {...fieldProps('pbxIpAddress')}
                               type="text"
                               required={true}
                               value={pbxIpAddress}
@@ -822,7 +841,7 @@ export function PhoneTouchscreen({
                               {'SMDR Port'}
                             </label>
                             <input
-                              id="micas-boot-port"
+                              id="micas-boot-port" {...fieldProps('pbxSmdrPort')}
                               type="number"
                               required={true}
                               min={1}
@@ -848,7 +867,7 @@ export function PhoneTouchscreen({
                             {'Full Name'}
                           </label>
                           <input
-                            id="micas-boot-fullname"
+                            id="micas-boot-fullname" {...fieldProps('fullName')}
                             type="text"
                             required={true}
                             value={fullName}
@@ -867,7 +886,7 @@ export function PhoneTouchscreen({
                             {'Email'}
                           </label>
                           <input
-                            id="micas-boot-email"
+                            id="micas-boot-email" {...fieldProps('email')}
                             type="email"
                             required={true}
                             value={email}
@@ -897,7 +916,7 @@ export function PhoneTouchscreen({
                         aria-hidden="true"
                       />
                       <input
-                        id="micas-login-username"
+                        id="micas-login-username" {...fieldProps('username')}
                         ref={usernameInputRef}
                         type="text"
                         required={true}
@@ -905,7 +924,7 @@ export function PhoneTouchscreen({
                         autoCapitalize="none"
                         spellCheck={false}
                         value={username}
-                        disabled={submitting}
+                        readOnly={submitting}
                         onFocus={() => onInputFocusChange(true)}
                         onBlur={() => onInputFocusChange(false)}
                         onChange={(e) => {
@@ -932,7 +951,7 @@ export function PhoneTouchscreen({
                           aria-hidden="true"
                         />
                         <input
-                          id="micas-login-password"
+                          id="micas-login-password" {...fieldProps('password')}
                           ref={passwordRef}
                           onKeyDown={(e) => setCapsLock(e.getModifierState('CapsLock'))}
                           onKeyUp={(e) => setCapsLock(e.getModifierState('CapsLock'))}
@@ -940,7 +959,7 @@ export function PhoneTouchscreen({
                           required={true}
                           autoComplete={mode === 'bootstrap' ? 'new-password' : 'current-password'}
                           value={password}
-                          disabled={submitting}
+                          readOnly={submitting}
                           onFocus={() => onInputFocusChange(true)}
                           onBlur={() => {
                             onInputFocusChange(false);
@@ -990,12 +1009,12 @@ export function PhoneTouchscreen({
                             aria-hidden="true"
                           />
                           <input
-                            id="micas-login-confirm-password"
+                            id="micas-login-confirm-password" {...fieldProps('confirmPassword')}
                             type={showConfirmPassword ? 'text' : 'password'}
                             required={true}
                             autoComplete="new-password"
                             value={confirmPassword}
-                            disabled={submitting}
+                            readOnly={submitting}
                             onFocus={() => onInputFocusChange(true)}
                             onBlur={() => onInputFocusChange(false)}
                             onChange={(e) => {
@@ -1070,7 +1089,7 @@ export function PhoneTouchscreen({
                   )}
                   {error && (
                     <div
-                      role="alert"
+                      id="micas-login-error" tabIndex={-1} role="alert"
                       className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-xs border ${isConnError ? 'bg-amber-500/15 border-amber-400/40 text-amber-800 dark:text-amber-200' : 'bg-red-500/15 border-red-400/40 text-red-700 dark:text-red-300'}`}
                     >
                       <div className="flex flex-col gap-0.5 min-w-0">

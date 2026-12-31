@@ -1791,7 +1791,7 @@ export function CallRecordsView({
                   </select>
                 </label>
                 <button type="button" className="glass-btn-secondary inline-flex items-center gap-1 px-2 py-2"
-                  aria-label={sortDir === 'desc' ? 'Sort ascending' : 'Sort descending'} onClick={() => handleSort(sortBy)}>
+                  aria-label={sortDir === 'desc' ? 'Desc. Sort ascending' : 'Asc. Sort descending'} onClick={() => handleSort(sortBy)}>
                   {sortDir === 'desc' ? <ArrowDown size={15} aria-hidden="true" /> : <ArrowUp size={15} aria-hidden="true" />}
                   {sortDir === 'desc' ? 'Desc' : 'Asc'}
                 </button>

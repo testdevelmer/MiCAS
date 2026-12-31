@@ -1,3 +1,4 @@
+import { ViewState } from '../components/ui/ViewState.tsx';
 import { departmentLabel } from '../lib/departmentLabel.ts';
 import { BACKUP_LIMIT, uploadLimitMessage } from '../lib/upload-limits.ts';
 import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
@@ -938,23 +939,8 @@ export function AdminLinuxView({
 
   const estimatedGiB = ((dailyRecords * 30 * retentionMonths * kbPerRecord * 1024) / 1073741824).toFixed(1);
 
-  if (!data && overviewError) {
-    return (
-      <div role="alert" className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
-        <span>{overviewError}</span>
-        <button
-          type="button"
-          disabled={overviewLoading}
-          onClick={loadOverview}
-          className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
-        >
-          Retry
-        </button>
-      </div>
-    );
-  }
-
-  if (!data) return <div role="status" className="text-xs text-slate-600 dark:text-slate-400">Loading administration panel...</div>;
+  if (!data) return <ViewState title="Administration & Operations" loading="Loading administration panel…"
+    error={overviewError} onRetry={loadOverview} busy={overviewLoading} />;
 
   return (
     <div className="space-y-5">

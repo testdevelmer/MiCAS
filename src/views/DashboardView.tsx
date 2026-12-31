@@ -402,7 +402,7 @@ export function DashboardView({
         axisLine: { lineStyle: { color: chartTheme.axisLine } },
         axisLabel: {
           color: chartTheme.axisLabel,
-          fontSize: 10.5,
+          fontSize: 11,
           hideOverlap: true,
           formatter: formatBucketLabel,
         },
@@ -413,7 +413,7 @@ export function DashboardView({
         splitNumber: 4,
         axisLabel: {
           color: chartTheme.axisLabel,
-          fontSize: 10.5,
+          fontSize: 11,
           fontFamily: '"JetBrains Mono", monospace',
           formatter: (value: number) => (dimension === 'spend' ? formatPhp(value) : String(value)),
         },
@@ -602,12 +602,11 @@ export function DashboardView({
   );
 
   // 5. Collector & SLA Gauge Calculation
-  const connectedControllers = useMemo(
-    () => (data ? data.controllers.filter((c) => c.status === 'connected').length : 0),
-    [data]
-  );
-  const collectorSlaPct = data?.controllers.length
-    ? Math.round((connectedControllers * 1000) / data.controllers.length) / 10
+  const enabledControllers = data?.controllers.filter(c => c.status !== 'disabled') ?? [];
+  const disabledCount = (data?.controllers.length ?? 0) - enabledControllers.length;
+  const connectedControllers = enabledControllers.filter(c => c.status === 'connected').length;
+  const collectorSlaPct = enabledControllers.length
+    ? Math.round((connectedControllers * 1000) / enabledControllers.length) / 10
     : 0;
 
   // 6. Answered vs Unanswered Paired Dual-Series Columns
@@ -646,7 +645,7 @@ export function DashboardView({
         axisLine: { lineStyle: { color: chartTheme.axisLine } },
         axisLabel: {
           color: chartTheme.axisLabel,
-          fontSize: 10.5,
+          fontSize: 11,
           hideOverlap: true,
           formatter: formatBucketLabel,
         },
@@ -655,7 +654,7 @@ export function DashboardView({
         type: 'value',
         minInterval: 1,
         splitNumber: 3,
-        axisLabel: { color: chartTheme.axisLabel, fontSize: 10.5, fontFamily: '"JetBrains Mono", monospace' },
+        axisLabel: { color: chartTheme.axisLabel, fontSize: 11, fontFamily: '"JetBrains Mono", monospace' },
         splitLine: { lineStyle: { color: chartTheme.splitLine, type: 'dashed' } },
       },
       series: [
@@ -746,13 +745,13 @@ export function DashboardView({
           data: topTrunks.map((tg) => tg.groupCode || tg.name),
           axisTick: { show: false },
           axisLine: { lineStyle: { color: chartTheme.axisLine } },
-          axisLabel: { color: chartTheme.axisLabel, fontSize: 10.5, interval: 0, width: 70, overflow: 'truncate' },
+          axisLabel: { color: chartTheme.axisLabel, fontSize: 11, interval: 0, width: 70, overflow: 'truncate' },
         },
         yAxis: {
           type: 'value',
           minInterval: 1,
           splitNumber: 3,
-          axisLabel: { color: chartTheme.axisLabel, fontSize: 10.5, fontFamily: '"JetBrains Mono", monospace' },
+          axisLabel: { color: chartTheme.axisLabel, fontSize: 11, fontFamily: '"JetBrains Mono", monospace' },
           splitLine: { lineStyle: { color: chartTheme.splitLine, type: 'dashed' } },
         },
         series: [
@@ -765,7 +764,7 @@ export function DashboardView({
               position: 'top',
               color: chartTheme.ink,
               fontFamily: '"JetBrains Mono", monospace',
-              fontSize: 10.5,
+              fontSize: 11,
               fontWeight: 600,
               formatter: '{c}',
             },
@@ -818,7 +817,7 @@ export function DashboardView({
         axisLine: { lineStyle: { color: chartTheme.axisLine } },
         axisLabel: {
           color: chartTheme.axisLabel,
-          fontSize: 10.5,
+          fontSize: 11,
           lineHeight: 15,
           interval: 0,
           formatter: (val: string, idx: number) => {
@@ -829,9 +828,9 @@ export function DashboardView({
             return `${val}\n{${tag}|${sign}${delta}%}`;
           },
           rich: {
-            pos: { color: chartTheme.good, fontSize: 10, fontWeight: 700, fontFamily: '"JetBrains Mono", monospace' },
-            neg: { color: chartTheme.danger, fontSize: 10, fontWeight: 700, fontFamily: '"JetBrains Mono", monospace' },
-            flat: { color: chartTheme.muted, fontSize: 10, fontFamily: '"JetBrains Mono", monospace' },
+            pos: { color: chartTheme.good, fontSize: 11, fontWeight: 700, fontFamily: '"JetBrains Mono", monospace' },
+            neg: { color: chartTheme.danger, fontSize: 11, fontWeight: 700, fontFamily: '"JetBrains Mono", monospace' },
+            flat: { color: chartTheme.muted, fontSize: 11, fontFamily: '"JetBrains Mono", monospace' },
           },
         },
       },
@@ -839,7 +838,7 @@ export function DashboardView({
         type: 'value',
         minInterval: 1,
         splitNumber: 3,
-        axisLabel: { color: chartTheme.axisLabel, fontSize: 10.5, fontFamily: '"JetBrains Mono", monospace' },
+        axisLabel: { color: chartTheme.axisLabel, fontSize: 11, fontFamily: '"JetBrains Mono", monospace' },
         splitLine: { lineStyle: { color: chartTheme.splitLine, type: 'dashed' } },
       },
       series: [
@@ -852,7 +851,7 @@ export function DashboardView({
             position: 'top',
             color: chartTheme.ink,
             fontFamily: '"JetBrains Mono", monospace',
-            fontSize: 10.5,
+            fontSize: 11,
             fontWeight: 600,
           },
           itemStyle: {
@@ -1150,7 +1149,7 @@ export function DashboardView({
                 <div className="dash-triad-item">
                   <div>
                     <div className="dash-triad-item-label">Answer rate</div>
-                    <div className="dash-triad-item-val" style={{ color: chartTheme.good }}>
+                    <div className="dash-triad-item-val" style={{ color: chartTheme.goodText }}>
                       {answerRatePct.toFixed(1)}%
                     </div>
                     <div className="dash-triad-item-sub">
@@ -1232,34 +1231,39 @@ export function DashboardView({
               </PanelHeading>
 
               <div className="dash-gauge-split">
-                <TelemetryGauge
+                {gaugeMode === 'collectors' && !enabledControllers.length ? (
+                  <p className="self-center text-center text-xs text-muted">
+                    {disabledCount ? 'All collectors disabled' : 'No collectors configured'}
+                  </p>
+                ) : <TelemetryGauge
                   value={gaugeMode === 'answer' ? answerRatePct : collectorSlaPct}
                   label={gaugeMode === 'answer' ? 'Answer rate' : 'Collectors online'}
                   dark={darkMode}
                   accentHue={accentHue}
                   height={154}
                   ariaLabel={gaugeMode === 'answer' ? 'Call answer rate gauge' : 'PBX collectors online gauge'}
-                />
+                />}
                 <div className="dash-gauge-stats">
                   <div className="dash-gauge-stat">
-                    <span>Collectors online</span>
-                    <strong style={{ color: connectedControllers === data.controllers.length && data.controllers.length > 0 ? chartTheme.good : chartTheme.warn }}>
-                      {connectedControllers} / {data.controllers.length}
+                    <span>Collectors online{disabledCount > 0 && enabledControllers.length > 0 && ` · ${disabledCount} disabled`}</span>
+                    <strong style={{ color: !enabledControllers.length ? undefined :
+                      connectedControllers === enabledControllers.length ? chartTheme.goodText : chartTheme.warnText }}>
+                      {enabledControllers.length ? `${connectedControllers} / ${enabledControllers.length}` : disabledCount ? `${disabledCount} disabled` : '—'}
                     </strong>
                   </div>
                   <div className="dash-gauge-stat">
                     <span>Unrated calls</span>
-                    <strong>{data.kpis.unratedCalls.toLocaleString()}</strong>
+                    <strong style={{ color: data.kpis.unratedCalls ? chartTheme.warnText : undefined }}>{data.kpis.unratedCalls.toLocaleString()}</strong>
                   </div>
                   <div className="dash-gauge-stat">
                     <span>Quarantined</span>
-                    <strong style={{ color: data.openQuarantine > 0 ? chartTheme.warn : undefined }}>
+                    <strong style={{ color: data.openQuarantine > 0 ? chartTheme.warnText : undefined }}>
                       {data.openQuarantine.toLocaleString()}
                     </strong>
                   </div>
                   <div className="dash-gauge-stat">
                     <span>Open alerts</span>
-                    <strong style={{ color: data.openAlerts > 0 ? chartTheme.danger : undefined }}>
+                    <strong style={{ color: data.openAlerts > 0 ? chartTheme.dangerText : undefined }}>
                       {data.openAlerts.toLocaleString()}
                     </strong>
                   </div>

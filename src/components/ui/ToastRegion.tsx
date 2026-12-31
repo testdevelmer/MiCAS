@@ -57,11 +57,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       timersRef.current.delete(oldestId);
     }
     setToasts((prev) => [...prev.slice(-4), { id, tone, message: trimmed }]);
-    const duration = tone === 'error' ? 7000 : 4000;
+    if (tone === 'error') return;
     const timer = window.setTimeout(() => {
       timersRef.current.delete(id);
       setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, duration);
+    }, 4000);
     timersRef.current.set(id, timer);
   }, []);
 

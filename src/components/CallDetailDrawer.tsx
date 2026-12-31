@@ -1,7 +1,7 @@
 import { isTrunkToTrunk, callCategory, callingParty, calledParty } from '../lib/call-category.ts';
 import { Copy, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
+import { ApiError, apiFetch, formatDuration, formatPhp, formatTimestamp } from '../lib/api.ts';
 import { formatServerTime } from '../lib/date.ts';
 import type { CallRecordRow } from '../types/smdr.ts';
 import { Drawer } from './ui/Drawer.tsx';
@@ -146,6 +146,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
   const [tab, setTab] = useState<'overview' | 'timeline' | 'accounting' | 'raw' | 'fields' | 'diagnostics' | 'lifecycle'>(initialTab || 'overview');
   const [data, setData] = useState<CallDetail | null>(null);
   const [loading, setLoading] = useState(false);
+  const [notFound, setNotFound] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [highlightField, setHighlightField] = useState<string | null>(null);
   const [legIndex, setLegIndex] = useState(0);
@@ -191,6 +192,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
   }, [tab, legIndex, highlightField]);
 
   useEffect(() => {
+    setNotFound(false);
     if (!callId) {
       setData(null);
       setErrorMsg('');
@@ -207,6 +209,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
       .then(res => { if (!controller.signal.aborted) setData(res); })
       .catch(err => {
         if (!controller.signal.aborted) {
+          setNotFound(err instanceof ApiError && err.status === 404);
           setErrorMsg(err instanceof Error ? err.message : 'Failed to load call record details.');
         }
       })
@@ -289,7 +292,7 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
         </button>
       </div>
 
-      <div className="px-4 sm:px-6 py-2.5 border-b border-slate-200/60 dark:border-white/10 overflow-x-auto shrink-0">
+      {!notFound && <div className="px-4 sm:px-6 py-2.5 border-b border-slate-200/60 dark:border-white/10 overflow-x-auto shrink-0">
         <Tabs
           idPrefix="call-detail"
           ariaLabel="Call record details"
@@ -305,16 +308,18 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
             { id: 'lifecycle', label: 'Lifecycle' },
           ]}
         />
-      </div>
+      </div>}
 
       <div ref={contentRef} className="flex-1 overflow-y-auto p-4 sm:p-6 [overflow-wrap:anywhere]">
         {errorMsg ? (
           <div role="alert" className="glass-subsurface border border-rose-300/60 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 rounded-[14px] px-4 py-3 text-sm">
             {errorMsg}
-            <button type="button" className="glass-btn-secondary ml-2 px-3 py-1" onClick={() => setRetry(v => v + 1)}>Retry loading</button>
+            <button type="button" className="glass-btn-secondary ml-2 px-3 py-1" onClick={notFound ? onClose : () => setRetry(v => v + 1)}>
+              {notFound ? 'Close' : 'Retry loading'}
+            </button>
           </div>
         ) : loading || !data ? (
-          <div className="text-sm text-muted">Loading correlated call record...</div>
+          <div role="status" className="text-sm text-muted">Loading correlated call record...</div>
         ) : (
           <div
             key={tab}

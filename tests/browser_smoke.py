@@ -165,6 +165,14 @@ def check_ui(page, url, password, layouts=False):
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     page.goto(url)
     page.get_by_placeholder("Enter username").fill("demo")
+    if not layouts:
+        secret = page.get_by_placeholder("Enter password")
+        page.route("**/auth/login", lambda route: route.fulfill(status=401, json={"error": "Invalid credentials."}), times=1)
+        secret.fill("incorrect")
+        secret.press("Enter")
+        expect(secret).to_be_focused()
+        expect(secret).to_have_attribute("aria-invalid", "true")
+        expect(secret).to_have_attribute("aria-describedby", "micas-login-error")
     page.get_by_placeholder("Enter password").fill(password)
     page.locator("[type=submit]").click()
     chart = page.get_by_role("img", name="Distribution of calls by direction")
@@ -173,6 +181,7 @@ def check_ui(page, url, password, layouts=False):
         check_layouts(page, resize)
         assert not errors, errors
         return
+    expect(page.locator(".dash-gauge-stats")).to_contain_text("2 disabled")
     # Check session recovery and restore a real snapshot of the disposable fixture only.
     for api in ("status", "me"):
         page.route(f"**/auth/{api}", lambda route: route.fulfill(status=503, json={"error": "Temporarily unavailable"}), times=1)
@@ -310,7 +319,7 @@ def check_ui(page, url, password, layouts=False):
     expect(dialog).to_be_hidden()
     expect(expand).to_be_focused()
 
-    page.get_by_role("button", name=re.compile(r"^Alerts(?:, \d+ open)?$")).click()
+    page.get_by_role("button", name=re.compile(r"^Alerts(?: (?:99\+, )?\d+ open)?$")).click()
     expect(page.get_by_text("105 open alerts").first).to_be_visible()
     events = page.get_by_text("Alert Events", exact=True)
     smtp = page.get_by_text("Direct SMTP Delivery", exact=True)
@@ -628,6 +637,14 @@ def check_ui(page, url, password, layouts=False):
     amount.fill("12.345")
     expect(page.get_by_role("alert").filter(has_text="two decimal places")).to_be_visible()
     expect(button("Export")).to_be_disabled()
+
+    navigate("#/calls?call=999999")
+    missing = page.get_by_role("dialog", name="Call Record #999999")
+    expect(missing.get_by_role("alert")).to_contain_text("not found")
+    expect(missing.get_by_role("tab")).to_have_count(0)
+    expect(missing.get_by_role("button", name="Retry loading")).to_have_count(0)
+    missing.get_by_role("button", name="Close", exact=True).click()
+    expect(missing).to_be_hidden()
 
     # The first leg has expired raw data and unreadable legacy fields. The second is intact.
     page.route("**/calls/8103", lambda route: route.fulfill(status=503, json={"error":"Detail unavailable"}), times=1)
@@ -1274,7 +1291,7 @@ def check_ui(page, url, password, layouts=False):
     end_input.fill("2026-12-12")
     page.route("**/reports/compare", lambda route: route.fulfill(
         status=503, json={"error": "Comparison offline"}), times=1)
-    button("Compare with previous period").click()
+    page.get_by_role("button", name=re.compile("^Compare (with previous period|periods)$")).click()
     comparison = page.get_by_role("region", name="Previous period comparison")
     comparison.get_by_role("button", name="Retry comparison").click()
     expect(comparison).to_contain_text("0 vs 105")
@@ -1300,14 +1317,14 @@ def check_ui(page, url, password, layouts=False):
     comparison.get_by_role("button", name="Next page").click()
     expect(comparison.get_by_text("Page 2 of 2")).to_be_visible()
     expect(comparison.get_by_role("button", name="Next page")).to_be_disabled()
-    button("Compare with previous period").click()
+    page.get_by_role("button", name=re.compile("^Compare (with previous period|periods)$")).click()
     start_input.fill("")
     end_input.fill("")
     resize(1440)
 
     resize(1920)
     toolbar = page.get_by_role("region", name="Saved reports", exact=True)
-    columns = toolbar.get_by_role("button", name=re.compile("^Report columns"))
+    columns = toolbar.get_by_role("button", name=re.compile(r"^(?:Report columns|Columns) \d+"))
     expect(columns).to_be_visible()
     controls = [toolbar.get_by_label("Open saved report"), toolbar.get_by_label("Saved report name"),
                 button("Save current report"), columns, button("Compare with previous period")]
@@ -1532,6 +1549,10 @@ def check_ui(page, url, password, layouts=False):
     trends = page.get_by_role("heading", name="Call volume trends by hour & extension").locator("xpath=ancestor::section[1]")
     view_calls = trends.get_by_role("button", name="View calls")
     expect(view_calls).to_be_visible()
+    expect(trends.get_by_role("img", name="Hourly calls by extension").locator("canvas")).to_be_visible()
+    trends.get_by_role("button", name="By Billing").click()
+    expect(trends.get_by_role("img", name="Hourly calls by billing").locator("canvas")).to_be_visible()
+    trends.get_by_role("button", name="By Extension").click()
     extension_filter = trends.get_by_label("Filter trends by extension")
     first_extension = extension_filter.locator("optgroup option").first.get_attribute("value")
     extension_filter.select_option(first_extension)
@@ -1551,6 +1572,9 @@ def check_ui(page, url, password, layouts=False):
     expect(view_calls).to_be_visible()
     with page.expect_response(lambda r: "/accounting/volume-trends?" in r.url) as reload_trends:
         button("Re-rate Open Period").click()
+        confirmation = page.get_by_role("dialog", name="Re-rate December 2026?")
+        expect(confirmation.get_by_role("button", name="Cancel")).to_be_focused()
+        confirmation.get_by_role("button", name="Re-rate period").click()
     assert reload_trends.value.ok
     expect(view_calls).to_be_visible()
 
@@ -2071,6 +2095,44 @@ def check_ui(page, url, password, layouts=False):
     resize(1440)
     button("Organization").click()
     page.get_by_role("tab", name="Structure & Sites").click()
+    # Site deletion requires an explicit confirmation of the directory impact.
+    disposable = page.request.post(url + "/api/v1/organization/sites", headers=headers,
+                                   data={"name": "Removal check", "siteCode": "REMOVE"})
+    assert disposable.ok
+    site_id = disposable.json()["id"]
+    dept = page.request.post(url + "/api/v1/organization/departments", headers=headers,
+                             data={"name": "Removal team", "siteId": site_id, "costCenterCode": "REMOVE"})
+    assert dept.ok
+    employee = page.request.post(url + "/api/v1/organization/employees", headers=headers,
+                                 data={"employeeCode": "REMOVE", "fullName": "Removal employee",
+                                       "siteId": site_id, "departmentId": dept.json()["id"]})
+    assert employee.ok
+    page.reload()
+    remove = button("Remove site Removal check")
+    review = page.get_by_role("dialog", name="Remove Removal check?")
+    path = url + "/api/v1/organization/sites/" + str(site_id)
+    deletions = []
+    def track_removal(request):
+        if request.method == "DELETE" and request.url == path:
+            deletions.append(request)
+    page.on("request", track_removal)
+    remove.click()
+    expect(review).to_contain_text("1 department, 1 cost center and 1 employee")
+    expect(review.get_by_role("button", name="Cancel")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(remove).to_be_focused()
+    remove.click()
+    review.get_by_role("button", name="Cancel").click()
+    assert not deletions
+    remove.click()
+    with page.expect_response(path) as removed:
+        review.get_by_role("button", name="Remove site").click()
+    assert removed.value.ok
+    expect(remove).to_have_count(0)
+    expect(page.get_by_role("tabpanel", name="Structure & Sites").get_by_role("button", name="Add Site")).to_be_focused()
+    page.remove_listener("request", track_removal)
+    assert len(deletions) == 1
+
     # Replacing either new form must preserve its draft when canceled.
     for field, edit in [("Department name", "Edit department IT Infrastructure"),
                         ("Cost center name", "Edit cost center CC-100-IT")]:
@@ -2081,6 +2143,8 @@ def check_ui(page, url, password, layouts=False):
         page.keyboard.press("Escape")
         expect(draft).to_have_value("Unfinished")
         draft.fill("")
+        button(edit).click()
+        expect(draft).to_be_focused()
     page.get_by_role("tab", name="Employees & Import").click()
     resize(390)
     page.get_by_label("Employee code", exact=True).fill("DRAFT")
@@ -2316,6 +2380,13 @@ def check_ui(page, url, password, layouts=False):
     resize(320)
     resize(1440)
     button("Tariff Plans").click()
+    expect(page.get_by_role("heading", level=1)).to_have_text("Tariff Plans")
+    plan_rerate = page.get_by_role("button", name=re.compile("^Re-rate .*All plans$"))
+    plan_rerate.click()
+    review = page.get_by_role("dialog", name=re.compile("^Re-rate "))
+    expect(review).to_contain_text("all sites and all plans")
+    page.keyboard.press("Escape")
+    expect(plan_rerate).to_be_focused()
     # A lost refresh after a successful create must retry only the read.
     plan = page.get_by_label("Tariff plan", exact=True)
     original_plan = plan.input_value()
@@ -2469,6 +2540,26 @@ def check_ui(page, url, password, layouts=False):
     resize(390)
     assert prices.bounding_box()["y"] >= editor.bounding_box()["y"] + editor.bounding_box()["height"]
     resize(1440)
+    money = editor.get_by_label("Initial charge (PHP)")
+    original = money.input_value()
+    assert float(original) > 0
+    for invalid_amount in ("", "-2", "0.001"):
+        money.fill(invalid_amount)
+        money.press("Tab")
+        expect(money).to_have_value(original)
+    money.fill("0")
+    money.press("Tab")
+    expect(money).to_have_value("0.00")
+    money.fill(original)
+    markup = editor.get_by_label("Markup (%)")
+    previous = markup.input_value()
+    markup.fill("5000")
+    expect(markup).to_have_attribute("aria-invalid", "true")
+    markup.press("Tab")
+    expect(markup).to_have_value("300")
+    expect(editor.get_by_role("status").filter(has_text="Maximum is 300")).to_be_visible()
+    markup.fill(previous)
+    markup.press("Tab")
     button("Add country / IDD profile").click()
     template_panel = page.locator("section").filter(has_text="New IDD Country Profile Template")
     template_panel.get_by_label("Country template", exact=True).select_option("GB")

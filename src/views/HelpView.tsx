@@ -71,7 +71,7 @@ const HELP_SECTIONS: HelpSectionMeta[] = [
     id: 'modules',
     title: '02. Modules & Workspace Guide',
     summary: 'Detailed walkthrough of every screen, tab, filter, and interactive drawer.',
-    keywords: 'dashboard call records export disabled clear scope accounting volume trends hourly extension recharts tariffs refresh tariff plans pbx coverage keyboard organization reports copy csv enable runs retry run alerts inspector 5 mib audit admin unsaved changes discard',
+    keywords: 'dashboard call records export disabled clear scope accounting volume trends hourly extension echarts tariffs refresh tariff plans pbx coverage keyboard organization reports copy csv enable runs retry run alerts inspector 5 mib audit admin unsaved changes discard',
   },
   {
     id: 'smdr',
@@ -272,7 +272,7 @@ const MODULE_GUIDE: Array<{
     description:
       'Departmental chargeback ledger, interactive Call Volume Trends by Hour & Extension, monthly accounting period control, carrier invoice reconciliation, cost-center billing, manual adjustments, subscriber markup modeling, and direct drill-through to exact underlying calls.',
     keyActions: [
-      'Explore Call Volume Trends by Hour & Extension (interactive Recharts) with backend-computed billable vs. non-billable duration/charge splits, metric-aware peak hours, and click-through drill-down to Call Records (including Unassigned extensions).',
+      'Explore Call Volume Trends by Hour & Extension with backend-computed billable vs. non-billable duration/charge splits, metric-aware peak hours, and click-through drill-down to Call Records (including Unassigned extensions).',
       'Create monthly Billing Periods (YYYY-MM) and Lock closed months so historical rates and call charges cannot be altered retroactively. Re-rate Open Period updates only the selected month.',
       'Upload carrier invoice CSVs with custom column mapping to match against SMDR base cost (before markup & tax), review discrepancies, bulk resolve items, export CSV, and check lock-period warnings. A failed initial match rolls back the invoice and lines together so you can retry the same file.',
       'Click any department’s Billable Calls, Total Due, Calls button, or Statement category row (Local, NDD, Mobile, IDD) to open the exact matching calls with tariff version, matched rule, and charge calculation.',

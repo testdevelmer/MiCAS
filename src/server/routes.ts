@@ -1007,7 +1007,8 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
   const controllers = db
     .prepare(
       `SELECT p.id, p.name, s.name as siteName, p.ip_address as ipAddress, p.smdr_port as smdrPort,
-              p.status, p.parser_profile as parserProfile,
+              CASE WHEN p.collection_enabled = 0 THEN 'disabled' ELSE p.status END AS status,
+              p.parser_profile as parserProfile,
               (SELECT r.detected_profile FROM raw_smdr_records r
                WHERE r.pbx_id = p.id AND r.parse_status = 'parsed' AND r.detected_profile IS NOT NULL
                ORDER BY r.id DESC LIMIT 1) as lastDetectedProfile,

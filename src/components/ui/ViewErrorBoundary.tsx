@@ -8,27 +8,28 @@ interface ViewErrorBoundaryProps {
 
 interface ViewErrorBoundaryState {
   hasError: boolean;
-  message: string;
+  chunkFailed: boolean;
 }
 
 export class ViewErrorBoundary extends Component<ViewErrorBoundaryProps, ViewErrorBoundaryState> {
-  state: ViewErrorBoundaryState = { hasError: false, message: '' };
+  state: ViewErrorBoundaryState = { hasError: false, chunkFailed: false };
 
   static getDerivedStateFromError(error: Error): ViewErrorBoundaryState {
     return {
       hasError: true,
-      message: error?.message || 'Unable to load this view.',
+      chunkFailed: error?.name === 'ChunkLoadError' ||
+        /loading chunk|dynamically imported module|importing a module script|module script failed|preload CSS/i.test(error?.message ?? ''),
     };
   }
 
   componentDidUpdate(prevProps: ViewErrorBoundaryProps) {
     if (prevProps.viewKey !== this.props.viewKey && this.state.hasError) {
-      this.setState({ hasError: false, message: '' });
+      this.setState({ hasError: false, chunkFailed: false });
     }
   }
 
-  componentDidCatch(_error: Error, _info: ErrorInfo) {
-    // Error is displayed to the user inside the fallback card.
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('MiCAS view failed', this.props.viewKey, error, info.componentStack);
   }
 
   render() {
@@ -43,12 +44,14 @@ export class ViewErrorBoundary extends Component<ViewErrorBoundaryProps, ViewErr
             <span>This view failed to load</span>
           </div>
           <p className="text-xs text-muted leading-relaxed">
-            {this.state.message} Try loading the view again, or reload the page if a newer version of MiCAS was deployed or your connection dropped.
+            {this.state.chunkFailed
+              ? 'A page resource could not load. Check your connection and reload to get the latest version of MiCAS.'
+              : 'MiCAS could not display this view. Try again. If the problem continues, contact your administrator.'}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => this.setState({ hasError: false, message: '' })}
+              onClick={() => this.setState({ hasError: false, chunkFailed: false })}
               className="glass-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
             >
               <span>Try again</span>

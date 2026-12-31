@@ -1,3 +1,4 @@
+import { ViewState } from '../components/ui/ViewState.tsx';
 import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
 import { calculateChargeFromRule } from '../lib/charge.ts';
 import { phpToCentavos } from '../lib/money.ts';
@@ -11,7 +12,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { SegmentedControl } from '../components/ui/SegmentedControl.tsx';
+import { useId, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError, apiFetch, formatPhp, newRequestKey } from '../lib/api.ts';
 import { localIsoDate, localYearMonth, parseServerUtcDate } from '../lib/date.ts';
 import type { CallFilterPreset, UserRole } from '../types/smdr.ts';
@@ -477,6 +479,13 @@ const CALL_TYPE_LABELS: Record<string, string> = {
   TOLL_FREE: 'Toll-free',
 };
 
+function parseTariffAmount(text: string): number | null {
+  const amount = text.trim() ? Number(text) : NaN;
+  if (!Number.isFinite(amount) || amount < 0) return null;
+  const cents = phpToCentavos(amount);
+  return Number.isSafeInteger(cents) && cents / 100 === amount ? cents : null;
+}
+
 function CentavosInput({
   centavos,
   disabled,
@@ -488,6 +497,9 @@ function CentavosInput({
   onChangeCentavos: (next: number) => void;
   className?: string;
 }) {
+  const initial = useRef(centavos);
+  const hintId = useId();
+  const [hint, setHint] = useState('');
   const [text, setText] = useState(() => (centavos / 100).toFixed(2));
   const [focused, setFocused] = useState(false);
 
@@ -501,32 +513,36 @@ function CentavosInput({
   }, [centavos, focused, disabled]);
 
   return (
-    <input
-      type="number"
-      min={0}
-      step="0.01"
-      disabled={disabled}
-      value={text}
-      onFocus={() => setFocused(true)}
-      onBlur={() => {
-        setFocused(false);
-        const parsed = text === '' ? 0 : parseFloat(text);
-        const clamped = Number.isSafeInteger(Math.round(parsed * 100)) && parsed >= 0
-          ? phpToCentavos(parsed) : centavos;
-        onChangeCentavos(clamped);
-        setText((clamped / 100).toFixed(2));
-      }}
-      onChange={(e) => {
-        const nextText = e.target.value;
-        setText(nextText);
-        if (nextText === '' || nextText === '.') return;
-        const parsed = parseFloat(nextText);
-        if (Number.isSafeInteger(Math.round(parsed * 100)) && parsed >= 0) {
-          onChangeCentavos(phpToCentavos(parsed));
-        }
-      }}
-      className={className}
-    />
+    <>
+      <input
+        type="number"
+        min={0}
+        step="0.01"
+        disabled={disabled}
+        value={text}
+        aria-invalid={focused && parseTariffAmount(text) === null}
+        aria-describedby={hint ? hintId : undefined}
+        onFocus={() => { initial.current = centavos; setFocused(true); }}
+        onBlur={() => {
+          setFocused(false);
+          const parsed = parseTariffAmount(text);
+          const next = parsed ?? initial.current;
+          if (next !== centavos) onChangeCentavos(next);
+          setText((next / 100).toFixed(2));
+          setHint(parsed === null
+            ? 'Previous amount restored. Enter 0 or a positive amount with up to two decimal places.' : '');
+        }}
+        onChange={(e) => {
+          const nextText = e.target.value;
+          setHint('');
+          setText(nextText);
+          const next = parseTariffAmount(nextText);
+          if (next !== null && next !== centavos) onChangeCentavos(next);
+        }}
+        className={className}
+      />
+      <span id={hintId} role="status" className="text-[11px] text-muted empty:hidden">{hint}</span>
+    </>
   );
 }
 
@@ -536,7 +552,6 @@ function DraftNumberInput({
   max,
   step = 1,
   integer = false,
-  fallback = min,
   disabled,
   onChangeValue,
   className,
@@ -546,11 +561,13 @@ function DraftNumberInput({
   max?: number;
   step?: number | string;
   integer?: boolean;
-  fallback?: number;
   disabled?: boolean;
   onChangeValue: (next: number) => void;
   className?: string;
 }) {
+  const initial = useRef(value);
+  const hintId = useId();
+  const [hint, setHint] = useState('');
   const [text, setText] = useState(() => String(value));
   const [focused, setFocused] = useState(false);
 
@@ -563,43 +580,47 @@ function DraftNumberInput({
     }
   }, [value, focused, disabled]);
 
-  const normalize = (raw: string): number => {
-    const trimmed = raw.trim();
-    const parsed = trimmed === '' || trimmed === '.' ? fallback : Number(trimmed);
-    if (!Number.isFinite(parsed)) return value;
-    const rounded = integer ? Math.round(parsed) : parsed;
-    const lower = Math.max(min, rounded);
-    return max !== undefined ? Math.min(max, lower) : lower;
-  };
-
   return (
-    <input
-      type="number"
-      min={min}
-      max={max}
-      step={step}
-      disabled={disabled}
-      value={text}
-      onFocus={() => setFocused(true)}
-      onBlur={() => {
-        setFocused(false);
-        const next = normalize(text);
-        onChangeValue(next);
-        setText(String(next));
-      }}
-      onChange={(e) => {
-        const nextText = e.target.value;
-        setText(nextText);
-        if (nextText === '' || nextText === '.' || nextText === '-') return;
-        const parsed = Number(nextText);
-        if (!Number.isFinite(parsed)) return;
-        const candidate = integer ? Math.round(parsed) : parsed;
-        if (candidate < min) return;
-        if (max !== undefined && candidate > max) return;
-        onChangeValue(candidate);
-      }}
-      className={className}
-    />
+    <>
+      <input
+        type="number"
+        min={min}
+        max={max}
+        step={step}
+        disabled={disabled}
+        value={text}
+        aria-invalid={focused && (text === '' || Number(text) < min || (max !== undefined && Number(text) > max) || (integer && !Number.isInteger(Number(text))))}
+        aria-describedby={hint ? hintId : undefined}
+        onFocus={() => { initial.current = value; setFocused(true); }}
+        onBlur={() => {
+          setFocused(false);
+          const parsed = text.trim() ? Number(text) : NaN;
+          const rounded = integer ? Math.round(parsed) : parsed;
+          const next = Number.isFinite(parsed)
+            ? Math.min(max ?? Infinity, Math.max(min, rounded)) : initial.current;
+          if (next !== value) onChangeValue(next);
+          setText(String(next));
+          setHint(!Number.isFinite(parsed) ? 'Previous value restored. Enter a number.'
+            : parsed < min ? `Minimum is ${min}. Value adjusted.`
+            : max !== undefined && parsed > max ? `Maximum is ${max}. Value adjusted.`
+            : parsed !== next ? `Rounded to ${next}. Enter a whole number.` : '');
+        }}
+        onChange={(e) => {
+          const nextText = e.target.value;
+          setHint('');
+          setText(nextText);
+          if (nextText === '' || nextText === '.' || nextText === '-') return;
+          const parsed = Number(nextText);
+          if (!Number.isFinite(parsed)) return;
+          const candidate = integer ? Math.round(parsed) : parsed;
+          if (candidate < min) return;
+          if (max !== undefined && candidate > max) return;
+          onChangeValue(candidate);
+        }}
+        className={className}
+      />
+      <span id={hintId} role="status" className="text-[11px] text-muted empty:hidden">{hint}</span>
+    </>
   );
 }
 
@@ -648,6 +669,7 @@ export function AccountingTariffsView({
   const [confirmDeletePlan, setConfirmDeletePlan] = useState(false);
   const [selectedPlanId, setSelectedPlanId] = useState<number | null>(null);
   const [notice, setNotice] = useState('');
+  const [periodToRerate, setPeriodToRerate] = useState<BillingPeriod | null>(null);
   const [rerating, setRerating] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -1091,7 +1113,10 @@ export function AccountingTariffsView({
     } catch (err) {
       if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Re-rating failed');
     } finally {
-      if (mountedRef.current) setRerating(false);
+      if (mountedRef.current) {
+        setRerating(false);
+        setPeriodToRerate(null);
+      }
     }
   }
 
@@ -1475,22 +1500,9 @@ export function AccountingTariffsView({
     );
   }
 
-  if (!data && errorMsg) {
-    return (
-      <div className="glass-panel rounded-[18px] p-6 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-4">
-        <span>{errorMsg}</span>
-        <button
-          type="button"
-          onClick={() => { setErrorMsg(''); void loadData(); }}
-          className="glass-btn-secondary px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap text-slate-900 dark:text-slate-100"
-        >
-          Retry
-        </button>
-      </div>
-    );
-  }
-
-  if (!data) return <div className="text-xs text-slate-600 dark:text-slate-400">Loading billing and tariff configuration...</div>;
+  const title = mode === 'accounting' ? 'Call Accounting' : 'Tariff Plans';
+  if (!data) return <ViewState title={title} loading="Loading billing and tariff configuration…"
+    error={errorMsg} onRetry={() => { setErrorMsg(''); void loadData(); }} />;
 
   const selectedPlan = data.plans.find((p) => p.id === selectedPlanId) ?? data.plans[0] ?? null;
   // Use the same centavo arithmetic as live rating. There is no request that
@@ -1689,12 +1701,26 @@ export function AccountingTariffsView({
   const busy = savingVersion || locking || Boolean(planAction) || (mode === 'tariffs' && rerating);
   return (
     <>
+    <Modal open={!!periodToRerate} onClose={() => { if (!rerating) setPeriodToRerate(null); }}
+      ariaLabelledBy="rerate-period" size="sm" panelClassName="p-5 space-y-4">
+      <h2 id="rerate-period" className="font-semibold">Re-rate {periodToRerate && formatPeriodLabel(periodToRerate.period_code)}?</h2>
+      <p className="text-sm">Recalculate charges for open calls in this period across all sites and all plans
+        using saved tariffs effective on the call date. Locked periods are unchanged.</p>
+      <div className="flex flex-wrap justify-end gap-2 text-xs">
+        <button type="button" autoFocus disabled={rerating} className="glass-btn-secondary px-3 py-2"
+          onClick={() => setPeriodToRerate(null)}>Cancel</button>
+        <button type="button" disabled={rerating} className="glass-btn-primary px-3 py-2"
+          onClick={() => periodToRerate && void handleRerate(periodToRerate)}>
+          {rerating ? 'Re-rating…' : 'Re-rate period'}
+        </button>
+      </div>
+    </Modal>
     {mode !== 'tariffs' && planAction && <p role="status" className="glass-notice px-4 py-2 text-xs rounded-[14px]">{planAction}</p>}
     <div className="space-y-5" aria-busy={busy} inert={busy}>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-            {mode === 'accounting' ? 'Call Accounting' : 'Tariffs'}
+            {title}
           </h1>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
             {mode === 'accounting'
@@ -1734,7 +1760,7 @@ export function AccountingTariffsView({
                 <button
                   type="button"
                   disabled={rerating}
-                  onClick={() => handleRerate(currentPeriod)}
+                  onClick={() => setPeriodToRerate(currentPeriod)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
                 >
                   <RefreshCw aria-hidden="true" className="w-3.5 h-3.5" />
@@ -1777,7 +1803,7 @@ export function AccountingTariffsView({
                 <button
                   type="button"
                   disabled={rerating}
-                  onClick={() => handleRerate(openPeriod)}
+                  onClick={() => setPeriodToRerate(openPeriod)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
                 >
                   <RefreshCw aria-hidden="true" className="w-3.5 h-3.5" />
@@ -3243,7 +3269,7 @@ export function AccountingTariffsView({
                         </div>
                       )}
 
-                      <div className="glass-subsurface rounded-[14px] p-4 border border-[var(--glass-line)]">
+                      <div key={selectedDraftRule.draftKey} className="glass-subsurface rounded-[14px] p-4 border border-[var(--glass-line)]">
                         <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-3">
                           What the provider charges (your cost)
                         </div>
@@ -3265,7 +3291,6 @@ export function AccountingTariffsView({
                               min={1}
                               step={1}
                               integer
-                              fallback={1}
                               disabled={tariffFieldsDisabled}
                               value={selectedDraftRule.initial_interval_sec}
                               onChangeValue={(next) =>
@@ -3293,7 +3318,6 @@ export function AccountingTariffsView({
                               min={1}
                               step={1}
                               integer
-                              fallback={1}
                               disabled={tariffFieldsDisabled}
                               value={selectedDraftRule.subsequent_interval_sec}
                               onChangeValue={(next) =>
@@ -3332,7 +3356,6 @@ export function AccountingTariffsView({
                               min={0}
                               step={1}
                               integer
-                              fallback={0}
                               disabled={tariffFieldsDisabled}
                               value={selectedDraftRule.min_duration_sec}
                               onChangeValue={(next) =>
@@ -3368,7 +3391,7 @@ export function AccountingTariffsView({
                         </div>
                       </div>
 
-                      <div className="glass-subsurface rounded-[14px] p-4 border border-[var(--glass-line)]">
+                      <div key={`markup-${selectedDraftRule.draftKey}`} className="glass-subsurface rounded-[14px] p-4 border border-[var(--glass-line)]">
                         <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-3">
                           Your markup
                         </div>
@@ -3379,7 +3402,6 @@ export function AccountingTariffsView({
                               min={0}
                               max={300}
                               step="0.01"
-                              fallback={0}
                               disabled={tariffFieldsDisabled}
                               value={isSelectedLocalFree ? 0 : selectedDraftRule.subscriber_markup_pct}
                               onChangeValue={(next) =>
@@ -3413,7 +3435,6 @@ export function AccountingTariffsView({
                               min={0}
                               max={50}
                               step="0.01"
-                              fallback={0}
                               disabled={tariffFieldsDisabled}
                               value={isSelectedLocalFree ? 0 : selectedDraftRule.tax_percent}
                               onChangeValue={(next) =>
@@ -4326,28 +4347,8 @@ export function AccountingTariffsView({
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="glass-seg" role="radiogroup" aria-label="Rounding mode">
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={simRounding === 'ceil'}
-                          aria-pressed={simRounding === 'ceil'}
-                          onClick={() => setSimRounding('ceil')}
-                          className="glass-seg-btn text-slate-700 dark:text-slate-300"
-                        >
-                          Round up to interval
-                        </button>
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={simRounding === 'proportional'}
-                          aria-pressed={simRounding === 'proportional'}
-                          onClick={() => setSimRounding('proportional')}
-                          className="glass-seg-btn text-slate-700 dark:text-slate-300"
-                        >
-                          Proportional
-                        </button>
-                      </div>
+                      <SegmentedControl ariaLabel="Rounding mode" value={simRounding} onChange={setSimRounding}
+                        items={[{ id: 'ceil', label: 'Round up to interval' }, { id: 'proportional', label: 'Proportional' }]} />
 
                       <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300">
                         <input type="checkbox" disabled={simTax === 0} checked={simVat && simTax > 0} onChange={(e) => setSimVat(e.target.checked)} />

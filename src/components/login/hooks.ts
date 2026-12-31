@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiFetch, setAuthToken } from '../../lib/api.ts';
+import { ApiError, apiFetch, setAuthToken } from '../../lib/api.ts';
 import type { SessionUser } from '../../types/smdr.ts';
 import type { PhoneAuthState } from './types.ts';
 
@@ -209,6 +209,7 @@ export function useAuthenticationState({
     'idle' | 'authenticating' | 'authenticated' | 'auth_failed' | 'connection_failed'
   >('idle');
   const [error, setError] = useState('');
+  const [errorField, setErrorField] = useState('');
   const [shakeTick, setShakeTick] = useState(0);
   const inFlightRef = useRef(false);
 
@@ -223,6 +224,7 @@ export function useAuthenticationState({
 
   const clearErrorState = useCallback(() => {
     setError('');
+    setErrorField('');
     setAuthPhase((prev) =>
       prev === 'auth_failed' || prev === 'connection_failed' ? 'idle' : prev
     );
@@ -252,6 +254,7 @@ export function useAuthenticationState({
           setError('Unable to connect to server.');
           setAuthPhase('connection_failed');
         } else {
+          setErrorField('password');
           setError(err instanceof Error ? err.message : 'Invalid credentials.');
           setAuthPhase('auth_failed');
           setShakeTick((t) => t + 1);
@@ -298,6 +301,7 @@ export function useAuthenticationState({
           setError('Unable to connect to server.');
           setAuthPhase('connection_failed');
         } else {
+          setErrorField(err instanceof ApiError ? err.field ?? '' : '');
           setError(err instanceof Error ? err.message : 'Setup failed.');
           setAuthPhase('auth_failed');
           setShakeTick((t) => t + 1);
@@ -308,7 +312,8 @@ export function useAuthenticationState({
   );
 
   const triggerValidationError = useCallback(
-    (message: string) => {
+    (message: string, field: string) => {
+      setErrorField(field);
       setError(message);
       setAuthPhase('auth_failed');
       setShakeTick((t) => t + 1);
@@ -338,6 +343,7 @@ export function useAuthenticationState({
     phoneState,
     authPhase,
     error,
+    errorField,
     shakeTick,
     submitting: authPhase === 'authenticating' || authPhase === 'authenticated',
     clearErrorState,

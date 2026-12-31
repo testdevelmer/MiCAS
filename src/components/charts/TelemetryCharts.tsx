@@ -252,7 +252,7 @@ function DonutContent({
           <div className="dash-donut-empty-ring" aria-hidden="true" />
         )}
         <div className="dash-donut-center">
-          <strong style={{ fontSize: `clamp(10px, ${84 / Math.max(1, centerValue.length)}cqi, var(--donut-value-size))` }}>{centerValue}</strong>
+          <strong style={{ fontSize: `clamp(11px, ${84 / Math.max(1, centerValue.length)}cqi, var(--donut-value-size))` }}>{centerValue}</strong>
           <span>{centerSubtitle}</span>
         </div>
       </div>

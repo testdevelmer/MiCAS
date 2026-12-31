@@ -1,4 +1,19 @@
 @layer base {
+  .app-shell :is(td, th) button {
+    min-height: 24px;
+    min-width: 24px;
+  }
+
+  .app-shell label:has(input[type="checkbox"]) {
+    min-height: 24px;
+  }
+
+  .app-shell input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+  }
+
   :root {
     --workspace: #f4f7fa;
     --workspace-rail: rgba(255, 255, 255, calc(var(--glass-tint, 0.78) + 0.08));
@@ -200,7 +215,7 @@
     padding: 5px 12px;
     border-radius: 9999px;
     text-transform: uppercase;
-    font-size: 9.5px;
+    font-size: 11px;
     line-height: 1.25;
     letter-spacing: 0.14em;
     font-weight: 700;
@@ -264,7 +279,7 @@
     gap: 3px;
     padding: 4px 12px;
     border-radius: 9999px;
-    font-size: 10.5px;
+    font-size: 11px;
     line-height: 1.3;
     font-weight: 500;
     white-space: nowrap;
@@ -381,7 +396,7 @@
     border-radius: 7px;
     color: var(--workspace-danger);
     background: color-mix(in srgb, var(--workspace-danger) 13%, transparent);
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 700;
     padding: 1px 6px;
     font-variant-numeric: tabular-nums;
@@ -397,7 +412,7 @@
     top: 2px;
     right: 2px;
     padding: 0 4px;
-    font-size: 8.5px;
+    font-size: 11px;
   }
 
   .app-account {
@@ -815,7 +830,7 @@
     align-items: center;
     gap: 6px;
     color: var(--workspace-muted);
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 500;
   }
 
@@ -892,7 +907,7 @@
 
   .dash-donut-center span {
     margin-top: 3px;
-    font-size: clamp(10px, 5.5cqi, 13px);
+    font-size: clamp(11px, 5.5cqi, 13px);
     color: var(--workspace-muted);
     line-height: 1.25;
     display: -webkit-box;
@@ -1019,7 +1034,7 @@
     width: 34px;
     text-align: right;
     color: var(--workspace-muted);
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 550;
   }
 
@@ -1125,7 +1140,7 @@
 
   .dash-triad-item-sub {
     margin-top: 3px;
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     color: var(--workspace-muted);
@@ -1195,14 +1210,14 @@
 
   .dash-collector-list li:last-child { border-bottom: 0; }
   .dash-collector-list p { font-weight: 650; }
-  .dash-collector-list small, .dash-event-list small { font-size: 10px; color: var(--workspace-muted); }
+  .dash-collector-list small, .dash-event-list small { font-size: 11px; color: var(--workspace-muted); }
 
   .dash-status {
     border: 1px solid color-mix(in srgb, currentColor 26%, transparent);
     background: color-mix(in srgb, currentColor 8%, transparent);
     border-radius: 5px;
     padding: 2px 5px;
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 650;
     white-space: nowrap;
   }
@@ -1217,7 +1232,7 @@
     border: 1px solid var(--workspace-line);
     color: var(--workspace-muted);
     border-radius: 7px;
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     padding: 3px 8px;
@@ -1262,7 +1277,7 @@
   .dash-table th:first-child, .dash-table td:first-child { text-align: left; padding-left: 1px; }
   .dash-table th { color: var(--workspace-muted); white-space: nowrap; font-weight: 600; }
   .dash-table td { font-variant-numeric: tabular-nums; }
-  .dash-table small { color: var(--workspace-muted); font-size: 10px; margin-left: 3px; }
+  .dash-table small { color: var(--workspace-muted); font-size: 11px; margin-left: 3px; }
 
   .dash-footer,
   .dash-footer > span,

@@ -1,17 +1,7 @@
 import { ArrowUpRight, RotateCcw } from 'lucide-react';
-import { useEffect, useId, useMemo, useState } from 'react';
-import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+import { useEffect, useMemo, useState } from 'react';
+import { EChartPanel } from './EChartPanel.tsx';
+import { formatChartTooltipHtml } from './charts/TelemetryCharts.tsx';
 import { apiFetch, formatDuration, formatPhp } from '../lib/api.ts';
 import { getChartTheme, useDocumentTheme } from '../lib/chart-theme.ts';
 import { isDepartmentScopedRole } from '../lib/permissions.ts';
@@ -156,9 +146,6 @@ export function CallVolumeTrendsPanel({
   onNavigateCalls,
 }: CallVolumeTrendsPanelProps) {
   const { dark, accentHue } = useDocumentTheme();
-  const gradientPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  const primaryGradientId = `${gradientPrefix}-vol-primary`;
-  const secondaryGradientId = `${gradientPrefix}-vol-secondary`;
   const chartTheme = useMemo(() => getChartTheme(dark, accentHue), [dark, accentHue]);
   const isDeptScoped = isDepartmentScopedRole(userRole);
 
@@ -238,7 +225,7 @@ export function CallVolumeTrendsPanel({
       .sort((a, b) => b.metricValue - a.metricValue);
   }, [data?.extensions, metric]);
 
-  const hourlyBillingData = useMemo(() => {
+  const hourlyBillingData = useMemo<Array<HourlyPoint & { primaryValue: number; secondaryValue: number }>>(() => {
     return (data?.hourly ?? []).map((pt) => {
       if (metric === 'calls') {
         return {
@@ -303,18 +290,92 @@ export function CallVolumeTrendsPanel({
     });
   }
 
-  const tooltipSurfaceStyle = {
-    backgroundColor: chartTheme.tooltip.backgroundColor,
-    border: `1px solid ${chartTheme.tooltip.borderColor}`,
-    color: chartTheme.tooltip.textStyle.color,
-    borderRadius: 12,
-    padding: '10px 12px',
-    fontSize: 12,
-    boxShadow: chartTheme.dark
-      ? '0 12px 30px rgba(0, 0, 0, 0.5)'
-      : '0 12px 28px rgba(15, 23, 42, 0.12)',
-    backdropFilter: 'blur(12px)',
-  } as const;
+  const axes = useMemo(() => ({
+    grid: { left: 4, right: 12, top: 10, bottom: 6, containLabel: true },
+    value: {
+      type: 'value', splitNumber: 4, minInterval: metric === 'calls' ? 1 : undefined,
+      axisLabel: { color: chartTheme.axisLabel, fontSize: 11, formatter: (n: number) => formatMetricCompact(n, metric) },
+      splitLine: { lineStyle: { color: chartTheme.splitLine, type: 'dashed' } },
+    },
+    category: {
+      type: 'category', axisTick: { show: false }, axisLine: { lineStyle: { color: chartTheme.axisLine } },
+      axisLabel: { color: chartTheme.axisLabel, fontSize: 11, hideOverlap: true },
+    },
+  }), [chartTheme, metric]);
+
+  const hourlyOption = useMemo(() => {
+    const stacked = stackMode === 'extension';
+    const fields = stacked
+      ? (data?.topSeries ?? []).filter(s => !hiddenSeriesKeys[s.key]).map(s => ({
+          key: s.key + metricKeySuffix, color: seriesColors[s.key],
+          name: s.extension === 'Other' ? 'Other extensions' : s.extension === 'Unassigned' ? 'Unassigned'
+            : `Ext ${s.extension}${s.label ? ' (' + s.label + ')' : ''}`,
+        }))
+      : [
+          { key: 'primaryValue', name: 'Billable', color: chartTheme.accent },
+          { key: 'secondaryValue', name: 'Non-billable', color: chartTheme.muted },
+        ];
+    return {
+      grid: axes.grid,
+      xAxis: { ...axes.category, data: hourlyBillingData.map(row => row.label) },
+      yAxis: axes.value,
+      tooltip: {
+        ...chartTheme.tooltip, trigger: 'axis', confine: true,
+        formatter: (params: { dataIndex: number }[]) => {
+          const row = hourlyBillingData[params[0]?.dataIndex];
+          if (!row) return '';
+          const rows = fields.map(({ name, key, color }) => ({
+            name, color, value: formatMetricTooltip(Number(row[key] ?? 0), metric),
+          }));
+          if (!stacked) rows.push({ name: 'Answered / Unanswered', color: chartTheme.good,
+            value: `${row.answeredCalls.toLocaleString()} / ${row.unansweredCalls.toLocaleString()}` });
+          return formatChartTooltipHtml(chartTheme,
+            `${row.label} · ${formatMetricTooltip(row[totalMetricField], metric)}`, rows);
+        },
+      },
+      series: fields.map(({ name, key, color }, idx) => ({
+        name, data: hourlyBillingData.map(row => Number(row[key] ?? 0)),
+        ...(stacked ? {
+          type: 'bar', stack: 'volume', barMaxWidth: 28,
+          itemStyle: { color, borderRadius: idx === fields.length - 1 ? [4, 4, 0, 0] : 0 },
+        } : {
+          type: 'line', smooth: 0.25, showSymbol: false, itemStyle: { color },
+          lineStyle: { color, width: 2 }, areaStyle: { color, opacity: 0.18 },
+        }),
+      })),
+    };
+  }, [axes, chartTheme, data?.topSeries, hiddenSeriesKeys, hourlyBillingData, metric, metricKeySuffix, seriesColors, stackMode, totalMetricField]);
+
+  const extensionOption = useMemo(() => ({
+    grid: axes.grid,
+    xAxis: axes.value,
+    yAxis: { ...axes.category, inverse: true, data: topExtensionsChartData.map(ext => ext.shortLabel),
+      axisLabel: { ...axes.category.axisLabel, width: 80, overflow: 'truncate', interval: 0 } },
+    tooltip: {
+      ...chartTheme.tooltip, trigger: 'item', confine: true,
+      formatter: ({ dataIndex }: { dataIndex: number }) => {
+        const ext = topExtensionsChartData[dataIndex];
+        if (!ext) return '';
+        const color = chartTheme.series[dataIndex % chartTheme.series.length];
+        return formatChartTooltipHtml(chartTheme, [ext.shortLabel, ext.label, ext.departmentName].filter(Boolean).join(' · '), [
+          { name: 'Calls', color, value: `${ext.totalCalls.toLocaleString()} (${ext.billableCalls.toLocaleString()} billable)` },
+          { name: 'Duration', color, value: formatDuration(ext.totalDurationSec) },
+          { name: 'Billed charge', color, value: formatPhp(ext.subscriberChargeCentavos) },
+          { name: 'Peak hour', color, value: formatHourLabel(ext.peakHour) },
+        ]);
+      },
+    },
+    series: [{
+      type: 'bar', barMaxWidth: 20,
+      data: topExtensionsChartData.map((ext, idx) => ({
+        value: ext.metricValue,
+        itemStyle: {
+          color: chartTheme.series[idx % chartTheme.series.length], borderRadius: [0, 4, 4, 0],
+          opacity: selectedExtension && selectedExtension !== ext.extension ? 0.28 : 0.9,
+        },
+      })),
+    }],
+  }), [axes, chartTheme, selectedExtension, topExtensionsChartData]);
 
   return (
     <section aria-busy={loading} className="@container glass-panel rounded-[18px] overflow-hidden">
@@ -496,170 +557,8 @@ export function CallVolumeTrendsPanel({
             </div>
 
             <div className="h-[260px] grow w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                {stackMode === 'extension' ? (
-                  <BarChart data={data?.hourly ?? []} margin={{ top: 8, right: 8, left: 0, bottom: 2 }}>
-                    <CartesianGrid stroke={chartTheme.splitLine} strokeDasharray="3 3" vertical={false} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fill: chartTheme.axisLabel, fontSize: 11 }}
-                      axisLine={{ stroke: chartTheme.axisLine }}
-                      tickLine={false}
-                      interval="equidistantPreserveStart"
-                      minTickGap={10}
-                    />
-                    <YAxis
-                      tick={{ fill: chartTheme.axisLabel, fontSize: 11 }}
-                      axisLine={false}
-                      tickLine={false}
-                      width={46}
-                      tickFormatter={(v: number) => formatMetricCompact(v, metric)}
-                      allowDecimals={metric !== 'calls'}
-                    />
-                    <Tooltip
-                      cursor={{ fill: chartTheme.trackBg }}
-                      content={({ active, payload, label }) => {
-                        if (!active || !payload?.length) return null;
-                        const row = payload[0]?.payload as HourlyPoint | undefined;
-                        return (
-                          <div style={tooltipSurfaceStyle}>
-                            <div className="font-semibold text-slate-900 dark:text-slate-100 mb-1.5 font-mono tabular-nums">
-                              {String(label)} · {row ? formatMetricTooltip(Number(row[totalMetricField] ?? 0), metric) : ''}
-                            </div>
-                            <div className="space-y-1">
-                              {payload
-                                .filter((entry) => Number(entry.value ?? 0) > 0)
-                                .map((entry) => (
-                                  <div key={String(entry.dataKey)} className="flex items-center justify-between gap-4 text-[11px]">
-                                    <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
-                                      <span
-                                        className="inline-block w-2 h-2 rounded-xs shrink-0"
-                                        style={{ backgroundColor: String(entry.color || chartTheme.accent) }}
-                                      />
-                                      <span className="truncate max-w-[160px]">{String(entry.name)}</span>
-                                    </span>
-                                    <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
-                                      {formatMetricTooltip(Number(entry.value ?? 0), metric)}
-                                    </span>
-                                  </div>
-                                ))}
-                            </div>
-                          </div>
-                        );
-                      }}
-                    />
-                    {(data?.topSeries ?? []).map((s, idx, arr) => {
-                      const isHidden = Boolean(hiddenSeriesKeys[s.key]);
-                      const isTopVisible = arr.slice(idx + 1).every((next) => hiddenSeriesKeys[next.key]);
-                      return (
-                        <Bar
-                          key={s.key}
-                          dataKey={`${s.key}${metricKeySuffix}`}
-                          name={
-                            s.extension === 'Other'
-                              ? 'Other extensions'
-                              : s.extension === 'Unassigned'
-                                ? 'Unassigned'
-                                : s.label
-                                  ? `Ext ${s.extension} (${s.label})`
-                                  : `Ext ${s.extension}`
-                          }
-                          stackId="vol"
-                          fill={seriesColors[s.key]}
-                          hide={isHidden}
-                          radius={isTopVisible ? [4, 4, 0, 0] : [0, 0, 0, 0]}
-                          maxBarSize={28}
-                        />
-                      );
-                    })}
-                  </BarChart>
-                ) : (
-                  <AreaChart data={hourlyBillingData} margin={{ top: 8, right: 8, left: 0, bottom: 2 }}>
-                    <defs>
-                      <linearGradient id={primaryGradientId} x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor={chartTheme.accent} stopOpacity={0.34} />
-                        <stop offset="95%" stopColor={chartTheme.accent} stopOpacity={0.02} />
-                      </linearGradient>
-                      <linearGradient id={secondaryGradientId} x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor={chartTheme.muted} stopOpacity={0.28} />
-                        <stop offset="95%" stopColor={chartTheme.muted} stopOpacity={0.02} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid stroke={chartTheme.splitLine} strokeDasharray="3 3" vertical={false} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fill: chartTheme.axisLabel, fontSize: 11 }}
-                      axisLine={{ stroke: chartTheme.axisLine }}
-                      tickLine={false}
-                      interval="equidistantPreserveStart"
-                      minTickGap={10}
-                    />
-                    <YAxis
-                      tick={{ fill: chartTheme.axisLabel, fontSize: 11 }}
-                      axisLine={false}
-                      tickLine={false}
-                      width={46}
-                      tickFormatter={(v: number) => formatMetricCompact(v, metric)}
-                      allowDecimals={metric !== 'calls'}
-                    />
-                    <Tooltip
-                      content={({ active, payload, label }) => {
-                        if (!active || !payload?.length) return null;
-                        const row = payload[0]?.payload as HourlyPoint | undefined;
-                        return (
-                          <div style={tooltipSurfaceStyle}>
-                            <div className="font-semibold text-slate-900 dark:text-slate-100 mb-1.5 font-mono tabular-nums">
-                              {String(label)}
-                            </div>
-                            <div className="space-y-1 text-[11px]">
-                              {payload.map((entry) => (
-                                <div key={String(entry.dataKey)} className="flex items-center justify-between gap-4">
-                                  <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
-                                    <span
-                                      className="inline-block w-2 h-2 rounded-xs shrink-0"
-                                      style={{ backgroundColor: String(entry.stroke || chartTheme.accent) }}
-                                    />
-                                    <span>{String(entry.name)}</span>
-                                  </span>
-                                  <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
-                                    {formatMetricTooltip(Number(entry.value ?? 0), metric)}
-                                  </span>
-                                </div>
-                              ))}
-                              {row && (
-                                <div className="pt-1 mt-1 border-t border-[var(--glass-line)] flex justify-between gap-4 text-slate-500 dark:text-slate-400">
-                                  <span>Answered / Unanswered</span>
-                                  <span className="font-mono tabular-nums">
-                                    {row.answeredCalls.toLocaleString()} / {row.unansweredCalls.toLocaleString()}
-                                  </span>
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      }}
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="primaryValue"
-                      name="Billable"
-                      stroke={chartTheme.accent}
-                      strokeWidth={2}
-                      fill={`url(#${primaryGradientId})`}
-                      activeDot={{ r: 4, strokeWidth: 0, fill: chartTheme.accent }}
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="secondaryValue"
-                      name="Non-billable"
-                      stroke={chartTheme.muted}
-                      strokeWidth={1.75}
-                      fill={`url(#${secondaryGradientId})`}
-                      activeDot={{ r: 4, strokeWidth: 0, fill: chartTheme.muted }}
-                    />
-                  </AreaChart>
-                )}
-              </ResponsiveContainer>
+              <EChartPanel option={hourlyOption} dark={dark} height="100%"
+                label={`Hourly ${metric} by ${stackMode}`} />
             </div>
 
             {stackMode === 'extension' && (data?.topSeries?.length ?? 0) > 0 && (
@@ -673,7 +572,7 @@ export function CallVolumeTrendsPanel({
                       aria-pressed={!isHidden}
                       disabled={!isHidden && visibleSeries === 1}
                       onClick={() => toggleSeriesVisibility(s.key)}
-                      className={`inline-flex items-center gap-1.5 whitespace-nowrap transition-opacity disabled:cursor-not-allowed ${
+                      className={`inline-flex min-h-6 items-center gap-1.5 whitespace-nowrap transition-opacity disabled:cursor-not-allowed ${
                         isHidden ? 'opacity-40 line-through' : 'opacity-100'
                       } text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white`}
                     >
@@ -710,91 +609,11 @@ export function CallVolumeTrendsPanel({
             </div>
 
             <div className="h-[260px] grow w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={topExtensionsChartData}
-                  layout="vertical"
-                  margin={{ top: 4, right: 14, left: 6, bottom: 2 }}
-                >
-                  <CartesianGrid stroke={chartTheme.splitLine} strokeDasharray="3 3" horizontal={false} />
-                  <XAxis
-                    type="number"
-                    tick={{ fill: chartTheme.axisLabel, fontSize: 11 }}
-                    axisLine={{ stroke: chartTheme.axisLine }}
-                    tickLine={false}
-                    tickFormatter={(v: number) => formatMetricCompact(v, metric)}
-                    allowDecimals={metric !== 'calls'}
-                  />
-                  <YAxis
-                    type="category"
-                    dataKey="shortLabel"
-                    tick={{ fill: chartTheme.ink, fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={78}
-                  />
-                  <Tooltip
-                    cursor={{ fill: chartTheme.trackBg }}
-                    content={({ active, payload }) => {
-                      if (!active || !payload?.length) return null;
-                      const ext = payload[0]?.payload as (ExtensionPoint & { metricValue: number }) | undefined;
-                      if (!ext) return null;
-                      return (
-                        <div style={tooltipSurfaceStyle}>
-                          <div className="font-semibold text-slate-900 dark:text-slate-100 mb-1">
-                            {ext.extension === 'Unassigned' ? 'Unassigned extension' : `Extension ${ext.extension}`}
-                            {ext.label ? ` · ${ext.label}` : ''}
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mb-1.5">
-                            {ext.departmentName}
-                          </div>
-                          <div className="space-y-0.5 text-[11px] tabular-nums font-mono">
-                            <div className="flex justify-between gap-4">
-                              <span className="font-sans text-slate-600 dark:text-slate-400">Calls</span>
-                              <span>{ext.totalCalls.toLocaleString()} ({ext.billableCalls.toLocaleString()} billable)</span>
-                            </div>
-                            <div className="flex justify-between gap-4">
-                              <span className="font-sans text-slate-600 dark:text-slate-400">Duration</span>
-                              <span>{formatDuration(ext.totalDurationSec)}</span>
-                            </div>
-                            <div className="flex justify-between gap-4">
-                              <span className="font-sans text-slate-600 dark:text-slate-400">Billed charge</span>
-                              <span>{formatPhp(ext.subscriberChargeCentavos)}</span>
-                            </div>
-                            <div className="flex justify-between gap-4">
-                              <span className="font-sans text-slate-600 dark:text-slate-400">Peak hour</span>
-                              <span>{formatHourLabel(ext.peakHour)}</span>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    }}
-                  />
-                  <Bar
-                    dataKey="metricValue"
-                    radius={[0, 4, 4, 0]}
-                    maxBarSize={20}
-                    className="cursor-pointer"
-                    onClick={(entry) => {
-                      const ext = (entry as unknown as { extension?: string })?.extension;
-                      if (ext) handleExtensionClick(ext);
-                    }}
-                  >
-                    {topExtensionsChartData.map((entry, idx) => {
-                      const isSelected = selectedExtension === entry.extension;
-                      const dimmed = selectedExtension !== null && !isSelected;
-                      const color = chartTheme.series[idx % chartTheme.series.length];
-                      return (
-                        <Cell
-                          key={entry.extension}
-                          fill={color}
-                          fillOpacity={dimmed ? 0.28 : 0.9}
-                        />
-                      );
-                    })}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
+              <EChartPanel option={extensionOption} dark={dark} height="100%" label={`Top extensions by ${metric}`}
+                onChartClick={({ dataIndex }) => {
+                  const ext = dataIndex === undefined ? undefined : topExtensionsChartData[dataIndex];
+                  if (ext) handleExtensionClick(ext.extension);
+                }} />
             </div>
 
             {selectedExtension && (

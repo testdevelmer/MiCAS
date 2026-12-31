@@ -167,6 +167,7 @@ export function AuthGate({
             }}
             phoneState={auth.phoneState}
             error={auth.error}
+            errorField={auth.errorField}
             shakeTick={auth.shakeTick}
             submitting={auth.submitting}
             offHook={handset.offHook}

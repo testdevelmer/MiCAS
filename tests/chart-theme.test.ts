@@ -45,3 +45,19 @@ it('expands 3-digit hex values in hexToRgbTuple and falls back cleanly on invali
   expect(hexToRgbTuple('#7e22ce')).toBe('126, 34, 206');
   expect(hexToRgbTuple('invalid')).toBe('136, 19, 55');
 });
+
+it.each([false, true])('keeps dashboard status text readable (dark=%s)', dark => {
+  const theme = getChartTheme(dark);
+  function luminance(hex: string) {
+    const [r, g, b] = [1, 3, 5].map(i => {
+      const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  const bg = luminance(dark ? '#0d1c3d' : '#f4f7fa');
+  for (const color of [theme.goodText, theme.warnText, theme.dangerText]) {
+    const fg = luminance(color);
+    expect((Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05)).toBeGreaterThanOrEqual(4.5);
+  }
+});
