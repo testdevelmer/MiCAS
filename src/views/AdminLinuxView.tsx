@@ -370,6 +370,9 @@ export function AdminLinuxView({
         if (!retentionEdited) {
           setRetentionPolicy(res.retentionPolicy);
           setDraftRevision(res.retentionRevision);
+        } else {
+          const { lastRunAt, lastRunSummary } = res.retentionPolicy;
+          setRetentionPolicy(prev => ({ ...prev, lastRunAt, lastRunSummary }));
         }
         if (res.retentionRevision !== draftRevision) {
           setConfirmRetentionRun(false);
@@ -808,10 +811,15 @@ export function AdminLinuxView({
     };
   }
 
-  async function retentionFailure(err: unknown) {
+  async function retentionFailure(err: unknown, manualRun = false) {
     if (!mountedRef.current) return;
     setRetentionPreview(null);
     setConfirmRetentionRun(false);
+    if (manualRun && (!(err instanceof ApiError) || err.status >= 500 || err.status === 408)) {
+      setRetentionError('The manual run could not be confirmed. Check Last Run Summary and Audit Logs before running again.');
+      await loadOverview();
+      return;
+    }
     setRetentionError(err instanceof Error ? err.message : 'Unable to complete the retention request.');
     if (err instanceof ApiError && err.status === 409) await loadOverview();
   }
@@ -897,7 +905,7 @@ export function AdminLinuxView({
       setRetentionError(res.result.warning ?? '');
       await loadOverview();
     } catch (err) {
-      await retentionFailure(err);
+      await retentionFailure(err, true);
     } finally {
       if (mountedRef.current) setRetentionRunning(false);
     }
@@ -1861,10 +1869,10 @@ export function AdminLinuxView({
                       Calls / Legs: {retentionPreview.counts.callRecords.toLocaleString()} /{' '}
                       {retentionPreview.counts.callLegs.toLocaleString()}
                     </div>
+                    <div>Resolved quarantine records: {retentionPreview.counts.parseErrors.toLocaleString()}</div>
                     <div>
                       Events &amp; Alerts:{' '}
                       {(
-                        retentionPreview.counts.parseErrors +
                         retentionPreview.counts.pbxEvents +
                         retentionPreview.counts.acknowledgedAlerts
                       ).toLocaleString()}
@@ -1880,6 +1888,9 @@ export function AdminLinuxView({
                       Open-Period Calls Protected: {retentionPreview.counts.skippedOpenPeriodCalls.toLocaleString()}
                     </div>
                   </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Resolved quarantine records follow the Alerts &amp; Events cutoff. Open entries keep their own captures and do not hold up cleanup of other matches.
+                  </p>
                 </div>
               )}
 

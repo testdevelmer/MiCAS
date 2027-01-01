@@ -1432,7 +1432,7 @@ export function SmdrInspectorView({
                 </p>
               )}
               <p className="text-xs">
-                This action cannot be undone. Unlinked raw captures are permanently removed and will not be replayed from disk spool. Any raw captures already linked to billed call records are preserved.
+                This action cannot be undone. MiCAS removes unlinked captures without replaying them. Posted calls, captures linked to calls or other errors, and unselected quarantine entries are preserved.
               </p>
               <div className="flex flex-wrap justify-end gap-2">
                 <button type="button" autoFocus className="glass-btn-secondary rounded-[11px] px-3 py-2"

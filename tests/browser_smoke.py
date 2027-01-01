@@ -994,6 +994,8 @@ def check_ui(page, url, password, layouts=False):
     with page.expect_response("**/admin/retention/preview") as preview:
         button("Run Archival & Purge Now").click()
     token = preview.value.json()["previewId"]
+    resolved_count = preview.value.json()["counts"]["parseErrors"]
+    expect(page.get_by_text(f"Resolved quarantine records: {resolved_count:,}", exact=True)).to_be_visible()
     page.route("**/admin/retention/run", lambda route: route.fulfill(
         status=409, json={"error": "Review a new preview"}), times=1)
     with page.expect_request("**/admin/retention/run") as run:
@@ -1049,6 +1051,23 @@ def check_ui(page, url, password, layouts=False):
         run_now.click()
     selection = empty_preview.value.json()
     assert selection["totalDatabaseRows"] == selection["counts"]["backupsToPrune"] == selection["counts"]["spoolSegmentsToPrune"] == 0
+    # Lose the response after a real no-op commit. Refresh history without resubmitting.
+    committed = []
+    def lose_run_response(route):
+        response = route.fetch()
+        assert response.ok
+        committed.append(response.json()["policy"]["lastRunSummary"])
+        route.fulfill(status=502, json={"error": "Gateway lost response"})
+
+    page.route("**/admin/retention/run", lose_run_response, times=1)
+    with page.expect_response("**/admin/overview?includeAudit=0"):
+        button("Confirm Run").click()
+    expect(retention.get_by_role("alert")).to_contain_text("could not be confirmed")
+    expect(retention).to_contain_text(committed[0])
+    expect(raw_days).to_have_value("0")
+    expect(button("Confirm Run")).to_have_count(0)
+    expect(run_now).to_be_focused()
+    run_now.click()
     with page.expect_response("**/admin/retention/run") as manual:
         button("Confirm Run").click()
     assert manual.value.ok and manual.value.json()["policy"]["rawRecordsDays"] == 87
