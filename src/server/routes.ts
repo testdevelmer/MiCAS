@@ -71,6 +71,7 @@ import { createRouteReview } from './smdr/correlator.ts';
 import { classifyPhilippineNumber, privateTrunkPeer, getSmdrOutcome, type CallOutcome, type AreaCodeRule } from './smdr/classifier.ts';
 import {
   deleteQuarantinedRecords,
+  ImportMatchInUse,
   dismissQuarantinedOverlapRecords,
   getSpoolStorageStats,
   importHistoricalSmdrContent,
@@ -3798,7 +3799,13 @@ apiRouter.post('/smdr/quarantine/delete', requireAuth, requireRole('System Admin
       (!parsed.data.expectedRevisions || rows.every(row => parsed.data.expectedRevisions![row.id] === row.revision));
     if (!valid) return null;
 
-    const deleted = deleteQuarantinedRecords(uniqueIds);
+    let deleted;
+    try {
+      deleted = deleteQuarantinedRecords(uniqueIds);
+    } catch (err) {
+      if (err instanceof ImportMatchInUse) return err;
+      throw err;
+    }
     logAudit(
       req.user!.username,
       'DELETE_QUARANTINE_SMDR',
@@ -3808,6 +3815,10 @@ apiRouter.post('/smdr/quarantine/delete', requireAuth, requireRole('System Admin
     );
     return deleted;
   }).immediate();
+  if (result instanceof ImportMatchInUse) {
+    res.status(409).json({ error: result.message });
+    return;
+  }
   if (!result) {
     res.status(409).json({ error: 'The quarantine selection has changed or is ineligible for deletion. Refresh before retrying.' });
     return;

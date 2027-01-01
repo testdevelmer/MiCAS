@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import net from 'net';
 import { z } from 'zod';
 import { logAudit } from '../auth.ts';
+import { activeImportMatches } from './import-matches.ts';
 import { db, spoolScope } from '../db.ts';
 import { SMDR_PROFILES } from './profiles.ts';
 import { findBillingPeriodById, findBillingPeriodInfo, processAndCorrelateParsedLeg } from './correlator.ts';
@@ -2004,6 +2005,8 @@ export function dismissQuarantinedOverlapRecords(
   return { dismissed, skipped };
 }
 
+export class ImportMatchInUse extends Error {}
+
 export function deleteQuarantinedRecords(errorIds: number[]): {
   deleted: number;
   unresolvedDeleted: number;
@@ -2016,6 +2019,9 @@ export function deleteQuarantinedRecords(errorIds: number[]): {
   let preservedRaw = 0;
 
   db.transaction(() => {
+    if (activeImportMatches(errorIds).length) {
+      throw new ImportMatchInUse('A resolved match is still needed to reconcile this import. Resolve or remove the remaining open records from the same import first.');
+    }
     const rawIds = new Set<number>();
     const openByPbx = new Map<number, number>();
     const selectError = db.prepare(

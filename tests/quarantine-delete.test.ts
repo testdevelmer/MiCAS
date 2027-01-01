@@ -11,6 +11,9 @@ const dir = vi.hoisted(() => {
 import { signToken, type UserRole } from '../src/server/auth.ts';
 import { db, initSchema } from '../src/server/db.ts';
 import { apiRouter } from '../src/server/routes.ts';
+import { importHistoricalSmdrContent, reprocessQuarantinedRecords } from '../src/server/smdr/collector.ts';
+import { encodeFixedWidthRecord } from '../src/server/smdr/profiles.ts';
+import { runDataRetention } from '../src/server/retention.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 
 let server: http.Server;
@@ -264,4 +267,48 @@ it('bulk deletes overlap, missing-metadata, and ambiguous records and rolls back
     deletedRaw: 3,
     preservedRaw: 0,
   });
+});
+
+it.each(['delete', 'retention', 'legacy', 'whole batch'] as const)('keeps one-to-one historical matches during %s', async (action) => {
+  db.exec('SAVEPOINT match_cleanup');
+  try {
+    const line = encodeFixedWidthRecord('mivb_level2_207', {
+      date: '07/12', start_time: '04:53:02P', duration: '0000:05:15', calling_party: '1001',
+      dialed_digits: '09175550199', completion_status: 'A', called_party: 'T001', call_identifier: '        ',
+    });
+    const options = { importYear: 2025, receivedAt: new Date('2025-07-15T12:00:00Z') };
+    db.exec("INSERT INTO billing_periods(period_code,start_date,end_date,status) VALUES ('2025-07','2025-07-01','2025-07-31','locked')");
+    expect(importHistoricalSmdrContent(pbxId, 'original.log', [line, line].join('\n'), options).quarantined).toBe(2);
+    const [first, second] = db.prepare("SELECT id FROM smdr_parse_errors WHERE resolved=0 ORDER BY id DESC LIMIT 2")
+      .pluck().all() as number[];
+    db.exec("UPDATE billing_periods SET status='open' WHERE period_code='2025-07'");
+    expect(importHistoricalSmdrContent(pbxId, 'partial.log', line, options).imported).toBe(1);
+    expect(reprocessQuarantinedRecords([first]).resolved).toBe(1);
+    const match = db.prepare("SELECT raw_record_id FROM smdr_parse_errors WHERE id=? AND resolution_status='superseded'").pluck();
+    expect(match.get(first)).toBeTruthy();
+    const remove = () => sysAdmin.request('/smdr/quarantine/delete', { siteId, errorIds: [first] });
+    if (action === 'whole batch') {
+      const response = await sysAdmin.request('/smdr/quarantine/delete', { siteId, errorIds: [first, second] });
+      expect(await response.json()).toMatchObject({ deleted: 2, unresolvedDeleted: 1 });
+      expect(db.prepare("SELECT COUNT(*) FROM logical_calls WHERE started_at LIKE '2025-07-12%'").pluck().get()).toBe(1);
+      return;
+    }
+    if (action === 'legacy') {
+      db.exec("UPDATE raw_smdr_records SET import_batch_id=NULL WHERE source_file='original.log'");
+    }
+    if (action !== 'retention') {
+      expect((await remove()).status).toBe(409);
+    } else {
+      db.prepare("UPDATE smdr_parse_errors SET resolved_at='2025-07-16' WHERE id=?").run(first);
+      runDataRetention({ now: Date.parse('2025-09-01'), policyOverride: {
+        eventsAndAlertsDays: 7, rawRecordsDays: 7, callRecordsDays: 0, archiveBeforePurge: false,
+      } });
+    }
+    expect(match.get(first)).toBeTruthy();
+    expect(reprocessQuarantinedRecords([second]).resolved).toBe(1);
+    expect(db.prepare("SELECT COUNT(*) FROM logical_calls WHERE started_at LIKE '2025-07-12%'").pluck().get()).toBe(2);
+    expect((await remove()).status).toBe(200);
+  } finally {
+    db.exec('ROLLBACK TO match_cleanup; RELEASE match_cleanup');
+  }
 });

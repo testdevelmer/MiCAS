@@ -2182,9 +2182,16 @@ def check_ui(page, url, password, layouts=False):
     button("Delete Page (2)").click()
     bulk_dialog = page.get_by_role("dialog", name="Delete 2 quarantined SMDR records?")
     expect(bulk_dialog).to_be_visible()
-    with page.expect_response("**/smdr/quarantine/delete") as deleted_page:
+    # The server committed the deletion, but the response was lost in transit.
+    def lose_deletion_response(route):
+        response = route.fetch()
+        assert response.ok and response.json()["deleted"] == 2
+        route.fulfill(status=502, json={"error": "Gateway unavailable"})
+    page.route("**/smdr/quarantine/delete", lose_deletion_response, times=1)
+    with page.expect_response("**/smdr/errors?*"):
         bulk_dialog.get_by_role("button", name="Delete 2 records").click()
-    assert deleted_page.value.json()["deleted"] == 2
+    expect(page.get_by_role("alert")).to_contain_text("Deletion could not be confirmed")
+    expect(delete_buttons).to_have_count(0)
     expect(page.get_by_text("No quarantined SMDR records.")).to_be_visible()
     resize(1440)
     button("Show all sites").click()

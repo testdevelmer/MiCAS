@@ -966,6 +966,8 @@ function migrateRawImportFields(db: Database.Database): void {
     if (!hasColumn(db, 'smdr_parse_errors', 'superseded_by_raw_record_id')) {
       db.exec('ALTER TABLE smdr_parse_errors ADD COLUMN superseded_by_raw_record_id INTEGER REFERENCES raw_smdr_records(id) ON DELETE SET NULL');
     }
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_smdr_error_match
+      ON smdr_parse_errors(superseded_by_raw_record_id) WHERE superseded_by_raw_record_id IS NOT NULL`);
     if (!hasColumn(db, 'smdr_parse_errors', 'superseded_by_logical_call_id')) {
       db.exec('ALTER TABLE smdr_parse_errors ADD COLUMN superseded_by_logical_call_id INTEGER REFERENCES logical_calls(id) ON DELETE SET NULL');
     }

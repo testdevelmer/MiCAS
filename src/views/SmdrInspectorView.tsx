@@ -221,7 +221,7 @@ export function SmdrInspectorView({
     setDiscrepancyReport(null);
   }
 
-  async function loadData(page = pagination.page) {
+  async function loadData(page = pagination.page, feedback = '') {
     clearAudit();
     setDecision(null);
     setDeleteTarget(null);
@@ -230,7 +230,7 @@ export function SmdrInspectorView({
     loadAbortRef.current = controller;
     const sequence = ++loadSequence.current;
     setLoading(true);
-    setErrorMsg('');
+    setErrorMsg(feedback);
     const view = subTab === 'quarantine' || subTab === 'raw' ? subTab : 'summary';
     const query = new URLSearchParams({ page: String(page), view });
     if (siteId) query.set('siteId', String(siteId));
@@ -263,7 +263,8 @@ export function SmdrInspectorView({
         setErrors([]);
         setRawRecords([]);
         setControllers([]);
-        setErrorMsg(err instanceof Error ? err.message : 'Unable to load SMDR inspector records');
+        const reason = err instanceof Error ? err.message : 'Unable to load SMDR inspector records';
+        setErrorMsg([feedback, reason].filter(Boolean).join(' '));
       }
     } finally {
       if (loadAbortRef.current === controller) loadAbortRef.current = null;
@@ -534,6 +535,7 @@ export function SmdrInspectorView({
 
   async function handleDeleteQuarantine(items: QuarantineError[]) {
     if (!dataReady || busy || !items.length) return;
+    const sequence = loadSequence.current;
     setNotice('');
     setErrorMsg('');
     clearAudit();
@@ -546,7 +548,10 @@ export function SmdrInspectorView({
         preservedRaw: number;
       }>('/api/v1/smdr/quarantine/delete', {
         method: 'POST',
-        body: JSON.stringify(reviewedSelection(items.map((e) => e.id))),
+        body: JSON.stringify({
+          siteId, errorIds: items.map(e => e.id),
+          expectedRevisions: Object.fromEntries(items.map(e => [e.id, e.revision])),
+        }),
       });
       if (!mountedRef.current) return;
       const base = `Deleted ${res.deleted} quarantined record${res.deleted === 1 ? '' : 's'}.`;
@@ -558,8 +563,20 @@ export function SmdrInspectorView({
       setRevision(n => n + 1);
       onAlertsChanged?.();
     } catch (err) {
-      if (mountedRef.current) {
-        setErrorMsg(err instanceof Error ? err.message : 'Delete failed');
+      if (!mountedRef.current) return;
+      const uncertain = !(err instanceof ApiError) || err.status >= 500 || err.status === 408;
+      if (uncertain) onAlertsChanged?.();
+      if (sequence !== loadSequence.current) {
+        setRevision(n => n + 1);
+        return;
+      }
+      if (uncertain || err.status === 409) {
+        const message = uncertain
+          ? 'Deletion could not be confirmed. Check the refreshed quarantine list before trying again.'
+          : err.message;
+        await loadData(pagination.page, message);
+      } else {
+        setErrorMsg(err.message);
       }
     } finally {
       if (mountedRef.current) setBusy(false);

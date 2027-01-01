@@ -380,6 +380,7 @@ const MODULE_GUIDE: Array<{
       'Use Live Verification during a test call to compare the raw TCP capture with its stored parser result and check the controller connection state. Updates refresh every 2 seconds with Pause/Resume controls and automatic retry on transient connection errors.',
       'In Raw vs Parsed, focus a field name with Tab or point to a row to highlight its bytes. The ruler starts at 1. The Field Offset Map uses zero-based offsets and excludes the end position.',
       'Review records in Quarantine. Select Auto-Detect or a specific profile to retry eligible rows on the page. Year and date overrides apply only to historical imports. Administrators can also delete individual records or clear the current page permanently; unlinked raw captures are removed without triggering spool replay while captures linked to billed calls are preserved.',
+      'A resolved match stays available while another record from the same import needs review. Resolve or remove the remaining open records before deleting that match. If deletion cannot be confirmed, check the refreshed list before retrying.',
       'In Import Capture, choose the destination PBX and year context before uploading a file (up to 5 MiB) or pasting records, keeping leading spaces intact. Upload File starts processing as soon as you select a file.',
     ],
   },
