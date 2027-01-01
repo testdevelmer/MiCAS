@@ -1,7 +1,7 @@
 import express from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const dir = vi.hoisted(() => {
   process.env.SMDR_DATA_DIR = `/tmp/micas-quarantine-delete-${process.pid}-${Date.now()}`;
@@ -11,9 +11,9 @@ const dir = vi.hoisted(() => {
 import { signToken, type UserRole } from '../src/server/auth.ts';
 import { db, initSchema } from '../src/server/db.ts';
 import { apiRouter } from '../src/server/routes.ts';
-import { importHistoricalSmdrContent, reprocessQuarantinedRecords } from '../src/server/smdr/collector.ts';
+import { importHistoricalSmdrContent, inspectBillingAndRecoveryDiscrepancies, reprocessQuarantinedRecords } from '../src/server/smdr/collector.ts';
 import { encodeFixedWidthRecord } from '../src/server/smdr/profiles.ts';
-import { runDataRetention } from '../src/server/retention.ts';
+import { previewDataRetention, runDataRetention } from '../src/server/retention.ts';
 import { seedInitialData } from '../src/server/seed.ts';
 
 let server: http.Server;
@@ -269,9 +269,19 @@ it('bulk deletes overlap, missing-metadata, and ambiguous records and rolls back
   });
 });
 
-it.each(['delete', 'retention', 'legacy', 'whole batch'] as const)('keeps one-to-one historical matches during %s', async (action) => {
-  db.exec('SAVEPOINT match_cleanup');
-  try {
+describe('one-to-one historical matches', () => {
+  beforeEach(() => { db.exec('SAVEPOINT match_cleanup'); });
+  afterEach(() => { db.exec('ROLLBACK TO match_cleanup; RELEASE match_cleanup'); });
+
+  const now = Date.parse('2025-09-01');
+  const claims = () => db.prepare('SELECT COUNT(*) FROM smdr_import_matches').pluck().get();
+  const calls = () => db.prepare("SELECT COUNT(*) FROM logical_calls WHERE started_at LIKE '2025-07-12%'").pluck().get();
+  const remove = (...errorIds: number[]) => sysAdmin.request('/smdr/quarantine/delete', { siteId, errorIds });
+  const match = (id: number) => db.prepare(
+    "SELECT raw_record_id FROM smdr_parse_errors WHERE id=? AND resolution_status='superseded'"
+  ).pluck().get(id);
+
+  function preparePair(withPriorCall = true) {
     const line = encodeFixedWidthRecord('mivb_level2_207', {
       date: '07/12', start_time: '04:53:02P', duration: '0000:05:15', calling_party: '1001',
       dialed_digits: '09175550199', completion_status: 'A', called_party: 'T001', call_identifier: '        ',
@@ -282,33 +292,100 @@ it.each(['delete', 'retention', 'legacy', 'whole batch'] as const)('keeps one-to
     const [first, second] = db.prepare("SELECT id FROM smdr_parse_errors WHERE resolved=0 ORDER BY id DESC LIMIT 2")
       .pluck().all() as number[];
     db.exec("UPDATE billing_periods SET status='open' WHERE period_code='2025-07'");
-    expect(importHistoricalSmdrContent(pbxId, 'partial.log', line, options).imported).toBe(1);
+    if (withPriorCall) expect(importHistoricalSmdrContent(pbxId, 'partial.log', line, options).imported).toBe(1);
     expect(reprocessQuarantinedRecords([first]).resolved).toBe(1);
-    const match = db.prepare("SELECT raw_record_id FROM smdr_parse_errors WHERE id=? AND resolution_status='superseded'").pluck();
-    expect(match.get(first)).toBeTruthy();
-    const remove = () => sysAdmin.request('/smdr/quarantine/delete', { siteId, errorIds: [first] });
-    if (action === 'whole batch') {
-      const response = await sysAdmin.request('/smdr/quarantine/delete', { siteId, errorIds: [first, second] });
-      expect(await response.json()).toMatchObject({ deleted: 2, unresolvedDeleted: 1 });
-      expect(db.prepare("SELECT COUNT(*) FROM logical_calls WHERE started_at LIKE '2025-07-12%'").pluck().get()).toBe(1);
-      return;
-    }
+    if (withPriorCall) expect(match(first)).toBeTruthy();
+    expect(calls()).toBe(1);
+    return { first, second };
+  }
+
+  it('removes all claims when clearing the entire batch', async () => {
+    const { first, second } = preparePair();
+    expect(await (await remove(first, second)).json()).toMatchObject({ deleted: 2, unresolvedDeleted: 1 });
+    expect(calls()).toBe(1);
+    expect(claims()).toBe(0);
+  });
+
+  it('recognizes an already posted sibling after its raw capture expires', () => {
+    const { first, second } = preparePair(false);
+    db.prepare("UPDATE smdr_parse_errors SET resolved_at='2025-07-16' WHERE id=?").run(first);
+    const result = runDataRetention({ now, policyOverride: {
+      eventsAndAlertsDays: 7, rawRecordsDays: 7, callRecordsDays: 0, archiveBeforePurge: false,
+    } });
+    expect(result.purged.rawRecords).toBe(1);
+    expect(claims()).toBe(1);
+    expect(reprocessQuarantinedRecords([second]).resolved).toBe(1);
+    expect(calls()).toBe(2);
+    expect(claims()).toBe(0);
+  });
+
+  it('drops the reference when the posted leg expires, even if the batch stays open', async () => {
+    const { first, second } = preparePair();
+    expect((await remove(first)).status).toBe(200);
+    expect(claims()).toBe(1);
+    db.exec("UPDATE billing_periods SET status='locked' WHERE period_code='2025-07'");
+    runDataRetention({ now, policyOverride: {
+      eventsAndAlertsDays: 0, rawRecordsDays: 0, callRecordsDays: 30, archiveBeforePurge: false,
+    } });
+    expect(calls()).toBe(0);
+    expect(claims()).toBe(0);
+    expect(db.prepare('SELECT resolved FROM smdr_parse_errors WHERE id=?').pluck().get(second)).toBe(0);
+  });
+
+  it('releases the reference on deletion of the last pending row', async () => {
+    const { first, second } = preparePair();
+    expect((await remove(first)).status).toBe(200);
+    expect(claims()).toBe(1);
+    expect((await remove(second)).status).toBe(200);
+    expect(claims()).toBe(0);
+    expect(calls()).toBe(1);
+  });
+
+  it.each(['delete', 'retention', 'raw only', 'errors only', 'legacy', 'rollback'])('preserves distinct calls during %s', async action => {
+    const { first, second } = preparePair();
     if (action === 'legacy') {
       db.exec("UPDATE raw_smdr_records SET import_batch_id=NULL WHERE source_file='original.log'");
     }
-    if (action !== 'retention') {
-      expect((await remove()).status).toBe(409);
+    const sourceId = match(first);
+    const targetId = db.prepare('SELECT superseded_by_raw_record_id FROM smdr_parse_errors WHERE id=?').pluck().get(first);
+    const raw = db.prepare('SELECT id FROM raw_smdr_records WHERE id=?').pluck();
+    if (action === 'rollback') {
+      db.exec(`CREATE TEMP TRIGGER reject_match_audit BEFORE INSERT ON audit_logs
+        WHEN NEW.action = 'DELETE_QUARANTINE_SMDR' BEGIN SELECT RAISE(ABORT, 'audit offline'); END`);
+      expect((await remove(first)).status).toBe(500);
+      db.exec('DROP TRIGGER reject_match_audit');
+      expect(match(first)).toBe(sourceId);
+      expect(claims()).toBe(0);
+    }
+    if (action === 'delete' || action === 'legacy' || action === 'rollback') {
+      expect((await remove(first)).status).toBe(200);
+      expect(raw.get(sourceId)).toBeUndefined();
+      expect(raw.get(targetId)).toBe(targetId);
     } else {
       db.prepare("UPDATE smdr_parse_errors SET resolved_at='2025-07-16' WHERE id=?").run(first);
-      runDataRetention({ now: Date.parse('2025-09-01'), policyOverride: {
-        eventsAndAlertsDays: 7, rawRecordsDays: 7, callRecordsDays: 0, archiveBeforePurge: false,
-      } });
+      const policyOverride = {
+        eventsAndAlertsDays: action === 'raw only' ? 0 : 7, rawRecordsDays: action === 'errors only' ? 0 : 7,
+        callRecordsDays: 0, archiveBeforePurge: false,
+      };
+      const preview = previewDataRetention(policyOverride, now);
+      expect(preview.counts.parseErrors).toBe(action === 'raw only' ? 0 : 1);
+      expect(preview.counts.rawRecords).toBe(action === 'errors only' ? 0 : action === 'raw only' ? 1 : 2);
+      runDataRetention({ now, policyOverride });
+      expect(raw.get(sourceId)).toBe(action === 'retention' ? undefined : sourceId);
+      expect(raw.get(targetId)).toBe(action === 'errors only' ? targetId : undefined);
     }
-    expect(match.get(first)).toBeTruthy();
+    expect(match(first)).toBe(action === 'raw only' ? sourceId : undefined);
+    if (action === 'raw only') {
+      const report = inspectBillingAndRecoveryDiscrepancies();
+      const legId = db.prepare('SELECT id FROM call_legs WHERE raw_record_id=?').pluck().get(targetId);
+      expect(legId).toBeTruthy();
+      expect(report.reprocessedQuarantineImports.find(row => row.errorId === first)).toMatchObject({
+        legId, supersededByRawRecordId: null,
+      });
+    }
+    expect(claims()).toBe(1);
     expect(reprocessQuarantinedRecords([second]).resolved).toBe(1);
-    expect(db.prepare("SELECT COUNT(*) FROM logical_calls WHERE started_at LIKE '2025-07-12%'").pluck().get()).toBe(2);
-    expect((await remove()).status).toBe(200);
-  } finally {
-    db.exec('ROLLBACK TO match_cleanup; RELEASE match_cleanup');
-  }
+    expect(calls()).toBe(2);
+    expect(claims()).toBe(0);
+  });
 });

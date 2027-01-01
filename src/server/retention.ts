@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
-import { activeImportMatches } from './smdr/import-matches.ts';
+import { rememberImportMatches } from './smdr/import-matches.ts';
 import { snapshotRevision } from './revision.ts';
 import { logAudit } from './auth.ts';
 import { ARCHIVES_DIR, BACKUPS_DIR, db, isDatabaseRestoreInProgress } from './db.ts';
@@ -210,11 +210,6 @@ interface EligibleRetentionIds {
 function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): EligibleRetentionIds {
   const eventCutoff = policy.eventsAndAlertsDays > 0 ? cutoffSqlTimestamp(policy.eventsAndAlertsDays, now) : null;
   const expiredError = "resolved = 1 AND substr(replace(COALESCE(resolved_at, created_at), 'T', ' '), 1, 19) < ?";
-  // Retain both ends of a live match. Deleting its source cascades the
-  // error, while deleting its target silently nulls the link.
-  const matches = eventCutoff || policy.rawRecordsDays > 0 ? activeImportMatches() : [];
-  const protectedErrors = new Set(matches.map(m => m.errorId));
-  const protectedRecords = new Set(matches.flatMap(m => [m.sourceId, m.targetId]));
   let rawRecordIds: number[] = [];
   if (policy.rawRecordsDays > 0) {
     const cutoff = cutoffSqlTimestamp(policy.rawRecordsDays, now);
@@ -229,7 +224,7 @@ function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): Elig
                       WHERE raw_record_id = raw.id AND COALESCE((${expiredError}), 0) = 0
                     )`)
         .all(cutoff, eventCutoff) as Array<{ id: number }>
-    ).map((r) => r.id).filter(id => !protectedRecords.has(id));
+    ).map((r) => r.id);
 
     // If SQLite committed but the acknowledgement failed, this row is the
     // proof that replay must not post a second leg.
@@ -309,7 +304,7 @@ function collectEligibleIds(policy: DataRetentionPolicy, now = Date.now()): Elig
           `SELECT id FROM smdr_parse_errors WHERE ${expiredError}`
         )
         .all(cutoff) as Array<{ id: number }>
-    ).map((r) => r.id).filter(id => !protectedErrors.has(id));
+    ).map((r) => r.id);
 
     pbxEventIds = (
       db
@@ -650,6 +645,7 @@ export function runDataRetention(options?: {
       db.transaction(() => {
         // Another connection may have committed while the archive was being written.
         if (db.pragma('data_version', { simple: true }) !== dataVersion) throw new RetentionPreviewChanged();
+        rememberImportMatches(eligible.parseErrorIds, eligible.rawRecordIds);
         deleteRowsByIds('smdr_parse_errors', eligible.parseErrorIds);
         deleteRowsByIds('pbx_connection_events', eligible.pbxEventIds);
         deleteRowsByIds('alert_events', eligible.acknowledgedAlertIds);

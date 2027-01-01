@@ -905,6 +905,15 @@ function initializeSchema(db: Database.Database): void {
   migrateUserSecurityFields(db);
   migrateCallLegRetention(db);
   migrateRawImportFields(db);
+  // Raw IDs are never reused. A claim can outlive either capture, but not the posted leg.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS smdr_import_matches (
+      source_raw_id INTEGER PRIMARY KEY,
+      batch_key TEXT NOT NULL,
+      leg_id INTEGER NOT NULL REFERENCES call_legs(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_import_match_leg ON smdr_import_matches(leg_id, batch_key);
+  `);
   separateInternalCalls(db);
   db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('spool_scope', ?)").run(crypto.randomUUID());
 }

@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import net from 'net';
 import { z } from 'zod';
 import { logAudit } from '../auth.ts';
-import { activeImportMatches } from './import-matches.ts';
+import { claimedImportLegs, rememberImportMatches, releaseFinishedImportMatches } from './import-matches.ts';
 import { db, spoolScope } from '../db.ts';
 import { SMDR_PROFILES } from './profiles.ts';
 import { findBillingPeriodById, findBillingPeriodInfo, processAndCorrelateParsedLeg } from './correlator.ts';
@@ -1521,28 +1521,17 @@ export function reprocessQuarantinedRecords(
           .prepare(
             `SELECT r.id,
                     r.parse_status,
-                    COALESCE(
-                      cl.started_at,
-                      (SELECT cl2.started_at
-                       FROM smdr_parse_errors e2
-                       JOIN call_legs cl2 ON cl2.raw_record_id = e2.superseded_by_raw_record_id
-                       WHERE e2.raw_record_id = r.id
-                         AND e2.superseded_by_raw_record_id IS NOT NULL
-                       ORDER BY e2.id DESC
-                       LIMIT 1)
-                    ) as leg_started_at,
-                    COALESCE(
-                      cl.record_type,
-                      (SELECT cl2.record_type
-                       FROM smdr_parse_errors e2
-                       JOIN call_legs cl2 ON cl2.raw_record_id = e2.superseded_by_raw_record_id
-                       WHERE e2.raw_record_id = r.id
-                         AND e2.superseded_by_raw_record_id IS NOT NULL
-                       ORDER BY e2.id DESC
-                       LIMIT 1)
-                    ) as leg_record_type
+                    COALESCE(cl.started_at, matched.started_at) AS leg_started_at,
+                    COALESCE(cl.record_type, matched.record_type) AS leg_record_type
              FROM raw_smdr_records r
              LEFT JOIN call_legs cl ON cl.raw_record_id = r.id
+             LEFT JOIN smdr_import_matches saved ON saved.source_raw_id = r.id
+             LEFT JOIN call_legs matched ON matched.id = COALESCE(saved.leg_id, (
+               SELECT cl2.id FROM smdr_parse_errors e2
+               JOIN call_legs cl2 ON cl2.raw_record_id = e2.superseded_by_raw_record_id
+               WHERE e2.raw_record_id = r.id AND e2.superseded_by_raw_record_id IS NOT NULL
+               ORDER BY e2.id DESC LIMIT 1
+             ))
              WHERE r.pbx_id = ?
                AND r.source_type = 'import'
                AND r.content_fingerprint = ?
@@ -1775,60 +1764,13 @@ export function reprocessQuarantinedRecords(
               );
             };
 
-            // Track raw_record_ids already claimed by sibling errors in the same batch (so [A, A] reconciles 1-to-1)
-            const claimedBySiblingStmt = errRow.import_batch_id
-              ? db.prepare(
-                  `SELECT 1
-                   FROM smdr_parse_errors e2
-                   JOIN raw_smdr_records r2 ON r2.id = e2.raw_record_id
-                   WHERE e2.id != ?
-                     AND e2.superseded_by_raw_record_id = ?
-                     AND r2.pbx_id = ?
-                     AND r2.source_type = 'import'
-                     AND r2.import_batch_id = ?
-                   LIMIT 1`
-                )
-              : db.prepare(
-                  `SELECT 1
-                   FROM smdr_parse_errors e2
-                   JOIN raw_smdr_records r2 ON r2.id = e2.raw_record_id
-                   WHERE e2.id != ?
-                     AND e2.superseded_by_raw_record_id = ?
-                     AND r2.pbx_id = ?
-                     AND r2.source_type = 'import'
-                     AND r2.import_batch_id IS NULL
-                     AND COALESCE(r2.content_fingerprint, '') = COALESCE(?, '')
-                     AND COALESCE(r2.source_checksum, '') = COALESCE(?, '')
-                     AND r2.received_at = ?
-                     AND COALESCE(r2.import_year, -1) = COALESCE(?, -1)
-                     AND COALESCE(r2.import_start_date, '') = COALESCE(?, '')
-                     AND COALESCE(r2.import_end_date, '') = COALESCE(?, '')
-                   LIMIT 1`
-                );
-
-            const supersededBy = candidateLegs.find((leg) => {
-              if (buildOccurrenceKeyFromFields(leg) !== targetOccKey) return false;
-              if (isSameBatchAsError(leg)) return false;
-              if (errRow.source_type === 'import') {
-                const claimedBySibling = errRow.import_batch_id
-                  ? claimedBySiblingStmt.get(errRow.id, leg.rawRecordId, errRow.pbx_id, errRow.import_batch_id)
-                  : errRow.content_fingerprint
-                    ? claimedBySiblingStmt.get(
-                        errRow.id,
-                        leg.rawRecordId,
-                        errRow.pbx_id,
-                        errRow.content_fingerprint,
-                        errRow.source_checksum,
-                        errRow.received_at,
-                        errRow.import_year,
-                        errRow.import_start_date,
-                        errRow.import_end_date
-                      )
-                    : undefined;
-                if (claimedBySibling) return false;
-              }
-              return true;
-            });
+            // Each posted leg can satisfy only one occurrence in this import.
+            const claimed = errRow.source_type === 'import'
+              ? claimedImportLegs(errRow.raw_record_id, candidateLegs.map(leg => leg.legId))
+              : new Set<number>();
+            const supersededBy = candidateLegs.find(leg =>
+              !claimed.has(leg.legId) && !isSameBatchAsError(leg) && buildOccurrenceKeyFromFields(leg) === targetOccKey
+            );
 
             if (supersededBy?.retainedRawId === null) {
               persistEffectiveImportMeta();
@@ -1962,6 +1904,7 @@ export function reprocessQuarantinedRecords(
     }
   }
 
+  releaseFinishedImportMatches();
   return { resolved, stillFailing };
 }
 
@@ -2000,12 +1943,11 @@ export function dismissQuarantinedOverlapRecords(
       db.prepare('UPDATE pbx_systems SET error_count = MAX(0, error_count - 1) WHERE id = ?').run(row.pbx_id);
       dismissed++;
     }
+    if (dismissed) releaseFinishedImportMatches();
   }).immediate();
 
   return { dismissed, skipped };
 }
-
-export class ImportMatchInUse extends Error {}
 
 export function deleteQuarantinedRecords(errorIds: number[]): {
   deleted: number;
@@ -2019,9 +1961,7 @@ export function deleteQuarantinedRecords(errorIds: number[]): {
   let preservedRaw = 0;
 
   db.transaction(() => {
-    if (activeImportMatches(errorIds).length) {
-      throw new ImportMatchInUse('A resolved match is still needed to reconcile this import. Resolve or remove the remaining open records from the same import first.');
-    }
+    rememberImportMatches(errorIds);
     const rawIds = new Set<number>();
     const openByPbx = new Map<number, number>();
     const selectError = db.prepare(
@@ -2093,6 +2033,7 @@ export function deleteQuarantinedRecords(errorIds: number[]): {
       deleteRaw.run(raw.id);
       deletedRaw++;
     }
+    if (unresolvedDeleted) releaseFinishedImportMatches();
   }).immediate();
 
   return { deleted, unresolvedDeleted, deletedRaw, preservedRaw };
@@ -2829,7 +2770,7 @@ export function inspectBillingAndRecoveryDiscrepancies(): BillingAndRecoveryDisc
          r.source_file as sourceFile,
          e.raw_record_id as rawRecordId,
          e.superseded_by_raw_record_id as supersededByRawRecordId,
-         cl.id as legId,
+         COALESCE(cl.id, saved.leg_id) as legId,
          COALESCE(e.superseded_by_logical_call_id, cl.logical_call_id) as logicalCallId,
          bp.id as billingPeriodId,
          bp.period_code as periodCode,
@@ -2838,6 +2779,7 @@ export function inspectBillingAndRecoveryDiscrepancies(): BillingAndRecoveryDisc
          e.resolved_at as resolvedAt
        FROM smdr_parse_errors e
        JOIN raw_smdr_records r ON r.id = e.raw_record_id
+       LEFT JOIN smdr_import_matches saved ON saved.source_raw_id = r.id
        LEFT JOIN call_legs cl ON cl.raw_record_id = COALESCE(e.superseded_by_raw_record_id, r.id)
        LEFT JOIN logical_calls lc ON lc.id = COALESCE(e.superseded_by_logical_call_id, cl.logical_call_id)
        LEFT JOIN billing_periods bp ON bp.id = COALESCE(
