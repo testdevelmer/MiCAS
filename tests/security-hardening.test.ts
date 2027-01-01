@@ -704,7 +704,7 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
       const mixedImportRes = await fetch(`${baseUrl}/smdr/import`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pbxId: createdPbxSite.pbxId, content: mixedLines }),
+        body: JSON.stringify({ pbxId: createdPbxSite.pbxId, importYear: 2026, content: mixedLines }),
       });
       expect(mixedImportRes.status).toBe(200);
       const mixedImportJson = (await mixedImportRes.json()) as { imported: number; quarantined: number };

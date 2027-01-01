@@ -521,7 +521,9 @@ describe('MiCAS Findings Regression Suite (Findings 1–5)', () => {
       expect(backfilled.content_fingerprint).toBeTruthy();
 
       expect(
-        importHistoricalSmdrContent(pbxId, 'legacy-crlf.log', legacyRaw + '\r\n')
+        importHistoricalSmdrContent(pbxId, 'legacy-crlf.log', legacyRaw + '\r\n', {
+          receivedAt: new Date('2026-12-15T10:00:00Z'),
+        })
       ).toEqual({ imported: 0, quarantined: 0, skippedDuplicateFile: true });
     });
   });

@@ -198,6 +198,10 @@ export function seedTestData(): void {
 
   for (const item of seedCalls) {
     ingestRawSmdrLine(item.pbxId, item.raw, 'import', {
+      // These yearless December records belong to the seeded December period,
+      // even when the suite runs in January or before December 5.
+      receivedAt: new Date('2026-12-06T00:00:00Z'),
+      importYear: 2026,
       sourceFile: 'initial_mivb_capture.smdr',
       sourceChecksum: `seed_${item.pbxId}`,
     });
