@@ -43,7 +43,7 @@ export function invoiceCoverageWarning(summary: CarrierInvoiceSummary) {
   const { skippedCount, unknownSkippedBatches, unreviewedCalls, changedItems } = summary;
   return [
     unreviewedCalls && `${unreviewedCalls.toLocaleString()} ${unreviewedCalls === 1 ? 'call is' : 'calls are'} missing from reconciliation.`,
-    changedItems && `${changedItems.toLocaleString()} reviewed ${changedItems === 1 ? 'item has' : 'items have'} changed or missing call data.`,
+    changedItems && `${changedItems.toLocaleString()} reviewed ${changedItems === 1 ? 'item has' : 'items have'} changed or unverifiable call data.`,
     (unreviewedCalls || changedItems) && 'Re-run matching before locking to update the totals.',
     skippedCount && `${skippedCount.toLocaleString()} CSV ${skippedCount === 1 ? 'row was' : 'rows were'} skipped and excluded from this period’s totals.`,
     unknownSkippedBatches && `Skipped row counts are unavailable for ${unknownSkippedBatches} older ${unknownSkippedBatches === 1 ? 'invoice' : 'invoices'}.`,
@@ -80,6 +80,7 @@ interface CarrierInvoice {
 }
 
 interface ReconciliationItem {
+  evidence_stale: number;
   reviewRevision: string;
   id: number;
   invoice_id: number;
@@ -205,6 +206,9 @@ export function CarrierReconciliationPanel({
   const previewAbort = useRef<AbortController | null>(null);
   const queueRef = useRef<HTMLDivElement>(null);
   const itemRequest = useRef(0);
+  const focusAfterReview = useRef<number | 'queue' | null>(null);
+  const [loadedRefreshKey, setLoadedRefreshKey] = useState<number>();
+  const refreshPending = loadedRefreshKey !== refreshKey;
   const itemAbort = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const activePeriodRef = useRef(periodId);
@@ -286,7 +290,7 @@ export function CarrierReconciliationPanel({
   const [bulkSaving, setBulkSaving] = useState(false);
   const [reviewError, setReviewError] = useState('');
   const writing = savingItem || bulkSaving || rerunning || submittingUpload || deletingInvoiceId !== null;
-  const reviewing = editingItemId !== null || selectedIds.length > 0;
+  const reviewing = canMutate && (editingItemId !== null || selectedIds.length > 0);
   const busy = writing || loadingSummary;
   const freezeQueue = busy || reviewing || exporting;
   const hasDraft = Boolean(uploadFile || providerName || manualNumber || invoiceDate || reviewing);
@@ -321,6 +325,7 @@ export function CarrierReconciliationPanel({
     const controller = new AbortController();
     summaryAbort.current = controller;
     const request = ++summaryRequest.current;
+    setLoadedRefreshKey(refreshKey);
     setLoadingSummary(true);
     setSummaryError('');
     try {
@@ -338,18 +343,19 @@ export function CarrierReconciliationPanel({
       });
     } catch (err) {
       if (controller.signal.aborted || request !== summaryRequest.current) return;
+      focusAfterReview.current = null;
       setInvoices([]);
       setSummaryError(err instanceof Error ? err.message : 'Failed to load carrier reconciliation summary.');
       setSummary(null);
     } finally {
       if (!controller.signal.aborted && request === summaryRequest.current) setLoadingSummary(false);
     }
-  }, [periodId]);
+  }, [periodId, refreshKey]);
 
   useEffect(() => {
     // Never let a pending mutation or unfinished draft authorize a period lock.
-    onSummaryChangeRef.current?.(busy || hasDraft || staleQueue ? null : summary);
-  }, [summary, busy, hasDraft, staleQueue]);
+    onSummaryChangeRef.current?.(busy || hasDraft || staleQueue || refreshPending ? null : summary);
+  }, [summary, busy, hasDraft, staleQueue, refreshPending]);
 
   const loadItems = useCallback(async () => {
     itemAbort.current?.abort();
@@ -381,7 +387,19 @@ export function CarrierReconciliationPanel({
       if (err instanceof ApiError && [404, 409].includes(err.status)) setStaleQueue(true);
       setItemsError(err instanceof Error ? err.message : 'Failed to load reconciliation items.');
     } finally {
-      if (!controller.signal.aborted && request === itemRequest.current) setLoadingItems(false);
+      if (!controller.signal.aborted && request === itemRequest.current) {
+        setLoadingItems(false);
+        if (focusAfterReview.current !== null) {
+          requestAnimationFrame(() => {
+            if (controller.signal.aborted || request !== itemRequest.current) return;
+            const id = focusAfterReview.current;
+            focusAfterReview.current = null;
+            if (document.activeElement !== document.body) return;
+            const button = document.getElementById(`review-item-${id}`);
+            (button ?? queueRef.current)?.focus();
+          });
+        }
+      }
     }
   }, [selectedInvoice, reviewQuery, page]);
 
@@ -408,8 +426,10 @@ export function CarrierReconciliationPanel({
   }, [periodId]);
 
   useEffect(() => {
-    void loadSummary();
-  }, [refreshKey, loadSummary]);
+    // A billing mutation can refresh the parent while a reviewer is typing.
+    // Keep the reviewed rows and their original revisions until save or cancel.
+    if (refreshPending && !reviewing && !writing) void loadSummary();
+  }, [refreshPending, reviewing, writing, loadSummary]);
 
   useEffect(() => {
     void loadItems();
@@ -690,7 +710,9 @@ export function CarrierReconciliationPanel({
         }
       );
       if (!isCurrentPeriod(requestPeriod)) return;
+      focusAfterReview.current = item.id;
       setEditingItemId(null);
+      setNotice(`Saved review for item #${item.id} as ${editStatus}.`);
       setSummary(res.summary);
       await loadSummary();
     } catch (err) {
@@ -723,6 +745,7 @@ export function CarrierReconciliationPanel({
         }
       );
       if (!isCurrentPeriod(requestPeriod)) return;
+      focusAfterReview.current = 'queue';
       setBulkNote('');
       setSelectedIds([]);
       setSummary(res.summary);
@@ -765,7 +788,8 @@ export function CarrierReconciliationPanel({
     }
   }
 
-  const allVisibleSelected = items.length > 0 && items.every((it) => selectedIds.includes(it.id));
+  const reviewableItems = items.filter(item => !item.evidence_stale);
+  const allVisibleSelected = reviewableItems.length > 0 && reviewableItems.every((it) => selectedIds.includes(it.id));
   const coverageWarning = summary && invoiceCoverageWarning(summary);
   const totalPages = Math.max(1, Math.ceil(itemsTotal / pageSize));
 
@@ -1503,6 +1527,11 @@ export function CarrierReconciliationPanel({
                 </button>
               </div>
 
+              {reviewing && refreshPending && (
+                <p role="status" className="text-xs app-muted">
+                  Billing data changed. The queue will refresh after you save or cancel this review.
+                </p>
+              )}
               {/* Bulk action bar */}
               {reviewError && <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-red-700 dark:text-red-300">
                 {reviewError}
@@ -1571,13 +1600,13 @@ export function CarrierReconciliationPanel({
                         <th className="px-3 py-2.5 w-8">
                           <label className="inline-flex gap-2 items-center">
                             <input
-                              disabled={!items.length || busy || editingItemId !== null}
+                              disabled={!reviewableItems.length || busy || editingItemId !== null}
                               type="checkbox"
                               checked={allVisibleSelected}
                               onChange={(e) =>
-                                setSelectedIds(e.target.checked ? items.map((it) => it.id) : [])
+                                setSelectedIds(e.target.checked ? reviewableItems.map((it) => it.id) : [])
                               }
-                              aria-label="Select all visible rows"
+                              aria-label={reviewableItems.length === items.length ? 'Select all visible rows' : 'Select all current rows'}
                             />
                             <span className="hidden">Select this page</span>
                           </label>
@@ -1629,7 +1658,7 @@ export function CarrierReconciliationPanel({
                               <td className="review-select px-3 py-2.5">
                                 <input
                                   type="checkbox"
-                                  disabled={busy || editingItemId !== null}
+                                  disabled={!!item.evidence_stale || busy || editingItemId !== null}
                                   checked={checked}
                                   onChange={(e) =>
                                     setSelectedIds((prev) =>
@@ -1706,6 +1735,11 @@ export function CarrierReconciliationPanel({
                             </td>
                             <td className="px-3 py-2.5 max-w-xs">
                               <div className="text-slate-800 dark:text-slate-200">{item.match_reason}</div>
+                              {!periodLocked && !!item.evidence_stale && (
+                                <p className="font-medium text-amber-800 dark:text-amber-300">
+                                  Call data changed or cannot be verified. Re-run matching before reviewing.
+                                </p>
+                              )}
                               {isEditing ? (
                                 <div className="mt-2 space-y-2">
                                   <select
@@ -1771,7 +1805,7 @@ export function CarrierReconciliationPanel({
                                 {!isEditing && (
                                   <button
                                     type="button"
-                                    disabled={freezeQueue}
+                                    disabled={!!item.evidence_stale || freezeQueue}
                                     id={`review-item-${item.id}`}
                                     onClick={() => startEditItem(item)}
                                     className="glass-btn-secondary px-2.5 py-1 rounded-[8px] text-[11px] font-medium disabled:opacity-50"

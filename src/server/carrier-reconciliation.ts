@@ -510,7 +510,24 @@ export const carrierNumber = `CASE WHEN lc.direction = 'OUTBOUND' THEN
     NULLIF(TRIM(lc.dialed_digits), ''), billed.called_party, lc.called_party)
   ELSE COALESCE(billed.called_party, lc.called_party) END`;
 
+// Persist a fingerprint, without duplicating phone numbers or charge traces.
+// A re-rate with identical evidence must leave the previous review valid.
+const carrierEvidence = `snapshot_revision(json_array(
+  lc.id, lc.pbx_id, lc.billing_period_id, lc.started_at, lc.direction, lc.outcome,
+  lc.billing_status, lc.base_cost_centavos, lc.destination_type, lc.extension_number,
+  ${carrierTime}, ${carrierDuration}, ${carrierNumber},
+  COALESCE(billed.calling_party, lc.calling_party), COALESCE(billed.called_party, lc.called_party),
+  COALESCE(billed.trunk_number, lc.trunk_identifier), COALESCE(billed.dialed_digits, lc.dialed_digits),
+  lc.normalized_number
+))`;
+
+// A missing call or an older batch without a fingerprint needs a fresh match.
+// Carrier-only items have no SMDR evidence to verify.
+export const staleCarrierEvidence = `(ri.match_status != 'carrier_only' AND
+  (lc.id IS NULL OR ri.evidence_revision IS NOT ${carrierEvidence}))`;
+
 interface CandidateSmdrCall {
+  evidence_revision: string;
   id: number;
   billing_period_id: number | null;
   started_at: string;
@@ -642,13 +659,14 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
   // Preserve prior admin resolution notes when re-running reconciliation on the same line+call pair.
   const existingResolutions = db
     .prepare(
-      `SELECT invoice_line_id, logical_call_id, resolution_status, resolution_note, resolved_by, resolved_at,
+      `SELECT invoice_line_id, logical_call_id, evidence_revision, resolution_status, resolution_note, resolved_by, resolved_at,
               match_status, smdr_base_cost_centavos, time_delta_sec, duration_delta_sec, match_reason
        FROM carrier_reconciliation_items
        WHERE invoice_id = ? AND (resolution_status != 'open' OR resolution_note != '')`
     )
     .all(invoiceId) as Array<{
     invoice_line_id: number | null;
+    evidence_revision: string | null;
     logical_call_id: number | null;
     match_status: MatchStatus;
     smdr_base_cost_centavos: number;
@@ -668,11 +686,11 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
 
   // A prior acceptance is for the reviewed amounts and timing. Keep the
   // reviewer’s note, and never silently close a dispute on a tolerance change.
-  function previousDecision(key: string, status: MatchStatus, cost: number, reason: string,
+  function previousDecision(key: string, status: MatchStatus, cost: number, reason: string, evidence: string | null,
     timeDelta: number | null = null, durationDelta: number | null = null) {
     const previous = resolutionMap.get(key);
     if (!previous || previous.resolution_status === 'disputed' || previous.resolution_status === 'open') return previous;
-    const changed = previous.match_status !== status || previous.smdr_base_cost_centavos !== cost ||
+    const changed = previous.evidence_revision !== evidence || previous.match_status !== status || previous.smdr_base_cost_centavos !== cost ||
       previous.time_delta_sec !== timeDelta || previous.duration_delta_sec !== durationDelta ||
       (status !== 'carrier_only' && previous.match_reason !== reason);
     return changed ? { ...previous, resolution_status: 'open' as const, resolved_by: null, resolved_at: null } : previous;
@@ -681,7 +699,7 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
   // Pull candidate SMDR calls in the billing period (include 1-day padding around boundary for clock skew matching).
   const rawCalls = db
     .prepare(
-      `SELECT lc.id, lc.billing_period_id, lc.started_at AS logical_start, ${carrierTime} AS started_at,
+      `SELECT lc.id, ${carrierEvidence} AS evidence_revision, lc.billing_period_id, lc.started_at AS logical_start, ${carrierTime} AS started_at,
               COALESCE(billed.called_party, lc.called_party) AS called_party,
               COALESCE(billed.calling_party, lc.calling_party) AS calling_party, lc.extension_number,
               COALESCE(billed.trunk_number, lc.trunk_identifier) AS trunk_identifier,
@@ -832,11 +850,11 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
 
     const insertItem = db.prepare(
       `INSERT INTO carrier_reconciliation_items (
-         invoice_id, invoice_line_id, logical_call_id, match_status,
+         invoice_id, invoice_line_id, logical_call_id, evidence_revision, match_status,
          time_delta_sec, duration_delta_sec, carrier_charge_centavos,
          smdr_base_cost_centavos, amount_delta_centavos, match_score,
          match_reason, resolution_status, resolution_note, resolved_by, resolved_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
 
     // 1. Matched & Variance pairs
@@ -858,11 +876,12 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
       smdrTotalCentavos += call.base_cost_centavos;
 
       const prev = previousDecision(`${line.id}:${call.id}`, status, call.base_cost_centavos, reason,
-        pair.timeDeltaSec, pair.durationDeltaSec);
+        call.evidence_revision, pair.timeDeltaSec, pair.durationDeltaSec);
       insertItem.run(
         invoiceId,
         line.id,
         call.id,
+        call.evidence_revision,
         status,
         pair.timeDeltaSec,
         pair.durationDeltaSec,
@@ -885,10 +904,11 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
       carrierOnlyCount++;
       carrierTotalCentavos += line.charge_centavos;
 
-      const prev = previousDecision(`${line.id}:null`, 'carrier_only', 0, '');
+      const prev = previousDecision(`${line.id}:null`, 'carrier_only', 0, '', null);
       insertItem.run(
         invoiceId,
         line.id,
+        null,
         null,
         'carrier_only',
         null,
@@ -926,11 +946,12 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
         call.billing_status === 'UNRATED'
           ? 'Unrated outbound SMDR call missing from carrier invoice'
           : 'Rated SMDR call has no matching carrier invoice line';
-      const prev = previousDecision(`null:${call.id}`, 'smdr_only', call.base_cost_centavos, reason);
+      const prev = previousDecision(`null:${call.id}`, 'smdr_only', call.base_cost_centavos, reason, call.evidence_revision);
       insertItem.run(
         invoiceId,
         null,
         call.id,
+        call.evidence_revision,
         'smdr_only',
         null,
         null,
@@ -989,14 +1010,22 @@ export function runReconciliationForInvoice(invoiceId: number, tolerances: Recon
 function reconciliationChanges(periodId: number) {
   const period = db.prepare("SELECT start_date, end_date FROM billing_periods WHERE id=? AND status='open'")
     .get(periodId) as { start_date: string; end_date: string } | undefined;
-  if (!period) return { unreviewedCalls: 0, changedItems: 0 };
-  const changedItems = db.prepare(`
-    SELECT COUNT(*) FROM carrier_invoices ci
+  if (!period) return { unreviewedCalls: 0, changedItems: 0, evidenceChanges: null };
+  const changed = db.prepare(`
+    SELECT ri.id, ${carrierEvidence} AS current_revision FROM carrier_invoices ci
     JOIN carrier_reconciliation_items ri ON ri.invoice_id=ci.id
     LEFT JOIN logical_calls lc ON lc.id=ri.logical_call_id
-    WHERE ci.billing_period_id=? AND ri.match_status!='carrier_only'
-      AND (lc.id IS NULL OR lc.base_cost_centavos!=ri.smdr_base_cost_centavos
-        OR lc.outcome!='ANSWERED' OR lc.direction IN ('INTERNAL', 'PRIVATE_TRUNK'))`).pluck().get(periodId) as number;
+    ${carrierLegJoin}
+    WHERE ci.billing_period_id=? AND ${staleCarrierEvidence}
+    ORDER BY ri.id`).iterate(periodId) as Iterable<{ id: number; current_revision: string }>;
+  // Replacing one changed call with another must invalidate the lock review,
+  // even when the total number of changed items stays constant.
+  const hash = crypto.createHash('sha256');
+  let changedItems = 0;
+  for (const row of changed) {
+    hash.update(JSON.stringify(row));
+    changedItems++;
+  }
   // Mirror the inclusion rules for unmatched SMDR calls, excluding boundary padding.
   const unreviewedCalls = db.prepare(`
     SELECT COUNT(*) FROM logical_calls lc
@@ -1009,7 +1038,7 @@ function reconciliationChanges(periodId: number) {
         SELECT 1 FROM carrier_reconciliation_items ri JOIN carrier_invoices ci ON ci.id=ri.invoice_id
         WHERE ri.logical_call_id=lc.id AND ci.billing_period_id=?
       )`).pluck().get(periodId, period.start_date, period.end_date, periodId) as number;
-  return { unreviewedCalls, changedItems };
+  return { unreviewedCalls, changedItems, evidenceChanges: changedItems ? hash.digest('hex') : null };
 }
 
 export function getPeriodReconciliationSummary(
@@ -1047,10 +1076,11 @@ export function getPeriodReconciliationSummary(
       GROUP BY COALESCE(ri.logical_call_id, -ri.id)
     )`).pluck().get(periodId) as number;
 
-  const changes = invoices.length ? reconciliationChanges(periodId) : { unreviewedCalls: 0, changedItems: 0 };
+  const { evidenceChanges, ...changes } = invoices.length
+    ? reconciliationChanges(periodId) : { unreviewedCalls: 0, changedItems: 0, evidenceChanges: null };
   const summary = { ...totals, ...changes, smdrTotalCentavos, varianceTotalCentavos: totals.carrierTotalCentavos - smdrTotalCentavos };
   // A note, a replacement invoice or a new matching run may leave every total unchanged.
-  const revision = snapshotRevision([summary, invoices.map(i => [i.id, i.review_version])]);
+  const revision = snapshotRevision([summary, evidenceChanges, invoices.map(i => [i.id, i.review_version])]);
   return { ...summary, revision };
 }
 

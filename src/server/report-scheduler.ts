@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { db, isDatabaseRestoreInProgress, REPORTS_DIR, runDatabaseTask } from './db.ts';
 import { z } from 'zod';
 import { isSendmailConfigured as hasSendmailTransport, submitSendmailMessage } from './sendmail.ts';
-import { writeReportExportFile, REPORT_CATALOG, REPORT_GROUP_SET, type ReportGroupBy } from './reports.ts';
+import { resolveReportLayout, writeReportExportFile, REPORT_CATALOG, REPORT_GROUP_SET, type ReportGroupBy } from './reports.ts';
 import {
   enqueueDelivery,
   enqueueEventNotifications,
@@ -51,24 +51,71 @@ export function scheduleRevision(s: Schedule) {
     s.enabled, s.configured, s.filters_json]);
 }
 
+type ScheduleFilters = z.infer<typeof scheduleFilters>;
+
+// Check the whole catalog in one indexed join. Inline identifiers (ID:...) and
+// unassigned calls are valid selections even without a directory mapping.
+export function scheduleScopeErrors(filters: (ScheduleFilters | undefined)[]) {
+  const keys = filters.map(f => [f?.siteId, f?.departmentId,
+    f?.trunkKey?.startsWith('TG:') ? f.trunkKey.slice(3) : undefined]);
+  const rows = db.prepare(`SELECT f.key AS idx, CASE
+    WHEN json_extract(f.value,'$[0]') IS NOT NULL AND s.id IS NULL THEN 'site'
+    WHEN json_extract(f.value,'$[1]') IS NOT NULL AND d.id IS NULL THEN 'department'
+    WHEN json_extract(f.value,'$[2]') IS NOT NULL AND t.id IS NULL THEN 'trunk group'
+    END AS missing
+    FROM json_each(?) f
+    LEFT JOIN sites s ON s.id=json_extract(f.value,'$[0]')
+    LEFT JOIN departments d ON d.id=json_extract(f.value,'$[1]')
+    LEFT JOIN trunk_groups t ON t.id=json_extract(f.value,'$[2]')`).all(JSON.stringify(keys)) as
+    Array<{ idx: number; missing: string | null }>;
+  const errors = new Map<number, string>();
+  for (const { idx, missing } of rows) {
+    if (missing) errors.set(idx, `The selected ${missing} is no longer available. Choose another ${missing}.`);
+  }
+  return errors;
+}
+
+function readScheduleFilters(schedule: Schedule): ScheduleFilters {
+  if (!REPORT_CATALOG.some(report => report.id === schedule.report_type)) {
+    throw new Error('The scheduled report type is unavailable.');
+  }
+  let stored: unknown;
+  try {
+    stored = JSON.parse(schedule.filters_json ?? '{}');
+  } catch {
+    throw new Error('Cannot read scheduled report filters.');
+  }
+  const parsed = scheduleFilters.safeParse(stored);
+  if (!parsed.success) throw new Error('Invalid scheduled report filters.');
+  if (parsed.data.columns) resolveReportLayout(schedule.report_type, parsed.data);
+  return parsed.data;
+}
+
+export function scheduleActivationError(schedule: Schedule) {
+  try {
+    return scheduleScopeErrors([readScheduleFilters(schedule)]).get(0);
+  } catch {
+    return 'The scheduled report or its saved filters are invalid. Recreate the schedule.';
+  }
+}
+
 export function listReportSchedules() {
   const rows = db.prepare(scheduleQuery + ' ORDER BY s.id DESC').all() as Schedule[];
-  return rows.map(row => {
+  const settings = rows.map(row => {
+    try { return readScheduleFilters(row); }
+    catch { return undefined; }
+  });
+  const scopeErrors = scheduleScopeErrors(settings);
+  return rows.map((row, index) => {
     const { filters_json, activated_at, ...schedule } = row;
-    let filters: z.infer<typeof scheduleFilters> | undefined;
-    if (filters_json !== null) {
-      try {
-        filters = scheduleFilters.safeParse(JSON.parse(filters_json)).data;
-      } catch {
-        // Unreadable settings are different from an older schedule with no filters.
-      }
-    }
+    const filters = settings[index];
     return {
       ...schedule,
       revision: scheduleRevision(row),
       reportName: REPORT_CATALOG.find(report => report.id === row.report_type)?.name ?? row.report_type,
       missing_settings: Number(filters_json === null),
-      invalid_settings: filters_json !== null && !filters,
+      invalid_settings: !filters || scopeErrors.has(index),
+      scope_error: scopeErrors.get(index),
       site_id: filters?.siteId ?? null,
       department_id: filters?.departmentId ?? null,
       department_unassigned: filters?.departmentUnassigned == null ? null : Number(filters.departmentUnassigned),
@@ -287,18 +334,9 @@ async function executeReportSchedule(
   try {
     const recipients = reportRecipients(schedule.recipients);
     if (!recipients) throw new Error('The schedule has invalid recipient addresses.');
-    if (!REPORT_CATALOG.some((report) => report.id === schedule.report_type)) {
-      throw new Error('The scheduled report type is unavailable.');
-    }
-    let stored: unknown;
-    try {
-      stored = JSON.parse(schedule.filters_json);
-    } catch {
-      throw new Error('Cannot read scheduled report filters.');
-    }
-    const parsed = scheduleFilters.safeParse(stored);
-    if (!parsed.success) throw new Error('Invalid scheduled report filters.');
-    const filters = parsed.data;
+    const filters = readScheduleFilters(schedule);
+    const scopeError = scheduleScopeErrors([filters]).get(0);
+    if (scopeError) throw new Error(scopeError);
     const job = await writeReportExportFile({
       reportType: schedule.report_type, format: schedule.format,
       filters: { ...filters, startDate: period.startDate, endDate: period.endDate },

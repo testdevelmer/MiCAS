@@ -30,6 +30,9 @@ db.exec(`
   INSERT INTO sites (enterprise_id, name, site_code) VALUES (1, 'Branch', 'BRANCH');
   UPDATE pbx_systems SET site_id = (SELECT id FROM sites WHERE site_code='BRANCH') WHERE system_id='099';
   UPDATE report_schedules SET enabled = 0;
+  INSERT INTO report_schedules(name,report_type,frequency,format,recipients,enabled)
+    VALUES ('Former branch','daily_usage','daily','csv','review@example.invalid',0);
+  INSERT INTO report_schedule_settings(schedule_id,filters_json) VALUES (last_insert_rowid(),'{"siteId":9999999}');
   INSERT INTO audit_logs(username,action,entity_type,details) VALUES ('all','UPDATE','users','Single operator event');
   WITH RECURSIVE counts(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM counts WHERE n<31)
   INSERT INTO audit_logs(username,action,entity_type,details)
@@ -1196,6 +1199,12 @@ def check_ui(page, url, password, layouts=False):
     locations.select_option(label="Branch")
     branch = int(locations.input_value())
     panel = page.get_by_role("region", name="Scheduled reports", exact=True)
+    former = panel.get_by_role("article", name="Former branch")
+    expect(former).to_contain_text("Needs attention")
+    expect(former).to_contain_text("site is no longer available")
+    expect(former.get_by_role("button", name="Run now")).to_be_disabled()
+    expect(former.get_by_role("button", name="Resume")).to_be_disabled()
+    expect(former.get_by_role("button", name="History")).to_be_enabled()
     panel.get_by_role("button", name="Add schedule").click()
     form = panel.get_by_role("form", name="New schedule")
     expect(form).to_contain_text("Branch · All departments")
@@ -1831,6 +1840,11 @@ def check_ui(page, url, password, layouts=False):
     item_id = queue.get_by_role("checkbox", name=re.compile("^Select reconciliation item")).get_attribute("aria-label").split()[-1]
     note = queue.get_by_label("Item resolution note")
     note.fill("Draft note")
+    # A refresh triggered by a re-rate must keep the original review and its revision.
+    button("Re-rate Open Period").click()
+    button("Re-rate period").click()
+    expect(panel).to_contain_text("The queue will refresh")
+    expect(note).to_have_value("Draft note")
     expect(button("Export results as CSV")).to_be_disabled()
     assert page.request.patch(url + "/api/v1/accounting/reconciliation/items/" + item_id, headers=headers,
                               data={"resolutionStatus": "open", "resolutionNote": "Other reviewer"}).ok
@@ -1860,6 +1874,8 @@ def check_ui(page, url, password, layouts=False):
     queue.get_by_label("Item resolution status").select_option("disputed")
     queue.get_by_role("button", name="Save").click()
     expect(queue.get_by_text("disputed", exact=True)).to_be_visible()
+    expect(panel).to_contain_text("Saved review for item")
+    expect(queue.get_by_role("button", name="Review")).to_be_focused()
     page.route("**/reconciliation/invoices/*/items?*", lambda route: route.fulfill(
         status=503, json={"error": "Queue offline"}), times=1)
     panel.get_by_label("Resolution status filter").select_option("disputed")

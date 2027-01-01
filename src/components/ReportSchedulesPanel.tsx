@@ -12,6 +12,7 @@ export interface ReportSchedule {
   reportName: string;
   revision: string;
   invalid_settings: boolean;
+  scope_error?: string;
   frequency: string;
   format: string;
   recipients: string;
@@ -431,19 +432,22 @@ export function ReportSchedulesPanel({
       </form>}
       {!catalogError && !schedules.length && <p className="px-4 pb-4 app-muted">No scheduled deliveries configured.</p>}
       {schedules.map(s => (
-        <article key={s.id} aria-label={s.name} className="space-y-3 border-t border-[var(--glass-line)] px-4 py-3">
+        <article key={s.id} aria-label={s.name} className="min-w-0 [overflow-wrap:anywhere] space-y-3 border-t border-[var(--glass-line)] px-4 py-3">
           <div className="grid grid-cols-1 @min-[760px]:grid-cols-[minmax(0,1fr)_auto] gap-3 items-center">
             <div className="space-y-1">
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
                 <h3 className="font-semibold">{s.name}</h3>
                 <span className="app-muted capitalize">{s.frequency} · {s.format.toUpperCase()}</span>
-                <span className={s.configured && s.enabled ? 'text-emerald-700 dark:text-emerald-400' : 'app-muted'}>
-                  {s.configured ? s.enabled ? 'Active' : 'Paused' : 'Setup required'}
+                <span className={!s.invalid_settings && s.configured && s.enabled ? 'text-emerald-700 dark:text-emerald-400' : 'app-muted'}>
+                  {s.invalid_settings ? 'Needs attention' : s.configured ? s.enabled ? 'Active' : 'Paused' : 'Setup required'}
                 </span>
               </div>
               <p className="app-muted">{s.reportName}</p>
               {s.invalid_settings
-                ? <p className={errorStyle}>Saved filters could not be read. Pause this schedule and recreate it before sending.</p>
+                ? <p className={errorStyle}>
+                  {s.scope_error ?? 'The report or its saved filters are unavailable.'}{' '}
+                  {s.configured && s.enabled ? 'Pause this schedule and recreate it before sending.' : 'Create a replacement schedule before sending.'}
+                </p>
                 : <p className="app-muted">{scope(s.site_id, s.department_unassigned ? 'unassigned' : s.department_id)}</p>}
               <p>{s.recipients}</p>
               {Boolean(s.missing_settings) && <p className="text-amber-800 dark:text-amber-200">

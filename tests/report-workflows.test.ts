@@ -847,3 +847,34 @@ it('replays creation once, even after edits, and rejects conflicting schedule re
     expect((await post(path, { ...body, requestKey: undefined, filters })).status).toBe(409);
   }
 });
+
+it('blocks a missing schedule scope before export while retaining history and pause controls', async () => {
+  const siteId = Number(db.prepare("INSERT INTO sites(enterprise_id,name,site_code) SELECT enterprise_id,'Temporary','TEMP' FROM sites WHERE id=?")
+    .run(pbx.site_id).lastInsertRowid);
+  const body = { name: 'Temporary site', reportType: 'daily_usage', frequency: 'daily', format: 'csv',
+    recipients: 'review@example.invalid', activateExecution: true, filters: { siteId } };
+  const { id } = await (await post('/reports/schedules', body)).json();
+  const path = '/reports/schedules/' + id;
+  const update = (enabled: boolean) => fetch(base + path, { method: 'PUT', headers, body: JSON.stringify({ enabled }) });
+  const catalog = async () => (await (await fetch(base + '/reports/catalog', { headers })).json()).schedules
+    .find((row: { id: number }) => row.id === id);
+  expect((await catalog()).invalid_settings).toBe(false);
+  db.prepare('DELETE FROM sites WHERE id=?').run(siteId);
+  expect(await catalog()).toMatchObject({ invalid_settings: true, scope_error: expect.stringContaining('site') });
+  expect((await post('/reports/schedules', body)).status).toBe(409);
+  const failed = await post(path + '/run', {});
+  expect(await failed.json()).toMatchObject({ status: 'failed', error: expect.stringContaining('site') });
+  expect(db.prepare('SELECT job_id,delivery_json FROM report_schedule_runs WHERE schedule_id=?').get(id))
+    .toEqual({ job_id: null, delivery_json: '[]' });
+  expect((await update(false)).status).toBe(200);
+  const set = db.prepare('UPDATE report_schedule_settings SET filters_json=? WHERE schedule_id=?');
+  for (const invalid of ['{', '{"departmentId":9999999}', '{"trunkKey":"TG:9999999"}', '{"columns":["Removed column"]}']) {
+    set.run(invalid, id);
+    expect((await catalog()).invalid_settings).toBe(true);
+    expect((await update(true)).status).toBe(409);
+  }
+  set.run('{"trunkKey":"ID:T01"}', id);
+  expect((await catalog()).invalid_settings).toBe(false);
+  expect((await update(true)).status).toBe(200);
+  expect((await update(false)).status).toBe(200);
+});

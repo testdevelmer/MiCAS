@@ -66,6 +66,7 @@ import {
 } from './reports.ts';
 import {
   getReportSchedule, listReportSchedules, scheduleRevision, scheduleFilters, normalizeReportCadence,
+  scheduleActivationError, scheduleScopeErrors,
   reportRecipients, runReportSchedule, RECIPIENT_CONFLICT, SCHEDULE_CONFLICT, scheduleRunReceipt, withScheduleDeliveries,
 } from './report-scheduler.ts';
 import { createRouteReview } from './smdr/correlator.ts';
@@ -92,7 +93,7 @@ import { emitSimulatedBurst, getSimulatorStatus } from './smdr/simulator.ts';
 import type { SmdrLiveCapture, SmdrLiveController } from '../types/smdr.ts';
 import { appearanceSchema, getUiThemeSettings, getUserAppearance, saveUiThemeSettings, saveUserAppearance } from './theme.ts';
 import {
-  carrierDuration, carrierLegJoin, carrierNumber, carrierTime,
+  carrierDuration, carrierLegJoin, carrierNumber, carrierTime, staleCarrierEvidence,
   computeCsvChecksum,
   getPeriodReconciliationSummary,
   listPeriodCarrierInvoices,
@@ -5399,7 +5400,9 @@ function saveReview(invoiceId: number, ids: number[], status: string, note: stri
     const rows = db.prepare(`SELECT ri.id, ri.resolution_status, ri.resolution_note, ri.resolved_by, ri.resolved_at
       FROM carrier_reconciliation_items ri JOIN carrier_invoices ci ON ci.id = ri.invoice_id
       JOIN billing_periods bp ON bp.id = ci.billing_period_id
-      WHERE bp.status = 'open' AND ri.invoice_id = ? AND ri.id IN (${placeholders})`)
+      LEFT JOIN logical_calls lc ON lc.id = ri.logical_call_id
+      ${carrierLegJoin}
+      WHERE bp.status = 'open' AND NOT ${staleCarrierEvidence} AND ri.invoice_id = ? AND ri.id IN (${placeholders})`)
       .all(invoiceId, ...ids) as ReviewDecision[];
     if (rows.length !== ids.length || (revisions && rows.some(row => revisions[row.id] !== reviewRevision(row)))) return false;
     db.prepare(`UPDATE carrier_reconciliation_items
@@ -5419,7 +5422,7 @@ function saveReview(invoiceId: number, ids: number[], status: string, note: stri
   }).immediate();
 }
 
-const reviewConflict = 'The review queue changed. Refresh the queue and check your selection before saving.';
+const reviewConflict = 'The review queue changed. Refresh the queue and check your selection before saving. Re-run matching if call data changed.';
 const reconciliationOrder = `ORDER BY
   CASE ri.resolution_status WHEN 'disputed' THEN 0 WHEN 'open' THEN 1 WHEN 'accepted' THEN 2 ELSE 3 END,
   CASE ri.match_status WHEN 'carrier_only' THEN 0 WHEN 'variance' THEN 1 WHEN 'smdr_only' THEN 2 ELSE 3 END,
@@ -5481,7 +5484,7 @@ apiRouter.get(
 
     const items = db
       .prepare(
-        `SELECT ri.*,
+        `SELECT ri.*, ${staleCarrierEvidence} AS evidence_stale,
                 cil.line_number as carrier_line_number,
                 cil.started_at as carrier_started_at,
                 cil.called_number_raw as carrier_called_number,
@@ -9105,7 +9108,8 @@ apiRouter.post('/reports/schedules', requireAuth, manageReportSchedules, (req, r
     return;
   }
   const { startDate, endDate, ...filters } = scopeReportSettings(d.filters ?? {}, req);
-  if (!scheduleFilters.safeParse(filters).success) {
+  const checked = scheduleFilters.safeParse(filters);
+  if (!checked.success) {
     res.status(400).json({ error: 'Invalid scheduled report filters.' });
     return;
   }
@@ -9124,10 +9128,8 @@ apiRouter.post('/reports/schedules', requireAuth, manageReportSchedules, (req, r
           : { status: 409, body: { error: 'This request already created a different schedule. Review the schedule list.' } };
       }
     }
-    if ((filters.siteId && !db.prepare('SELECT 1 FROM sites WHERE id=?').get(filters.siteId)) ||
-        (filters.departmentId && !db.prepare('SELECT 1 FROM departments WHERE id=?').get(filters.departmentId))) {
-      return { status: 409, body: { error: 'The selected site or department is no longer available. Update the report filters.' } };
-    }
+    const scopeError = scheduleScopeErrors([checked.data]).get(0);
+    if (scopeError) return { status: 409, body: { error: scopeError } };
     const inserted = db.prepare(
       'INSERT INTO report_schedules (name, report_type, frequency, format, recipients, enabled) VALUES (?, ?, ?, ?, ?, ?)'
     ).run(d.name, d.reportType, frequency, d.format, d.recipients, Number(d.enabled));
@@ -9191,6 +9193,10 @@ apiRouter.put('/reports/schedules/:id', requireAuth, manageReportSchedules, (req
   const conflict = db.transaction(() => {
     const current = getReportSchedule(id);
     if (!current || scheduleRevision(current) !== revision) return SCHEDULE_CONFLICT;
+    if (d.activateExecution || (enabled && !current.enabled)) {
+      const issue = scheduleActivationError(current);
+      if (issue) return issue;
+    }
     if (changingRecipients && db.prepare('SELECT 1 FROM report_schedule_runs WHERE schedule_id = ? AND finished_at IS NULL').get(id)) {
       return 'Wait for the current run to finish before changing recipients.';
     }

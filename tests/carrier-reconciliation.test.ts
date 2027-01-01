@@ -803,3 +803,48 @@ it('uses the remote extension to resolve simultaneous calls sharing the same tru
   expect(items).toContainEqual(expect.objectContaining({ carrier_ref: 'Second', smdr_extension: '5502' }));
   expect(items).toContainEqual(expect.objectContaining({ carrier_ref: 'First', smdr_extension: '5501' }));
 });
+
+it('detects changed SMDR evidence at the same cost and reopens approvals without losing notes', async () => {
+  const callId = insertCall({ key: 'evidence', startedAt: '2026-11-01T10:00:00Z', calledParty: '09175550111',
+    durationSec: 20, baseCostCentavos: 300, subscriberChargeCentavos: 400 });
+  const url = await reconcileLines(['2026-11-01 10:00,09175550111,20,5.00,Variance,,',
+    '2026-11-01 11:00,09175550222,20,4.00,Carrier only,,']);
+  const rows = (await readQueue(url)).items;
+  const pair = db.prepare('SELECT id FROM carrier_reconciliation_items WHERE logical_call_id=?').pluck().get(callId);
+  const patch = () => fetch(base + '/accounting/reconciliation/items/' + pair, { method: 'PATCH',
+    headers: billingHeaders(), body: JSON.stringify({ resolutionStatus: 'accepted', resolutionNote: 'Agreed rate' }) });
+  expect((await patch()).status).toBe(200);
+  // An identical re-rate with a new charge history ID must not invalidate the decision.
+  db.prepare("INSERT INTO call_charges(logical_call_id, trace_json) VALUES (?, '{}')").run(callId);
+  expect((await readInvoiceSummary()).summary.changedItems).toBe(0);
+  db.prepare('UPDATE logical_calls SET billable_duration_sec=25 WHERE id=?').run(callId);
+  const changed = (await readInvoiceSummary()).summary;
+  expect(changed.changedItems).toBe(1);
+  expect((await patch()).status).toBe(409);
+  expect((await fetch(url + '/bulk-resolve', { method: 'POST', headers: billingHeaders(),
+    body: JSON.stringify({ itemIds: rows.map(row => row.id), resolutionStatus: 'resolved' }) })).status).toBe(409);
+  expect((await readQueue(url)).items).toContainEqual(expect.objectContaining({ evidence_stale: 0, resolution_status: 'open' }));
+  // The same pair, amounts, time deltas and discrepancy reason still have a different route.
+  db.prepare("UPDATE logical_calls SET billable_duration_sec=20, trunk_identifier='T77' WHERE id=?").run(callId);
+  const replaced = (await readInvoiceSummary()).summary;
+  expect(replaced.changedItems).toBe(1);
+  expect(replaced.revision).not.toBe(changed.revision);
+  expect((await fetch(url + '/rerun', { method: 'POST', headers: billingHeaders(), body: JSON.stringify(toleranceBody) })).status).toBe(200);
+  expect((await readInvoiceSummary()).summary.changedItems).toBe(0);
+  expect((await readQueue(url)).items).toContainEqual(expect.objectContaining({
+    evidence_stale: 0, resolution_status: 'open', resolution_note: 'Agreed rate', resolved_by: null,
+  }));
+});
+
+it('leaves older batches reviewable after rematching without inventing historical evidence', async () => {
+  insertCall({ key: 'legacy', startedAt: '2026-11-01T10:00:00Z', calledParty: '09175550111',
+    durationSec: 20, baseCostCentavos: 300, subscriberChargeCentavos: 400 });
+  const url = await reconcileLines(['2026-11-01 10:00,09175550111,20,3.00,Legacy,,']);
+  db.exec('ALTER TABLE carrier_reconciliation_items DROP COLUMN evidence_revision');
+  initSchema();
+  initSchema();
+  expect((await readInvoiceSummary()).summary.changedItems).toBe(1);
+  expect((await readQueue(url)).items[0]).toMatchObject({ evidence_stale: 1 });
+  expect((await fetch(url + '/rerun', { method: 'POST', headers: billingHeaders(), body: JSON.stringify(toleranceBody) })).status).toBe(200);
+  expect((await readInvoiceSummary()).summary.changedItems).toBe(0);
+});

@@ -1,6 +1,7 @@
 import { callExtExpr, callIsOpenSql } from './call-attribution.ts';
 import { alertDestinationSql } from './alert-rules.ts';
 import crypto from 'crypto';
+import { snapshotRevision } from './revision.ts';
 import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
@@ -161,6 +162,7 @@ function configureVerifiedDatabase(targetPath: string): Database.Database {
     instance.pragma('synchronous = NORMAL');
     instance.pragma('wal_autocheckpoint = 100');
     instance.pragma('foreign_keys = ON');
+    instance.function('snapshot_revision', { deterministic: true, directOnly: true }, snapshotRevision);
     return instance;
   } catch (err) {
     try {
@@ -797,6 +799,7 @@ function initializeSchema(db: Database.Database): void {
       invoice_id INTEGER NOT NULL REFERENCES carrier_invoices(id) ON DELETE CASCADE,
       invoice_line_id INTEGER REFERENCES carrier_invoice_lines(id) ON DELETE CASCADE,
       logical_call_id INTEGER REFERENCES logical_calls(id) ON DELETE SET NULL,
+      evidence_revision TEXT,
       match_status TEXT NOT NULL,
       time_delta_sec INTEGER,
       duration_delta_sec INTEGER,
@@ -864,6 +867,10 @@ function initializeSchema(db: Database.Database): void {
   `);
 
   // Older uploads did not persist how many rows the parser rejected.
+  // Older decisions have no reliable record of which call leg was reviewed.
+  if (!hasColumn(db, 'carrier_reconciliation_items', 'evidence_revision')) {
+    db.exec('ALTER TABLE carrier_reconciliation_items ADD COLUMN evidence_revision TEXT');
+  }
   if (!hasColumn(db, 'carrier_invoices', 'skipped_lines')) {
     db.exec('ALTER TABLE carrier_invoices ADD COLUMN skipped_lines INTEGER');
   }
