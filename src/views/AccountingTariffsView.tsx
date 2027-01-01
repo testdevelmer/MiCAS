@@ -761,6 +761,8 @@ export function AccountingTariffsView({
   const [markupError, setMarkupError] = useState('');
   const [markupRetry, setMarkupRetry] = useState(0);
   const [previewResult, setMarkupPreview] = useState<MarkupPreviewResponse | null>(null);
+  const [markupReview, setMarkupReview] = useState<MarkupPreviewResponse | null>(null);
+  const [refreshingBilling, setRefreshingBilling] = useState(false);
   const [applyingMarkup, setApplyingMarkup] = useState(false);
 
   // Costing simulator sub-tab state
@@ -914,6 +916,7 @@ export function AccountingTariffsView({
       setRefreshFailure(null);
       setData(res);
       setTrendsVersion(version => version + 1);
+      if (mode === 'accounting' && data) setReviewRefresh(v => v + 1);
       const resolvedPlanId =
         (preferredPlanId && res.plans.some((p) => p.id === preferredPlanId) ? preferredPlanId : null) ??
         (selectedPlanId && res.plans.some((p) => p.id === selectedPlanId) ? selectedPlanId : null) ??
@@ -945,7 +948,7 @@ export function AccountingTariffsView({
     } catch (err) {
       if (controller.signal.aborted) return;
       const message = err instanceof Error ? err.message : 'Unable to load tariff and billing configuration';
-      if (data && mode === 'tariffs') setRefreshFailure({ message, planId: preferredPlanId, versionId: reloadVersion });
+      if (data) setRefreshFailure({ message, planId: preferredPlanId, versionId: reloadVersion });
       else setErrorMsg(message);
     }
   }
@@ -1182,7 +1185,6 @@ export function AccountingTariffsView({
       if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to lock billing period');
       setReconSummary(null);
-      setReviewRefresh(v => v + 1);
       await loadData();
     } finally {
       if (mountedRef.current) {
@@ -1248,7 +1250,8 @@ export function AccountingTariffsView({
   }
 
   async function handleApplyMarkup() {
-    if (applyingMarkup || !currentPeriod || currentPeriod.status === 'locked' || !markupPreview?.rulesToChange) return;
+    if (applyingMarkup || !currentPeriod || periodLocked || !markupPreview?.rulesToChange ||
+        markupReview !== markupPreview || refreshFailure) return;
     const pctNum = Number(markupPct);
     if (!Number.isFinite(pctNum) || pctNum < 0 || pctNum > 300) {
       setErrorMsg('Markup percentage must be between 0 and 300.');
@@ -1283,7 +1286,10 @@ export function AccountingTariffsView({
       setMarkupPreview(null);
       setMarkupError(err instanceof Error ? err.message : 'Failed to apply markup');
     } finally {
-      if (mountedRef.current) setApplyingMarkup(false);
+      if (mountedRef.current) {
+        setApplyingMarkup(false);
+        setMarkupReview(null);
+      }
     }
   }
 
@@ -1486,7 +1492,7 @@ export function AccountingTariffsView({
   }
 
   // A successful write must never be retried just because the subsequent GET failed.
-  if (refreshFailure) {
+  if (refreshFailure && mode === 'tariffs') {
     return (
       <section className="glass-panel rounded-[18px] p-5 space-y-3 text-sm break-words">
         <h1 className="font-semibold">Refresh tariff plans to continue</h1>
@@ -1668,7 +1674,10 @@ export function AccountingTariffsView({
     previewResult.callType === markupCallType && markupPct.trim() && previewResult.newMarkupPct === Number(markupPct)
     ? previewResult : null;
   const shownMarkups = markupPreview?.activeMarkups ?? currentMarkups;
-  const periodLocked = currentPeriod?.status === 'locked' || chargeback?.period?.status === 'locked';
+  const periodLocked = currentPeriod?.status === 'locked' || chargeback?.period?.status === 'locked'
+    || markupPreview?.periodStatus === 'locked';
+  const previewPending = Boolean(markupPct.trim() && Number(markupPct) >= 0 && Number(markupPct) <= 300
+    && !markupError && !markupPreview && !applyingMarkup);
   const review = chargeback?.revision && reconSummary?.revision && reconSummary.billingPeriodId === currentPeriod?.id
     ? { chargeback: chargeback.revision, reconciliation: reconSummary.revision } : null;
   const reviewCurrent = review && lockReview && review.chargeback === lockReview.chargeback &&
@@ -1704,6 +1713,29 @@ export function AccountingTariffsView({
   const busy = savingVersion || locking || Boolean(planAction) || (mode === 'tariffs' && rerating);
   return (
     <>
+    <Modal open={!!markupReview && (applyingMarkup || (markupReview === markupPreview && !periodLocked))}
+      onClose={() => { if (!applyingMarkup) setMarkupReview(null); }}
+      ariaLabelledBy="markup-review-title" size="sm" panelClassName="p-5 space-y-4">
+      {markupReview && <>
+        <h2 id="markup-review-title" className="font-semibold">Review markup change</h2>
+        <p className="text-sm">
+          Set {CALL_TYPE_LABELS[markupReview.callType]} markup to {markupReview.newMarkupPct}% on{' '}
+          {markupReview.rulesToChange} active rule(s) across all plans and country profiles.
+          Only open calls in {formatPeriodLabel(markupReview.periodCode)} will be re-rated.
+        </p>
+        <p className="glass-notice rounded-xl p-3 text-sm">
+          Projected total for {markupReview.callCount} billed call(s), including VAT, changes from{' '}
+          <strong>{formatPhp(markupReview.currentTotalCentavos)}</strong> to{' '}
+          <strong>{formatPhp(markupReview.projectedTotalCentavos)}</strong>.
+        </p>
+        <div className="flex flex-wrap justify-end gap-2 text-xs">
+          <button type="button" autoFocus disabled={applyingMarkup} className="glass-btn-secondary px-3 py-2"
+            onClick={() => setMarkupReview(null)}>Cancel</button>
+          <button type="button" disabled={applyingMarkup} className="glass-btn-primary px-3 py-2"
+            onClick={handleApplyMarkup}>{applyingMarkup ? 'Applying…' : 'Confirm markup'}</button>
+        </div>
+      </>}
+    </Modal>
     <Modal open={!!periodToRerate} onClose={() => { if (!rerating) setPeriodToRerate(null); }}
       ariaLabelledBy="rerate-period" size="sm" panelClassName="p-5 space-y-4">
       <h2 id="rerate-period" className="font-semibold">Re-rate {periodToRerate && formatPeriodLabel(periodToRerate.period_code)}?</h2>
@@ -1719,7 +1751,26 @@ export function AccountingTariffsView({
       </div>
     </Modal>
     {mode !== 'tariffs' && planAction && <p role="status" className="glass-notice px-4 py-2 text-xs rounded-[14px]">{planAction}</p>}
-    <div className="space-y-5" aria-busy={busy} inert={busy}>
+    {refreshFailure && (
+      <section className="glass-panel rounded-[18px] p-5 space-y-3 text-sm break-words">
+        <h1 className="font-semibold">Refresh billing data to continue</h1>
+        {notice && <p role="status">{notice}</p>}
+        {errorMsg && <p role="alert">{errorMsg}</p>}
+        <p role="alert" className="text-red-800 dark:text-red-200">
+          Billing data could not be refreshed. {refreshFailure.message} Refreshing will not repeat the last action.
+        </p>
+        <button type="button" autoFocus disabled={refreshingBilling} className="glass-btn-secondary px-3 py-2"
+          onClick={async () => {
+            setRefreshingBilling(true);
+            try { await loadData(); }
+            finally { if (mountedRef.current) setRefreshingBilling(false); }
+          }}>
+          {refreshingBilling ? 'Refreshing…' : 'Refresh billing data'}
+        </button>
+      </section>
+    )}
+    {/* Keep invoice and adjustment drafts mounted while stale totals are unavailable. */}
+    <div className="space-y-5" hidden={!!refreshFailure} aria-busy={busy} inert={busy || !!refreshFailure}>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
@@ -1750,7 +1801,7 @@ export function AccountingTariffsView({
               {canRerate && currentPeriod && !periodLocked && (
                 <button
                   type="button"
-                  disabled={rerating}
+                  disabled={rerating || savingAdjustment || creatingPeriod}
                   onClick={() => setPeriodToRerate(currentPeriod)}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0"
                 >
@@ -2665,6 +2716,7 @@ export function AccountingTariffsView({
                       ) : shownMarkups.length === 0 && (
                         <p>No active rules for this call type.</p>
                       )}
+                      {previewPending && <p role="status" className="app-muted">Calculating markup preview…</p>}
                       {markupError && (
                         <div role="alert" className="flex items-center flex-wrap gap-2 text-red-700 dark:text-red-300">
                           {markupError}
@@ -2723,10 +2775,10 @@ export function AccountingTariffsView({
                       <div className="pt-1">
                         <button
                           type="button"
-                          onClick={handleApplyMarkup}
+                          onClick={() => setMarkupReview(markupPreview)}
                           disabled={
                             periodLocked ||
-                            applyingMarkup ||
+                            applyingMarkup || savingAdjustment || creatingPeriod || rerating ||
                             !markupPreview ||
                             markupPreview.rulesToChange === 0
                           }

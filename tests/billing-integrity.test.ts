@@ -168,6 +168,31 @@ it.each(['historical', 'new price', 'private trunk', 'missing tariff'])('preview
   expect(preview.projectedTaxCentavos).toBe(after.totals.taxCentavos);
 });
 
+it.each(['new call', 'changed price', 'trunk remapped', 'percentage', 'period', 'missing period'])(
+  'keeps reviewed markup atomic after a change to %s', async scenario => {
+    call('reviewed');
+    const group = db.prepare("INSERT INTO trunk_groups (pbx_id,group_code,name,trunk_type) VALUES (?,'PUB','Carrier','sip')").run(pbx);
+    db.prepare('UPDATE logical_calls SET trunk_group_id=?').run(group.lastInsertRowid);
+    const preview = await request('/accounting/markup-preview', proposal());
+    const body: Record<string, unknown> = { ...proposal(), expectedRulesRevision: preview.rulesRevision };
+    if (scenario === 'new call') call('late');
+    if (scenario === 'changed price') db.exec('UPDATE logical_calls SET subscriber_charge_centavos=990');
+    if (scenario === 'trunk remapped') db.exec("UPDATE trunk_groups SET trunk_type='private'");
+    if (scenario === 'percentage') body.newMarkupPct = 50;
+    if (scenario === 'period') body.periodId = marchPeriod();
+    if (scenario === 'missing period') delete body.periodId;
+    const rates = () => db.prepare('SELECT id, subscriber_markup_pct FROM digit_patterns ORDER BY id').all();
+    const before = rates();
+    const result = await fetch(base + '/accounting/apply-markup', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + admin, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    expect(result.status).toBe(scenario === 'missing period' ? 400 : 409);
+    expect(rates()).toEqual(before);
+    expect(db.prepare('SELECT COUNT(*) FROM call_charges').pluck().get()).toBe(0);
+  }
+);
+
 it('rejects a bulk markup when a reviewed active rule has since changed', async () => {
   call('stale markup');
   const preview = await request('/accounting/markup-preview', proposal());

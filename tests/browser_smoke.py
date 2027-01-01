@@ -1576,8 +1576,19 @@ def check_ui(page, url, password, layouts=False):
     expect(button("Apply 26% to Mobile")).to_be_enabled()
     page.route("**/accounting/apply-markup", lambda route: route.fulfill(
         status=409, json={"error":"Active tariff rules changed"}), times=1)
+    button("Apply 26% to Mobile").click()
+    markup_review = page.get_by_role("dialog", name="Review markup change")
+    expect(markup_review).to_contain_text("December 2026")
+    expect(markup_review).to_contain_text("across all plans")
+    expect(markup_review.get_by_role("button", name="Cancel")).to_be_focused()
+    resize(320)
+    assert markup_review.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    page.keyboard.press("Escape")
+    expect(button("Apply 26% to Mobile")).to_be_focused()
+    resize(1440)
+    button("Apply 26% to Mobile").click()
     with page.expect_request("**/accounting/apply-markup") as bulk_action:
-        button("Apply 26% to Mobile").click()
+        button("Confirm markup").click()
     assert bulk_action.value.post_data_json["expectedRulesRevision"]
     expect(bulk.get_by_role("alert")).to_contain_text("Active tariff rules changed")
     expect(button("Apply markup")).to_be_disabled()
@@ -1647,9 +1658,17 @@ def check_ui(page, url, password, layouts=False):
     add_credit.click()
     expect(adjustment_form.get_by_role("alert")).to_contain_text("Retry without changing")
     expect(amount).to_have_value("-15.20")
+    page.route("**/api/v1/tariffs", lambda route: route.fulfill(status=503, json={"error":"Billing offline"}), times=1)
     with page.expect_response("**/accounting/adjustments") as retry:
         add_credit.click()
     assert retry.value.json()["replayed"] is True
+    expect(button("Refresh billing data")).to_be_focused()
+    expect(page.get_by_role("status").filter(has_text="Adjustment already recorded")).to_be_visible()
+    expect(add_credit).to_be_hidden()
+    with page.expect_request("**/api/v1/tariffs") as reload_billing:
+        button("Refresh billing data").click()
+    assert reload_billing.value.method == "GET"
+    expect(add_credit).to_be_visible()
     expect(amount).to_have_value("")
 
     # Invoice review must stay usable on a phone with long batch names.

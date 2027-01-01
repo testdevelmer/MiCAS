@@ -6504,20 +6504,16 @@ function markupCalls(
     WHERE lc.billing_status = 'RATED' AND lc.destination_type = ?
       ${period ? 'AND (lc.billing_period_id = ? OR (lc.billing_period_id IS NULL AND lc.started_at >= ? AND lc.started_at <= ?))' : 'AND NOT locked'}
       ${scope.scoped ? 'AND lc.department_id = ?' : ''}
+    ORDER BY lc.id
   `).all(callType, ...(period ? [period.id, period.start_date, `${period.end_date}T23:59:59Z`] : []),
     ...(scope.scoped ? [scope.departmentId] : [])) as MarkupCall[];
 }
 
 type MarkupTariff = ReturnType<typeof resolveEffectiveTariffForCall>;
 
-function markupTariff(c: MarkupCall, syncTrunkGroup: boolean) {
-  return resolveEffectiveTariffForCall({
-    callId: c.id, pbxId: c.pbx_id, trunkIdentifier: c.trunk_identifier,
-    trunkGroupId: c.trunk_group_id, callStartedAt: c.started_at,
-  }, { syncTrunkGroup });
-}
-
-function activeMarkupRules(callType: string) {
+// Resolve once per route and call date. Both review and apply use the proposed
+// prices, without changing the stored trunk assignment during review.
+function prepareMarkup(callType: string, newMarkupPct: number, periodId: number | undefined, calls: MarkupCall[]) {
   const activePatterns = db.prepare(`
     SELECT dp.*, tp.local_calls_free
     FROM digit_patterns dp
@@ -6526,8 +6522,29 @@ function activeMarkupRules(callType: string) {
     WHERE dp.call_type = ? AND dp.enabled = 1
     ORDER BY tp.is_default DESC, dp.priority DESC, dp.id ASC
   `).all(JSON.stringify(currentPublishedVersionIds()), callType) as Array<{ id: number; subscriber_markup_pct: number }>;
-  const rulesRevision = crypto.createHash('sha256').update(JSON.stringify(activePatterns)).digest('hex');
-  return { activePatterns, rulesRevision };
+  const proposedIds = new Set(activePatterns.map(rule => rule.id));
+  const tariffs = new Map<string, { ctx: MarkupTariff; revision: string }>();
+  function resolve(c: MarkupCall) {
+    const key = JSON.stringify([c.pbx_id, c.trunk_identifier, c.trunk_group_id, c.started_at.slice(0, 10)]);
+    const cached = tariffs.get(key);
+    if (cached) return cached;
+    const ctx = resolveEffectiveTariffForCall({
+      pbxId: c.pbx_id, trunkIdentifier: c.trunk_identifier,
+      trunkGroupId: c.trunk_group_id, callStartedAt: c.started_at,
+    });
+    ctx.patterns = ctx.patterns.map(rule => proposedIds.has(rule.id)
+      ? { ...rule, subscriberMarkupPct: newMarkupPct } : rule);
+    const result = { ctx, revision: snapshotRevision(ctx) };
+    if (tariffs.size >= 512) tariffs.clear();
+    tariffs.set(key, result);
+    return result;
+  }
+
+  // Keep the wire field name for existing clients. Include the reviewed scope
+  // and call inputs so that even equal totals cannot hide changed attribution.
+  const review = crypto.createHash('sha256').update(JSON.stringify([periodId, callType, newMarkupPct, activePatterns]));
+  for (const c of calls) review.update(JSON.stringify(c)).update(resolve(c).revision);
+  return { activePatterns, rulesRevision: review.digest('hex'), resolve };
 }
 
 apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
@@ -6558,12 +6575,8 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
 
   // Apply changes only active, published versions. Historical versions can
   // still be effective for individual calls and must keep their original markup.
-  const { activePatterns, rulesRevision } = activeMarkupRules(callType);
-  const proposedIds = new Set(activePatterns.map((p) => p.id));
   const calls = markupCalls(callType, periodRow, getDepartmentScope(req.user));
-  // Plan resolution depends on the controller, trunk and call date. Reuse it
-  // within one preview only, without syncing mappings or writing any charges.
-  const tariffs = new Map<string, MarkupTariff>();
+  const { activePatterns, rulesRevision, resolve } = prepareMarkup(callType, newMarkupPct, periodRow.id, calls);
   let currentSubtotalCentavos = 0;
   let currentTaxCentavos = 0;
   let projectedSubtotalCentavos = 0;
@@ -6572,14 +6585,7 @@ apiRouter.post('/accounting/markup-preview', requireAuth, (req, res) => {
   for (const c of calls) {
     currentSubtotalCentavos += c.subscriber_charge_centavos;
     currentTaxCentavos += c.tax_centavos;
-    const key = JSON.stringify([c.pbx_id, c.trunk_identifier, c.trunk_group_id, c.started_at.slice(0, 10)]);
-    let ctx = tariffs.get(key);
-    if (!ctx) {
-      ctx = markupTariff(c, false);
-      ctx.patterns = ctx.patterns.map((rule) => proposedIds.has(rule.id)
-        ? { ...rule, subscriberMarkupPct: newMarkupPct } : rule);
-      tariffs.set(key, ctx);
-    }
+    const { ctx } = resolve(c);
     if (c.locked || (!ctx.tariffPlanId && !ctx.isPrivateTieTrunk)) {
       projectedSubtotalCentavos += c.subscriber_charge_centavos;
       projectedTaxCentavos += c.tax_centavos;
@@ -6628,31 +6634,27 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
     return;
   }
 
-  const { periodId, callType, newMarkupPct } = parsed.data;
-  let periodRow:
-    | { id: number; period_code: string; start_date: string; end_date: string; status: string }
-    | undefined;
-  if (periodId) {
-    periodRow = db
-      .prepare('SELECT id, period_code, start_date, end_date, status FROM billing_periods WHERE id = ?')
-      .get(periodId) as typeof periodRow;
-    if (!periodRow) {
-      res.status(404).json({ error: 'Billing period not found.' });
-      return;
-    }
-    if (periodRow.status === 'locked') {
-      res.status(409).json({ error: `Billing period ${periodRow.period_code} is locked. Locked periods cannot be re-rated.` });
-      return;
-    }
+  const { periodId, callType, newMarkupPct, expectedRulesRevision } = parsed.data;
+  // A reviewed request must never fall back to the legacy all-open-calls scope.
+  if (expectedRulesRevision && !periodId) {
+    res.status(400).json({ error: 'Select the billing period shown in the markup preview.' });
+    return;
   }
 
-  const calls = markupCalls(callType, periodRow, getDepartmentScope(req.user));
-
-  let patternsUpdated = 0;
-  let rerated = 0;
-  const applied = db.transaction(() => {
-    const { activePatterns, rulesRevision } = activeMarkupRules(callType);
-    if (parsed.data.expectedRulesRevision !== undefined && parsed.data.expectedRulesRevision !== rulesRevision) return false;
+  const result = db.transaction(() => {
+    const periodRow = periodId ? db.prepare(
+      'SELECT id, period_code, start_date, end_date, status FROM billing_periods WHERE id = ?'
+    ).get(periodId) as { id: number; period_code: string; start_date: string; end_date: string; status: string } | undefined : undefined;
+    if (periodId && !periodRow) return { status: 404, error: 'Billing period not found.' };
+    if (periodRow?.status === 'locked') {
+      return { status: 409, error: `Billing period ${periodRow.period_code} is locked. Locked periods cannot be re-rated.` };
+    }
+    const calls = markupCalls(callType, periodRow, getDepartmentScope(req.user));
+    const { activePatterns, rulesRevision, resolve } = prepareMarkup(callType, newMarkupPct, periodId, calls);
+    if (expectedRulesRevision && expectedRulesRevision !== rulesRevision) {
+      return { status: 409, error: 'The markup proposal, calls or tariff rules changed. Refresh the preview and review the new prices before applying.' };
+    }
+    let rerated = 0;
     const upd = db
       .prepare(
         `UPDATE digit_patterns
@@ -6661,11 +6663,12 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
            AND id IN (SELECT value FROM json_each(?))`
       )
       .run(newMarkupPct, callType, newMarkupPct, JSON.stringify(activePatterns.map(p => p.id)));
-    patternsUpdated = upd.changes;
-
+    const patternsUpdated = upd.changes;
+    const syncTrunk = db.prepare('UPDATE logical_calls SET trunk_group_id = ? WHERE id = ?');
     for (const c of calls) {
       if (c.locked) continue;
-      const tariffCtx = markupTariff(c, true);
+      const { ctx: tariffCtx } = resolve(c);
+      if (tariffCtx.trunkGroupId !== c.trunk_group_id) syncTrunk.run(tariffCtx.trunkGroupId, c.id);
       if (tariffCtx.isPrivateTieTrunk) {
         if (enforcePrivateTieTrunkFree(c.id, c.billable_duration_sec)) rerated++;
         continue;
@@ -6683,14 +6686,13 @@ apiRouter.post('/accounting/apply-markup', requireAuth, requireRole('Billing Adm
       null,
       `Set ${callType} markup to ${newMarkupPct}% (${patternsUpdated} rule(s) updated, ${rerated} open-period call(s) re-rated).`
     );
-    return true;
+    return { patternsUpdated, rerated };
   }).immediate();
-  if (!applied) {
-    res.status(409).json({ error: 'Active tariff rules changed. Refresh the preview and review the new prices before applying.' });
+  if (result.status !== undefined) {
+    res.status(result.status).json({ error: result.error });
     return;
   }
-
-  res.json({ ok: true, callType, newMarkupPct, patternsUpdated, rerated });
+  res.json({ ok: true, callType, newMarkupPct, ...result });
 });
 
 // Enterprise & Organization Management

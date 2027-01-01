@@ -277,7 +277,7 @@ const MODULE_GUIDE: Array<{
       'Upload carrier invoice CSVs with custom column mapping to match against SMDR base cost (before markup & tax), review discrepancies, bulk resolve items, export CSV, and check lock-period warnings. A failed initial match rolls back the invoice and lines together so you can retry the same file.',
       'Click any department’s Billable Calls, Total Due, Calls button, or Statement category row (Local, NDD, Mobile, IDD) to open the exact matching calls with tariff version, matched rule, and charge calculation.',
       'Manage departments and cost centers under Organization → Structure & Sites (System Administrator). The Chargeback by department table is a read-only live summary; post credits or charges under Adjustments (Billing Administrator) to modify a period’s billed total.',
-      'Preview markup percentage changes per call category before applying updates to open-period calls.',
+      'Enter a markup percentage and select Apply to review the total including VAT. Confirm markup updates active rules across all plans and country profiles. Only open calls in the selected month are re-rated. If calls or rates change during review, refresh the preview and check the new total.',
     ],
   },
   {

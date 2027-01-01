@@ -149,6 +149,10 @@ In **Extensions & History**, select the extension number, review the employee an
 
 **Re-rate Open Period** in Call Accounting updates the selected month. In **Tariff Plans**, the button names the newest open month and applies to all plans for that month. Trunk synchronization still covers all open calls. The audit log records the scope of manual re-rating. For transfers, the earliest reported start determines the billing period and tariff date. The charge links to the leg that supplied the billable duration.
 
+**Markup change preview** shows the VAT-inclusive total for the selected month and call type. Review the affected rules before choosing **Confirm markup**. This updates active rules across all plans and country profiles, but only re-rates matching open calls in the selected month. If the preview expires, refresh it and check the new total. If a save succeeds but the page cannot reload, choose **Refresh billing data** to retrieve the result without submitting again.
+
+The initial billing month and the tariff editor’s **Today** shortcut use the enterprise calendar. Check the enterprise time zone when commissioning a new system.
+
 When reviewing a carrier CSV, check the skipped-row count and sample errors before locking the month. Use an explicit zero for a zero charge or duration and quote amounts containing commas. A failed initial match rolls back the invoice and lines together so you can retry the same file.
 
 Review previously issued statements for periods with multiple cost centers or unassigned calls. The upgrade does not regenerate past exports. Check your published tariff versions if a draft was saved against a live start date before the upgrade. A new draft now leaves the published rules and charge references intact. The latest published version covering the call date takes precedence, with the newest version ID breaking same-date ties.
