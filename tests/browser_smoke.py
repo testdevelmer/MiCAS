@@ -120,6 +120,10 @@ def check_layouts(page, resize):
                     for role in ("button", "textbox", "combobox", "switch", "checkbox", "spinbutton", "radio"):
                         unnamed = main.get_by_role(role, name="", exact=True)
                         assert not unnamed.count(), (context, role, unnamed.first.evaluate("el => el.outerHTML.slice(0, 180)"))
+                    undersized = main.evaluate("""root => Array.from(root.querySelectorAll('button, [role="switch"], td a'))
+                        .filter(el => el.offsetHeight && (el.offsetHeight < 24 || el.offsetWidth < 24))
+                        .map(el => [el.outerHTML.slice(0, 120), el.offsetWidth, el.offsetHeight])""")
+                    assert not undersized, (context, undersized[:3])
                     checks += 1
             print(theme, module, "passed")
     print(f"{checks} layout checks passed")
@@ -671,6 +675,20 @@ def check_ui(page, url, password, layouts=False):
     expect(page.locator("main")).to_be_focused()
     assert query()["page"] == ["2"]
     button("Export").click()
+    # A focused error must survive new notifications even when the stack fills up.
+    page.evaluate("""() => Object.defineProperty(navigator, 'clipboard', { configurable: true,
+      value: { writeText: async () => { throw new Error('Copy denied') } } })""")
+    copy = button("Copy CSV")
+    copy.click()
+    toast = page.get_by_role("alert").filter(has_text="Clipboard write unavailable").first
+    close_toast = toast.get_by_role("button", name="Dismiss notification")
+    close_toast.focus()
+    copy.evaluate("el => { for (let i = 0; i < 5; i++) el.click() }")
+    expect(page.locator(".ui-toast-item")).to_have_count(5)
+    expect(close_toast).to_be_focused()
+    page.evaluate("() => { delete navigator.clipboard }")
+    page.locator(".ui-toast-item button").evaluate_all("items => items.forEach(button => button.click())")
+    expect(toast).to_have_count(0)
     with page.expect_download() as download:
         button("Export all 105").click()
     with download.value.path().open(encoding="utf-8-sig", newline="") as stream:
@@ -2269,6 +2287,20 @@ def check_ui(page, url, password, layouts=False):
     review.get_by_role("button", name="Cancel").click()
     assert not deletions
     remove.click()
+    # A second administrator changes the directory after we reviewed the counts.
+    extra = page.request.post(url + "/api/v1/organization/employees", headers=headers,
+                              data={"employeeCode": "REMOVE2", "fullName": "Another employee", "siteId": site_id,
+                                    "departmentId": dept.json()["id"]})
+    assert extra.ok
+    with page.expect_response(path) as stale_removal:
+        review.get_by_role("button", name="Remove site").click()
+    assert stale_removal.value.status == 409
+    expect(page.get_by_role("alert")).to_contain_text("Review the updated counts")
+    expect(review).to_be_hidden()
+    assert len(deletions) == 1
+    deletions.clear()
+    remove.click()
+    expect(review).to_contain_text("1 department, 1 cost center and 2 employees")
     with page.expect_response(path) as removed:
         review.get_by_role("button", name="Remove site").click()
     assert removed.value.ok
@@ -2445,6 +2477,20 @@ def check_ui(page, url, password, layouts=False):
     expect(review.get_by_role("button", name="Cancel")).to_be_focused()
     page.keyboard.press("Escape")
     expect(rerate).to_be_focused()
+    pending_rerates = []
+    page.route("**/rating/rerate", lambda route: pending_rerates.append(route))
+    rerate.click()
+    assert not pending_rerates
+    with page.expect_request("**/rating/rerate"):
+        review.get_by_role("button", name="Re-rate all open calls").click()
+    expect(review.get_by_role("button", name="Re-rating…")).to_be_disabled()
+    page.keyboard.press("Escape")
+    expect(review).to_be_visible()
+    assert len(pending_rerates) == 1 and pending_rerates[0].request.post_data_json == {}
+    pending_rerates[0].fulfill(json={"rerated": 0})
+    expect(review).to_be_hidden()
+    expect(rerate).to_be_focused()
+    page.unroute("**/rating/rerate")
     button("Edit trunk group TG1").click()
     expect(page.get_by_label("Group Code", exact=True)).to_be_focused()
     group_name = page.get_by_label("Trunk Group Name")
@@ -2514,6 +2560,11 @@ def check_ui(page, url, password, layouts=False):
     resize(1440)
     # End mapping checks
     page.get_by_role("tab", name="PH Numbering & Classifier").click()
+    areas = page.get_by_role("region", name="Philippine area codes")
+    areas.focus()
+    expect(areas).to_be_focused()
+    areas.press("ArrowDown")
+    page.wait_for_function("el => el.scrollTop > 0", arg=areas.element_handle(), timeout=5000)
     button("Mobile").click()
     expect(page.get_by_label("Dialed Number", exact=True)).to_have_value("8109989448018")
     expect(page.get_by_text("MOBILE", exact=True)).to_be_visible()

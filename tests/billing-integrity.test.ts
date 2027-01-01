@@ -236,6 +236,31 @@ it('preserves locked adjustments when their department or its parent site would 
   expect(db.prepare('SELECT department_id FROM billing_adjustments').pluck().get()).toBe(dept);
 });
 
+it('rejects stale site removal even when employee counts stay equal', async () => {
+  const branch = Number(db.prepare("INSERT INTO sites (enterprise_id, name, site_code) SELECT enterprise_id,'Branch','BR' FROM sites LIMIT 1").run().lastInsertRowid);
+  db.prepare('UPDATE departments SET site_id=? WHERE id=?').run(branch, dept);
+  const add = db.prepare('INSERT INTO employees (employee_code,full_name,site_id,department_id) VALUES (?,?,?,?)');
+  add.run('A', 'Inherited', null, dept);
+  add.run('B', 'Other site', site, dept);
+  add.run('C', 'Direct', branch, null);
+  const review = async () => (await request('/organization')).sites.find((row: { id: number }) => row.id === branch).removal;
+  const remove = (expectedRevision: string) => fetch(base + '/organization/sites/' + branch, {
+    method: 'DELETE', headers: { Authorization: 'Bearer ' + admin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedRevision }),
+  });
+  const before = await review();
+  expect(before).toMatchObject({ departmentCount: 1, employeeCount: 2 });
+  db.prepare("UPDATE employees SET site_id=? WHERE employee_code='A'").run(site);
+  db.prepare("UPDATE employees SET site_id=NULL WHERE employee_code='B'").run();
+  expect((await remove(before.revision)).status).toBe(409);
+  const latest = await review();
+  expect(latest.employeeCount).toBe(2);
+  expect(latest.revision).not.toBe(before.revision);
+  expect((await remove(latest.revision)).status).toBe(200);
+  expect(db.prepare("SELECT employee_code FROM employees WHERE employee_code IN ('A','B','C')").pluck().all()).toEqual(['A']);
+  expect(db.pragma('foreign_key_check')).toEqual([]);
+});
+
 it('retains open credits on site deletion and protects calls linked to a lock outside their date', async () => {
   const second = db.prepare("INSERT INTO sites (enterprise_id, name, site_code) SELECT enterprise_id,'Branch','BR' FROM sites LIMIT 1").run().lastInsertRowid;
   db.prepare('UPDATE departments SET site_id = ?').run(second);

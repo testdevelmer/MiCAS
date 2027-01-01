@@ -645,7 +645,7 @@ export function AdminLinuxView({
           {data?.departments?.map(dept => <option key={dept.id} value={dept.id}>{departmentLabel(dept)}</option>)}
         </select>
         <button type="submit" disabled={changingAccess || !selected || selected === String(department_id ?? '')}
-          className="text-[var(--dashboard-accent)] hover:underline shrink-0 disabled:opacity-50">
+          className="min-h-6 text-[var(--dashboard-accent)] hover:underline shrink-0 disabled:opacity-50">
           {assigningDeptUserId === id ? 'Saving...' : 'Save'}
         </button>
         {proposed && <span className="basis-full whitespace-normal [overflow-wrap:anywhere]">{departmentLabel(proposed)}</span>}
@@ -695,7 +695,7 @@ export function AdminLinuxView({
           if (active) setConfirmDeactivateUser(operator);
           else void setOperatorActive(operator, true);
         }}
-        className={`text-xs font-medium hover:underline disabled:opacity-50 ${active
+        className={`min-h-6 text-xs font-medium hover:underline disabled:opacity-50 ${active
           ? 'text-red-700 dark:text-red-400' : 'text-emerald-700 dark:text-emerald-400'}`}
       >
         {togglingUserId === id ? 'Updating...' : active ? 'Deactivate' : 'Activate'}
@@ -747,7 +747,7 @@ export function AdminLinuxView({
           setErrorMsg('');
           setNotice('');
         }}
-        className="inline-flex items-center gap-1 text-xs font-medium text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
+        className="min-h-6 inline-flex items-center gap-1 text-xs font-medium text-[var(--dashboard-accent)] hover:underline whitespace-nowrap"
       >
         <KeyRound aria-hidden="true" className="w-3 h-3" />
         Reset Password

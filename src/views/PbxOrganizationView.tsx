@@ -114,7 +114,10 @@ export interface OrgData {
   asOf?: string;
   assignmentTimeZone: string;
   enterprise: { name: string; currency: string; timezone: string };
-  sites: Array<{ id: number; name: string; site_code: string; home_area_code: string; timezone: string }>;
+  sites: Array<{
+    id: number; name: string; site_code: string; home_area_code: string; timezone: string;
+    removal?: { departmentCount: number; centerCount: number; employeeCount: number; revision: string };
+  }>;
   departments: Array<{
     id: number;
     revision?: string;
@@ -725,6 +728,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       if (signal.aborted) return;
       const previousOrgData = orgDataRef.current;
       // A confirmation is only valid for the rows displayed when it opened.
+      setSiteToRemove(null);
       setConfirmDeleteDeptId(null);
       setConfirmDeleteCcId(null);
       setConfirmDeleteEmployeeId(null);
@@ -998,12 +1002,15 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     }
   }
 
-  async function handleDeleteSite(id: number, name: string) {
-    if (deletingKey !== null) return;
+  async function handleDeleteSite() {
+    if (directoryBusy || !siteToRemove?.removal) return;
+    const { id, name, removal } = siteToRemove;
     setErrorMsg('');
     setDeletingKey(`site:${id}`);
     try {
-      await apiFetch(`/api/v1/organization/sites/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/v1/organization/sites/${id}`, {
+        method: 'DELETE', body: JSON.stringify({ expectedRevision: removal.revision }),
+      });
       if (!mountedRef.current) return;
       setSiteToRemove(null);
       setNotice(`Removed site ${name}.`);
@@ -1011,7 +1018,16 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       await loadAll();
       requestAnimationFrame(() => addSiteRef.current?.focus());
     } catch (err) {
-      if (mountedRef.current) setRemoveError(err instanceof Error ? err.message : 'Unable to delete site.');
+      if (!mountedRef.current) return;
+      if (err instanceof ApiError && err.status < 500 && ![404, 408, 409].includes(err.status)) {
+        setRemoveError(err.message);
+      } else {
+        setSiteToRemove(null);
+        setErrorMsg(err instanceof ApiError && [404, 409].includes(err.status) ? err.message
+          : 'Site removal could not be confirmed. Check the refreshed site list and Audit Logs before retrying.');
+        onSitesChanged?.();
+        await loadAll();
+      }
     } finally {
       if (mountedRef.current) setDeletingKey(null);
     }
@@ -1705,7 +1721,6 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   async function handleRerateOpenCallsForTrunks() {
     if (directoryBusy) return;
     if (routingDirty) return;
-    setConfirmRerate(false);
     setErrorMsg('');
     setNotice('');
     setReratingCalls(true);
@@ -1720,7 +1735,10 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     } catch (err) {
       if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to re-rate open calls');
     } finally {
-      if (mountedRef.current) setReratingCalls(false);
+      if (mountedRef.current) {
+        setReratingCalls(false);
+        setConfirmRerate(false);
+      }
     }
   }
 
@@ -1966,13 +1984,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   if (!pbxData || !orgData) return <ViewState title={title} loading="Loading topology and directory…"
     error={topologyError || errorMsg} onRetry={refreshTopology} busy={mode === 'pbx' ? pbxBusy : directoryBusy} />;
 
-  const siteDepartments = new Set(siteToRemove
-    ? orgData.departments.filter(dept => dept.site_id === siteToRemove.id).map(dept => dept.id) : []);
-  const siteCenters = siteToRemove
-    ? orgData.costCenters?.filter(cc => cc.department_id && siteDepartments.has(cc.department_id)).length ?? 0 : 0;
-  // Mirror DELETE /organization/sites/:id. An explicit employee site takes precedence.
-  const siteEmployees = siteToRemove ? orgData.employees.filter(emp => emp.site_id === siteToRemove.id ||
-    (emp.site_id == null && emp.department_id && siteDepartments.has(emp.department_id))).length : 0;
+  const { departmentCount = 0, centerCount = 0, employeeCount = 0 } = siteToRemove?.removal ?? {};
 
   const profileOptions = pbxData.profiles ?? [
     { code: 'auto', name: 'Auto-Detect (90–207 chars)', recordLength: 0 },
@@ -2199,8 +2211,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       <Modal open={!!siteToRemove} size="sm" ariaLabelledBy="remove-site-title"
         onClose={() => { if (!deletingKey) setSiteToRemove(null); }} panelClassName="p-5 space-y-4">
         <h2 id="remove-site-title" className="font-semibold break-words">Remove {siteToRemove?.name}?</h2>
-        <p className="text-sm">This permanently deletes {siteDepartments.size} {siteDepartments.size === 1 ? 'department' : 'departments'},
-          {' '}{siteCenters} {siteCenters === 1 ? 'cost center' : 'cost centers'} and {siteEmployees} {siteEmployees === 1 ? 'employee' : 'employees'},
+        <p className="text-sm">This permanently deletes {departmentCount} {departmentCount === 1 ? 'department' : 'departments'},
+          {' '}{centerCount} {centerCount === 1 ? 'cost center' : 'cost centers'} and {employeeCount} {employeeCount === 1 ? 'employee' : 'employees'},
           including their extension assignments.</p>
         <p className="text-xs text-muted">Linked account codes will lose their cost center. Operators assigned to these
           departments will be unassigned and signed out. This cannot be undone.</p>
@@ -2209,20 +2221,20 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           <button type="button" autoFocus disabled={!!deletingKey} className="glass-btn-secondary px-3 py-2"
             onClick={() => setSiteToRemove(null)}>Cancel</button>
           <button type="button" disabled={directoryBusy} className="rounded-[10px] bg-red-700 text-white px-3 py-2 disabled:opacity-60"
-            onClick={() => siteToRemove && void handleDeleteSite(siteToRemove.id, siteToRemove.name)}>
+            onClick={() => void handleDeleteSite()}>
             {deletingKey ? 'Removing…' : 'Remove site'}
           </button>
         </div>
       </Modal>
 
-      <Modal open={confirmRerate} onClose={() => setConfirmRerate(false)}
+      <Modal open={confirmRerate} onClose={() => { if (!reratingCalls) setConfirmRerate(false); }}
         ariaLabelledBy="confirm-trunk-rerate" size="sm" panelClassName="p-5 space-y-4">
         <h2 id="confirm-trunk-rerate" className="font-semibold">Re-rate all open calls?</h2>
-        <p className="text-sm app-muted">This uses saved trunk mappings across all sites and can add or remove charges in every open billing period. Locked periods stay unchanged.</p>
+        <p className="text-sm app-muted">This uses saved trunk mappings across all sites and tariff plans. It can add or remove charges in every open billing period. Locked periods stay unchanged.</p>
         <div className="flex flex-wrap justify-end gap-2 text-xs">
-          <button type="button" autoFocus className="glass-btn-secondary px-3 py-2" onClick={() => setConfirmRerate(false)}>Cancel</button>
+          <button type="button" autoFocus disabled={reratingCalls} className="glass-btn-secondary px-3 py-2" onClick={() => setConfirmRerate(false)}>Cancel</button>
           <button type="button" className="glass-btn-primary px-3 py-2" disabled={directoryBusy || routingDirty}
-            onClick={handleRerateOpenCallsForTrunks}>Re-rate all open calls</button>
+            onClick={handleRerateOpenCallsForTrunks}>{reratingCalls ? 'Re-rating…' : 'Re-rate all open calls'}</button>
         </div>
       </Modal>
 
@@ -3091,7 +3103,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                 {orgData.sites.length > 1 && (
                                   <button
                                     type="button"
-                                    disabled={directoryBusy}
+                                    disabled={directoryBusy || !site.removal?.revision || !!topologyError}
+                                    aria-haspopup="dialog"
                                     aria-label={`Remove site ${site.name}`}
                                     onClick={() => { setRemoveError(''); setSiteToRemove(site); }}
                                     className="text-red-600 dark:text-red-400 hover:underline disabled:opacity-50"
@@ -4572,7 +4585,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                             type="button"
                             disabled={!canManageInfra}
                             onClick={() => replaceDraft('trunk edits', trunkDraft.dirty, () => prefillUnmappedTrunk(u))}
-                            className="glass-btn-secondary px-2 py-0.5 rounded-[9px] font-mono text-[11px] text-amber-800 dark:text-amber-200 disabled:opacity-70"
+                            className="glass-btn-secondary min-h-6 px-2 py-0.5 rounded-[9px] font-mono text-[11px] text-amber-800 dark:text-amber-200 disabled:opacity-70"
                             title={`Map ${u.trunk_identifier} (${u.call_count} call(s) on ${u.pbx_name})`}
                           >
                             + Map {u.trunk_identifier} · {u.pbx_name} ({u.call_count})
@@ -4811,7 +4824,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                             type="button"
                             disabled={!canManageAccountCodes}
                             onClick={() => replaceDraft('account code edits', accountDraft.dirty, () => prefillUnmappedAccountCode(u))}
-                            className="glass-btn-secondary px-2 py-0.5 rounded-[9px] font-mono text-[11px] text-amber-800 dark:text-amber-200 disabled:opacity-70"
+                            className="glass-btn-secondary min-h-6 px-2 py-0.5 rounded-[9px] font-mono text-[11px] text-amber-800 dark:text-amber-200 disabled:opacity-70"
                             title={`Configure account code ${u.code} (${u.call_count} call(s))`}
                           >
                             + Configure {u.code} ({u.call_count})

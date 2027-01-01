@@ -1905,7 +1905,7 @@ export function ReportsAlertsView({
                         `${currentDef?.name || 'Report'} · All Matching Calls`
                       )
                     }
-                    className="text-[var(--dashboard-accent)] font-medium hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+                    className="min-h-6 text-[var(--dashboard-accent)] font-medium hover:underline inline-flex items-center gap-1 whitespace-nowrap"
                   >
                     <ExternalLink aria-hidden="true" className="w-3 h-3" />
                     <span>Inspect matching calls ({preview.reconciliation.totals.calls.toLocaleString()})</span>

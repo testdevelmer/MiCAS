@@ -150,6 +150,17 @@ describe('Brand-New Production Install Clean Seeding', () => {
       })).status).toBe(401);
       expect(countOf('users')).toBe(0);
 
+      for (const [username, field, message] of [
+        ['ab', 'username', 'Enter a username'],
+        [setup.username, 'pbxIpAddress', 'Enter a PBX IP address'],
+      ]) {
+        const invalid = await postJson('/auth/bootstrap', { ...setup, username, pbxIpAddress: 'https://example.invalid' });
+        expect(invalid.status).toBe(400);
+        const body = await invalid.json() as { error: string; issues: { path: string[] }[] };
+        expect(body.issues[0].path[0]).toBe(field);
+        expect(body.error).toContain(message);
+      }
+
       // An unavailable audit log must leave commissioning retryable.
       db.exec(`CREATE TEMP TRIGGER reject_setup_audit BEFORE INSERT ON audit_logs
         BEGIN SELECT RAISE(ABORT, 'simulated audit failure'); END`);

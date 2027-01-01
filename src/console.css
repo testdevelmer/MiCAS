@@ -1243,6 +1243,8 @@
 
   .dash-link {
     display: inline-flex;
+    min-height: 24px;
+    min-width: 24px;
     align-items: center;
     gap: 3px;
     color: var(--workspace-accent);

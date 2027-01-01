@@ -2053,7 +2053,7 @@ export function AccountingTariffsView({
                                 </div>
                               </div>
                               <div className="text-right shrink-0">
-                                <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                <div className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
                                   Total due
                                 </div>
                                 {onNavigateCalls && row.totalCalls > 0 ? (
@@ -2070,7 +2070,7 @@ export function AccountingTariffsView({
                                         scopeLabel: `${row.departmentName} · ${formatPeriodLabel(currentPeriod.period_code)}`,
                                       })
                                     }
-                                    className="font-mono tabular-nums text-sm font-semibold text-[var(--dashboard-accent)] hover:underline"
+                                    className="min-h-6 font-mono tabular-nums text-sm font-semibold text-[var(--dashboard-accent)] hover:underline"
                                   >
                                     {formatPhp(row.totalDueCentavos)}
                                   </button>

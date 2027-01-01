@@ -439,7 +439,23 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: profileError(parsed.error, 'Invalid setup details'), issues: parsed.error.issues });
+    // apiFetch focuses the first reported field. Describe that same issue even
+    // when a later field (for example the PBX address) is also invalid.
+    const messages: Record<string, string> = {
+      username: 'Enter a username with 3 to 40 characters.',
+      fullName: 'Enter a full name with 2 to 80 characters.',
+      email: 'Enter a valid email address.',
+      password: 'Enter a password with 8 to 128 characters.',
+      enterpriseName: 'Enter a company name with 2 to 120 characters.',
+      pbxLocation: 'Enter a PBX location with 2 to 120 characters.',
+      pbxHomeAreaCode: 'Select a Philippine area code.',
+      pbxName: 'Enter a PBX name with 2 to 80 characters.',
+      pbxIpAddress: 'Enter a PBX IP address or hostname without a protocol or port.',
+      pbxSmdrPort: 'Enter an SMDR port from 1 to 65535.',
+    };
+    const field = parsed.error.issues[0]?.path[0];
+    const error = typeof field === 'string' ? messages[field] : undefined;
+    res.status(400).json({ error: error ?? 'Invalid setup details', issues: parsed.error.issues });
     return;
   }
 
@@ -6810,11 +6826,42 @@ const departmentFrom = `FROM departments d LEFT JOIN cost_centers cc ON cc.id = 
 )`;
 const departmentForUpdate = `SELECT ${departmentFields} ${departmentFrom} WHERE d.id=?`;
 
+// Build each confirmation and its revision from the same snapshot. A replacement
+// employee can change the deletion scope even when all three counts stay equal.
+function sitesWithRemovalReview(siteId: number | null = null) {
+  const rows = db.prepare(`
+    WITH owners AS (
+      SELECT e.id, COALESCE(e.site_id, d.site_id) AS site_id
+      FROM employees e LEFT JOIN departments d ON d.id = e.department_id
+    ), affected(site_id, kind, id) AS (
+      SELECT site_id, 'department', id FROM departments
+      UNION ALL SELECT d.site_id, 'center', c.id FROM cost_centers c JOIN departments d ON d.id = c.department_id
+      UNION ALL SELECT site_id, 'employee', id FROM owners
+      UNION ALL SELECT o.site_id, 'assignment', a.id FROM extension_assignments a JOIN owners o ON o.id = a.employee_id
+      UNION ALL SELECT d.site_id, 'operator', u.id FROM users u JOIN departments d ON d.id = u.department_id
+      UNION ALL SELECT d.site_id, 'account', a.id FROM account_codes a
+        JOIN cost_centers c ON c.id = a.cost_center_id JOIN departments d ON d.id = c.department_id
+    )
+    SELECT s.*, COUNT(*) FILTER (WHERE kind = 'department') AS departmentCount,
+      COUNT(*) FILTER (WHERE kind = 'center') AS centerCount,
+      COUNT(*) FILTER (WHERE kind = 'employee') AS employeeCount,
+      json_group_array(json_array(a.kind, a.id) ORDER BY a.kind, a.id) AS members
+    FROM sites s LEFT JOIN affected a ON a.site_id = s.id
+    WHERE @siteId IS NULL OR s.id = @siteId
+    GROUP BY s.id
+  `).all({ siteId }) as Array<{
+    id: number; name: string; site_code: string; departmentCount: number; centerCount: number; employeeCount: number; members: string;
+  }>;
+  return rows.map(({ members, departmentCount, centerCount, employeeCount, ...site }) => ({
+    ...site,
+    removal: { departmentCount, centerCount, employeeCount, revision: snapshotRevision([site.id, site.name, site.site_code, members]) },
+  }));
+}
+
 apiRouter.get('/organization', requireAuth, (req, res) => {
   const scope = getDepartmentScope(req.user);
   const deptParams = scope.scoped ? [scope.departmentId] : [];
   const enterprise = db.prepare('SELECT * FROM enterprises LIMIT 1').get();
-  const sites = db.prepare('SELECT * FROM sites').all();
   const departments = db
     .prepare(
       `SELECT ${departmentFields}, s.name as site_name
@@ -6834,6 +6881,7 @@ apiRouter.get('/organization', requireAuth, (req, res) => {
     .all(...deptParams) as Record<string, unknown>[];
   const { asOf, timeZone: assignmentTimeZone } = businessCalendarDate(new Date(), getBusinessTimezone());
   const editable = req.user!.role === 'System Administrator' || req.user!.role === 'Super Administrator';
+  const sites = editable ? sitesWithRemovalReview() : db.prepare('SELECT * FROM sites').all();
   const { employees, extensions } = db.transaction(() => directoryHolders(asOf, scope, editable))();
   const billingEditor = editable || req.user!.role === 'Billing Administrator';
   if (editable) for (const row of departments) row.revision = mappingRevision('department', row);
@@ -7088,6 +7136,11 @@ apiRouter.delete('/organization/sites/:id', requireAuth, requireRole('System Adm
     const totalSites = (db.prepare('SELECT COUNT(*) as c FROM sites').get() as { c: number }).c;
     if (totalSites <= 1) return { status: 409 as const, error: 'Cannot delete the last remaining enterprise site.' };
     if (!db.prepare('SELECT id FROM sites WHERE id = ?').get(id)) return { status: 404 as const, error: 'Site not found.' };
+    // Older API clients omit the revision. The web UI always submits the reviewed scope.
+    const expected = req.body?.expectedRevision;
+    if (expected !== undefined && expected !== sitesWithRemovalReview(id)[0]?.removal.revision) {
+      return { status: 409 as const, error: 'The site or its linked records changed. Review the updated counts before removing it.' };
+    }
     const hasPbx = (db.prepare('SELECT COUNT(*) as c FROM pbx_systems WHERE site_id = ?').get(id) as { c: number }).c;
     const hasCalls = (db.prepare('SELECT COUNT(*) as c FROM logical_calls WHERE site_id = ?').get(id) as { c: number }).c;
     if (hasPbx > 0 || hasCalls > 0) {
