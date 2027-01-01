@@ -32,6 +32,7 @@ import type { CallFilterPreset, UiThemeSettings, UserRole } from '../types/smdr.
 
 interface DashboardData extends DashboardTrendData {
   refreshedAt: string;
+  comparison: PeriodComparisonPayload | null;
   kpis: {
     totalCalls: number;
     outboundCalls: number;
@@ -256,42 +257,7 @@ export function DashboardView({
     };
   }, [dateWindow, siteFilter, scope, live, refreshCount, onAlertCount]);
 
-  const [periodComparisonState, setPeriodComparisonState] = useState<{
-    key: string;
-    data: PeriodComparisonPayload;
-  } | null>(null);
-  const compStartDate = data?.range.startDate ?? null;
-  const compEndDate = data?.range.endDate ?? null;
-  const compKey =
-    dateWindow !== 'all' && compStartDate && compEndDate && compStartDate <= compEndDate
-      ? `${scope}:${compStartDate}:${compEndDate}:${refreshCount}`
-      : null;
-
-  useEffect(() => {
-    if (!compKey || !compStartDate || !compEndDate) return;
-    const controller = new AbortController();
-    const filters = {
-      startDate: compStartDate,
-      endDate: compEndDate,
-      ...(siteFilter !== 'all' ? { siteId: Number(siteFilter) } : {}),
-    };
-    apiFetch<PeriodComparisonPayload>('/api/v1/reports/compare', {
-      method: 'POST',
-      body: JSON.stringify({ reportType: 'detailed_calls', filters }),
-      signal: controller.signal,
-    })
-      .then((result) => {
-        if (!controller.signal.aborted) {
-          setPeriodComparisonState({ key: compKey, data: result });
-        }
-      })
-      .catch(() => {
-        // Badges simply stay hidden when comparison data is unavailable.
-      });
-    return () => controller.abort();
-  }, [compKey, compStartDate, compEndDate, siteFilter]);
-
-  const periodComparisonData = compKey && periodComparisonState?.key === compKey ? periodComparisonState.data : null;
+  const periodComparisonData = data?.comparison ?? null;
   const comparisonBadges = useMemo(
     () => computeDashboardComparisonBadges(periodComparisonData, dateWindow),
     [periodComparisonData, dateWindow],
@@ -334,6 +300,7 @@ export function DashboardView({
   const calls = (filters?: CallFilterPreset) => onNavigate('calls', { ...dateFilters, ...filters });
   const selectWindow = (window: DateWindow) => {
     setDateWindow(window);
+    if (window === 'all') setComparePeriods(false);
     setGranularity(window === 'today' ? 'hour' : 'day');
   };
 
@@ -1006,7 +973,7 @@ export function DashboardView({
             />
           </div>
 
-          {comparePeriods && <PeriodComparison filters={comparisonFilters} refreshKey={refreshCount} darkMode={darkMode} accentHue={accentHue} />}
+          {comparePeriods && <PeriodComparison filters={comparisonFilters} snapshot={periodComparisonData ?? undefined} darkMode={darkMode} accentHue={accentHue} />}
 
           {/* Primary Telemetry Row: Wide Histogram + Overlay | Dual Segmented Donuts */}
           <div className="dash-grid dash-grid-primary">

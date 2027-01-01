@@ -196,6 +196,27 @@ def check_ui(page, url, password, layouts=False):
         assert not errors, errors
         return
     expect(page.locator(".dash-gauge-stats")).to_contain_text("2 disabled")
+    # A live refresh must update both the badge and the expanded comparison.
+    def dashboard_snapshot(route):
+        body = route.fetch().json()
+        calls = next(snapshot_counts)
+        body["kpis"]["totalCalls"] = calls
+        body["comparison"]["current"]["totals"]["calls"] = calls
+        body["comparison"]["previous"]["totals"]["calls"] = 2
+        route.fulfill(json=body)
+    snapshot_counts = iter([3, 5])
+    page.route("**/dashboard/summary?window=7d", dashboard_snapshot, times=2)
+    button("Compare with previous period").click()
+    compared = page.get_by_role("region", name="Previous period comparison")
+    expect(compared).to_contain_text("3 vs 2")
+    expect(page.locator(".dash-metric-delta").first).to_have_text("+50% vs previous 7 days")
+    button("Pause live updates").click()
+    button("Resume live updates").click()
+    expect(compared).to_contain_text("5 vs 2")
+    expect(page.locator(".dash-metric-delta").first).to_have_text("+150% vs previous 7 days")
+    button("All time").click()
+    expect(compared).to_have_count(0)
+    expect(chart).to_be_visible()
     # Check session recovery and restore a real snapshot of the disposable fixture only.
     for api in ("status", "me"):
         page.route(f"**/auth/{api}", lambda route: route.fulfill(status=503, json={"error": "Temporarily unavailable"}), times=1)

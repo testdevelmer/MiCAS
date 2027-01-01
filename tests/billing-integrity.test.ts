@@ -113,6 +113,31 @@ it('accounts for unassigned calls once, keeps general credits separate and allow
   expect(scoped.adjustments).toEqual([]);
 });
 
+it('refreshes dashboard comparisons in the same department and site across a month boundary', async () => {
+  const setDate = db.prepare('UPDATE logical_calls SET started_at=? WHERE id=?');
+  setDate.run('2026-03-31T23:59:59Z', call('yesterday'));
+  setDate.run('2026-03-31T09:00:00Z', call('other department', null));
+  setDate.run('2026-04-01T00:00:00Z', call('today'));
+  db.prepare("UPDATE logical_calls SET outcome='UNANSWERED' WHERE correlation_key='today'").run();
+  const other = db.prepare("INSERT INTO sites (enterprise_id,name,site_code) VALUES (1,'Other','OTHER')").run();
+  db.prepare("UPDATE logical_calls SET site_id=?, started_at='2026-03-31T10:00:00Z' WHERE id=?")
+    .run(other.lastInsertRowid, call('other site'));
+  const url = '/dashboard/summary?window=today&siteId=' + site;
+  const first = await request(url, undefined, supervisor);
+  expect(first.comparison.previous).toEqual({
+    startDate: '2026-03-31', endDate: '2026-03-31',
+    totals: { calls: 1, carrierCost: 650, internalCharges: 780, unanswered: 0 },
+  });
+  expect(first.comparison.current.totals).toMatchObject({ calls: 1, unanswered: 1 });
+  setDate.run('2026-04-01T01:00:00Z', call('another'));
+  const next = await request(url, undefined, supervisor);
+  expect(next.comparison.current.totals).toEqual({ calls: 2, carrierCost: 1300, internalCharges: 1560, unanswered: 1 });
+  expect(next.comparison.current.totals.calls).toBe(next.kpis.totalCalls);
+  expect(next.comparison.previous).toEqual(first.comparison.previous);
+  expect((await request(url)).comparison.previous.totals.calls).toBe(2);
+  expect((await request('/dashboard/summary')).comparison).toBeNull();
+});
+
 const proposal = () => ({ periodId: period, callType: 'MOBILE', newMarkupPct: 30 });
 it.each(['historical', 'new price', 'private trunk', 'missing tariff'])('previews the exact markup result for %s without writing charges', async (scenario) => {
   call('projected');

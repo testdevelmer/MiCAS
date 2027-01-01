@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { PeriodComparisonPayload } from '../lib/dashboard-trends.ts';
 import { apiFetch, formatPhp, formatTimestamp } from '../lib/api.ts';
 import { getChartTheme, rgbaFromHex, useDocumentTheme } from '../lib/chart-theme.ts';
 import type { CallRecordRow, ReportSettings, UiThemeSettings } from '../types/smdr.ts';
@@ -16,21 +17,20 @@ const metrics = [
 ] as const;
 type Metric = typeof metrics[number]['id'];
 type Period = 'current' | 'previous';
-type Totals = Record<Metric, number>;
-type Window = { startDate: string; endDate: string; totals: Totals };
-type Comparison = Record<Period, Window>;
 type Drilldown = { items: CallRecordRow[]; total: number; page: number; limit: number };
 
 export function PeriodComparison({
   filters,
   reportType = 'detailed_calls',
   refreshKey = 0,
+  snapshot,
   darkMode,
   accentHue,
 }: {
   filters: ReportSettings;
   reportType?: string;
   refreshKey?: number;
+  snapshot?: PeriodComparisonPayload;
   darkMode?: boolean;
   accentHue?: UiThemeSettings['accentHue'];
 }) {
@@ -43,7 +43,9 @@ export function PeriodComparison({
   const hasBothDates = Boolean(filters.startDate && filters.endDate);
   const invertedRange = Boolean(filters.startDate && filters.endDate && filters.startDate > filters.endDate);
   const validRange = hasBothDates && !invertedRange;
-  const [comparison, setComparison] = useState<Comparison | null>(null);
+  const [summary, setComparison] = useState<PeriodComparisonPayload | null>(null);
+  const comparison = snapshot ?? summary;
+  const usingSnapshot = snapshot !== undefined;
   const [drilldown, setDrilldown] = useState<Drilldown | null>(null);
   const [metric, setMetric] = useState<Metric | null>(null);
   const [chartGroup, setChartGroup] = useState<'volume' | 'billing'>('volume');
@@ -60,8 +62,8 @@ export function PeriodComparison({
     setComparison(null);
     setMetric(null);
     setError('');
-    if (validRange) {
-      apiFetch<Comparison>('/api/v1/reports/compare', { method: 'POST', body: request, signal: controller.signal })
+    if (validRange && !usingSnapshot) {
+      apiFetch<PeriodComparisonPayload>('/api/v1/reports/compare', { method: 'POST', body: request, signal: controller.signal })
         .then((result) => { if (!controller.signal.aborted) setComparison(result); })
         .catch((err) => {
           if (!controller.signal.aborted) {
@@ -70,12 +72,14 @@ export function PeriodComparison({
         });
     }
     return () => controller.abort();
-  }, [request, validRange, refreshKey, summaryRetry]);
+  }, [request, validRange, refreshKey, summaryRetry, usingSnapshot]);
 
+  // New snapshot objects with unchanged totals should not interrupt a drill-down.
+  const drillTotals = comparison && JSON.stringify(comparison[period].totals);
   useEffect(() => {
     setDrilldown(null);
     setDrillError('');
-    if (!metric || !comparison) return;
+    if (!metric || !drillTotals) return;
     const controller = new AbortController();
     const body = JSON.stringify({ ...JSON.parse(request), metric, period, page });
     apiFetch<Drilldown>('/api/v1/reports/compare', { method: 'POST', body, signal: controller.signal })
@@ -86,7 +90,7 @@ export function PeriodComparison({
         }
       });
     return () => controller.abort();
-  }, [request, metric, period, page, comparison, recordsRetry]);
+  }, [request, metric, period, page, drillTotals, recordsRetry]);
 
   const comparisonChartOption = useMemo(() => {
     if (!comparison) return null;

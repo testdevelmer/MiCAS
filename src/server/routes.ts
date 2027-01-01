@@ -858,14 +858,6 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
     where.push('site_id = ?');
     params.push(siteId);
   }
-  if (startDate) {
-    where.push('started_at >= ?');
-    params.push(startDate);
-  }
-  if (endDate) {
-    where.push("started_at < date(?, '+1 day')");
-    params.push(endDate);
-  }
   const deptScope = getDepartmentScope(req.user);
   if (deptScope.scoped) {
     if (deptScope.departmentId) {
@@ -875,9 +867,18 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
       where.push('1 = 0');
     }
   }
+  const scopeParams = [...params];
+  if (startDate) {
+    where.push('started_at >= ?');
+    params.push(startDate);
+  }
+  if (endDate) {
+    where.push("started_at < date(?, '+1 day')");
+    params.push(endDate);
+  }
   const whereSql = where.join(' AND ');
 
-  const kpis = db
+  const kpiQuery = db
     .prepare(
       `SELECT COUNT(*) as totalCalls,
               COUNT(CASE WHEN direction = 'OUTBOUND' THEN 1 END) as outboundCalls,
@@ -892,8 +893,23 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
               COALESCE(SUM(subscriber_charge_centavos), 0) as subscriberChargeCentavos,
               COALESCE(SUM(tax_centavos), 0) as taxCentavos
        FROM logical_calls WHERE ${whereSql}`
-    )
-    .get(...params) as Record<string, number>;
+    );
+  const kpis = kpiQuery.get(...params) as Record<string, number>;
+  // The same site and department predicates apply to both windows. Live
+  // dashboards need the previous figures with each refresh, including midnight.
+  let comparison = null;
+  if (relativeWindow && startDate && endDate) {
+    const { previous } = comparisonRanges({ startDate, endDate });
+    const prior = kpiQuery.get(...scopeParams, previous.startDate, previous.endDate) as Record<string, number>;
+    const totals = (row: Record<string, number>) => ({
+      calls: row.totalCalls, carrierCost: row.baseCostCentavos,
+      internalCharges: row.subscriberChargeCentavos, unanswered: row.noAnswerCalls,
+    });
+    comparison = {
+      current: { startDate, endDate, totals: totals(kpis) },
+      previous: { ...previous, totals: totals(prior) },
+    };
+  }
 
   const byDestination = db
     .prepare(
@@ -1045,6 +1061,7 @@ apiRouter.get('/dashboard/summary', requireAuth, (req, res) => {
   res.json({
     refreshedAt: new Date().toISOString(),
     range: { startDate, endDate },
+    comparison,
     recentCalls,
     kpis,
     byDestination,
