@@ -16,14 +16,120 @@ export const REPORTS_DIR = path.join(DATA_DIR, 'reports');
 export const ARCHIVES_DIR = path.join(DATA_DIR, 'archives');
 export const DB_PATH = path.join(DATA_DIR, 'smdr-insight.db');
 
+const PRIVATE_DIRS = new Set([SPOOL_DIR, IMPORTS_DIR, BACKUPS_DIR, REPORTS_DIR, ARCHIVES_DIR]);
+
 for (const dir of [DATA_DIR, SPOOL_DIR, IMPORTS_DIR, BACKUPS_DIR, REPORTS_DIR, ARCHIVES_DIR]) {
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir, PRIVATE_DIRS.has(dir) ? { recursive: true, mode: 0o700 } : { recursive: true });
+}
+
+function chmodOwnerOnly(filePath: string): boolean {
+  try {
+    const stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
+    if (!stat || !stat.isFile() || stat.isSymbolicLink()) return false;
+    if ((stat.mode & 0o777) !== 0o600) {
+      fs.chmodSync(filePath, 0o600);
+      return true;
+    }
+  } catch {
+    // Non-fatal on restricted or read-only mounts
+  }
+  return false;
+}
+
+const BACKUP_DATA_FILE_RE = /\.(?:db|db-wal|db-shm|db-journal|sqlite|sqlite3|tar\.gz)$/i;
+const ARCHIVE_DATA_FILE_RE = /\.(?:json\.gz|json)$/i;
+
+/**
+ * Tightens permissions on private data subdirectories (0o700) and sensitive
+ * database, backup, and archive files (0o600). Skips symlinks and unrelated
+ * files; non-fatal on read-only or restricted mounts.
+ */
+export function hardenDataStoragePermissions(options?: {
+  backupsDir?: string;
+  archivesDir?: string;
+  importsDir?: string;
+  dbPath?: string;
+}): { dirsHardened: number; filesHardened: number; errors: number } {
+  const backupsDir = options?.backupsDir ?? BACKUPS_DIR;
+  const archivesDir = options?.archivesDir ?? ARCHIVES_DIR;
+  const importsDir = options?.importsDir ?? IMPORTS_DIR;
+  const dbPath = options?.dbPath ?? DB_PATH;
+  let dirsHardened = 0;
+  let filesHardened = 0;
+  let errors = 0;
+
+  const hardenDirAndFiles = (dir: string, filePattern: RegExp | null) => {
+    try {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const dirStat = fs.lstatSync(dir);
+      if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+        errors += 1;
+        return;
+      }
+      if ((dirStat.mode & 0o777) !== 0o700) {
+        fs.chmodSync(dir, 0o700);
+        dirsHardened += 1;
+      }
+    } catch (err) {
+      errors += 1;
+      console.warn('[DB] Unable to tighten storage directory permissions:', err instanceof Error ? err.message : String(err));
+      return;
+    }
+
+    if (!filePattern) return;
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(dir);
+    } catch (err) {
+      errors += 1;
+      console.warn('[DB] Unable to read storage directory for permission hardening:', err instanceof Error ? err.message : String(err));
+      return;
+    }
+
+    for (const name of entries) {
+      if (!filePattern.test(name)) continue;
+      const fullPath = path.resolve(dir, name);
+      if (!fullPath.startsWith(path.resolve(dir) + path.sep)) continue;
+      try {
+        const stat = fs.lstatSync(fullPath);
+        if (!stat.isFile() || stat.isSymbolicLink()) continue;
+        if ((stat.mode & 0o777) !== 0o600) {
+          fs.chmodSync(fullPath, 0o600);
+          filesHardened += 1;
+        }
+      } catch (err) {
+        errors += 1;
+        console.warn('[DB] Unable to tighten storage file permissions:', err instanceof Error ? err.message : String(err));
+      }
+    }
+  };
+
+  hardenDirAndFiles(backupsDir, BACKUP_DATA_FILE_RE);
+  hardenDirAndFiles(archivesDir, ARCHIVE_DATA_FILE_RE);
+  hardenDirAndFiles(importsDir, null);
+
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    const filePath = `${dbPath}${suffix}`;
+    try {
+      const stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
+      if (!stat || !stat.isFile() || stat.isSymbolicLink()) continue;
+      if ((stat.mode & 0o777) !== 0o600) {
+        fs.chmodSync(filePath, 0o600);
+        filesHardened += 1;
+      }
+    } catch (err) {
+      errors += 1;
+      console.warn('[DB] Unable to tighten database file permissions:', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return { dirsHardened, filesHardened, errors };
 }
 
 function quarantineCorruptedDatabaseFiles(dbPath: string, backupRootDir: string): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const quarantineDir = path.join(backupRootDir, `corrupted-${stamp}`);
-  fs.mkdirSync(quarantineDir, { recursive: true });
+  fs.mkdirSync(quarantineDir, { recursive: true, mode: 0o700 });
 
   for (const suffix of ['', '-wal', '-shm', '-journal']) {
     const src = `${dbPath}${suffix}`;
@@ -1395,6 +1501,7 @@ async function writeSnapshot(kind: 'backup' | 'pre-restore', fileName = snapshot
   try {
     const temp = path.join(staging, 'snapshot.db');
     await db.backup(temp);
+    chmodOwnerOnly(temp);
     // A recovery checkpoint must also preserve a live DB with broken references.
     checkSnapshot(temp, kind === 'backup');
     fs.renameSync(temp, dest);
@@ -1460,6 +1567,7 @@ function verifyMigratedSchema(candidate: Database.Database) {
 
 function prepareRestoredDatabase(candidatePath: string, stagedPath: string, hooks: RestoreHooks): RestoreResult {
   fs.copyFileSync(candidatePath, stagedPath);
+  chmodOwnerOnly(stagedPath);
   const staged = configureVerifiedDatabase(stagedPath);
   try {
     try {
@@ -1524,6 +1632,7 @@ async function replaceDatabaseFromBackup(candidatePath: string, hooks: RestoreHo
       if (installed) {
         removeSqliteSidecars(DB_PATH);
         fs.copyFileSync(preRestorePath, stagedPath);
+        chmodOwnerOnly(stagedPath);
         fs.renameSync(stagedPath, DB_PATH);
       }
       db = configureVerifiedDatabase(DB_PATH);

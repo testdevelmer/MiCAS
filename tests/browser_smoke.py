@@ -2160,6 +2160,32 @@ def check_ui(page, url, password, layouts=False):
     button("Confirm dismissal").click()
     expect(page.get_by_text("Dismissed", exact=True)).to_be_visible()
     expect(repeats).to_have_count(0)
+    # Delete single open quarantine record (verify Cancel focus + Escape + confirm)
+    delete_buttons = page.get_by_role("button", name=re.compile("^Delete quarantine record "))
+    expect(delete_buttons).to_have_count(3)
+    delete_buttons.first.click()
+    del_dialog = page.get_by_role("dialog", name="Delete quarantined SMDR record?")
+    expect(del_dialog).to_be_visible()
+    expect(del_dialog.get_by_role("button", name="Cancel")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(del_dialog).to_be_hidden()
+    expect(delete_buttons.first).to_be_focused()
+    delete_buttons.first.click()
+    with page.expect_response("**/smdr/quarantine/delete") as deleted_one:
+        del_dialog.get_by_role("button", name="Delete record").click()
+    del_payload = deleted_one.value.request.post_data_json
+    assert len(del_payload["expectedRevisions"][str(del_payload["errorIds"][0])]) == 64
+    assert deleted_one.value.json()["deleted"] == 1
+    expect(page.get_by_text("Deleted 1 quarantined record.")).to_be_visible()
+    expect(delete_buttons).to_have_count(2)
+    # Delete remaining resolved quarantine records on this page (preserves raw capture linked to billed call)
+    button("Delete Page (2)").click()
+    bulk_dialog = page.get_by_role("dialog", name="Delete 2 quarantined SMDR records?")
+    expect(bulk_dialog).to_be_visible()
+    with page.expect_response("**/smdr/quarantine/delete") as deleted_page:
+        bulk_dialog.get_by_role("button", name="Delete 2 records").click()
+    assert deleted_page.value.json()["deleted"] == 2
+    expect(page.get_by_text("No quarantined SMDR records.")).to_be_visible()
     resize(1440)
     button("Show all sites").click()
     expect(sites).to_have_value("all")
@@ -2608,7 +2634,11 @@ def check_ui(page, url, password, layouts=False):
     expect(page.get_by_label("VAT (%)")).to_have_value("5")
     local_toggle.click()
     expect(local_toggle).to_have_attribute("aria-checked", "false")
+    page.route("**/api/v1/rating/preview", lambda route: route.fulfill(
+        status=503, json={"error": "Rating preview unavailable"}), times=1)
     button("Try in simulator").click()
+    expect(result.get_by_role("alert")).to_contain_text("Rating preview unavailable")
+    result.get_by_role("button", name="Retry").click()
     expect(result).to_contain_text("VAT 5%")
     expect(result).to_contain_text("₱24.57")
     page.get_by_label("Free below (s)").fill("150")
@@ -2628,6 +2658,9 @@ def check_ui(page, url, password, layouts=False):
         assert left["x"] + left["width"] < right["x"]
         assert (left["y"], left["height"]) == (right["y"], right["height"])
         assert editor.locator("div").first.bounding_box()["height"] == prices.locator("div").first.bounding_box()["height"]
+        expect(editor.get_by_role("button", name="Try in simulator")).to_have_count(0)
+        expect(prices.get_by_role("button", name="Try in simulator")).to_be_visible()
+        expect(prices.get_by_role("button", name="Save tariff changes")).to_be_visible()
 
     for category in ("Local", "NDD", "Mobile", "IDD"):
         classification.get_by_text(category, exact=True).click()

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiFetch } from '../lib/api.ts';
 import type { OrgData } from '../views/PbxOrganizationView.tsx';
 import { Modal } from './ui/Modal.tsx';
@@ -25,10 +25,16 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
 }) {
   const [directory, setDirectory] = useState<OrgData>();
   const [error, setError] = useState('');
+  const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [selection, setSelection] = useState('');
   const [department, setDepartment] = useState('');
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const { kind, identifier } = target;
   const isTrunk = kind === 'trunk';
   const isExt = kind === 'extension';
@@ -55,6 +61,7 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
     const value = (key: string) => String(data.get(key) ?? '').trim();
     setBusy(true);
     setError('');
+    setStatus('');
     try {
       // Creating a group or center is a separate, explicit action. Keep it selected for the mapping.
       if (creatingParent) {
@@ -63,14 +70,17 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
         if (isTrunk) {
           const trunkType = value('type') === 'private' ? 'private' : 'public';
           const { id } = await create('trunk-groups', { pbxId: target.pbxId, groupCode: code, name, trunkType });
+          if (!mountedRef.current) return;
           setDirectory({ ...directory, trunkGroups: [...directory.trunkGroups, {
             id, name, group_code: code, trunk_type: trunkType, pbx_id: target.pbxId, pbx_name: target.pbxName,
             tariff_plan_id: null, tariff_plan_name: null,
           }] });
           setSelection(String(id));
+          setStatus(`Created trunk group ${code} · ${name} and selected it below. Confirm the mapping to finish.`);
         } else {
           const departmentId = Number(value('departmentId')) || null;
           const { id } = await create('cost-centers', { code, name, departmentId });
+          if (!mountedRef.current) return;
           const departmentName = departmentId
             ? directory.departments.find((d) => d.id === departmentId)?.name ?? null
             : null;
@@ -79,6 +89,7 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
             costCenters: [...(directory.costCenters ?? []), { id, code, name, department_name: departmentName }],
           });
           setSelection(String(id));
+          setStatus(`Created cost center ${code} · ${name} and selected it below. Confirm the mapping to finish.`);
         }
         return;
       }
@@ -94,6 +105,7 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
         : isTrunk
           ? await create('trunks', { pbxId: target.pbxId, trunkIdentifier: identifier, description, trunkGroupId: Number(selection) })
           : await create('account-codes', { code: identifier, description, costCenterId: Number(selection), billable: data.has('billable') });
+      if (!mountedRef.current) return;
       const through = result.effectiveTo ? ' through ' + result.effectiveTo : '';
       if (isTrunk) {
         onSaved(`Mapped trunk ${identifier} on ${target.pbxName}. Prices stay unchanged until you re-rate open calls.`);
@@ -101,9 +113,11 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
       }
       onSaved(`Mapped ${kind} ${identifier}${through}. ${result.syncedCalls ?? 0} open calls synced.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save the directory entry.');
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : 'Unable to save the directory entry.');
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -119,11 +133,11 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
           <fieldset disabled={busy} className="space-y-3 min-w-0">
             <label className={field}>
               {isExt ? 'Employee' : isTrunk ? 'Trunk group' : 'Cost center'}
-              <select required className={input} value={selection} onChange={(e) => { setSelection(e.target.value); setError(''); }}>
+              <select required className={input} value={selection} onChange={(e) => { setSelection(e.target.value); setError(''); setStatus(''); }}>
                 <option value="">Select an entry…</option>
                 <option value="new">+ New {isExt ? 'employee' : parent}</option>
                 {isExt ? directory.employees.map((e) => (
-                  <option key={e.id} value={e.id}>{e.full_name} · {e.employee_code} · {e.department_name || 'No department'} · {e.site_name}</option>
+                  <option key={e.id} value={e.id}>{e.full_name} · {e.employee_code} · {e.department_name || 'No department'}{e.site_name ? ` · ${e.site_name}` : ''}</option>
                 )) : isTrunk ? directory.trunkGroups.filter((g) => g.pbx_id === target.pbxId).map((g) => (
                   <option key={g.id} value={g.id}>{g.group_code} · {g.name} ({g.trunk_type})</option>
                 )) : directory.costCenters?.map((c) => (
@@ -170,6 +184,11 @@ export function ResolveDirectoryEntry({ target, onClose, onSaved }: {
               </div>
             )}
           </fieldset>
+        )}
+        {status && (
+          <p role="status" className="text-emerald-700 dark:text-emerald-300">
+            {status}
+          </p>
         )}
         {error && (
           <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-red-700 dark:text-red-300">

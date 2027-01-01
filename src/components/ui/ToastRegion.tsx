@@ -31,39 +31,50 @@ export function useToast(): ToastContextValue {
   return useContext(ToastContext) ?? NOOP_TOAST;
 }
 
+const MAX_TOASTS = 5;
+
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const nextIdRef = useRef(1);
+  const activeIdsRef = useRef<number[]>([]);
   const timersRef = useRef<Map<number, number>>(new Map());
 
-  const dismiss = useCallback((id: number) => {
+  const clearTimer = useCallback((id: number) => {
     const timer = timersRef.current.get(id);
     if (timer !== undefined) {
       window.clearTimeout(timer);
       timersRef.current.delete(id);
     }
-    setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
+
+  const dismiss = useCallback((id: number) => {
+    clearTimer(id);
+    activeIdsRef.current = activeIdsRef.current.filter((itemId) => itemId !== id);
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, [clearTimer]);
 
   const notify = useCallback((message: string, tone: ToastTone = 'info') => {
     const trimmed = message.trim();
     if (!trimmed) return;
     const id = nextIdRef.current++;
-    while (timersRef.current.size >= 5) {
-      const oldestId = timersRef.current.keys().next().value;
-      if (oldestId === undefined) break;
-      const oldestTimer = timersRef.current.get(oldestId);
-      if (oldestTimer !== undefined) window.clearTimeout(oldestTimer);
-      timersRef.current.delete(oldestId);
+    const nextIds = [...activeIdsRef.current, id];
+    const overflow = nextIds.length - MAX_TOASTS;
+    if (overflow > 0) {
+      const evictedIds = nextIds.splice(0, overflow);
+      for (const evictedId of evictedIds) {
+        clearTimer(evictedId);
+      }
     }
-    setToasts((prev) => [...prev.slice(-4), { id, tone, message: trimmed }]);
+    activeIdsRef.current = nextIds;
+    setToasts((prev) => [...prev.slice(-(MAX_TOASTS - 1)), { id, tone, message: trimmed }]);
     if (tone === 'error') return;
     const timer = window.setTimeout(() => {
       timersRef.current.delete(id);
+      activeIdsRef.current = activeIdsRef.current.filter((itemId) => itemId !== id);
       setToasts((prev) => prev.filter((item) => item.id !== id));
     }, 4000);
     timersRef.current.set(id, timer);
-  }, []);
+  }, [clearTimer]);
 
   useEffect(() => {
     const timers = timersRef.current;
@@ -72,6 +83,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         window.clearTimeout(timer);
       }
       timers.clear();
+      activeIdsRef.current = [];
     };
   }, []);
 

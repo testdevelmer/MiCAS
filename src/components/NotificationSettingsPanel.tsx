@@ -890,7 +890,7 @@ export function NotificationSettingsPanel({ canEdit, onDeliveryActivity }: Notif
                         {wh.enabled ? 'Active' : 'Paused'}
                       </span>
                     </div>
-                    <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    <div title={wh.url} className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
                       {wh.url}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">

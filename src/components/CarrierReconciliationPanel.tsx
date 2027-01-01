@@ -206,6 +206,10 @@ export function CarrierReconciliationPanel({
   const queueRef = useRef<HTMLDivElement>(null);
   const itemRequest = useRef(0);
   const itemAbort = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const activePeriodRef = useRef(periodId);
+  activePeriodRef.current = periodId;
+  const isCurrentPeriod = (requestPeriod: number) => mountedRef.current && activePeriodRef.current === requestPeriod;
 
   const [summary, setSummary] = useState<CarrierInvoiceSummary | null>(null);
   const [invoices, setInvoices] = useState<CarrierInvoice[]>([]);
@@ -382,7 +386,9 @@ export function CarrierReconciliationPanel({
   }, [selectedInvoice, reviewQuery, page]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       previewAbort.current?.abort();
       summaryAbort.current?.abort();
       itemAbort.current?.abort();
@@ -415,13 +421,18 @@ export function CarrierReconciliationPanel({
     setEditingItemId(null);
   }, [selectedInvoiceId, reviewQuery, page]);
 
+  const selectedInvoiceIdForTol = selectedInvoice?.id;
+  const selectedInvoiceVersionForTol = selectedInvoice?.review_version;
+  const selectedInvoiceTimeTol = selectedInvoice?.time_tolerance_sec;
+  const selectedInvoiceDurTol = selectedInvoice?.duration_tolerance_sec;
+  const selectedInvoiceAmtTol = selectedInvoice?.amount_tolerance_centavos;
   useEffect(() => {
-    if (selectedInvoice) {
-      setRerunTimeTol(String(selectedInvoice.time_tolerance_sec));
-      setRerunDurTol(String(selectedInvoice.duration_tolerance_sec));
-      setRerunAmtTol((selectedInvoice.amount_tolerance_centavos / 100).toFixed(2));
+    if (selectedInvoiceIdForTol !== undefined) {
+      setRerunTimeTol(String(selectedInvoiceTimeTol ?? 120));
+      setRerunDurTol(String(selectedInvoiceDurTol ?? 10));
+      setRerunAmtTol(((selectedInvoiceAmtTol ?? 50) / 100).toFixed(2));
     }
-  }, [selectedInvoice]);
+  }, [selectedInvoiceIdForTol, selectedInvoiceVersionForTol, selectedInvoiceTimeTol, selectedInvoiceDurTol, selectedInvoiceAmtTol]);
 
   function resetUploadForm() {
     previewAbort.current?.abort();
@@ -519,6 +530,7 @@ export function CarrierReconciliationPanel({
   async function handleUploadSubmit(e: FormEvent) {
     e.preventDefault();
     if (freezeQueue || previewLoading || !uploadFile || !csvPreview || fileInputRef.current?.files?.[0] !== uploadFile) return;
+    const requestPeriod = periodId;
     setErrorMsg('');
     setNotice('');
     setSubmittingUpload(true);
@@ -539,7 +551,7 @@ export function CarrierReconciliationPanel({
       };
       const formData = new FormData();
       formData.append('file', uploadFile);
-      formData.append('billingPeriodId', String(periodId));
+      formData.append('billingPeriodId', String(requestPeriod));
       formData.append('providerName', providerName.trim());
       formData.append('invoiceNumber', invoiceNumber.trim());
       if (invoiceDate.trim()) formData.append('invoiceDate', invoiceDate.trim());
@@ -558,6 +570,7 @@ export function CarrierReconciliationPanel({
         body: formData,
       });
 
+      if (!isCurrentPeriod(requestPeriod)) return;
       setSummary(res.summary);
       setInvoices(prev => [res.invoice, ...prev.filter(item => item.id !== res.invoice.id)]);
       setSelectedInvoiceId(res.invoice.id);
@@ -577,13 +590,16 @@ export function CarrierReconciliationPanel({
       );
       await loadSummary();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to reconcile carrier invoice.');
+      if (isCurrentPeriod(requestPeriod)) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to reconcile carrier invoice.');
+      }
     } finally {
-      setSubmittingUpload(false);
+      if (mountedRef.current) setSubmittingUpload(false);
     }
   }
 
-  async function handleInvoiceError(err: unknown, fallback: string) {
+  async function handleInvoiceError(err: unknown, fallback: string, requestPeriod: number) {
+    if (!isCurrentPeriod(requestPeriod)) return;
     setErrorMsg(err instanceof Error ? err.message : fallback);
     if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
       setShowRerun(false);
@@ -594,6 +610,7 @@ export function CarrierReconciliationPanel({
   async function handleRerunMatching(e: FormEvent) {
     e.preventDefault();
     if (!selectedInvoice || freezeQueue) return;
+    const requestPeriod = periodId;
     setErrorMsg('');
     setNotice('');
     setRerunning(true);
@@ -610,19 +627,21 @@ export function CarrierReconciliationPanel({
           }),
         }
       );
+      if (!isCurrentPeriod(requestPeriod)) return;
       setSummary(res.summary);
       setShowRerun(false);
       setNotice('Re-ran reconciliation with updated tolerances. Notes were retained for unchanged pairs. Changed exceptions require review again.');
       await loadSummary();
     } catch (err) {
-      await handleInvoiceError(err, 'Failed to re-run reconciliation.');
+      await handleInvoiceError(err, 'Failed to re-run reconciliation.', requestPeriod);
     } finally {
-      setRerunning(false);
+      if (mountedRef.current) setRerunning(false);
     }
   }
 
   async function handleDeleteInvoice() {
     if (freezeQueue || !deleteTarget) return;
+    const requestPeriod = periodId;
     const invoiceId = deleteTarget.id;
     setErrorMsg('');
     setNotice('');
@@ -632,15 +651,16 @@ export function CarrierReconciliationPanel({
         `/api/v1/accounting/reconciliation/invoices/${invoiceId}`,
         { method: 'DELETE', body: JSON.stringify({ expectedVersion: deleteTarget.review_version }) }
       );
+      if (!isCurrentPeriod(requestPeriod)) return;
       setDeleteTarget(null);
       setSummary(res.summary);
       setNotice('Carrier invoice batch deleted.');
       await loadSummary();
     } catch (err) {
-      setDeleteTarget(null);
-      await handleInvoiceError(err, 'Failed to delete carrier invoice.');
+      if (isCurrentPeriod(requestPeriod)) setDeleteTarget(null);
+      await handleInvoiceError(err, 'Failed to delete carrier invoice.', requestPeriod);
     } finally {
-      setDeletingInvoiceId(null);
+      if (mountedRef.current) setDeletingInvoiceId(null);
     }
   }
 
@@ -653,6 +673,7 @@ export function CarrierReconciliationPanel({
 
   async function handleSaveItemResolution(item: ReconciliationItem) {
     if (busy) return;
+    const requestPeriod = periodId;
     setReviewError('');
     setErrorMsg('');
     setSavingItem(true);
@@ -668,18 +689,22 @@ export function CarrierReconciliationPanel({
           }),
         }
       );
+      if (!isCurrentPeriod(requestPeriod)) return;
       setEditingItemId(null);
       setSummary(res.summary);
       await loadSummary();
     } catch (err) {
-      setReviewError(err instanceof Error ? err.message : 'Failed to save resolution.');
+      if (isCurrentPeriod(requestPeriod)) {
+        setReviewError(err instanceof Error ? err.message : 'Failed to save resolution.');
+      }
     } finally {
-      setSavingItem(false);
+      if (mountedRef.current) setSavingItem(false);
     }
   }
 
   async function handleBulkResolve() {
     if (!selectedInvoice || selectedIds.length === 0 || busy) return;
+    const requestPeriod = periodId;
     setReviewError('');
     setErrorMsg('');
     setBulkSaving(true);
@@ -697,15 +722,18 @@ export function CarrierReconciliationPanel({
           }),
         }
       );
+      if (!isCurrentPeriod(requestPeriod)) return;
       setBulkNote('');
       setSelectedIds([]);
       setSummary(res.summary);
       setNotice(`Updated ${res.updatedCount} reconciliation item(s) to ${bulkStatus}.`);
       await loadSummary();
     } catch (err) {
-      setReviewError(err instanceof Error ? err.message : 'Bulk update failed.');
+      if (isCurrentPeriod(requestPeriod)) {
+        setReviewError(err instanceof Error ? err.message : 'Bulk update failed.');
+      }
     } finally {
-      setBulkSaving(false);
+      if (mountedRef.current) setBulkSaving(false);
     }
   }
 
@@ -713,6 +741,7 @@ export function CarrierReconciliationPanel({
 
   async function handleExportCsv() {
     if (!selectedInvoice || exportDisabled) return;
+    const requestPeriod = periodId;
     setExporting(true);
     setErrorMsg('');
     try {
@@ -721,6 +750,7 @@ export function CarrierReconciliationPanel({
         `reconciliation-${periodCode}-${selectedInvoice.invoice_number}-${matchFilter}.csv`
       );
     } catch (err) {
+      if (!isCurrentPeriod(requestPeriod)) return;
       if (err instanceof ApiError && [404, 409].includes(err.status)) {
         setStaleQueue(true);
         setItems([]);
@@ -731,7 +761,7 @@ export function CarrierReconciliationPanel({
         setErrorMsg(err instanceof Error ? err.message : 'Failed to export reconciliation CSV.');
       }
     } finally {
-      setExporting(false);
+      if (mountedRef.current) setExporting(false);
     }
   }
 

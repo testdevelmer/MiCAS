@@ -257,9 +257,11 @@ export function emitSimulatedBurst(fragmented = false): { sentCount: number; act
         // Deliberately split across arbitrary byte boundaries to test TCP stream reassembly
         const mid = Math.floor(payload.length / 2);
         socket.write(payload.slice(0, mid));
+        const timer = setTimeout(() => flushFragment(socket), 45);
+        timer.unref();
         pendingFragments.set(socket, {
           tail: payload.slice(mid),
-          timer: setTimeout(() => flushFragment(socket), 45),
+          timer,
         });
       } else {
         socket.write(payload);

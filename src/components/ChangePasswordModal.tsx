@@ -201,6 +201,7 @@ export function ChangePasswordModal({
                     type="button"
                     onClick={() => setShowCurrent((v) => !v)}
                     aria-label={showCurrent ? 'Hide current password' : 'Show current password'}
+                    aria-pressed={showCurrent}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 disabled:opacity-50"
                   >
                     {showCurrent ? <EyeOff className="w-3.5 h-3.5" aria-hidden="true" /> : <Eye className="w-3.5 h-3.5" aria-hidden="true" />}
@@ -232,6 +233,7 @@ export function ChangePasswordModal({
                     type="button"
                     onClick={() => setShowNew((v) => !v)}
                     aria-label={showNew ? 'Hide new password' : 'Show new password'}
+                    aria-pressed={showNew}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 disabled:opacity-50"
                   >
                     {showNew ? <EyeOff className="w-3.5 h-3.5" aria-hidden="true" /> : <Eye className="w-3.5 h-3.5" aria-hidden="true" />}
@@ -263,6 +265,7 @@ export function ChangePasswordModal({
                     type="button"
                     onClick={() => setShowConfirm((v) => !v)}
                     aria-label={showConfirm ? 'Hide confirmation password' : 'Show confirmation password'}
+                    aria-pressed={showConfirm}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 disabled:opacity-50"
                   >
                     {showConfirm ? <EyeOff className="w-3.5 h-3.5" aria-hidden="true" /> : <Eye className="w-3.5 h-3.5" aria-hidden="true" />}

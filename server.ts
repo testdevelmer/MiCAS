@@ -4,13 +4,15 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { db, hasActiveDatabaseTasks, initSchema, isDatabaseRestoreInProgress } from './src/server/db.ts';
+import { db, hardenDataStoragePermissions, hasActiveDatabaseTasks, initSchema, isDatabaseRestoreInProgress } from './src/server/db.ts';
 import { startRetentionScheduler, stopRetentionScheduler } from './src/server/retention.ts';
 import { startReportScheduler, stopReportScheduler } from './src/server/report-scheduler.ts';
 import { startNotificationWorker, stopNotificationWorker } from './src/server/notifications.ts';
 import { apiRouter } from './src/server/routes.ts';
 import { seedInitialData } from './src/server/seed.ts';
 import { smdrCollector, recoverStartupCaptures } from './src/server/smdr/collector.ts';
+import { hardenReportExportPermissions } from './src/server/reports.ts';
+import { hardenSpoolPermissions } from './src/server/smdr/spool.ts';
 import { startSmdrSimulator, stopSmdrSimulator } from './src/server/smdr/simulator.ts';
 
 async function bootstrapServer() {
@@ -32,6 +34,18 @@ async function bootstrapServer() {
 
   initSchema();
   seedInitialData();
+  const spoolPerms = hardenSpoolPermissions();
+  if (spoolPerms.dirHardened || spoolPerms.filesHardened > 0) {
+    console.log(`[SMDR] Hardened spool permissions (dir=${spoolPerms.dirHardened ? 'updated' : 'ok'}, files=${spoolPerms.filesHardened}).`);
+  }
+  const reportPerms = hardenReportExportPermissions();
+  if (reportPerms.dirHardened || reportPerms.filesHardened > 0) {
+    console.log(`[Reports] Hardened export permissions (dir=${reportPerms.dirHardened ? 'updated' : 'ok'}, files=${reportPerms.filesHardened}).`);
+  }
+  const storagePerms = hardenDataStoragePermissions();
+  if (storagePerms.dirsHardened > 0 || storagePerms.filesHardened > 0) {
+    console.log(`[DB] Hardened storage permissions (dirs=${storagePerms.dirsHardened}, files=${storagePerms.filesHardened}).`);
+  }
   try {
     const replay = recoverStartupCaptures();
     if (replay.entries.length) {

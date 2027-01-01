@@ -2004,6 +2004,94 @@ export function dismissQuarantinedOverlapRecords(
   return { dismissed, skipped };
 }
 
+export function deleteQuarantinedRecords(errorIds: number[]): {
+  deleted: number;
+  unresolvedDeleted: number;
+  deletedRaw: number;
+  preservedRaw: number;
+} {
+  let deleted = 0;
+  let unresolvedDeleted = 0;
+  let deletedRaw = 0;
+  let preservedRaw = 0;
+
+  db.transaction(() => {
+    const rawIds = new Set<number>();
+    const openByPbx = new Map<number, number>();
+    const selectError = db.prepare(
+      'SELECT id, raw_record_id, pbx_id, resolved FROM smdr_parse_errors WHERE id = ?'
+    );
+    const deleteError = db.prepare('DELETE FROM smdr_parse_errors WHERE id = ?');
+
+    for (const errId of new Set(errorIds)) {
+      const row = selectError.get(errId) as
+        | { id: number; raw_record_id: number; pbx_id: number; resolved: number }
+        | undefined;
+      if (!row) continue;
+
+      deleteError.run(row.id);
+      deleted++;
+      rawIds.add(row.raw_record_id);
+      if (!row.resolved) {
+        unresolvedDeleted++;
+        openByPbx.set(row.pbx_id, (openByPbx.get(row.pbx_id) ?? 0) + 1);
+      }
+    }
+
+    const decrementErrorCount = db.prepare(
+      'UPDATE pbx_systems SET error_count = MAX(0, error_count - ?) WHERE id = ?'
+    );
+    for (const [pbxId, count] of openByPbx) {
+      decrementErrorCount.run(count, pbxId);
+    }
+
+    const selectRawCandidate = db.prepare(
+      `SELECT r.id, r.pbx_id, r.spool_entry_id, r.parse_status,
+              EXISTS (SELECT 1 FROM call_legs cl WHERE cl.raw_record_id = r.id) AS has_leg,
+              EXISTS (SELECT 1 FROM smdr_parse_errors e WHERE e.raw_record_id = r.id) AS has_error
+       FROM raw_smdr_records r
+       WHERE r.id = ?`
+    );
+    const retireSpool = db.prepare(
+      'INSERT OR IGNORE INTO retired_spool_entries (pbx_id, spool_entry_id) VALUES (?, ?)'
+    );
+    const deleteRaw = db.prepare('DELETE FROM raw_smdr_records WHERE id = ?');
+
+    for (const rawId of rawIds) {
+      const raw = selectRawCandidate.get(rawId) as
+        | {
+            id: number;
+            pbx_id: number;
+            spool_entry_id: string | null;
+            parse_status: string;
+            has_leg: number;
+            has_error: number;
+          }
+        | undefined;
+      if (!raw) continue;
+
+      const removableStatus =
+        raw.parse_status === 'pending' ||
+        raw.parse_status === 'quarantined' ||
+        raw.parse_status === 'dismissed' ||
+        raw.parse_status === 'superseded';
+
+      if (!removableStatus || raw.has_leg || raw.has_error) {
+        preservedRaw++;
+        continue;
+      }
+
+      if (raw.spool_entry_id) {
+        retireSpool.run(raw.pbx_id, raw.spool_entry_id);
+      }
+      deleteRaw.run(raw.id);
+      deletedRaw++;
+    }
+  }).immediate();
+
+  return { deleted, unresolvedDeleted, deletedRaw, preservedRaw };
+}
+
 export async function testTcpConnectivity(
   host: string,
   port: number,
@@ -2140,6 +2228,7 @@ class SmdrCollectorManager {
       } catch (err) {
         console.error(`[SMDR Collector PBX #${pbxId}] Unable to load controller settings:`, err);
         state.timer = setTimeout(openSocket, 5000);
+        state.timer.unref();
         return;
       }
       if (!latest || !latest.collection_enabled) {
@@ -2201,6 +2290,7 @@ class SmdrCollectorManager {
         const jitter = Math.random() * 1.5;
         state.attempt = Math.min(state.attempt + 1, 6);
         state.timer = setTimeout(openSocket, (baseDelay + jitter) * 1000);
+        state.timer.unref();
       };
 
       let closeReason = 'Remote MiVB SMDR TCP socket closed.';

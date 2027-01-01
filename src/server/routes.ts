@@ -70,6 +70,7 @@ import {
 import { createRouteReview } from './smdr/correlator.ts';
 import { classifyPhilippineNumber, privateTrunkPeer, getSmdrOutcome, type CallOutcome, type AreaCodeRule } from './smdr/classifier.ts';
 import {
+  deleteQuarantinedRecords,
   dismissQuarantinedOverlapRecords,
   getSpoolStorageStats,
   importHistoricalSmdrContent,
@@ -3778,6 +3779,42 @@ apiRouter.post('/smdr/quarantine/dismiss', requireAuth, requireRole('System Admi
   res.json(result);
 });
 
+apiRouter.post('/smdr/quarantine/delete', requireAuth, requireRole('System Administrator'), (req, res) => {
+  const parsed = quarantineSelection.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid quarantine delete payload' });
+    return;
+  }
+  const uniqueIds = [...new Set(parsed.data.errorIds)];
+  const result = db.transaction(() => {
+    const rows = quarantineRows(
+      inspectorControllers(parsed.data.siteId),
+      `WHERE e.id IN (SELECT value FROM json_each(?))
+        AND (? IS NULL OR p.site_id = ?)`,
+      [JSON.stringify(uniqueIds), parsed.data.siteId ?? null, parsed.data.siteId ?? null]
+    );
+    const valid =
+      rows.length === uniqueIds.length &&
+      (!parsed.data.expectedRevisions || rows.every(row => parsed.data.expectedRevisions![row.id] === row.revision));
+    if (!valid) return null;
+
+    const deleted = deleteQuarantinedRecords(uniqueIds);
+    logAudit(
+      req.user!.username,
+      'DELETE_QUARANTINE_SMDR',
+      'smdr_parse_errors',
+      uniqueIds.length === 1 ? uniqueIds[0] : null,
+      `Deleted ${deleted.deleted} quarantined SMDR record(s) (${deleted.unresolvedDeleted} open, ${deleted.deletedRaw} raw capture(s) removed${deleted.preservedRaw ? `, ${deleted.preservedRaw} raw capture(s) retained` : ''})`
+    );
+    return deleted;
+  }).immediate();
+  if (!result) {
+    res.status(409).json({ error: 'The quarantine selection has changed or is ineligible for deletion. Refresh before retrying.' });
+    return;
+  }
+  res.json(result);
+});
+
 apiRouter.get(
   '/smdr/discrepancies',
   requireAuth,
@@ -4065,21 +4102,18 @@ apiRouter.delete('/tariffs/plans/:id', requireAuth, requireRole('Billing Adminis
     res.status(400).json({ error: 'Invalid tariff plan revision.' });
     return;
   }
-  const plan = db.prepare('SELECT id, name, is_default FROM tariff_plans WHERE id = ?').get(id) as
-    | { id: number; name: string; is_default: number }
-    | undefined;
-  if (!plan) {
-    res.status(404).json({ error: 'Tariff plan not found' });
-    return;
-  }
-  if (plan.is_default) {
-    res.status(409).json({ error: 'Cannot delete the default tariff plan. Set another plan as default first.' });
-    return;
-  }
   // Deleting a plan cascades to all versions and patterns. Preserve the
-  // rating trail even for older charges that only reference one of the three.
-  const deleted = db.transaction(() => {
-    if (planChanged(id, parsed.data.expectedRevision)) return planConflict;
+  // rating trail even for older charges that only reference one of the three,
+  // and verify existence and default status inside the write transaction.
+  const result = db.transaction(() => {
+    const plan = db.prepare('SELECT id, name, is_default FROM tariff_plans WHERE id = ?').get(id) as
+      | { id: number; name: string; is_default: number }
+      | undefined;
+    if (!plan) return { status: 404 as const, error: 'Tariff plan not found' };
+    if (planChanged(id, parsed.data.expectedRevision)) return { status: 409 as const, error: planConflict };
+    if (plan.is_default) {
+      return { status: 409 as const, error: 'Cannot delete the default tariff plan. Set another plan as default first.' };
+    }
     const used = db.prepare(`
       SELECT 1 FROM call_charges
       WHERE tariff_plan_id = @id
@@ -4088,15 +4122,17 @@ apiRouter.delete('/tariffs/plans/:id', requireAuth, requireRole('Billing Adminis
              JOIN rate_versions rv ON rv.id = dp.rate_version_id WHERE rv.tariff_plan_id = @id)
       LIMIT 1
     `).get({ id });
-    if (used) return 'Recorded call charges use this plan. Keep it for billing history and assign a different plan for future calls.';
+    if (used) {
+      return { status: 409 as const, error: 'Recorded call charges use this plan. Keep it for billing history and assign a different plan for future calls.' };
+    }
     db.prepare('UPDATE pbx_systems SET default_tariff_plan_id = NULL WHERE default_tariff_plan_id = ?').run(id);
     db.prepare('UPDATE trunk_groups SET tariff_plan_id = NULL WHERE tariff_plan_id = ?').run(id);
     db.prepare('DELETE FROM tariff_plans WHERE id = ?').run(id);
     logAudit(req.user!.username, 'DELETE_TARIFF_PLAN', 'tariff_plans', id, `Deleted tariff plan ${plan.name}`);
-    return true;
+    return { status: 200 as const };
   }).immediate();
-  if (deleted !== true) {
-    res.status(409).json({ error: deleted });
+  if (result.status !== 200) {
+    res.status(result.status).json({ error: result.error });
     return;
   }
   res.json({ deleted: true });
@@ -9638,7 +9674,7 @@ apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), 
   }
   const hash = hashPassword(d.password);
   const result = db.transaction(() => {
-    if (db.prepare('SELECT id FROM users WHERE username = ?').get(d.username)) {
+    if (db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)').get(d.username)) {
       return { status: 409 as const, error: `Username "${d.username}" already exists.` };
     }
     if (d.departmentId) {
@@ -9930,8 +9966,8 @@ apiRouter.get('/admin/doctor', requireAuth, requireRole('System Administrator', 
     ['Reports Export Directory', REPORTS_DIR],
   ] as const) {
     try {
-      fs.accessSync(dir, fs.constants.R_OK | fs.constants.W_OK);
-      checks.push({ name: label, status: 'pass', detail: `Writable: ${dir}` });
+      fs.accessSync(dir, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
+      checks.push({ name: label, status: 'pass', detail: `Accessible & writable: ${dir}` });
     } catch {
       checks.push({ name: label, status: 'fail', detail: `Not writable: ${dir}` });
     }
@@ -9993,6 +10029,27 @@ apiRouter.get('/admin/doctor', requireAuth, requireRole('System Administrator', 
     name: 'Session & Credential Encryption Keys',
     status: hasSessionSecret && hasSecretsKey ? 'pass' : 'warn',
     detail: `SMDR_SESSION_SECRET=${hasSessionSecret ? 'configured' : 'missing/ephemeral'} · SMDR_SECRETS_KEY=${hasSecretsKey ? 'configured' : 'missing/ephemeral'}`,
+  });
+
+  const duplicateUsers = db
+    .prepare(
+      `SELECT LOWER(username) AS uname, GROUP_CONCAT(username, ', ') AS variants, COUNT(*) AS cnt
+       FROM users
+       GROUP BY LOWER(username)
+       HAVING COUNT(*) > 1
+       ORDER BY uname`
+    )
+    .all() as Array<{ uname: string; variants: string; cnt: number }>;
+  checks.push({
+    name: 'Operator Username Uniqueness',
+    status: duplicateUsers.length === 0 ? 'pass' : 'warn',
+    detail:
+      duplicateUsers.length === 0
+        ? 'No case-insensitive duplicate usernames detected'
+        : `${duplicateUsers.length} legacy mixed-case duplicate group(s): ${duplicateUsers
+            .slice(0, 5)
+            .map((d) => d.variants)
+            .join('; ')}`,
   });
 
   res.json({ checkedAt: new Date().toISOString(), checks });

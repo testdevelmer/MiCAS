@@ -36,7 +36,7 @@ export async function submitSendmailMessage(
   }
   const safeFrom = from.trim();
   const safeTo = opts.to.trim();
-  if (/[\r\n]/.test(safeFrom) || /[\r\n]/.test(safeTo)) {
+  if (/[\r\n\x00]/.test(safeFrom) || /[\r\n\x00]/.test(safeTo)) {
     throw new Error('Invalid email header characters.');
   }
   const label = opts.transportLabel || 'Mail transport';

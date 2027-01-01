@@ -24,8 +24,11 @@ export function PbxCoverage({ days }: { days: CoverageDay[] }) {
   const rows = days.slice().reverse();
   const [selected, setSelected] = useState(0);
   const cells = useRef<Array<HTMLButtonElement | null>>([]);
-  const current = rows[Math.floor(selected / 24)];
-  if (!current) return null;
+  const maxCells = rows.length * 24;
+  const safeSelected = maxCells > 0 ? Math.min(selected, maxCells - 1) : 0;
+  const current = rows[Math.floor(safeSelected / 24)];
+  const activeHour = current?.hours[safeSelected % 24];
+  if (!current || !activeHour) return null;
 
   function move(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const hour = index % 24;
@@ -62,7 +65,7 @@ export function PbxCoverage({ days }: { days: CoverageDay[] }) {
         </div>
       </div>
       <div className="px-5 pt-4 flex flex-wrap justify-between gap-2">
-        <output className="font-semibold tabular-nums">{describe(current, current.hours[selected % 24])}</output>
+        <output className="font-semibold tabular-nums">{describe(current, activeHour)}</output>
         <p className="text-muted">Select an hour or use the arrow keys.</p>
       </div>
       <div role="region" aria-label="Hourly SMDR coverage matrix" className="mx-4 flex gap-2">
@@ -80,8 +83,8 @@ export function PbxCoverage({ days }: { days: CoverageDay[] }) {
                   const label = describe(day, h);
                   return (
                     <button key={h.hour} ref={node => { cells.current[index] = node; }}
-                      type="button" aria-label={label} title={label} aria-pressed={selected === index}
-                      tabIndex={selected === index ? 0 : -1}
+                      type="button" aria-label={label} title={label} aria-pressed={safeSelected === index}
+                      tabIndex={safeSelected === index ? 0 : -1}
                       onFocus={() => setSelected(index)} onClick={() => setSelected(index)}
                       onKeyDown={event => move(event, index)}
                       className={`h-6 rounded-[4px] hover:brightness-90 aria-pressed:ring-2 aria-pressed:ring-current ${legend[h.state].color}`}>

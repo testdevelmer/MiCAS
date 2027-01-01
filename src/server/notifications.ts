@@ -448,7 +448,7 @@ async function resolveValidatedWebhookTarget(rawUrl: string): Promise<ValidatedW
   const allowPrivate = process.env.SMDR_ALLOW_PRIVATE_WEBHOOKS === 'true';
   if (allowPrivate) return { url: parsed };
 
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (
     !host ||
     host === 'localhost' ||
@@ -712,13 +712,17 @@ async function sendViaSmtp(opts: {
     greetingTimeout: 10_000,
     socketTimeout: 20_000,
   });
-  await transporter.sendMail({
-    from: settings.fromAddress,
-    to: opts.to,
-    subject: opts.subject,
-    text: opts.text,
-    attachments: opts.attachment ? [opts.attachment] : undefined,
-  });
+  try {
+    await transporter.sendMail({
+      from: settings.fromAddress,
+      to: opts.to,
+      subject: opts.subject,
+      text: opts.text,
+      attachments: opts.attachment ? [opts.attachment] : undefined,
+    });
+  } finally {
+    transporter.close();
+  }
 }
 
 async function sendViaSendmail(opts: {
@@ -941,6 +945,11 @@ export function notifyCollectorEvent(
     const lastSent = collectorCooldown.get(key) ?? 0;
     const now = Date.now();
     if (now - lastSent < COLLECTOR_COOLDOWN_MS) return [];
+    if (collectorCooldown.size > 200) {
+      for (const [k, ts] of collectorCooldown) {
+        if (now - ts >= COLLECTOR_COOLDOWN_MS) collectorCooldown.delete(k);
+      }
+    }
     collectorCooldown.set(key, now);
 
     return enqueueEventNotifications(

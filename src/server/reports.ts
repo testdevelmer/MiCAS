@@ -1198,6 +1198,63 @@ function previousExport(receipt?: ExportReceipt): ExportResult | undefined {
   return { jobId: row.jobId, fileName: row.fileName, rowCount: row.rowCount, replayed: true };
 }
 
+const REPORT_EXPORT_FILE_RE = /^[a-z0-9_-]+\.(?:csv|xlsx|pdf)$/i;
+
+/**
+ * Tightens permissions on the report exports directory (0o700) and any
+ * pre-existing regular CSV, XLSX, or PDF export files (0o600).
+ * Skips symlinks and unrelated entries; non-fatal on read-only or restricted mounts.
+ */
+export function hardenReportExportPermissions(): { dirHardened: boolean; filesHardened: number; errors: number } {
+  let dirHardened = false;
+  let filesHardened = 0;
+  let errors = 0;
+
+  try {
+    fs.mkdirSync(REPORTS_DIR, { recursive: true, mode: 0o700 });
+    const dirStat = fs.lstatSync(REPORTS_DIR);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+      return { dirHardened: false, filesHardened: 0, errors: 1 };
+    }
+    if ((dirStat.mode & 0o777) !== 0o700) {
+      fs.chmodSync(REPORTS_DIR, 0o700);
+      dirHardened = true;
+    }
+  } catch (err) {
+    errors += 1;
+    console.warn('[Reports] Unable to tighten reports directory permissions:', err instanceof Error ? err.message : String(err));
+    return { dirHardened, filesHardened, errors };
+  }
+
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(REPORTS_DIR);
+  } catch (err) {
+    errors += 1;
+    console.warn('[Reports] Unable to read reports directory for permission hardening:', err instanceof Error ? err.message : String(err));
+    return { dirHardened, filesHardened, errors };
+  }
+
+  for (const name of entries) {
+    if (!REPORT_EXPORT_FILE_RE.test(name)) continue;
+    const fullPath = path.resolve(REPORTS_DIR, name);
+    if (!fullPath.startsWith(REPORTS_DIR + path.sep)) continue;
+    try {
+      const stat = fs.lstatSync(fullPath);
+      if (!stat.isFile() || stat.isSymbolicLink()) continue;
+      if ((stat.mode & 0o777) !== 0o600) {
+        fs.chmodSync(fullPath, 0o600);
+        filesHardened += 1;
+      }
+    } catch (err) {
+      errors += 1;
+      console.warn(`[Reports] Unable to tighten permissions on ${name}:`, err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return { dirHardened, filesHardened, errors };
+}
+
 export function writeReportExportFile(params: Parameters<typeof createReportExport>[0]) {
   return runDatabaseTask(() => createReportExport(params));
 }
@@ -1234,7 +1291,7 @@ async function createReportExport(params: {
         dataset.columns.map(escapeCsvCell).join(','),
         ...allExportRows.map((r) => r.map(escapeCsvCell).join(',')),
       ];
-      fs.writeFileSync(fullPath, `\uFEFF${lines.join('\r\n')}`, 'utf8');
+      fs.writeFileSync(fullPath, `\uFEFF${lines.join('\r\n')}`, { encoding: 'utf8', mode: 0o600 });
     } else if (params.format === 'xlsx') {
       const sheetName = dataset.title.replace(/[\\/?*[\]:]/g, ' ').trim().slice(0, 31) || 'Report';
       const data: SheetData = [
@@ -1249,10 +1306,11 @@ async function createReportExport(params: {
         sheet: sheetName,
         columns: dataset.columns.map(() => ({ width: 20 })),
       }).toFile(fullPath);
+      fs.chmodSync(fullPath, 0o600);
     } else {
     await new Promise<void>((resolve, reject) => {
       const doc = new PDFDocument({ margins: { top: 32, left: 32, right: 32, bottom: 12 }, size: 'A4', layout: 'landscape', bufferPages: true });
-      const stream = fs.createWriteStream(fullPath);
+      const stream = fs.createWriteStream(fullPath, { mode: 0o600 });
       const theme = getUiThemeSettings();
       const accentHex = ACCENT_HEX_MAP[theme.accentHue]?.primary ?? '#881337';
       let settled = false;

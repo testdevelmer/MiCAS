@@ -155,6 +155,10 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
   const markRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const copyRequest = useRef(0);
+  const lastTargetRef = useRef<{ callId: number | null; initialTab?: CallDetailDrawerProps['initialTab'] }>({
+    callId: null,
+    initialTab: undefined,
+  });
 
   useEffect(() => {
     contentRef.current?.scrollTo({ top: 0 });
@@ -194,17 +198,23 @@ export function CallDetailDrawer({ callId, initialTab, onClose }: CallDetailDraw
   useEffect(() => {
     setNotFound(false);
     if (!callId) {
+      lastTargetRef.current = { callId: null, initialTab };
       setData(null);
       setErrorMsg('');
       return;
     }
+    const targetChanged =
+      lastTargetRef.current.callId !== callId || lastTargetRef.current.initialTab !== initialTab;
+    lastTargetRef.current = { callId, initialTab };
     const controller = new AbortController();
     setData(null);
     setLoading(true);
     setErrorMsg('');
-    setHighlightField(null);
-    setLegIndex(0);
-    setTab(initialTab || 'overview');
+    if (targetChanged) {
+      setHighlightField(null);
+      setLegIndex(0);
+      setTab(initialTab || 'overview');
+    }
     apiFetch<CallDetail>(`/api/v1/calls/${callId}`, { signal: controller.signal })
       .then(res => { if (!controller.signal.aborted) setData(res); })
       .catch(err => {

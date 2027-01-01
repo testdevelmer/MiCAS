@@ -1,7 +1,7 @@
 import { WorkspaceFeedback } from '../components/ui/WorkspaceFeedback.tsx';
 import { useClipboardFeedback } from '../lib/useClipboardFeedback.ts';
 import { IMPORT_LIMIT, uploadLimitMessage } from '../lib/upload-limits.ts';
-import { Check, Copy, RefreshCw, Upload } from 'lucide-react';
+import { Check, Copy, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Modal } from '../components/ui/Modal.tsx';
 import { useConfirmUnsavedChanges, useUnsavedChanges } from '../lib/unsavedChanges.tsx';
@@ -136,6 +136,7 @@ export function SmdrInspectorView({
   const [hoverField, setHoverField] = useState<string | null>(null);
   const [pasteContent, setPasteContent] = useState('');
   const [decision, setDecision] = useState<{ item: QuarantineError; post: boolean } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<QuarantineError[] | null>(null);
   const { confirmLeave } = useConfirmUnsavedChanges();
   useUnsavedChanges(Boolean(pasteContent), 'smdr-paste');
   const [importPbxId, setImportPbxId] = useState('');
@@ -223,6 +224,7 @@ export function SmdrInspectorView({
   async function loadData(page = pagination.page) {
     clearAudit();
     setDecision(null);
+    setDeleteTarget(null);
     loadAbortRef.current?.abort();
     const controller = new AbortController();
     loadAbortRef.current = controller;
@@ -274,6 +276,7 @@ export function SmdrInspectorView({
     setErrorMsg('');
     clearAudit();
     setDecision(null);
+    setDeleteTarget(null);
     setNotice('');
     setRawInspectProfile('');
     setHoverField(null);
@@ -523,6 +526,40 @@ export function SmdrInspectorView({
     } catch (err) {
       if (mountedRef.current) {
         setErrorMsg(err instanceof Error ? err.message : 'Dismiss failed');
+      }
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  }
+
+  async function handleDeleteQuarantine(items: QuarantineError[]) {
+    if (!dataReady || busy || !items.length) return;
+    setNotice('');
+    setErrorMsg('');
+    clearAudit();
+    setBusy(true);
+    try {
+      const res = await apiFetch<{
+        deleted: number;
+        unresolvedDeleted: number;
+        deletedRaw: number;
+        preservedRaw: number;
+      }>('/api/v1/smdr/quarantine/delete', {
+        method: 'POST',
+        body: JSON.stringify(reviewedSelection(items.map((e) => e.id))),
+      });
+      if (!mountedRef.current) return;
+      const base = `Deleted ${res.deleted} quarantined record${res.deleted === 1 ? '' : 's'}.`;
+      setNotice(
+        res.preservedRaw > 0
+          ? `${base} Retained ${res.preservedRaw} raw capture${res.preservedRaw === 1 ? '' : 's'} linked to call records or other errors.`
+          : base
+      );
+      setRevision(n => n + 1);
+      onAlertsChanged?.();
+    } catch (err) {
+      if (mountedRef.current) {
+        setErrorMsg(err instanceof Error ? err.message : 'Delete failed');
       }
     } finally {
       if (mountedRef.current) setBusy(false);
@@ -914,6 +951,17 @@ export function SmdrInspectorView({
                   <span>Reprocess Eligible on This Page ({openIds.length})</span>
                 </button>
               )}
+              {canManageSmdr && errors.length > 0 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setDeleteTarget(errors)}
+                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[11px] font-medium whitespace-nowrap text-rose-700 dark:text-rose-300"
+                >
+                  <Trash2 aria-hidden="true" className="w-3 h-3" />
+                  <span>Delete Page ({errors.length})</span>
+                </button>
+              )}
             </div>
           </div>
           {pagination.pages > 1 && (
@@ -954,44 +1002,58 @@ export function SmdrInspectorView({
                           ? ` · Range ${err.import_start_date}..${err.import_end_date}`
                           : ''}
                       </div>
-                      {err.resolved ? (
-                        <span className="text-emerald-700 dark:text-emerald-400 font-medium">{resolvedLabel}</span>
-                      ) : canManageSmdr ? (
-                        isOverlapReview ? (
-                          <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
+                      <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
+                        {err.resolved ? (
+                          <span className="text-emerald-700 dark:text-emerald-400 font-medium">{resolvedLabel}</span>
+                        ) : canManageSmdr ? (
+                          isOverlapReview ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busy} onClick={() => setDecision({ item: err, post: true })}
+                                className="glass-btn-primary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
+                              >
+                                <Check aria-hidden="true" className="w-3 h-3" />
+                                <span>Accept Repeat Call</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy} onClick={() => setDecision({ item: err, post: false })}
+                                className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
+                              >
+                                <span>Dismiss Duplicate</span>
+                              </button>
+                            </>
+                          ) : err.error_code === 'MISSING_IMPORT_METADATA' && reprocessScopeMode === 'persisted' ? (
+                            <span>Select a year or date range to retry</span>
+                          ) : err.error_code === 'AMBIGUOUS_LINE_BREAK' ? (
+                            <span>Import a corrected copy to retry</span>
+                          ) : (
                             <button
                               type="button"
-                              disabled={busy} onClick={() => setDecision({ item: err, post: true })}
-                              className="glass-btn-primary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
-                            >
-                              <Check aria-hidden="true" className="w-3 h-3" />
-                              <span>Accept Repeat Call</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busy} onClick={() => setDecision({ item: err, post: false })}
+                              disabled={busy} onClick={() => handleReprocess([err.id])}
                               className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
                             >
-                              <span>Dismiss Duplicate</span>
+                              <RefreshCw aria-hidden="true" className="w-3 h-3" />
+                              <span>Reprocess</span>
                             </button>
-                          </div>
-                        ) : err.error_code === 'MISSING_IMPORT_METADATA' && reprocessScopeMode === 'persisted' ? (
-                          <span>Select a year or date range to retry</span>
-                        ) : err.error_code === 'AMBIGUOUS_LINE_BREAK' ? (
-                          <span>Import a corrected copy to retry</span>
+                          )
                         ) : (
+                          <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
+                        )}
+                        {canManageSmdr && (
                           <button
                             type="button"
-                            disabled={busy} onClick={() => handleReprocess([err.id])}
-                            className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium"
+                            disabled={busy}
+                            aria-label={`Delete quarantine record ${err.id}`}
+                            onClick={() => setDeleteTarget([err])}
+                            className="glass-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 rounded-[11px] font-medium text-rose-700 dark:text-rose-300"
                           >
-                            <RefreshCw aria-hidden="true" className="w-3 h-3" />
-                            <span>Reprocess</span>
+                            <Trash2 aria-hidden="true" className="w-3 h-3" />
+                            <span>Delete</span>
                           </button>
-                        )
-                      ) : (
-                        <span className="text-amber-700 dark:text-amber-300 font-medium">Open</span>
-                      )}
+                        )}
+                      </div>
                     </div>
                     <div className="text-slate-600 dark:text-slate-400">{err.error_message}</div>
                     {err.resolution_note && (
@@ -1327,6 +1389,51 @@ export function SmdrInspectorView({
             </div>
           </>
         )}
+      </Modal>
+      <Modal open={deleteTarget !== null} onClose={() => setDeleteTarget(null)}
+        ariaLabelledBy="quarantine-delete-title" panelClassName="p-5 space-y-4 text-sm [overflow-wrap:anywhere]">
+        {deleteTarget && (() => {
+          const isSingle = deleteTarget.length === 1;
+          const single = deleteTarget[0];
+          const openCount = deleteTarget.filter((item) => !item.resolved).length;
+          return (
+            <>
+              <h2 id="quarantine-delete-title" className="font-semibold">
+                {isSingle ? 'Delete quarantined SMDR record?' : `Delete ${deleteTarget.length} quarantined SMDR records?`}
+              </h2>
+              {isSingle ? (
+                <>
+                  <p className="[overflow-wrap:anywhere]">
+                    {single.pbx_name} · {single.error_code} · Capture #{single.raw_record_id} ({single.record_length} chars)
+                    {single.resolved ? ' · Resolved' : ' · Open'}
+                  </p>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">{single.error_message}</p>
+                </>
+              ) : (
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  Removes all {deleteTarget.length} quarantined records on this page ({openCount} open, {deleteTarget.length - openCount} resolved).
+                </p>
+              )}
+              <p className="text-xs">
+                This action cannot be undone. Unlinked raw captures are permanently removed and will not be replayed from disk spool. Any raw captures already linked to billed call records are preserved.
+              </p>
+              <div className="flex flex-wrap justify-end gap-2">
+                <button type="button" autoFocus className="glass-btn-secondary rounded-[11px] px-3 py-2"
+                  onClick={() => setDeleteTarget(null)}>Cancel</button>
+                <button type="button"
+                  className="rounded-[11px] bg-red-700 hover:bg-red-800 px-3 py-2 text-white font-semibold disabled:opacity-60"
+                  disabled={busy || !dataReady}
+                  onClick={() => {
+                    const targets = deleteTarget;
+                    setDeleteTarget(null);
+                    void handleDeleteQuarantine(targets);
+                  }}>
+                  {isSingle ? 'Delete record' : `Delete ${deleteTarget.length} records`}
+                </button>
+              </div>
+            </>
+          );
+        })()}
       </Modal>
     </div>
   );

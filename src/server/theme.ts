@@ -125,37 +125,36 @@ export function getUiThemeSettings(): UiThemeSettings {
 export function saveUiThemeSettings(
   partial: Partial<Omit<UiThemeSettings, 'updatedAt' | 'surfaceTheme' | 'surfacePalette'>>
 ): UiThemeSettings {
-  const current = getUiThemeSettings();
-  const next: Omit<UiThemeSettings, 'updatedAt' | 'surfaceTheme' | 'surfacePalette'> = {
-    designStyle: 'glass',
-    colorMode: partial.colorMode ?? current.colorMode,
-    glassBlurPx:
-      partial.glassBlurPx !== undefined && Number.isFinite(partial.glassBlurPx)
-        ? Math.min(32, Math.max(8, Math.round(partial.glassBlurPx)))
-        : current.glassBlurPx,
-    glassTintPct:
-      partial.glassTintPct !== undefined && Number.isFinite(partial.glassTintPct)
-        ? Math.min(92, Math.max(45, Math.round(partial.glassTintPct)))
-        : current.glassTintPct,
-    accentHue: partial.accentHue ?? current.accentHue,
-    phoneSoundEnabled: partial.phoneSoundEnabled ?? current.phoneSoundEnabled,
-  };
-
   const upsert = db.prepare(
     `INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
      WHERE system_settings.value IS NOT excluded.value`
   );
-  db.transaction(() => {
+  return db.transaction(() => {
+    const current = getUiThemeSettings();
+    const next: Omit<UiThemeSettings, 'updatedAt' | 'surfaceTheme' | 'surfacePalette'> = {
+      designStyle: 'glass',
+      colorMode: partial.colorMode ?? current.colorMode,
+      glassBlurPx:
+        partial.glassBlurPx !== undefined && Number.isFinite(partial.glassBlurPx)
+          ? Math.min(32, Math.max(8, Math.round(partial.glassBlurPx)))
+          : current.glassBlurPx,
+      glassTintPct:
+        partial.glassTintPct !== undefined && Number.isFinite(partial.glassTintPct)
+          ? Math.min(92, Math.max(45, Math.round(partial.glassTintPct)))
+          : current.glassTintPct,
+      accentHue: partial.accentHue ?? current.accentHue,
+      phoneSoundEnabled: partial.phoneSoundEnabled ?? current.phoneSoundEnabled,
+    };
+
     upsert.run('ui_design_style', next.designStyle);
     upsert.run('ui_color_mode', next.colorMode);
     upsert.run('ui_glass_blur', String(next.glassBlurPx));
     upsert.run('ui_glass_tint', String(next.glassTintPct));
     upsert.run('ui_accent_hue', next.accentHue);
     upsert.run('ui_phone_sound_enabled', next.phoneSoundEnabled ? '1' : '0');
+    return getUiThemeSettings();
   }).immediate();
-
-  return getUiThemeSettings();
 }
 
 // Store only the fields the user changed. All other fields follow workspace defaults.

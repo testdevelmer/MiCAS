@@ -779,6 +779,7 @@ export function AccountingTariffsView({
   const [simRounding, setSimRounding] = useState<'ceil' | 'proportional'>('ceil');
   const [simVat, setSimVat] = useState(true);
   const [simFreeBelow, setSimFreeBelow] = useState('0');
+  const [simRetry, setSimRetry] = useState(0);
 
   // New Tariff Plan form state
   const [showNewPlanForm, setShowNewPlanForm] = useState(false);
@@ -1083,6 +1084,75 @@ export function AccountingTariffsView({
       clearTimeout(timer);
     };
   }, [mode, tariffTab, clsHomeArea, clsInputMode, clsDialedNumber, accessCode, clsRetry, data?.areaCodes]);
+
+  // Sync Costing simulator calculations with the backend rating engine.
+  // Each response is matched to the exact serialized input payload so stale replies never render.
+  const simPlan = data ? (data.plans.find((p) => p.id === selectedPlanId) ?? data.plans[0] ?? null) : null;
+  const simRule = draftPatterns.find((rule) => rule.draftKey === simRuleKey);
+  const simTax = simRule?.tax_percent ?? simPlan?.tax_percent ?? 12;
+  const simFreeReason = freeReason(simRule, Boolean(simPlan?.local_calls_free));
+  const validSimulator =
+    Number.isInteger(simDuration) && simDuration >= 0 && simDuration <= 86400
+    && [simConnFee, simMinCharge, simInitCharge, simNextCharge, simFixedFee, simMarkup]
+      .every(value => value.trim() && Number.isSafeInteger(Math.round(Number(value) * 100)) && Number(value) >= 0)
+    && Number(simMarkup) <= 300
+    && [simInitInt, simNextInt].every(value => Number.isInteger(Number(value)) && Number(value) >= 1)
+    && simFreeBelow.trim() && Number.isInteger(Number(simFreeBelow)) && Number(simFreeBelow) >= 0;
+  const simRequest = useMemo(() => {
+    if (mode !== 'tariffs' || tariffTab !== 'sim' || !data || simFreeReason || !validSimulator) return null;
+    const body = JSON.stringify({
+      durationSec: simDuration,
+      initialChargePhp: Number(simInitCharge),
+      initialIntervalSec: Number(simInitInt),
+      subsequentChargePhp: Number(simNextCharge),
+      subsequentIntervalSec: Number(simNextInt),
+      connectionFeePhp: Number(simConnFee),
+      minimumChargePhp: Number(simMinCharge),
+      minDurationSec: Number(simFreeBelow),
+      subscriberMarkupPct: Number(simMarkup),
+      fixedFeePhp: Number(simFixedFee),
+      roundingMode: simRounding,
+      taxPercent: simVat && simTax > 0 ? simTax : 0,
+    });
+    return { body, retry: simRetry };
+  }, [
+    mode, tariffTab, data, simFreeReason, validSimulator,
+    simDuration, simInitCharge, simInitInt, simNextCharge, simNextInt,
+    simConnFee, simMinCharge, simFreeBelow, simMarkup, simFixedFee,
+    simRounding, simVat, simTax, simRetry,
+  ]);
+  const [checkedSimPreview, setCheckedSimPreview] = useState<{
+    request: typeof simRequest;
+    result?: ReturnType<typeof calculateChargeFromRule>;
+    error?: string;
+  }>();
+  const currentSimPreview = checkedSimPreview?.request === simRequest ? checkedSimPreview : undefined;
+  const simError = currentSimPreview?.error ?? '';
+  const simLoading = Boolean(simRequest && !currentSimPreview);
+  useEffect(() => {
+    if (!simRequest) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(async () => {
+      try {
+        const result = await apiFetch<ReturnType<typeof calculateChargeFromRule>>('/api/v1/rating/preview', {
+          method: 'POST', body: simRequest.body, signal,
+        });
+        if (!signal.aborted) setCheckedSimPreview({ request: simRequest, result });
+      } catch (err) {
+        if (!signal.aborted) {
+          setCheckedSimPreview({
+            request: simRequest,
+            error: err instanceof Error ? err.message : 'Server rating preview unavailable.',
+          });
+        }
+      }
+    }, 80);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [simRequest]);
 
   // Hydrate costing simulator if preset is provided
   useEffect(() => {
@@ -1514,32 +1584,10 @@ export function AccountingTariffsView({
     error={errorMsg} onRetry={() => { setErrorMsg(''); void loadData(); }} />;
 
   const selectedPlan = data.plans.find((p) => p.id === selectedPlanId) ?? data.plans[0] ?? null;
-  // Use the same centavo arithmetic as live rating. There is no request that
-  // can return a previous simulation after the operator edits the fields.
-  const simRule = draftPatterns.find((rule) => rule.draftKey === simRuleKey);
-  const simTax = simRule?.tax_percent ?? selectedPlan?.tax_percent ?? 12;
-  const simFreeReason = freeReason(simRule, Boolean(selectedPlan?.local_calls_free));
-  const validSimulator = [simConnFee, simMinCharge, simInitCharge, simNextCharge, simFixedFee, simMarkup]
-    .every(value => value.trim() && Number.isSafeInteger(Math.round(Number(value) * 100)) && Number(value) >= 0)
-    && Number(simMarkup) <= 300 && [simInitInt, simNextInt].every(value => Number.isInteger(Number(value)) && Number(value) >= 1)
-    && simFreeBelow.trim() && Number.isInteger(Number(simFreeBelow)) && Number(simFreeBelow) >= 0;
   const simResult = tariffTab !== 'sim' ? null : simFreeReason ? {
     baseCostCentavos: 0, subscriberChargeCentavos: 0, taxCentavos: 0,
-    traceSteps: [[simFreeReason, formatPhp(0)]],
-  } : validSimulator ? calculateChargeFromRule({
-    durationSec: simDuration,
-    connectionFeeCentavos: phpToCentavos(Number(simConnFee)),
-    minimumChargeCentavos: phpToCentavos(Number(simMinCharge)),
-    initialChargeCentavos: phpToCentavos(Number(simInitCharge)),
-    initialIntervalSec: Number(simInitInt),
-    subsequentChargeCentavos: phpToCentavos(Number(simNextCharge)),
-    subsequentIntervalSec: Number(simNextInt),
-    minDurationSec: Number(simFreeBelow),
-    subscriberMarkupPct: Number(simMarkup),
-    fixedFeeCentavos: phpToCentavos(Number(simFixedFee)),
-    roundingMode: simRounding,
-    taxPercent: simVat ? simTax : 0,
-  }) : null;
+    traceSteps: [[simFreeReason, formatPhp(0)] as [string, string]],
+  } : currentSimPreview?.result ?? null;
   const planVersions = selectedPlan ? data.versions.filter((v) => v.tariff_plan_id === selectedPlan.id) : [];
   const activeVersion = selectedPlan
     ? planVersions.find((v) => v.is_active && v.status !== 'draft') ?? null
@@ -3261,17 +3309,6 @@ export function AccountingTariffsView({
                             );
                           })}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            applyDraftRuleToSimulator(selectedDraftRule);
-                            setTariffTab('sim');
-                          }}
-                          className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[11px] text-xs font-medium whitespace-nowrap"
-                        >
-                          <Play aria-hidden="true" className="w-3 h-3" />
-                          <span>Try in simulator</span>
-                        </button>
                       </div>
                     </div>
 
@@ -3512,16 +3549,29 @@ export function AccountingTariffsView({
                             : 'What different call lengths cost and bill under this tariff'}
                         </p>
                       </div>
-                      {canManageTariffs && (
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <button
                           type="button"
-                          onClick={() => setShowSaveTariffModal(true)}
-                          className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-semibold whitespace-nowrap shrink-0"
+                          onClick={() => {
+                            applyDraftRuleToSimulator(selectedDraftRule);
+                            setTariffTab('sim');
+                          }}
+                          className="glass-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[11px] text-xs font-medium whitespace-nowrap"
                         >
-                          <Check aria-hidden="true" className="w-3.5 h-3.5" />
-                          <span>Save tariff changes</span>
+                          <Play aria-hidden="true" className="w-3 h-3" />
+                          <span>Try in simulator</span>
                         </button>
-                      )}
+                        {canManageTariffs && (
+                          <button
+                            type="button"
+                            onClick={() => setShowSaveTariffModal(true)}
+                            className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] text-xs font-semibold whitespace-nowrap shrink-0"
+                          >
+                            <Check aria-hidden="true" className="w-3.5 h-3.5" />
+                            <span>Save tariff changes</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex min-w-0 flex-col justify-between gap-4 pb-4">
@@ -4438,9 +4488,29 @@ export function AccountingTariffsView({
                 </div>
 
                 <div className="p-4 space-y-4 text-xs flex-1">
-                  {!simResult && (
+                  {!simFreeReason && !validSimulator && (
                     <p role="alert" className="text-red-700 dark:text-red-300">
                       Enter nonnegative charges, a markup from 0 to 300%, and whole seconds. Intervals must be at least one second.
+                    </p>
+                  )}
+                  {!simFreeReason && validSimulator && simError && (
+                    <div
+                      role="alert"
+                      className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-[12px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200"
+                    >
+                      <span>{simError}</span>
+                      <button
+                        type="button"
+                        onClick={() => setSimRetry((n) => n + 1)}
+                        className="glass-btn-secondary px-2.5 py-1 rounded-[9px] text-xs font-medium shrink-0"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+                  {!simFreeReason && validSimulator && simLoading && (
+                    <p className="text-slate-600 dark:text-slate-400" role="status">
+                      Calculating with server rating engine…
                     </p>
                   )}
                   {simResult && (

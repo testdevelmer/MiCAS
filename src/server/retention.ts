@@ -573,7 +573,7 @@ export function runDataRetention(options?: {
     let archiveSizeBytes = 0;
 
     if (policy.archiveBeforePurge && totalRows > 0) {
-      fs.mkdirSync(ARCHIVES_DIR, { recursive: true });
+      fs.mkdirSync(ARCHIVES_DIR, { recursive: true, mode: 0o700 });
       const stamp = executedAt.replace(/[:.]/g, '-');
       archiveFileName = `smdr-archive-${stamp}-${randomUUID()}.json.gz`;
       const destPath = path.resolve(ARCHIVES_DIR, archiveFileName);

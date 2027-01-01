@@ -86,14 +86,71 @@ function assertValidPbxId(pbxId: number): void {
   }
 }
 
+const SPOOL_DATA_FILE_RE = /^pbx_\d+(?:\.\d{8}T\d{6}\.\d+)?\.(?:spool|acks)$/;
+
 function resolveSpoolFile(fileName: string): string {
-  fs.mkdirSync(SPOOL_DIR, { recursive: true });
+  fs.mkdirSync(SPOOL_DIR, { recursive: true, mode: 0o700 });
   const cleanName = path.basename(fileName);
   const fullPath = path.resolve(SPOOL_DIR, cleanName);
   if (!fullPath.startsWith(SPOOL_DIR + path.sep)) {
     throw new Error(`Invalid spool file path: ${fileName}`);
   }
   return fullPath;
+}
+
+/**
+ * Tightens permissions on the SMDR spool directory (0o700) and any
+ * pre-existing regular `pbx_*.spool` / `pbx_*.acks` files (0o600).
+ * Skips symlinks and unrelated entries; non-fatal on read-only or restricted mounts.
+ */
+export function hardenSpoolPermissions(): { dirHardened: boolean; filesHardened: number; errors: number } {
+  let dirHardened = false;
+  let filesHardened = 0;
+  let errors = 0;
+
+  try {
+    fs.mkdirSync(SPOOL_DIR, { recursive: true, mode: 0o700 });
+    const dirStat = fs.lstatSync(SPOOL_DIR);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+      return { dirHardened: false, filesHardened: 0, errors: 1 };
+    }
+    if ((dirStat.mode & 0o777) !== 0o700) {
+      fs.chmodSync(SPOOL_DIR, 0o700);
+      dirHardened = true;
+    }
+  } catch (err) {
+    errors += 1;
+    console.warn('[SMDR] Unable to tighten spool directory permissions:', err instanceof Error ? err.message : String(err));
+    return { dirHardened, filesHardened, errors };
+  }
+
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(SPOOL_DIR);
+  } catch (err) {
+    errors += 1;
+    console.warn('[SMDR] Unable to read spool directory for permission hardening:', err instanceof Error ? err.message : String(err));
+    return { dirHardened, filesHardened, errors };
+  }
+
+  for (const name of entries) {
+    if (!SPOOL_DATA_FILE_RE.test(name)) continue;
+    const fullPath = path.resolve(SPOOL_DIR, name);
+    if (!fullPath.startsWith(SPOOL_DIR + path.sep)) continue;
+    try {
+      const stat = fs.lstatSync(fullPath);
+      if (!stat.isFile() || stat.isSymbolicLink()) continue;
+      if ((stat.mode & 0o777) !== 0o600) {
+        fs.chmodSync(fullPath, 0o600);
+        filesHardened += 1;
+      }
+    } catch (err) {
+      errors += 1;
+      console.warn(`[SMDR] Unable to tighten permissions on ${name}:`, err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return { dirHardened, filesHardened, errors };
 }
 
 function activeSpoolFileName(pbxId: number): string {

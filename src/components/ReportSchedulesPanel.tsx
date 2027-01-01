@@ -386,7 +386,7 @@ export function ReportSchedulesPanel({
           <div className="flex flex-wrap gap-3 items-center justify-between @min-[450px]:col-span-2">
             <p aria-live="polite" className="flex-1 min-w-32">{settings ? scope(settings.siteId, settings.departmentId) :
               preset === 'current' ? 'A valid preview is required.' : 'Choose an available saved report.'}</p>
-            <button type="submit" className={primary} disabled={!settings || missingScope || needsReview || changedAfterSave || name.trim().length < 2}>
+            <button type="submit" className={primary} disabled={!settings || missingScope || needsReview || changedAfterSave || name.trim().length < 2 || !newRecipients.trim()}>
               {busy === 0 ? 'Saving…' : unconfirmed && !changedAfterSave ? 'Retry save' : 'Save schedule'}
             </button>
           </div>
@@ -466,7 +466,7 @@ export function ReportSchedulesPanel({
               </div>
             </div>}
             <div className="flex gap-2 flex-wrap">
-              <button type="submit" className={primary} disabled={waiting || editing.revision !== s.revision}>Save recipients</button>
+              <button type="submit" className={primary} disabled={waiting || editing.revision !== s.revision || !editing.draft.trim()}>Save recipients</button>
               <button type="button" className={button} disabled={busy !== undefined} onClick={closeRecipients}>Cancel</button>
             </div>
           </form>}

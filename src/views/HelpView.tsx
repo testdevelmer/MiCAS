@@ -294,7 +294,7 @@ const MODULE_GUIDE: Array<{
       'Choose Add country / IDD profile in the Tariff by call classification header, pick a country template (or custom prefix/regex), set the profile name, cost per minute, and markup %, then click Add. Select any IDD row to fine-tune its rules or click Save tariff changes to save a version.',
       'In Version history, select Review draft. Save any edits with Update draft, check the net change including VAT and private trunk credits, then choose Publish draft. A different start date creates a separate version.',
       'Preview how draft rate edits impact historical open-period calls before publishing a new version. The bulk re-rate button names the newest open month and applies across all plans. If a save succeeds but reloading fails, choose Refresh tariff plans to fetch saved data without repeating the change. Which published version counts as “today” follows the controller’s site timezone, then enterprise timezone (fallback Asia/Manila).',
-      'Test Philippine number classification (16-case verification suite) and click Try in simulator to jump to Costing Simulator without discarding unsaved rate edits. Scrollable classification, preview, and area code tables can be focused with Tab and scrolled via keyboard.',
+      'Test Philippine number classification (16-case verification suite). In Price preview, click Try in simulator (beside Save tariff changes) to jump to Costing Simulator without discarding unsaved rate edits; the simulator validates and calculates charges via the server rating engine. Scrollable classification, preview, and area code tables can be focused with Tab and scrolled via keyboard.',
     ],
   },
   {
@@ -371,7 +371,7 @@ const MODULE_GUIDE: Array<{
     tab: 'inspector',
     title: 'SMDR Inspector',
     icon: Terminal,
-    roles: 'View: Users with organization-wide access · Import & Reprocess Quarantine: Super Admin & System Admin',
+    roles: 'View: Users with organization-wide access · Import, Reprocess & Delete Quarantine: Super Admin & System Admin',
     subTabs: ['Live Verification', 'Raw vs Parsed', 'Quarantine', 'Import Capture', 'Field Offset Map'],
     description:
       'Low-level fixed-width SMDR diagnostic workbench for inspecting raw ASCII records, byte offsets, live TCP stream lines, and malformed record recovery.',
@@ -379,7 +379,7 @@ const MODULE_GUIDE: Array<{
       'Select a site in the header to limit captures, quarantine records and import destinations. The discrepancy audit always covers all sites and lists Pending SMDR captures left on disk for manual review.',
       'Use Live Verification during a test call to compare the raw TCP capture with its stored parser result and check the controller connection state. Updates refresh every 2 seconds with Pause/Resume controls and automatic retry on transient connection errors.',
       'In Raw vs Parsed, focus a field name with Tab or point to a row to highlight its bytes. The ruler starts at 1. The Field Offset Map uses zero-based offsets and excludes the end position.',
-      'Review records in Quarantine. Select Auto-Detect or a specific profile to retry eligible rows on the page. Year and date overrides apply only to historical imports.',
+      'Review records in Quarantine. Select Auto-Detect or a specific profile to retry eligible rows on the page. Year and date overrides apply only to historical imports. Administrators can also delete individual records or clear the current page permanently; unlinked raw captures are removed without triggering spool replay while captures linked to billed calls are preserved.',
       'In Import Capture, choose the destination PBX and year context before uploading a file (up to 5 MiB) or pasting records, keeping leading spaces intact. Upload File starts processing as soon as you select a file.',
     ],
   },

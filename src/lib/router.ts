@@ -234,9 +234,9 @@ export function parseRouteHash(rawHash: string): RouteState | null {
   const report = params.get('reportType');
   if (report && /^[a-z_]{1,64}$/.test(report)) calls.reportType = report;
   const trunk = params.get('trunkKey');
-  if (trunk && /^(NONE|TG:[1-9]\d*|ID:.+)$/.test(trunk)) calls.trunkKey = trunk;
+  if (trunk && /^(NONE|TG:[1-9]\d*|ID:\S.*)$/.test(trunk)) calls.trunkKey = trunk;
   const primary = params.get('primaryTrunkKey');
-  if (report === 'trunk_concurrency' && primary && /^(NONE|TG:[1-9]\d*|ID:.+)$/.test(primary)) calls.primaryTrunkKey = primary;
+  if (report === 'trunk_concurrency' && primary && /^(NONE|TG:[1-9]\d*|ID:\S.*)$/.test(primary)) calls.primaryTrunkKey = primary;
   const tab = params.get('tab');
   if (tab === 'overview' || tab === 'timeline' || tab === 'accounting' || tab === 'raw' || tab === 'fields') calls.defaultDrawerTab = tab;
   const exceptionPbx = integer(params.get('exceptionPbx'));

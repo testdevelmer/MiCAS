@@ -67,6 +67,11 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
   const [exportError, setExportError] = useState('');
   const listRequest = useRef<AbortController | null>(null);
   const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search), 250);
@@ -147,12 +152,13 @@ export function AuditLogsView({ currentUsername }: AuditLogsViewProps) {
       const stamp = localIsoDate();
       await apiDownload(`/api/v1/audit-logs/export?${qs}`, `smdr-audit-logs-${stamp}.csv`);
     } catch (err) {
+      if (!mountedRef.current) return;
       const message = err instanceof Error ? err.message : 'Unable to download CSV.';
       setExportError(exportSeq === loadSeqRef.current
         ? `CSV export failed. ${message}`
         : `Earlier CSV export failed. ${message} Check your filters before exporting again.`);
     } finally {
-      setExporting(false);
+      if (mountedRef.current) setExporting(false);
     }
   }
 
