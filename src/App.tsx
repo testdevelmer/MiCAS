@@ -254,12 +254,6 @@ function AppShell() {
   callsRouteQueryRef.current = callsRouteQuery;
   activeTabRef.current = activeTab;
   activeSubTabRef.current = activeSubTab;
-  const [simulatorPreset, setSimulatorPreset] = useState<{
-    dialedNumber?: string;
-    durationSec?: number;
-    tariffPlanId?: number;
-    direction?: string;
-  } | null>(null);
   const [siteFilter, setSiteFilter] = useState<string>(() => readStoredSiteFilter());
   siteFilterRef.current = siteFilter;
   const [siteListStatus, setSiteListStatus] = useState<'loading' | 'ready' | 'failed' | 'retrying'>('loading');
@@ -327,7 +321,6 @@ function AppShell() {
     setCallsRouteQuery(null);
     setCallFilterPreset(null);
     pushedCallDrawerRef.current = false;
-    setSimulatorPreset(null);
     setAlertBadge(null);
     setChangePasswordOpen(false);
     setMobileNavOpen(false);
@@ -1051,8 +1044,6 @@ function AppShell() {
                 userRole={user.role}
                 routeTab={activeSubTab}
                 onRouteTabChange={handleModuleSubTabChange}
-                simulatorPreset={simulatorPreset}
-                onClearSimulatorPreset={() => setSimulatorPreset(null)}
               />
             )}
             {activeTab === 'pbx' && (

@@ -4,6 +4,19 @@ export function fmtPhpCentavos(centavos: number): string {
   return `₱${(centavos / 100).toFixed(2)}`;
 }
 
+// Check the longest HHHH:MM:SS record, rounded up, with room for the
+// highest configurable markup (300%) and VAT (50%) even after a bulk edit.
+export function safeTariffAmounts(rule: Pick<Parameters<typeof calculateChargeFromRule>[0],
+  'initialChargeCentavos' | 'initialIntervalSec' | 'subsequentChargeCentavos' | 'subsequentIntervalSec' |
+  'connectionFeeCentavos' | 'minimumChargeCentavos' | 'fixedFeeCentavos'>): boolean {
+  const remaining = Math.max(0, 10_000 * 3600 - 1 - rule.initialIntervalSec);
+  const intervals = Math.ceil(remaining / rule.subsequentIntervalSec);
+  const cost = Math.max(rule.minimumChargeCentavos ?? 0,
+    rule.connectionFeeCentavos + rule.initialChargeCentavos + intervals * rule.subsequentChargeCentavos);
+  const subtotal = cost * 4 + (rule.fixedFeeCentavos ?? 0);
+  return Number.isSafeInteger(subtotal + Math.ceil(subtotal / 2));
+}
+
 export function calculateChargeFromRule(params: {
   durationSec: number;
   initialChargeCentavos: number;

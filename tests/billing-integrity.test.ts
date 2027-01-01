@@ -1020,6 +1020,27 @@ it('counts open rated calls by date and by period link within the viewer scope',
 const mobileRule = { rateName: 'Mobile', callType: 'MOBILE', pattern: '^09', initialChargePhp: 5,
   initialIntervalSec: 60, subsequentChargePhp: 5, subsequentIntervalSec: 60 };
 
+it('rejects unsafe centavo amounts and totals across previews and tariff writes', async () => {
+  const preview = (values: object) => fetch(base + '/rating/preview', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + admin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...mobileRule, durationSec: 135, ...values }),
+  });
+  expect((await preview({ durationSec: 1.5 })).status).toBe(400);
+  expect((await preview({ fixedFeePhp: 1e308 })).status).toBe(400);
+  expect((await preview({ durationSec: 86400, subsequentIntervalSec: 1, subsequentChargePhp: 2e9 })).status).toBe(400);
+  const valid = await preview({ initialChargePhp: 1.005, durationSec: 60 });
+  expect((await valid.json()).baseCostCentavos).toBe(101);
+  const draft = { ...proposedVersion('2026-03-01'), status: 'draft' };
+  const { versionId } = await saveVersion(draft);
+  const id = db.prepare('SELECT id FROM digit_patterns WHERE rate_version_id=?').pluck().get(versionId);
+  expect((await tariffWrite('POST', 'patterns', { ...mobileRule, rateVersionId: versionId, initialChargePhp: 1e308 })).status).toBe(400);
+  expect((await tariffWrite('PUT', 'patterns/' + id, { minimumChargePhp: 1e308 })).status).toBe(400);
+  expect((await tariffWrite('PUT', 'patterns/' + id, { subsequentChargePhp: 2e9, subsequentIntervalSec: 1 })).status).toBe(400);
+  const excessive = { ...draft.patterns[0], subsequentChargeCentavos: 2e11, subsequentIntervalSec: 1 };
+  expect((await tariffWrite('POST', 'versions', { ...draft, patterns: [excessive] })).status).toBe(400);
+  expect(db.prepare('SELECT subsequent_charge_centavos FROM digit_patterns WHERE id=?').pluck().get(id)).toBe(500);
+});
+
 it.each(['published', 'draft version', 'draft pattern'])('retains billing evidence for a %s through all rule mutations', async kind => {
   const payload = { ...proposedVersion('2026-03-01'), status: kind === 'published' ? 'published' : 'draft' };
   const { versionId } = await saveVersion(payload);

@@ -10,6 +10,7 @@ import { alertDestinationSql, callRuleCountsSql, repeatedDestinationsSql } from 
 import { accountCenterSql, accountCodeJoinSql, callAttributionSql, callDestinationSql, callIsOpenSql, callExtExpr, effectiveEmpIdSql, effectiveEmpNameSql, resolvedExtSql, syncExtensionCallsSql } from './call-attribution.ts';
 import { parseDelimitedRows } from './delimited.ts';
 import { escapeCsvCell } from '../lib/csv.ts';
+import { safeTariffAmounts } from '../lib/charge.ts';
 import { phpToCentavos } from '../lib/money.ts';
 import { isSafeRegexPattern } from './regex-safety.ts';
 export { isSafeRegexPattern };
@@ -2488,18 +2489,21 @@ apiRouter.post('/classification/batch-test', requireAuth, (req, res) => {
 });
 
 // Interactive Costing Simulator & Re-Rating
+const tariffAmountPhp = z.number().min(0).refine(value => Number.isSafeInteger(phpToCentavos(value)));
+const excessiveTariff = 'Charges are too large to calculate safely in centavos. Reduce the rate or increase the interval.';
+
 apiRouter.post('/rating/preview', requireAuth, (req, res) => {
   const schema = z.object({
-    durationSec: z.number().min(0).max(86400),
-    initialChargePhp: z.number().min(0),
+    durationSec: z.number().int().min(0).max(86400),
+    initialChargePhp: tariffAmountPhp,
     initialIntervalSec: z.number().int().min(1),
-    subsequentChargePhp: z.number().min(0),
+    subsequentChargePhp: tariffAmountPhp,
     subsequentIntervalSec: z.number().int().min(1),
-    connectionFeePhp: z.number().min(0).default(0),
-    minimumChargePhp: z.number().min(0).default(0),
+    connectionFeePhp: tariffAmountPhp.default(0),
+    minimumChargePhp: tariffAmountPhp.default(0),
     minDurationSec: z.number().int().min(0).default(0),
     subscriberMarkupPct: z.number().min(0).max(500).default(15),
-    fixedFeePhp: z.number().min(0).default(0),
+    fixedFeePhp: tariffAmountPhp.default(0),
     roundingMode: z.enum(['ceil', 'proportional']).default('ceil'),
     taxPercent: z.number().min(0).max(50).default(12),
   });
@@ -2523,6 +2527,10 @@ apiRouter.post('/rating/preview', requireAuth, (req, res) => {
     roundingMode: d.roundingMode,
     taxPercent: d.taxPercent,
   });
+  if (!Number.isSafeInteger(result.subscriberChargeCentavos + result.taxCentavos)) {
+    res.status(400).json({ error: excessiveTariff });
+    return;
+  }
   res.json(result);
 });
 
@@ -4168,15 +4176,15 @@ apiRouter.post('/tariffs/patterns', requireAuth, requireRole('Billing Administra
     callType: z.enum(['LOCAL', 'NDD', 'MOBILE', 'IDD', 'TOLL_FREE']),
     pattern: z.string().trim().min(1).max(60),
     priority: z.number().int().min(1).max(999).default(25),
-    initialChargePhp: z.number().min(0),
+    initialChargePhp: tariffAmountPhp,
     initialIntervalSec: z.number().int().min(1),
-    subsequentChargePhp: z.number().min(0),
+    subsequentChargePhp: tariffAmountPhp,
     subsequentIntervalSec: z.number().int().min(1),
-    connectionFeePhp: z.number().min(0).default(0),
-    minimumChargePhp: z.number().min(0).default(0),
+    connectionFeePhp: tariffAmountPhp.default(0),
+    minimumChargePhp: tariffAmountPhp.default(0),
     minDurationSec: z.number().int().min(0).default(0),
     subscriberMarkupPct: z.number().min(0).max(300).default(15),
-    fixedFeePhp: z.number().min(0).default(0),
+    fixedFeePhp: tariffAmountPhp.default(0),
     roundingMode: z.enum(['ceil', 'proportional']).default('ceil'),
     taxPercent: z.number().min(0).max(50).default(12),
     enabled: z.boolean().default(true),
@@ -4187,6 +4195,19 @@ apiRouter.post('/tariffs/patterns', requireAuth, requireRole('Billing Administra
     return;
   }
   const d = parsed.data;
+  const amounts = {
+    initialChargeCentavos: phpToCentavos(d.initialChargePhp),
+    initialIntervalSec: d.initialIntervalSec,
+    subsequentChargeCentavos: phpToCentavos(d.subsequentChargePhp),
+    subsequentIntervalSec: d.subsequentIntervalSec,
+    connectionFeeCentavos: phpToCentavos(d.connectionFeePhp),
+    minimumChargeCentavos: phpToCentavos(d.minimumChargePhp),
+    fixedFeeCentavos: phpToCentavos(d.fixedFeePhp),
+  };
+  if (!safeTariffAmounts(amounts)) {
+    res.status(400).json({ error: excessiveTariff });
+    return;
+  }
   const cleanPattern = d.pattern.trim();
   const regexCheck = isSafeRegexPattern(cleanPattern);
   if (!regexCheck.ok) {
@@ -4210,15 +4231,15 @@ apiRouter.post('/tariffs/patterns', requireAuth, requireRole('Billing Administra
         d.callType,
         cleanPattern,
         d.priority,
-        phpToCentavos(d.initialChargePhp),
-        d.initialIntervalSec,
-        phpToCentavos(d.subsequentChargePhp),
-        d.subsequentIntervalSec,
-        phpToCentavos(d.connectionFeePhp),
-        phpToCentavos(d.minimumChargePhp),
+        amounts.initialChargeCentavos,
+        amounts.initialIntervalSec,
+        amounts.subsequentChargeCentavos,
+        amounts.subsequentIntervalSec,
+        amounts.connectionFeeCentavos,
+        amounts.minimumChargeCentavos,
         d.minDurationSec,
         d.subscriberMarkupPct,
-        phpToCentavos(d.fixedFeePhp),
+        amounts.fixedFeeCentavos,
         d.roundingMode,
         d.taxPercent,
         d.enabled ? 1 : 0
@@ -4241,15 +4262,15 @@ apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Adminis
     callType: z.enum(['LOCAL', 'NDD', 'MOBILE', 'IDD', 'TOLL_FREE']).optional(),
     pattern: z.string().trim().min(1).max(60).optional(),
     priority: z.number().int().min(1).max(999).optional(),
-    initialChargePhp: z.number().min(0).optional(),
+    initialChargePhp: tariffAmountPhp.optional(),
     initialIntervalSec: z.number().int().min(1).optional(),
-    subsequentChargePhp: z.number().min(0).optional(),
+    subsequentChargePhp: tariffAmountPhp.optional(),
     subsequentIntervalSec: z.number().int().min(1).optional(),
-    connectionFeePhp: z.number().min(0).optional(),
-    minimumChargePhp: z.number().min(0).optional(),
+    connectionFeePhp: tariffAmountPhp.optional(),
+    minimumChargePhp: tariffAmountPhp.optional(),
     minDurationSec: z.number().int().min(0).optional(),
     subscriberMarkupPct: z.number().min(0).max(300).optional(),
-    fixedFeePhp: z.number().min(0).optional(),
+    fixedFeePhp: tariffAmountPhp.optional(),
     roundingMode: z.enum(['ceil', 'proportional']).optional(),
     taxPercent: z.number().min(0).max(50).optional(),
     enabled: z.boolean().optional(),
@@ -4296,6 +4317,16 @@ apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Adminis
   const conflict = db.transaction(() => {
     const blocked = draftWriteError(existing.rate_version_id);
     if (blocked) return blocked;
+    const amounts = {
+      initialChargeCentavos: d.initialChargePhp !== undefined ? phpToCentavos(d.initialChargePhp) : existing.initial_charge_centavos,
+      initialIntervalSec: d.initialIntervalSec ?? existing.initial_interval_sec,
+      subsequentChargeCentavos: d.subsequentChargePhp !== undefined ? phpToCentavos(d.subsequentChargePhp) : existing.subsequent_charge_centavos,
+      subsequentIntervalSec: d.subsequentIntervalSec ?? existing.subsequent_interval_sec,
+      connectionFeeCentavos: d.connectionFeePhp !== undefined ? phpToCentavos(d.connectionFeePhp) : existing.connection_fee_centavos,
+      minimumChargeCentavos: d.minimumChargePhp !== undefined ? phpToCentavos(d.minimumChargePhp) : (existing.minimum_charge_centavos ?? 0),
+      fixedFeeCentavos: d.fixedFeePhp !== undefined ? phpToCentavos(d.fixedFeePhp) : (existing.fixed_fee_centavos ?? 0),
+    };
+    if (!safeTariffAmounts(amounts)) return { status: 400, error: excessiveTariff };
     db.prepare(
       `UPDATE digit_patterns
        SET rate_name = ?, call_type = ?, pattern = ?, priority = ?,
@@ -4309,15 +4340,15 @@ apiRouter.put('/tariffs/patterns/:id', requireAuth, requireRole('Billing Adminis
       d.callType ?? existing.call_type,
       d.pattern?.trim() ?? existing.pattern,
       d.priority ?? existing.priority,
-      d.initialChargePhp !== undefined ? phpToCentavos(d.initialChargePhp) : existing.initial_charge_centavos,
-      d.initialIntervalSec ?? existing.initial_interval_sec,
-      d.subsequentChargePhp !== undefined ? phpToCentavos(d.subsequentChargePhp) : existing.subsequent_charge_centavos,
-      d.subsequentIntervalSec ?? existing.subsequent_interval_sec,
-      d.connectionFeePhp !== undefined ? phpToCentavos(d.connectionFeePhp) : existing.connection_fee_centavos,
-      d.minimumChargePhp !== undefined ? phpToCentavos(d.minimumChargePhp) : (existing.minimum_charge_centavos ?? 0),
+      amounts.initialChargeCentavos,
+      amounts.initialIntervalSec,
+      amounts.subsequentChargeCentavos,
+      amounts.subsequentIntervalSec,
+      amounts.connectionFeeCentavos,
+      amounts.minimumChargeCentavos,
       d.minDurationSec ?? existing.min_duration_sec,
       d.subscriberMarkupPct ?? existing.subscriber_markup_pct,
-      d.fixedFeePhp !== undefined ? phpToCentavos(d.fixedFeePhp) : (existing.fixed_fee_centavos ?? 0),
+      amounts.fixedFeeCentavos,
       d.roundingMode ?? existing.rounding_mode,
       d.taxPercent ?? existing.tax_percent,
       d.enabled !== undefined ? (d.enabled ? 1 : 0) : existing.enabled,
@@ -4364,7 +4395,7 @@ const draftPatternInputSchema = z.object({
   roundingMode: z.enum(['ceil', 'proportional']).default('ceil'),
   taxPercent: z.number().min(0).max(50).default(12),
   enabled: z.boolean().default(true),
-});
+}).refine(safeTariffAmounts, { message: excessiveTariff });
 
 function enforcePrivateTieTrunkFree(callId: number, durationSec = 0, peer: string | null = null): boolean {
   const classified = db.prepare(`UPDATE logical_calls
@@ -4432,7 +4463,7 @@ apiRouter.post('/tariffs/impact-preview', requireAuth, (req, res) => {
   });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid tariff impact preview request' });
+    res.status(400).json({ error: parsed.error.issues.some(issue => issue.message === excessiveTariff) ? excessiveTariff : 'Invalid tariff impact preview request' });
     return;
   }
   const { tariffPlanId, effectiveFrom, patterns } = parsed.data;
@@ -4668,7 +4699,7 @@ apiRouter.post('/tariffs/versions', requireAuth, requireRole('Billing Administra
   });
   const parsed = schema.safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid tariff version payload' });
+    res.status(400).json({ error: parsed.error.issues.some(issue => issue.message === excessiveTariff) ? excessiveTariff : 'Invalid tariff version payload' });
     return;
   }
 

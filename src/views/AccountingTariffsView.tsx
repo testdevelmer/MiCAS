@@ -1,7 +1,7 @@
 import { WorkspaceFeedback } from '../components/ui/WorkspaceFeedback.tsx';
 import { ViewState } from '../components/ui/ViewState.tsx';
 import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
-import { calculateChargeFromRule } from '../lib/charge.ts';
+import { calculateChargeFromRule, safeTariffAmounts } from '../lib/charge.ts';
 import { phpToCentavos } from '../lib/money.ts';
 import {
   Check,
@@ -629,19 +629,6 @@ function DraftNumberInput({
 export interface AccountingTariffsViewProps {
   mode: 'accounting' | 'tariffs';
   userRole?: UserRole;
-  simulatorPreset?: {
-    dialedNumber?: string;
-    durationSec?: number;
-    tariffPlanId?: number;
-    direction?: string;
-  } | null;
-  onClearSimulatorPreset?: () => void;
-  onOpenSimulator?: (preset: {
-    dialedNumber?: string;
-    durationSec?: number;
-    tariffPlanId?: number;
-    direction?: string;
-  }) => void;
   routeTab?: string;
   onRouteTabChange?: (tab: string) => void;
   onNavigateCalls?: (preset: CallFilterPreset) => void;
@@ -652,9 +639,6 @@ export function AccountingTariffsView({
   userRole,
   routeTab,
   onRouteTabChange,
-  simulatorPreset,
-  onClearSimulatorPreset,
-  onOpenSimulator: _onOpenSimulator,
   onNavigateCalls,
 }: AccountingTariffsViewProps) {
   const canManageTariffs = !userRole || userRole === 'Super Administrator' || userRole === 'Billing Administrator';
@@ -766,7 +750,9 @@ export function AccountingTariffsView({
   const [applyingMarkup, setApplyingMarkup] = useState(false);
 
   // Costing simulator sub-tab state
-  const [simRuleKey, setSimRuleKey] = useState('');
+  // Keep a snapshot with the editable simulator inputs. Tax must not change
+  // independently when a different tab edits the underlying tariff.
+  const [simSource, setSimSource] = useState<DraftTariffRule>();
   const [simDuration, setSimDuration] = useState(135);
   const [simConnFee, setSimConnFee] = useState('0.00');
   const [simMinCharge, setSimMinCharge] = useState('0.00');
@@ -810,7 +796,7 @@ export function AccountingTariffsView({
   const [trendsVersion, setTrendsVersion] = useState(0);
 
   function applyDraftRuleToSimulator(rule: DraftTariffRule) {
-    setSimRuleKey(rule.draftKey);
+    setSimSource(rule);
     setSimConnFee((rule.connection_fee_centavos / 100).toFixed(2));
     setSimMinCharge((rule.minimum_charge_centavos / 100).toFixed(2));
     setSimInitCharge((rule.initial_charge_centavos / 100).toFixed(2));
@@ -834,7 +820,7 @@ export function AccountingTariffsView({
   function hydrateDraftFromVersion(res: TariffData, planId: number | null, versionId?: number) {
     const targetPlan = res.plans.find((p) => p.id === planId) ?? res.plans[0];
     if (!targetPlan) return;
-    setSimRuleKey('');
+    setSimSource(undefined);
     const planVersions = res.versions.filter((v) => v.tariff_plan_id === targetPlan.id);
     const chosenVer =
       (versionId ? planVersions.find((v) => v.id === versionId) : undefined) ??
@@ -899,7 +885,7 @@ export function AccountingTariffsView({
       setDraftPatterns(draft.patterns);
       setSelectedDraftKey(draft.key);
       setBaseVersionId(draft.versionId);
-      setSimRuleKey('');
+      setSimSource(undefined);
     } else {
       hydrateDraftFromVersion(res, id);
     }
@@ -1021,6 +1007,9 @@ export function AccountingTariffsView({
   // belongs to one opening and one set of inputs, even before effect cleanup.
   const impactRequest = useMemo(() => {
     if (!showSaveTariffModal || mode !== 'tariffs' || tariffTab !== 'rates' || !selectedPlanId || !draftPatterns.length) return null;
+    if (draftPatterns.some(rule => !safeTariffAmounts(versionRule(rule)))) {
+      return { error: 'Charges are too large to calculate safely. Reduce the rate or increase the interval.' };
+    }
     const from = versionEffectiveFrom.trim();
     const to = versionEffectiveTo.trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) return null;
@@ -1088,16 +1077,18 @@ export function AccountingTariffsView({
   // Sync Costing simulator calculations with the backend rating engine.
   // Each response is matched to the exact serialized input payload so stale replies never render.
   const simPlan = data ? (data.plans.find((p) => p.id === selectedPlanId) ?? data.plans[0] ?? null) : null;
-  const simRule = draftPatterns.find((rule) => rule.draftKey === simRuleKey);
-  const simTax = simRule?.tax_percent ?? simPlan?.tax_percent ?? 12;
-  const simFreeReason = freeReason(simRule, Boolean(simPlan?.local_calls_free));
+  const currentDraft = simSource && draftPatterns.find(rule => rule.draftKey === simSource.draftKey);
+  const simDraftChanged = simSource && currentDraft &&
+    JSON.stringify(versionRule(simSource)) !== JSON.stringify(versionRule(currentDraft));
+  const simTax = simSource?.tax_percent ?? simPlan?.tax_percent ?? 12;
+  const simFreeReason = freeReason(simSource, Boolean(simPlan?.local_calls_free));
   const validSimulator =
     Number.isInteger(simDuration) && simDuration >= 0 && simDuration <= 86400
-    && [simConnFee, simMinCharge, simInitCharge, simNextCharge, simFixedFee, simMarkup]
-      .every(value => value.trim() && Number.isSafeInteger(Math.round(Number(value) * 100)) && Number(value) >= 0)
-    && Number(simMarkup) <= 300
-    && [simInitInt, simNextInt].every(value => Number.isInteger(Number(value)) && Number(value) >= 1)
-    && simFreeBelow.trim() && Number.isInteger(Number(simFreeBelow)) && Number(simFreeBelow) >= 0;
+    && [simConnFee, simMinCharge, simInitCharge, simNextCharge, simFixedFee]
+      .every(value => parseTariffAmount(value) !== null)
+    && simMarkup.trim() !== '' && Number(simMarkup) >= 0 && Number(simMarkup) <= 300
+    && [simInitInt, simNextInt].every(value => Number.isSafeInteger(Number(value)) && Number(value) >= 1)
+    && simFreeBelow.trim() !== '' && Number.isSafeInteger(Number(simFreeBelow)) && Number(simFreeBelow) >= 0;
   const simRequest = useMemo(() => {
     if (mode !== 'tariffs' || tariffTab !== 'sim' || !data || simFreeReason || !validSimulator) return null;
     const body = JSON.stringify({
@@ -1153,25 +1144,6 @@ export function AccountingTariffsView({
       clearTimeout(timer);
     };
   }, [simRequest]);
-
-  // Hydrate costing simulator if preset is provided
-  useEffect(() => {
-    if (!simulatorPreset || !data) return;
-    if (typeof simulatorPreset.durationSec === 'number') {
-      setSimDuration(simulatorPreset.durationSec);
-    }
-    if (simulatorPreset.tariffPlanId) {
-      if (selectedPlanId !== simulatorPreset.tariffPlanId) switchPlan(data, simulatorPreset.tariffPlanId);
-      const rv = data.versions.find((v) => v.tariff_plan_id === simulatorPreset.tariffPlanId && v.is_active);
-      const candidates = rv ? data.patterns.filter((p) => p.rate_version_id === rv.id && p.enabled) : [];
-      const chosen = candidates[0];
-      if (chosen) {
-        applyDraftRuleToSimulator(patternToDraft(chosen));
-      }
-    }
-    setTariffTab('sim');
-    onClearSimulatorPreset?.();
-  }, [simulatorPreset, data]);
 
   async function handleRerate(period: BillingPeriod) {
     if (rerating || period.status !== 'open') return;
@@ -3202,7 +3174,7 @@ export function AccountingTariffsView({
                           const isRemovableIdd = Boolean(
                             canManageTariffs && r.call_type === 'IDD' && iddDefault && r !== iddDefault
                           );
-                          const sample = computeDraftRuleSample(r, 60, localFree);
+                          const sample = safeTariffAmounts(versionRule(r)) ? computeDraftRuleSample(r, 60, localFree) : null;
                           const callCount = data.ratedCallCounts?.[r.call_type] ?? 0;
                           return (
                             <tr
@@ -3249,14 +3221,14 @@ export function AccountingTariffsView({
                                   )}
                                 </div>
                               </td>
-                              <td className="px-3 py-2.5 text-right font-mono tabular-nums">{formatPhp(sample.baseCostCentavos)}</td>
+                              <td className="px-3 py-2.5 text-right font-mono tabular-nums">{sample ? formatPhp(sample.baseCostCentavos) : 'Check rate'}</td>
                               <td className="px-3 py-2.5 text-right font-mono tabular-nums">
                                 {localFree
                                   ? '0%'
                                   : `${r.subscriber_markup_pct}%${r.fixed_fee_centavos > 0 ? ` + ${formatPhp(r.fixed_fee_centavos)}` : ''}`}
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
-                                {formatPhp(sample.totalCentavos)}
+                                {sample ? formatPhp(sample.totalCentavos) : 'Check rate'}
                               </td>
                               <td className="px-4 py-2.5 text-right font-mono tabular-nums">
                                 {callCount.toLocaleString()}
@@ -3574,6 +3546,11 @@ export function AccountingTariffsView({
                       </div>
                     </div>
 
+                    {!safeTariffAmounts(versionRule(selectedDraftRule)) ? (
+                      <p role="alert" className="p-4 text-xs text-red-700 dark:text-red-300">
+                        Charges are too large to calculate safely. Reduce the rate or increase the interval.
+                      </p>
+                    ) : (
                     <div className="flex min-w-0 flex-col justify-between gap-4 pb-4">
                       <div tabIndex={0} role="region" aria-label="Tariff price preview table" className="overflow-x-auto">
                         <table className="w-full text-xs">
@@ -3739,6 +3716,7 @@ export function AccountingTariffsView({
                         </div>
                       </div>
                     </div>
+                    )}
                   </section>
                 </div>
               )}
@@ -3903,7 +3881,7 @@ export function AccountingTariffsView({
                           onClick={() => {
                             setDraftPatterns(baseVersionPatterns);
                             restoreFields(initialFields);
-                            setSimRuleKey('');
+                            setSimSource(undefined);
                             if (!baseVersionPatterns.some(p => p.draftKey === selectedDraftKey)) setSelectedDraftKey(baseVersionPatterns[0]?.draftKey ?? '');
                             setNotice('Changes discarded.');
                             setShowSaveTariffModal(false);
@@ -4317,16 +4295,19 @@ export function AccountingTariffsView({
                     <span className="text-[11px] text-slate-600 dark:text-slate-400">Start from a tariff</span>
                     <select
                       aria-label="Start from a tariff"
-                      value={simRule?.draftKey ?? ''}
+                      value={simSource?.draftKey ?? ''}
                       onChange={(e) => {
                         const val = e.target.value;
-                        setSimRuleKey(val);
                         const match = draftPatterns.find((p) => p.draftKey === val);
                         if (match) applyDraftRuleToSimulator(match);
+                        else setSimSource(undefined);
                       }}
                       className="glass-input px-2.5 py-1.5 rounded-[11px]"
                     >
                       <option value="">Custom</option>
+                      {simSource && !currentDraft && (
+                        <option value={simSource.draftKey} disabled>{simSource.rate_name} (removed)</option>
+                      )}
                       {draftPatterns.map((p) => (
                         <option key={p.draftKey} value={p.draftKey}>
                           {CALL_TYPE_LABELS[p.call_type] || p.call_type}: {p.rate_name}
@@ -4334,6 +4315,18 @@ export function AccountingTariffsView({
                       ))}
                     </select>
                   </label>
+
+                  {simSource && (!currentDraft || simDraftChanged) && (
+                    <div className="glass-notice flex flex-wrap items-center gap-2 p-3 rounded-xl [overflow-wrap:anywhere]">
+                      <p role="status">{currentDraft
+                        ? 'This draft changed. The simulator still uses your previous inputs and VAT rate.'
+                        : 'This tariff was removed. Choose another tariff or Custom to continue with these inputs.'}</p>
+                      {currentDraft && (
+                        <button type="button" className="glass-btn-secondary rounded-[10px] px-3 py-2"
+                          onClick={() => applyDraftRuleToSimulator(currentDraft)}>Load updated tariff</button>
+                      )}
+                    </div>
+                  )}
 
                   <div>
                     <div className="flex justify-between text-xs mb-1">
@@ -4490,7 +4483,7 @@ export function AccountingTariffsView({
                 <div className="p-4 space-y-4 text-xs flex-1">
                   {!simFreeReason && !validSimulator && (
                     <p role="alert" className="text-red-700 dark:text-red-300">
-                      Enter nonnegative charges, a markup from 0 to 300%, and whole seconds. Intervals must be at least one second.
+                      Enter nonnegative charges with up to two decimal places, a markup from 0 to 300%, and whole seconds. Intervals must be at least one second.
                     </p>
                   )}
                   {!simFreeReason && validSimulator && simError && (
