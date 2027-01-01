@@ -724,10 +724,22 @@ export function ReportsAlertsView({
     void copyCsv(text, () => setErrorMsg('Clipboard access is unavailable. Use CSV download instead.'));
   }
 
+  async function reconcileSavedReports(err: unknown, action: string) {
+    if (!reportsActive.current) return;
+    if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408) {
+      setErrorMsg(err.message);
+      if ([404, 409].includes(err.status)) await loadReports();
+      return;
+    }
+    setErrorMsg(`Could not confirm the request to ${action}. Check the saved reports list before trying again.`);
+    await loadReports();
+  }
+
   async function saveCurrentReport(event: FormEvent) {
     event.preventDefault();
     if (!preview || savingReport) return;
     setSavingReport(true);
+    setNotice('');
     setErrorMsg('');
     try {
       const saved = await apiFetch<{ id: number }>('/api/v1/reports/saved', {
@@ -740,7 +752,7 @@ export function ReportsAlertsView({
       setNotice(`Saved report “${savedName.trim()}”.`);
       await loadReports();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to save report.');
+      await reconcileSavedReports(err, 'save report');
     } finally {
       setSavingReport(false);
     }
@@ -779,6 +791,7 @@ export function ReportsAlertsView({
   async function removeSavedReport(id: number) {
     if (deletingReport) return;
     setDeletingReport(true);
+    setNotice('');
     setErrorMsg('');
     try {
       await apiFetch('/api/v1/reports/saved/' + id, { method: 'DELETE' });
@@ -787,7 +800,7 @@ export function ReportsAlertsView({
       await loadReports();
     } catch (err) {
       setConfirmDeleteReport(null);
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to remove saved report.');
+      await reconcileSavedReports(err, 'remove saved report');
     } finally {
       setDeletingReport(false);
     }

@@ -1473,6 +1473,22 @@ def check_ui(page, url, password, layouts=False):
 
     # Keep newer input if a save completes late, and allow restoring the saved filters.
     name = toolbar.get_by_label("Saved report name")
+    # Simulate a gateway losing a successful write. Only the list should be re-read.
+    def lose_write_response(route):
+        assert route.fetch().ok
+        route.fulfill(status=502, json={"error": "Gateway lost response"})
+    name.fill("Unconfirmed layout")
+    page.route("**/reports/saved", lose_write_response, times=1)
+    button("Save current report").click()
+    saved = toolbar.get_by_label("Open saved report")
+    unconfirmed = saved.locator("option", has_text="Unconfirmed layout")
+    expect(unconfirmed).to_have_count(1)
+    expect(name).to_have_value("Unconfirmed layout")
+    saved.select_option(label="Unconfirmed layout")
+    button("Remove saved report").click()
+    page.route("**/reports/saved/*", lose_write_response, times=1)
+    button("Remove report").click()
+    expect(unconfirmed).to_have_count(0)
     name.fill("Branch cost layout")
     pending = []
     page.route("**/reports/saved", lambda route: pending.append(route), times=1)
@@ -1689,13 +1705,21 @@ def check_ui(page, url, password, layouts=False):
     expect(view_calls).to_have_count(0)
     trends.get_by_role("button", name="Retry").click()
     expect(view_calls).to_be_visible()
-    with page.expect_response(lambda r: "/accounting/volume-trends?" in r.url) as reload_trends:
+    page.route("**/rating/rerate", lose_write_response, times=1)
+    button("Re-rate Open Period").click()
+    with page.expect_request("**/rating/rerate") as lost:
+        button("Re-rate period").click()
+    expect(page.get_by_text("Re-rating could not be confirmed.", exact=False)).to_be_visible()
+    with page.expect_response("**/rating/rerate") as retry, page.expect_response(
+            lambda r: "/accounting/volume-trends?" in r.url) as reload_trends:
         button("Re-rate Open Period").click()
         confirmation = page.get_by_role("dialog", name="Re-rate December 2026?")
         expect(confirmation.get_by_role("button", name="Cancel")).to_be_focused()
         confirmation.get_by_role("button", name="Re-rate period").click()
     assert reload_trends.value.ok
-    check_tab_feedback("Billing periods", page.get_by_role("status").filter(has_text="Re-rated "))
+    assert retry.value.request.post_data_json == lost.value.post_data_json
+    assert retry.value.json()["replayed"]
+    check_tab_feedback("Billing periods", page.get_by_role("status").filter(has_text="Previous re-rate confirmed"))
     expect(view_calls).to_be_visible()
 
     # Keep unfinished adjustments with their original period.
@@ -2258,10 +2282,16 @@ def check_ui(page, url, password, layouts=False):
     button("Organization").click()
     page.get_by_role("tab", name="Structure & Sites").click()
     # Site deletion requires an explicit confirmation of the directory impact.
-    disposable = page.request.post(url + "/api/v1/organization/sites", headers=headers,
-                                   data={"name": "Removal check", "siteCode": "REMOVE"})
-    assert disposable.ok
-    site_id = disposable.json()["id"]
+    add_site = page.get_by_role("tabpanel", name="Structure & Sites").get_by_role("button", name="Add Site")
+    add_site.click()
+    site_form = page.get_by_role("form", name="Add enterprise site")
+    site_form.get_by_label("Site Name").fill("Removal check")
+    site_form.get_by_label("Site Code").fill("REMOVE")
+    with page.expect_response("**/organization/sites") as creation:
+        button("Save Site").click()
+    assert creation.value.ok
+    site_id = creation.value.json()["id"]
+    expect(add_site).to_be_focused()
     dept = page.request.post(url + "/api/v1/organization/departments", headers=headers,
                              data={"name": "Removal team", "siteId": site_id, "costCenterCode": "REMOVE"})
     assert dept.ok
@@ -2270,6 +2300,45 @@ def check_ui(page, url, password, layouts=False):
                                        "siteId": site_id, "departmentId": dept.json()["id"]})
     assert employee.ok
     page.reload()
+    structure = page.get_by_role("tab", name="Structure & Sites")
+    employees_tab = page.get_by_role("tab", name="Employees & Import")
+    employees_tab.click()
+    button("Bulk CSV Import").click()
+    import_site = page.get_by_label("Import site", exact=True)
+    original_site = import_site.input_value()
+    import_site.select_option(str(site_id))
+    expect(page.get_by_label("Import PBX")).to_be_disabled()
+    button("Hide CSV Import").click()
+    structure.click()
+    add_site.click()
+    draft_site = page.get_by_role("form", name="Add enterprise site").get_by_label("Site Name")
+    expect(draft_site).to_be_focused()
+    draft_site.fill("Unfinished branch")
+    button("Edit site Removal check").click()
+    expect(button("Keep editing")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(draft_site).to_have_value("Unfinished branch")
+    button("Edit site Removal check").click()
+    button("Discard changes").click()
+    editor = page.get_by_role("form", name="Edit enterprise site")
+    expect(editor.get_by_label("Site Name")).to_be_focused()
+    expect(draft_site).to_have_count(0)
+    resize(320)
+    editor.get_by_label("Site Name").fill("My draft")
+    site_path = url + "/api/v1/organization/sites/" + str(site_id)
+    assert page.request.put(site_path, headers=headers, data={
+        "name": "Removal check", "siteCode": "REMOVE", "homeAreaCode": "032",
+        "timezone": "Asia/Manila", "syncControllers": False}).ok
+    with page.expect_response(site_path) as stale_site:
+        editor.get_by_role("button", name="Save Site Location").click()
+    assert stale_site.value.status == 409
+    expect(editor.get_by_role("alert")).to_contain_text("032")
+    expect(editor.get_by_label("Site Name")).to_have_value("My draft")
+    expect(editor.get_by_role("button", name="Save Site Location")).to_be_disabled()
+    editor.get_by_role("button", name="Cancel").click()
+    button("Discard changes").click()
+    resize(1440)
+    expect(button("Edit site Removal check")).to_be_focused()
     remove = button("Remove site Removal check")
     review = page.get_by_role("dialog", name="Remove Removal check?")
     path = url + "/api/v1/organization/sites/" + str(site_id)
@@ -2310,6 +2379,14 @@ def check_ui(page, url, password, layouts=False):
     assert len(deletions) == 1
 
     check_tab_feedback("Organization workspace tabs", page.get_by_role("status").filter(has_text="Removed site Removal check."))
+
+    employees_tab.click()
+    button("Bulk CSV Import").click()
+    expect(import_site).to_have_value("")
+    expect(page.get_by_text("The import destination is unavailable.", exact=False)).to_be_visible()
+    import_site.select_option(original_site)
+    button("Hide CSV Import").click()
+    structure.click()
 
     # Replacing either new form must preserve its draft when canceled.
     for field, edit in [("Department name", "Edit department IT Infrastructure"),
@@ -2486,7 +2563,9 @@ def check_ui(page, url, password, layouts=False):
     expect(review.get_by_role("button", name="Re-rating…")).to_be_disabled()
     page.keyboard.press("Escape")
     expect(review).to_be_visible()
-    assert len(pending_rerates) == 1 and pending_rerates[0].request.post_data_json == {}
+    assert len(pending_rerates) == 1
+    sync_request = pending_rerates[0].request.post_data_json
+    assert list(sync_request) == ["requestKey"] and re.fullmatch("[a-f0-9]{32}", sync_request["requestKey"])
     pending_rerates[0].fulfill(json={"rerated": 0})
     expect(review).to_be_hidden()
     expect(rerate).to_be_focused()

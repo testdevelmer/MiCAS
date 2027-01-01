@@ -1411,3 +1411,31 @@ it('shows the same extension and destination on the dashboard and preserves the 
   expect(recentCalls).toContainEqual(expect.objectContaining({ id: station.logicalCallId,
     callingParty: 'T3', calledParty: '2301', displayFrom: '5501', displayTo: '2301', billingStatus: 'FREE' }));
 });
+
+it('replays a committed re-rate only for the original selection without repeating history', async () => {
+  const id = call('retry');
+  const path = '/rating/rerate';
+  const body = { requestKey: 'a'.repeat(32), periodId: period };
+  await rejected(path, { requestKey: '' }, 400);
+  const result = await request(path, body);
+  expect(result).toEqual({ rerated: 1, overrideAppliedCount: 0 });
+  call('arrived-after-commit');
+  expect(await request(path, body)).toEqual({ ...result, replayed: true });
+  await rejected(path, { requestKey: body.requestKey }, 409);
+  expect(chargedIds()).toEqual([id]);
+  expect(db.prepare("SELECT COUNT(*) FROM audit_logs WHERE action='RERATE_CALLS'").pluck().get()).toBe(1);
+  expect(await request(path, { ...body, requestKey: 'b'.repeat(32) })).toMatchObject({ rerated: 2 });
+});
+
+it('rolls back charges and audit together when the re-rate receipt cannot be recorded', async () => {
+  const id = call('rollback');
+  const path = '/rating/rerate';
+  const body = { requestKey: 'c'.repeat(32) };
+  db.exec("CREATE TEMP TRIGGER reject_receipt BEFORE INSERT ON rerate_receipts BEGIN SELECT RAISE(ABORT, 'receipt failure'); END");
+  await rejected(path, body, 500);
+  expect(chargedIds()).toEqual([]);
+  expect(db.prepare("SELECT COUNT(*) FROM audit_logs WHERE action='RERATE_CALLS'").pluck().get()).toBe(0);
+  db.exec('DROP TRIGGER reject_receipt');
+  expect(await request(path, body)).toMatchObject({ rerated: 1 });
+  expect(chargedIds()).toEqual([id]);
+});

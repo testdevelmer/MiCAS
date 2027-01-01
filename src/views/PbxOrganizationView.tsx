@@ -1,3 +1,4 @@
+import { useRerate } from '../lib/useRerate.ts';
 import { WorkspaceFeedback } from '../components/ui/WorkspaceFeedback.tsx';
 import { ViewState } from '../components/ui/ViewState.tsx';
 import { useClipboardFeedback } from '../lib/useClipboardFeedback.ts';
@@ -24,6 +25,8 @@ import { formatServerTime, parseServerUtcDate } from '../lib/date.ts';
 import { formatEmployeeExtension } from '../lib/formatEmployeeExtension.ts';
 import { useConfirmUnsavedChanges, useUnsavedChanges } from '../lib/unsavedChanges.tsx';
 import type { UserRole } from '../types/smdr.ts';
+
+const emptySite = { name: '', siteCode: '', homeAreaCode: '02', timezone: 'Asia/Manila' };
 
 const newControllerDefaults = {
   siteName: '',
@@ -113,9 +116,11 @@ interface EmployeeImportResult {
 export interface OrgData {
   asOf?: string;
   assignmentTimeZone: string;
-  enterprise: { name: string; currency: string; timezone: string };
+  enterprise: { name: string; currency: string; timezone: string; revision?: string };
   sites: Array<{
     id: number; name: string; site_code: string; home_area_code: string; timezone: string;
+    revision?: string;
+    hasAreaOverrides?: boolean;
     removal?: { departmentCount: number; centerCount: number; employeeCount: number; revision: string };
   }>;
   departments: Array<{
@@ -358,9 +363,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   };
 
   // Enterprise profile editor
-  const [entName, setEntName] = useState('');
-  const [entCurrency, setEntCurrency] = useState('PHP');
-  const [entTimezone, setEntTimezone] = useState('Asia/Manila');
+  const [companyDraft, setCompanyDraft] = useState<OrgData['enterprise'] | null>(null);
+
 
   // Add / edit department & cost center state
   const [deptSiteId, setDeptSiteId] = useState('');
@@ -468,21 +472,14 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   const [creatingSitePbx, setCreatingSitePbx] = useState(false);
 
   // Add / Edit Site form state
-  const [showAddSite, setShowAddSite] = useState(false);
-  const [siteForm, setSiteForm] = useState({
-    name: '',
-    siteCode: '',
-    homeAreaCode: '02',
-    timezone: 'Asia/Manila',
-  });
-  const [editingSiteId, setEditingSiteId] = useState<number | null>(null);
-  const [editSiteForm, setEditSiteForm] = useState({
-    name: '',
-    siteCode: '',
-    homeAreaCode: '02',
-    timezone: 'Asia/Manila',
-    syncControllers: true,
-  });
+  const [siteEditorOpen, setSiteEditorOpen] = useState(false);
+  const [siteForm, setSiteForm] = useState(emptySite);
+  const [savingSite, setSavingSite] = useState(false);
+  const siteTrigger = useRef<HTMLButtonElement | null>(null);
+  const siteNameRef = useRef<HTMLInputElement>(null);
+  const [siteOriginal, setSiteOriginal] = useState<OrgData['sites'][number] | null>(null);
+  const editingSiteId = siteOriginal?.id ?? null;
+  const [syncControllers, setSyncControllers] = useState(false);
 
   // Interactive Dialing Classifier Tester
   const [testHomeArea, setTestHomeArea] = useState('');
@@ -605,28 +602,24 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     )
   );
 
-  const enterpriseDirty = Boolean(
-    canManageInfra &&
-    mode === 'organization' &&
-    orgData?.enterprise &&
-    (
-      entName !== orgData.enterprise.name ||
-      entCurrency !== orgData.enterprise.currency ||
-      entTimezone !== orgData.enterprise.timezone
-    )
-  );
+  const company = companyDraft ?? orgData?.enterprise;
+  const enterpriseChanged = !!companyDraft && companyDraft.revision !== orgData?.enterprise.revision;
+  function updateCompany(patch: Partial<OrgData['enterprise']>) {
+    if (!company) return;
+    const next = { ...company, ...patch };
+    const saved = orgData?.enterprise;
+    setCompanyDraft(saved && next.name === saved.name && next.currency === saved.currency &&
+      next.timezone === saved.timezone ? null : next);
+  }
 
-  const savedEditSite = editingSiteId !== null ? orgData?.sites.find((s) => s.id === editingSiteId) ?? null : null;
-  const siteEditDirty = Boolean(
-    canManageInfra &&
-    mode === 'organization' &&
-    savedEditSite &&
-    (
-      editSiteForm.name !== savedEditSite.name ||
-      editSiteForm.siteCode !== savedEditSite.site_code ||
-      editSiteForm.homeAreaCode !== savedEditSite.home_area_code ||
-      editSiteForm.timezone !== savedEditSite.timezone
-    )
+  const latestSite = orgData?.sites.find(site => site.id === editingSiteId);
+  const siteChanged = !!siteOriginal && (!latestSite || siteOriginal.revision !== latestSite.revision);
+  const siteDirty = siteEditorOpen && (
+    siteForm.name !== (siteOriginal?.name ?? emptySite.name) ||
+    siteForm.siteCode !== (siteOriginal?.site_code ?? emptySite.siteCode) ||
+    siteForm.homeAreaCode !== (siteOriginal?.home_area_code ?? emptySite.homeAreaCode) ||
+    siteForm.timezone !== (siteOriginal?.timezone ?? emptySite.timezone) ||
+    (!!siteOriginal && syncControllers !== !siteOriginal.hasAreaOverrides)
   );
 
   const latestDept = savedEditDept && orgData?.departments.find(row => row.id === savedEditDept.id);
@@ -647,7 +640,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
 
   const [assigning, setAssigning] = useState(false);
   const mappingBusy = savingTrunkGroup || savingTrunk || savingAccountCode || assigning || reratingCalls;
-  const directoryBusy = savingDept || savingCostCenter || mappingBusy || savingEmployee || savingExt || importing || deletingKey !== null || loadingTopology;
+  const directoryBusy = savingEnterprise || savingSite || savingDept || savingCostCenter || mappingBusy || savingEmployee || savingExt || importing || deletingKey !== null || loadingTopology;
   const routingDirty = (showTrunkGroupForm && groupDraft.dirty) || trunkDraft.dirty;
   const latestEmployee = originalEmployee && orgData?.employees.find(e => e.id === originalEmployee.id);
   const latestExtension = originalExtension && orgData?.extensions.find(e => e.id === originalExtension.id);
@@ -656,7 +649,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   const employeeDirty = originalEmployee
     ? empCode !== originalEmployee.employee_code || empName !== originalEmployee.full_name ||
       empEmail !== (originalEmployee.email ?? '') || empDeptId !== String(originalEmployee.department_id ?? '') ||
-      empSiteId !== String(originalEmployee.site_id ?? orgData?.sites[0]?.id ?? '') ||
+      empSiteId !== String(originalEmployee.site_id ?? '') ||
       empExtension !== (originalEmployee.active_extension ?? '') ||
       empPbxId !== String(originalEmployee.active_pbx_id ?? pbxData?.controllers[0]?.id ?? '')
     : Boolean(empCode || empName || empEmail || empExtension);
@@ -680,7 +673,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
       (canManageInfra && (employeeDirty || extensionDirty || !!bulkRowsText || (showTrunkGroupForm && groupDraft.dirty) || trunkDraft.dirty)) ||
       (canManageAccountCodes && accountDraft.dirty)
     )) ||
-    pbxFormDirty || newSiteEdited || enterpriseDirty || siteEditDirty || deptEditDirty || ccEditDirty,
+    pbxFormDirty || newSiteEdited || !!companyDraft || siteDirty || deptEditDirty || ccEditDirty,
     `pbx-org-${mode}`,
   );
 
@@ -750,12 +743,12 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
         syncPbxFormFromController(chosen);
         setTestHomeArea(prev => prev || chosen.home_area_code || '02');
       }
-      if (o.enterprise) {
-        setEntName(prev => !previousOrgData || prev === previousOrgData.enterprise.name ? o.enterprise.name : prev);
-        setEntCurrency(prev => !previousOrgData || prev === previousOrgData.enterprise.currency ? o.enterprise.currency : prev);
-        setEntTimezone(prev => !previousOrgData || prev === previousOrgData.enterprise.timezone ? o.enterprise.timezone : prev);
+      if (!previousOrgData) {
+        const first = o.sites[0];
+        setEmpSiteId(String(first?.id ?? ''));
+        setBulkSite(String(first?.id ?? ''));
+        setBulkController(String(p.controllers.find(c => c.site_id === first?.id)?.id ?? ''));
       }
-      if (!empSiteId && o.sites.length > 0) setEmpSiteId(String(o.sites[0].id));
       if (!deptSiteId && o.sites.length > 0) setDeptSiteId(String(o.sites[0].id));
       if (!previousOrgData && o.departments.length > 0) setEmpDeptId(String(o.departments[0].id));
       if (!empPbxId && p.controllers.length > 0) setEmpPbxId(String(p.controllers[0].id));
@@ -936,10 +929,52 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     }
   }
 
+  // After saving, both launch buttons stay disabled until the directory reload finishes.
+  useEffect(() => {
+    if (siteEditorOpen || directoryBusy || !siteTrigger.current) return;
+    const trigger = siteTrigger.current;
+    siteTrigger.current = null;
+    if (document.activeElement === document.body) {
+      (trigger.isConnected ? trigger : addSiteRef.current)?.focus();
+    }
+  }, [siteEditorOpen, directoryBusy]);
+
+  function closeSiteEditor() {
+    setSiteEditorOpen(false);
+    setSiteOriginal(null);
+    setSiteForm(emptySite);
+  }
+
+  function startSiteEditor(trigger: HTMLButtonElement, site?: OrgData['sites'][number]) {
+    if (directoryBusy) return;
+    const focus = () => requestAnimationFrame(() => siteNameRef.current?.focus());
+    if (siteEditorOpen && site?.id === siteOriginal?.id) {
+      focus();
+      return;
+    }
+    replaceDraft('site edits', siteDirty, () => {
+      siteTrigger.current = trigger;
+      setErrorMsg('');
+      setNotice('');
+      setSiteEditorOpen(true);
+      setSiteOriginal(site ?? null);
+      setSiteForm(site ? {
+        name: site.name,
+        siteCode: site.site_code,
+        homeAreaCode: site.home_area_code,
+        timezone: site.timezone,
+      } : emptySite);
+      setSyncControllers(!!site && !site.hasAreaOverrides);
+      focus();
+    });
+  }
+
   async function handleCreateSite(e: FormEvent) {
     e.preventDefault();
     if (savingSiteRef.current) return;
+    if (directoryBusy || topologyError) return;
     savingSiteRef.current = true;
+    setSavingSite(true);
     setErrorMsg('');
     try {
       await apiFetch('/api/v1/organization/sites', {
@@ -947,58 +982,47 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
         body: JSON.stringify(siteForm),
       });
       if (!mountedRef.current) return;
-      setShowAddSite(false);
+      closeSiteEditor();
       setNotice(`Added site ${siteForm.name} (${siteForm.siteCode.toUpperCase()} · Area ${siteForm.homeAreaCode}).`);
-      setSiteForm({ name: '', siteCode: '', homeAreaCode: '02', timezone: 'Asia/Manila' });
       onSitesChanged?.();
       await loadAll();
     } catch (err) {
       if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to create site.');
     } finally {
       savingSiteRef.current = false;
+      if (mountedRef.current) setSavingSite(false);
     }
-  }
-
-  function openEditSite(site: OrgData['sites'][number]) {
-    setErrorMsg('');
-    setNotice('');
-    setShowAddSite(false);
-    setEditingSiteId(site.id);
-    setEditSiteForm({
-      name: site.name,
-      siteCode: site.site_code,
-      homeAreaCode: site.home_area_code,
-      timezone: site.timezone,
-      syncControllers: true,
-    });
   }
 
   async function handleSaveSiteEdit(e: FormEvent) {
     e.preventDefault();
-    if (editingSiteId === null || savingSiteRef.current) return;
+    if (!siteOriginal || savingSiteRef.current || directoryBusy || siteChanged || topologyError) return;
     savingSiteRef.current = true;
+    setSavingSite(true);
     setErrorMsg('');
     try {
       const res = await apiFetch<{ ok: boolean; syncedControllers: number }>(
         `/api/v1/organization/sites/${editingSiteId}`,
         {
           method: 'PUT',
-          body: JSON.stringify(editSiteForm),
+          body: JSON.stringify({ ...siteForm, syncControllers, expectedRevision: siteOriginal.revision }),
         }
       );
       if (!mountedRef.current) return;
-      setEditingSiteId(null);
+      closeSiteEditor();
       setNotice(
-        `Updated site ${editSiteForm.name} (${editSiteForm.siteCode.toUpperCase()} · Area ${editSiteForm.homeAreaCode})${
-          editSiteForm.syncControllers ? ` and synced ${res.syncedControllers} MiVB controller(s)` : ''
+        `Updated site ${siteForm.name} (${siteForm.siteCode.toUpperCase()} · Area ${siteForm.homeAreaCode})${
+          syncControllers ? ` and synced ${res.syncedControllers} MiVB controller(s)` : ''
         }.`
       );
       onSitesChanged?.();
       await loadAll();
     } catch (err) {
       if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to update site.');
+      if (mountedRef.current && err instanceof ApiError && [404, 409].includes(err.status)) await loadAll();
     } finally {
       savingSiteRef.current = false;
+      if (mountedRef.current) setSavingSite(false);
     }
   }
 
@@ -1035,28 +1059,32 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
 
   async function handleSaveEnterprise(e: FormEvent) {
     e.preventDefault();
-    if (savingEnterprise) return;
+    if (directoryBusy || !company || enterpriseChanged || topologyError) return;
     setErrorMsg('');
     setNotice('');
     setSavingEnterprise(true);
     try {
-      const res = await apiFetch<{ enterprise: { name: string; currency: string; timezone: string } }>(
+      const res = await apiFetch<{ enterprise: OrgData['enterprise'] }>(
         '/api/v1/organization/enterprise',
         {
           method: 'PUT',
           body: JSON.stringify({
-            name: entName,
-            currency: entCurrency,
-            timezone: entTimezone,
+            name: company.name,
+            currency: company.currency,
+            timezone: company.timezone,
+            expectedRevision: company.revision,
           }),
         }
       );
       if (!mountedRef.current) return;
+      setCompanyDraft(null);
+      setOrgData(prev => prev && ({ ...prev, enterprise: res.enterprise }));
       onEnterpriseUpdated?.(res.enterprise.name);
       setNotice(`Saved enterprise profile for "${res.enterprise.name}".`);
       await loadAll();
     } catch (err) {
       if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to update enterprise profile.');
+      if (mountedRef.current && err instanceof ApiError && [404, 409].includes(err.status)) await loadAll();
     } finally {
       if (mountedRef.current) setSavingEnterprise(false);
     }
@@ -1250,7 +1278,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     setEmpName(emp.full_name);
     setEmpEmail(emp.email ?? '');
     setEmpDeptId(emp.department_id ? String(emp.department_id) : '');
-    setEmpSiteId(emp.site_id ? String(emp.site_id) : orgData?.sites[0] ? String(orgData.sites[0].id) : '');
+    setEmpSiteId(String(emp.site_id ?? ''));
     setEmpPbxId(emp.active_pbx_id ? String(emp.active_pbx_id) : pbxData?.controllers[0] ? String(pbxData.controllers[0].id) : '');
     const assignmentId = orgData?.extensions.find(ext => ext.id === emp.active_extension_id)?.assignment_id ?? null;
     setOriginalEmployee({ ...emp, assignmentId });
@@ -1277,7 +1305,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
             fullName: empName.trim(),
             email: empEmail.trim(),
             departmentId: empDeptId ? Number(empDeptId) : null,
-            siteId: Number(empSiteId),
+            siteId: empSiteId ? Number(empSiteId) : null,
             pbxId: changeAssignment && empPbxId ? Number(empPbxId) : undefined,
             expectedRevision: originalEmployee.revision,
             expectedAssignmentId: changeAssignment ? originalEmployee.assignmentId : undefined,
@@ -1337,15 +1365,14 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     }
   }
 
-  const importSiteId = orgData?.sites.find(site => String(site.id) === bulkSite)?.id ?? orgData?.sites[0]?.id;
+  const importSiteId = orgData?.sites.find(site => String(site.id) === bulkSite)?.id;
   const siteControllers = pbxData?.controllers.filter(pbx => pbx.site_id === importSiteId) ?? [];
-  const importPbxId = bulkController
-    ? pbxData?.controllers.find(pbx => String(pbx.id) === bulkController)?.id
-    : siteControllers[0]?.id;
+  const importPbxId = siteControllers.find(pbx => String(pbx.id) === bulkController)?.id;
+  const importStale = !importSiteId || (!!bulkController && !importPbxId);
 
   async function handleBulkImport(e: FormEvent) {
     e.preventDefault();
-    if (directoryBusy) return;
+    if (directoryBusy || importStale || topologyError) return;
     setImporting(true);
     setImportError('');
     setImportResult(null);
@@ -1718,6 +1745,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     }
   }
 
+  const rerate = useRerate();
+
   async function handleRerateOpenCallsForTrunks() {
     if (directoryBusy) return;
     if (routingDirty) return;
@@ -1725,12 +1754,11 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
     setNotice('');
     setReratingCalls(true);
     try {
-      const res = await apiFetch<{ rerated: number }>('/api/v1/rating/rerate', {
-        method: 'POST',
-        body: JSON.stringify({}),
-      });
+      const res = await rerate();
       if (!mountedRef.current) return;
-      setNotice(`Synced trunk group assignments and re-rated ${res.rerated} open-period call record(s).`);
+      setNotice(res.replayed
+        ? `Previous re-rate confirmed for ${res.rerated} call(s). No charges were recalculated on retry.`
+        : `Synced trunk group assignments and re-rated ${res.rerated} open-period call record(s).`);
       await loadAll();
     } catch (err) {
       if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to re-rate open calls');
@@ -2000,163 +2028,103 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
   const endpoint = selectedPbx ? `${selectedPbx.ip_address}:${selectedPbx.smdr_port}` : '';
   const endpointChanged = endpoint !== `${pbxForm.ipAddress.trim()}:${pbxForm.smdrPort}`;
 
-  const addSiteFormCard = showAddSite && (
-    <form onSubmit={handleCreateSite} className="glass-panel rounded-[18px] p-5 space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-sm font-semibold">Add Enterprise Site / Branch</h2>
-          <p className="text-xs text-slate-600 dark:text-slate-400">
-            Create an additional location with its local home area code before assigning PBX controllers
+  const siteFormCard = siteEditorOpen && (
+    <form aria-label={siteOriginal ? 'Edit enterprise site' : 'Add enterprise site'}
+      onSubmit={siteOriginal ? handleSaveSiteEdit : handleCreateSite} className="glass-panel rounded-[18px] p-5">
+      <fieldset disabled={directoryBusy} className="min-w-0 space-y-4">
+        {siteChanged && (
+          <p role="alert" className="text-xs break-words">
+            {latestSite
+              ? `Site or controller settings changed. Saved site is ${latestSite.name} · ${latestSite.site_code} · ${latestSite.home_area_code} · ${latestSite.timezone}. Cancel and reopen to review.`
+              : 'This site was removed. Copy any changes before closing the editor.'}
           </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setShowAddSite(false)}
-          className="text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
-        >
-          Cancel
-        </button>
-      </div>
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
-        <div>
-          <label htmlFor="org-siteForm-name" className="block text-slate-600 dark:text-slate-400 mb-1">Site Name</label>
-          <input
-            id="org-siteForm-name"
-            type="text"
-            required
-            placeholder="e.g. Makati Satellite Office"
-            value={siteForm.name}
-            onChange={(e) => setSiteForm({ ...siteForm, name: e.target.value })}
-            className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
-          />
-        </div>
-        <div>
-          <label htmlFor="org-siteForm-siteCode" className="block text-slate-600 dark:text-slate-400 mb-1">Site Code</label>
-          <input
-            id="org-siteForm-siteCode"
-            type="text"
-            required
-            placeholder="e.g. MKT-SAT"
-            value={siteForm.siteCode}
-            onChange={(e) => setSiteForm({ ...siteForm, siteCode: e.target.value.toUpperCase() })}
-            className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono uppercase"
-          />
-        </div>
-        <div>
-          <label htmlFor="org-siteForm-homeAreaCode" className="block text-slate-600 dark:text-slate-400 mb-1">Home Area Code</label>
-          <select
-            id="org-siteForm-homeAreaCode"
-            value={siteForm.homeAreaCode}
-            onChange={(e) => setSiteForm({ ...siteForm, homeAreaCode: e.target.value })}
-            className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
+        )}
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-semibold">{siteOriginal ? 'Edit Site Location & PH Area Code' : 'Add Enterprise Site / Branch'}</h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Choose the site’s local area code and business timezone.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => replaceDraft('site edits', siteDirty, closeSiteEditor)}
+            className="text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
           >
-            {orgData.areaCodes.map((a) => (
-              <option key={a.area_code} value={a.area_code}>
-                {a.area_code} — {a.area_name}
-              </option>
-            ))}
-          </select>
+            Cancel
+          </button>
         </div>
-        <div>
-          <label htmlFor="org-siteForm-timezone" className="block text-slate-600 dark:text-slate-400 mb-1">Timezone</label>
-          <input
-            id="org-siteForm-timezone"
-            type="text"
-            required
-            value={siteForm.timezone}
-            onChange={(e) => setSiteForm({ ...siteForm, timezone: e.target.value })}
-            className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono"
-          />
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+          <div>
+            <label htmlFor="org-siteForm-name" className="block text-slate-600 dark:text-slate-400 mb-1">Site Name</label>
+            <input
+              ref={siteNameRef} id="org-siteForm-name"
+              type="text"
+              required
+              placeholder="e.g. Makati Satellite Office"
+              value={siteForm.name}
+              onChange={(e) => setSiteForm({ ...siteForm, name: e.target.value })}
+              className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
+            />
+          </div>
+          <div>
+            <label htmlFor="org-siteForm-siteCode" className="block text-slate-600 dark:text-slate-400 mb-1">Site Code</label>
+            <input
+              id="org-siteForm-siteCode"
+              type="text"
+              required
+              placeholder="e.g. MKT-SAT"
+              value={siteForm.siteCode}
+              onChange={(e) => setSiteForm({ ...siteForm, siteCode: e.target.value.toUpperCase() })}
+              className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono uppercase"
+            />
+          </div>
+          <div>
+            <label htmlFor="org-siteForm-homeAreaCode" className="block text-slate-600 dark:text-slate-400 mb-1">Home Area Code (PH NTC)</label>
+            <select
+              id="org-siteForm-homeAreaCode"
+              value={siteForm.homeAreaCode}
+              onChange={(e) => setSiteForm({ ...siteForm, homeAreaCode: e.target.value })}
+              className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
+            >
+              {orgData.areaCodes.map((a) => (
+                <option key={a.area_code} value={a.area_code}>
+                  {a.area_code} — {a.area_name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="org-siteForm-timezone" className="block text-slate-600 dark:text-slate-400 mb-1">Timezone</label>
+            <input
+              id="org-siteForm-timezone"
+              type="text"
+              required
+              value={siteForm.timezone}
+              onChange={(e) => setSiteForm({ ...siteForm, timezone: e.target.value })}
+              className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono"
+            />
+          </div>
         </div>
-      </div>
-      <div className="flex justify-end">
-        <button type="submit" className="glass-btn-primary px-4 py-1.5 text-xs font-semibold rounded-[11px]">
-          Save Site
-        </button>
-      </div>
-    </form>
-  );
-
-  const editSiteFormCard = editingSiteId !== null && (
-    <form onSubmit={handleSaveSiteEdit} className="glass-panel rounded-[18px] p-5 space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-sm font-semibold">Edit Site Location &amp; PH Area Code</h2>
-          <p className="text-xs text-slate-600 dark:text-slate-400">
-            Update the MiVoice Business site location and tie it to an official Philippine NTC area code
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          {siteOriginal && (
+            <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={syncControllers}
+                onChange={(e) => setSyncControllers(e.target.checked)}
+              />
+              <span>
+                Sync assigned MiVoice Business controllers at this site to area {siteForm.homeAreaCode}
+                {siteOriginal.hasAreaOverrides && <span className="block font-medium">Syncing replaces individual controller area codes.</span>}
+              </span>
+            </label>
+          )}
+          <button type="submit" disabled={!!topologyError || siteChanged} className="glass-btn-primary ml-auto px-4 py-1.5 text-xs font-semibold rounded-[11px]">
+            {savingSite ? 'Saving…' : siteOriginal ? 'Save Site Location' : 'Save Site'}
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => setEditingSiteId(null)}
-          className="text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
-        >
-          Cancel
-        </button>
-      </div>
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
-        <div>
-          <label htmlFor="org-editSiteForm-name" className="block text-slate-600 dark:text-slate-400 mb-1">Site Name</label>
-          <input
-            id="org-editSiteForm-name"
-            type="text"
-            required
-            value={editSiteForm.name}
-            onChange={(e) => setEditSiteForm({ ...editSiteForm, name: e.target.value })}
-            className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
-          />
-        </div>
-        <div>
-          <label htmlFor="org-editSiteForm-siteCode" className="block text-slate-600 dark:text-slate-400 mb-1">Site Code</label>
-          <input
-            id="org-editSiteForm-siteCode"
-            type="text"
-            required
-            value={editSiteForm.siteCode}
-            onChange={(e) => setEditSiteForm({ ...editSiteForm, siteCode: e.target.value.toUpperCase() })}
-            className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono uppercase"
-          />
-        </div>
-        <div>
-          <label htmlFor="org-editSiteForm-homeAreaCode" className="block text-slate-600 dark:text-slate-400 mb-1">Home Area Code (PH NTC)</label>
-          <select
-            id="org-editSiteForm-homeAreaCode"
-            value={editSiteForm.homeAreaCode}
-            onChange={(e) => setEditSiteForm({ ...editSiteForm, homeAreaCode: e.target.value })}
-            className="glass-input w-full px-2.5 py-1.5 rounded-[11px]"
-          >
-            {orgData.areaCodes.map((a) => (
-              <option key={a.area_code} value={a.area_code}>
-                {a.area_code} — {a.area_name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label htmlFor="org-editSiteForm-timezone" className="block text-slate-600 dark:text-slate-400 mb-1">Timezone</label>
-          <input
-            id="org-editSiteForm-timezone"
-            type="text"
-            required
-            value={editSiteForm.timezone}
-            onChange={(e) => setEditSiteForm({ ...editSiteForm, timezone: e.target.value })}
-            className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono"
-          />
-        </div>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-        <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={editSiteForm.syncControllers}
-            onChange={(e) => setEditSiteForm({ ...editSiteForm, syncControllers: e.target.checked })}
-          />
-          <span>Sync assigned MiVoice Business controllers at this site to area {editSiteForm.homeAreaCode}</span>
-        </label>
-        <button type="submit" className="glass-btn-primary px-4 py-1.5 text-xs font-semibold rounded-[11px]">
-          Save Site Location
-        </button>
-      </div>
+      </fieldset>
     </form>
   );
 
@@ -2191,12 +2159,9 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
           {mode === 'organization' && canManageInfra && (
             <button
               type="button"
-              onClick={() => {
-                setShowAddSite((v) => !v);
-                setEditingSiteId(null);
-                setErrorMsg('');
-              }}
-              aria-expanded={showAddSite}
+              disabled={directoryBusy}
+              onClick={e => startSiteEditor(e.currentTarget)}
+              aria-expanded={siteEditorOpen && !siteOriginal}
               className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap"
             >
               <Plus aria-hidden="true" className="w-3.5 h-3.5" />
@@ -2249,8 +2214,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
         </div>
       </Modal>
 
-      {mode === 'organization' && canManageInfra && addSiteFormCard}
-      {mode === 'organization' && canManageInfra && editSiteFormCard}
+      {mode === 'organization' && canManageInfra && siteFormCard}
 
       {mode === 'pbx' ? (
         <div className="space-y-5">
@@ -3004,7 +2968,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
             {orgTab === 'structure' && (
             <div className="space-y-5">
               {/* Enterprise Profile Configuration */}
-              <form onSubmit={handleSaveEnterprise} className="glass-panel rounded-[18px] p-5 space-y-3">
+              <form aria-label="Company profile" onSubmit={handleSaveEnterprise} className="glass-panel rounded-[18px] p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="text-sm font-semibold">Enterprise Company Profile</h2>
@@ -3013,11 +2977,18 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                     </p>
                   </div>
                   {canManageInfra && (
-                    <button type="submit" disabled={savingEnterprise} className="glass-btn-primary px-3.5 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-50">
+                    <button type="submit" disabled={directoryBusy || enterpriseChanged || !!topologyError} className="glass-btn-primary px-3.5 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-50">
                       {savingEnterprise ? 'Saving…' : 'Save Company Profile'}
                     </button>
                   )}
                 </div>
+                {enterpriseChanged && (
+                  <div role="alert" className="text-xs break-words">
+                    Company profile changed. Saved values are {orgData.enterprise.name} · {orgData.enterprise.currency} · {orgData.enterprise.timezone}.{' '}
+                    <button type="button" disabled={directoryBusy} className="underline"
+                      onClick={() => setCompanyDraft(null)}>Discard draft and load saved profile</button>
+                  </div>
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
                   <div className="sm:col-span-2">
                     <label htmlFor="org-entName" className="block text-slate-600 dark:text-slate-400 mb-1">Company Name</label>
@@ -3025,9 +2996,9 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       id="org-entName"
                       type="text"
                       required
-                      disabled={!canManageInfra}
-                      value={entName}
-                      onChange={(e) => setEntName(e.target.value)}
+                      disabled={!canManageInfra || savingEnterprise}
+                      value={company?.name ?? ''}
+                      onChange={(e) => updateCompany({ name: e.target.value })}
                       className="glass-input w-full px-2.5 py-1.5 rounded-[11px] disabled:opacity-70"
                     />
                   </div>
@@ -3038,9 +3009,9 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       type="text"
                       required
                       maxLength={6}
-                      disabled={!canManageInfra}
-                      value={entCurrency}
-                      onChange={(e) => setEntCurrency(e.target.value.toUpperCase())}
+                      disabled={!canManageInfra || savingEnterprise}
+                      value={company?.currency ?? ''}
+                      onChange={(e) => updateCompany({ currency: e.target.value.toUpperCase() })}
                       className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono uppercase disabled:opacity-70"
                     />
                   </div>
@@ -3050,9 +3021,9 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       id="org-entTimezone"
                       type="text"
                       required
-                      disabled={!canManageInfra}
-                      value={entTimezone}
-                      onChange={(e) => setEntTimezone(e.target.value)}
+                      disabled={!canManageInfra || savingEnterprise}
+                      value={company?.timezone ?? ''}
+                      onChange={(e) => updateCompany({ timezone: e.target.value })}
                       className="glass-input w-full px-2.5 py-1.5 rounded-[11px] font-mono disabled:opacity-70"
                     />
                   </div>
@@ -3067,7 +3038,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                     {canManageInfra && (
                       <button
                         type="button"
-                        ref={addSiteRef} onClick={() => setShowAddSite(true)}
+                        ref={addSiteRef} disabled={directoryBusy} onClick={e => startSiteEditor(e.currentTarget)}
                         className="glass-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-[11px]"
                       >
                         <Plus aria-hidden="true" className="w-3 h-3" />
@@ -3095,7 +3066,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                               <td className="px-4 py-2.5 text-right whitespace-nowrap">
                                 <button
                                   type="button"
-                                  onClick={() => openEditSite(site)}
+                                  aria-label={`Edit site ${site.name}`} disabled={directoryBusy}
+                                  onClick={e => startSiteEditor(e.currentTarget, site)}
                                   className="text-[var(--dashboard-accent)] hover:underline mr-3"
                                 >
                                   Edit
@@ -3103,7 +3075,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                                 {orgData.sites.length > 1 && (
                                   <button
                                     type="button"
-                                    disabled={directoryBusy || !site.removal?.revision || !!topologyError}
+                                    disabled={directoryBusy || editingSiteId === site.id || !site.removal?.revision || !!topologyError}
                                     aria-haspopup="dialog"
                                     aria-label={`Remove site ${site.name}`}
                                     onClick={() => { setRemoveError(''); setSiteToRemove(site); }}
@@ -3459,26 +3431,30 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                       <label className="grid gap-1 min-w-0">
                         Import site
                         <select aria-label="Import site" value={importSiteId ?? ''}
-                          onChange={e => { setBulkSite(e.target.value); setBulkController(''); }}
+                          onChange={e => {
+                            const id = e.target.value;
+                            setBulkSite(id);
+                            setBulkController(String(pbxData.controllers.find(c => String(c.site_id) === id)?.id ?? ''));
+                          }}
                           className="glass-input w-full px-3 py-2">
+                          {!importSiteId && <option value="" disabled>Choose a site</option>}
                           {orgData.sites.map(site => <option key={site.id} value={site.id}>{site.name}</option>)}
                         </select>
                       </label>
                       <label className="grid gap-1 min-w-0">
                         PBX for extensions
-                        <select aria-label="Import PBX" value={importPbxId ?? ''} disabled={!pbxData.controllers.length}
+                        <select aria-label="Import PBX" value={importPbxId ?? (bulkController ? 'missing' : '')}
+                          disabled={!importSiteId || (!siteControllers.length && !bulkController)}
                           onChange={e => setBulkController(e.target.value)} className="glass-input w-full px-3 py-2">
-                          {!importPbxId && <option value="">Choose a controller for extensions</option>}
+                          {!!bulkController && !importPbxId && <option disabled value="missing">Choose a controller</option>}
+                          <option value="">No controller selected</option>
                           {siteControllers.map(pbx => <option key={pbx.id} value={pbx.id}>{pbx.name}</option>)}
-                          {siteControllers.length < pbxData.controllers.length && (
-                            <optgroup label="Other sites">
-                              {pbxData.controllers.filter(pbx => pbx.site_id !== importSiteId).map(pbx =>
-                                <option key={pbx.id} value={pbx.id}>{pbx.name} · {pbx.site_name}</option>)}
-                            </optgroup>
-                          )}
                         </select>
                       </label>
                     </div>
+                    {importStale && <p role="alert" className="text-xs">
+                      The import destination is unavailable. Choose a site and review the controller before importing.
+                    </p>}
                     <label className="grid gap-1">
                       Paste employee rows
                       <textarea rows={5} required value={bulkRowsText} aria-describedby="import-format"
@@ -3498,7 +3474,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                             setBulkRowsText(''); setImportError(''); setImportResult(null);
                           })}>Clear rows</button>
                       )}
-                      <button type="submit" disabled={!importSiteId || !bulkRowsText.trim() || bulkRowsText.length > 200000}
+                      <button type="submit" disabled={importStale || !!topologyError || !bulkRowsText.trim() || bulkRowsText.length > 200000}
                         className="glass-btn-primary px-4 py-2 rounded-[11px] font-semibold disabled:opacity-50">
                         {importing ? 'Importing…' : 'Import Employee Rows'}
                       </button>
@@ -3572,7 +3548,7 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                           <td className="px-4 py-2">
                             <span aria-hidden="true" className="hidden @max-[920px]:block app-muted font-sans font-normal text-[11px]">Department</span>{e.department_name || '—'}</td>
                           <td className="px-4 py-2">
-                            <span aria-hidden="true" className="hidden @max-[920px]:block app-muted font-sans font-normal text-[11px]">Site</span>{e.site_name || '—'}</td>
+                            <span aria-hidden="true" className="hidden @max-[920px]:block app-muted font-sans font-normal text-[11px]">Site</span>{e.site_name || '—'}{e.site_name && e.site_id === null && ' (department)'}</td>
                           {canManageInfra && (
                             <td className="px-4 py-2 text-right @max-[920px]:col-span-2">
                               {confirmDeleteEmployeeId === e.id ? (
@@ -3701,6 +3677,8 @@ export function PbxOrganizationView({ mode, userRole, routeTab, onRouteTabChange
                         onChange={(e) => setEmpSiteId(e.target.value)}
                         className="glass-input px-2.5 py-1.5 rounded-[11px]"
                       >
+                        {originalEmployee && originalEmployee.site_id === null &&
+                          <option value="">Use department site when available</option>}
                         {orgData.sites.map((s) => (
                           <option key={s.id} value={String(s.id)}>
                             {s.name}

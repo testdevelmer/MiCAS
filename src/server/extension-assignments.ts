@@ -20,6 +20,7 @@ export const holderLabelSql = `CASE WHEN EXISTS (
 // Use the same indexed projections when listing records and checking a write.
 // A future handoff can change without changing the current assignment ID.
 const employeeReview = `json_array(e.id, e.employee_code, e.full_name, e.email, e.department_id, e.cost_center_id, e.site_id,
+  COALESCE(e.site_id, (SELECT site_id FROM departments WHERE id = e.department_id)),
   (SELECT json_group_array(json_array(a.id, a.effective_from, a.effective_to, x.id, x.pbx_id, x.extension_number) ORDER BY a.id)
    FROM extension_assignments a JOIN extensions x ON x.id = a.extension_id WHERE a.employee_id = e.id))`;
 const extensionReview = `json_array(ext.id, ext.pbx_id, ext.extension_number, ext.label, ext.extension_type,
@@ -98,7 +99,7 @@ export function directoryHolders(day: string, scope: { scoped: boolean; departme
     FROM employees e
     LEFT JOIN departments d ON d.id = e.department_id
     LEFT JOIN cost_centers cc ON cc.id = e.cost_center_id
-    LEFT JOIN sites s ON s.id = e.site_id
+    LEFT JOIN sites s ON s.id = COALESCE(e.site_id, d.site_id)
     ${scope.scoped ? 'WHERE e.department_id = ?' : ''}
     ORDER BY e.full_name, e.id
   `).all(...(scope.scoped ? [scope.departmentId] : [])) as Array<{ id: number; review: string | null }>;

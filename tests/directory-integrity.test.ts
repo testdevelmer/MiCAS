@@ -543,3 +543,52 @@ it('reviews the group and channel count for deletes and plan changes and keeps p
   expect(db.prepare('SELECT tariff_plan_id FROM trunk_groups WHERE id=?').pluck().get(id)).toBeNull();
   expect((await send(path, { expectedRevision: await review() }, 'DELETE')).status).toBe(200);
 });
+
+it('rejects a stale profile or site review including a changed controller area', async () => {
+  const { enterprise, sites } = await (await fetch(base + '/organization', {
+    headers: { Authorization: 'Bearer ' + token },
+  })).json();
+  const site = sites.find((row: { id: number }) => row.id === siteId);
+  expect(site.revision).toHaveLength(64);
+  expect(enterprise.revision).toHaveLength(64);
+  const profile = { name: 'Saved name', expectedRevision: enterprise.revision };
+  expect((await send('/organization/enterprise', profile, 'PUT')).status).toBe(200);
+  expect((await send('/organization/enterprise', { ...profile, name: 'Other name' }, 'PUT')).status).toBe(409);
+  expect(db.prepare('SELECT name FROM enterprises').pluck().get()).toBe('Saved name');
+  const path = '/organization/sites/' + siteId;
+  const update = { name: 'Branch', siteCode: site.site_code, timezone: 'Asia/Manila', homeAreaCode: '02',
+    expectedRevision: site.revision, syncControllers: true };
+  const area = db.prepare('SELECT home_area_code FROM pbx_systems WHERE id=?').pluck().get(pbxId);
+  const changed = area === '032' ? '033' : '032';
+  const change = db.prepare('UPDATE pbx_systems SET home_area_code=? WHERE id=?');
+  change.run(changed, pbxId);
+  const refreshed = await (await fetch(base + '/organization', {
+    headers: { Authorization: 'Bearer ' + token },
+  })).json();
+  expect(refreshed.sites.find((row: { id: number }) => row.id === siteId).hasAreaOverrides)
+    .toBe(changed !== site.home_area_code);
+  expect((await send(path, update, 'PUT')).status).toBe(409);
+  expect(db.prepare('SELECT home_area_code FROM pbx_systems WHERE id=?').pluck().get(pbxId)).toBe(changed);
+  change.run(area, pbxId);
+  expect((await send(path, update, 'PUT')).status).toBe(200);
+  expect((await send(path, update, 'PUT')).status).toBe(409);
+});
+
+it('preserves inherited employee sites and checks assignments against the department site', async () => {
+  const departmentId = Number(db.prepare("INSERT INTO departments (site_id, name) VALUES (?, 'Inherited')").run(siteId).lastInsertRowid);
+  const id = db.prepare("INSERT INTO employees (employee_code, full_name, department_id) VALUES ('INH', 'First', ?)").run(departmentId).lastInsertRowid;
+  const path = '/organization/employees/' + id;
+  const update = { employeeCode: 'INH', fullName: 'Edited name', siteId: null, departmentId };
+  expect((await send(path, update, 'PUT')).status).toBe(200);
+  expect(db.prepare('SELECT site_id, full_name FROM employees WHERE id=?').get(id)).toEqual({ site_id: null, full_name: update.fullName });
+  const { employees } = await (await fetch(base + '/organization', {
+    headers: { Authorization: 'Bearer ' + token },
+  })).json();
+  const inherited = employees.find((row: { id: number }) => row.id === id);
+  expect(inherited).toMatchObject({ site_id: null, site_name: db.prepare('SELECT name FROM sites WHERE id=?').pluck().get(siteId) });
+  const desk = { ...update, pbxId, extensionNumber: '5520', expectedRevision: inherited.revision };
+  expect((await send(path, { ...desk, departmentId: null }, 'PUT')).status).toBe(400);
+  expect((await send(path, desk, 'PUT')).status).toBe(200);
+  expect((await send(path, { ...update, siteId }, 'PUT')).status).toBe(200);
+  expect((await send(path, update, 'PUT')).status).toBe(400);
+});

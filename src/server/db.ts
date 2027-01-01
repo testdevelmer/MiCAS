@@ -620,6 +620,17 @@ function initializeSchema(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_report_jobs_department_recent
       ON report_jobs (${REPORT_JOB_DEPARTMENT_SQL}, id DESC);
 
+    CREATE INDEX IF NOT EXISTS idx_pbx_site ON pbx_systems(site_id);
+
+    CREATE TABLE IF NOT EXISTS rerate_receipts (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      request_key TEXT NOT NULL,
+      signature TEXT NOT NULL,
+      rerated INTEGER NOT NULL,
+      override_count INTEGER NOT NULL,
+      PRIMARY KEY(user_id, request_key)
+    );
+
     CREATE TABLE IF NOT EXISTS report_export_receipts (
       request_key TEXT PRIMARY KEY,
       signature TEXT NOT NULL,

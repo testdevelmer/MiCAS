@@ -1,3 +1,4 @@
+import { useRerate } from '../lib/useRerate.ts';
 import { WorkspaceFeedback } from '../components/ui/WorkspaceFeedback.tsx';
 import { ViewState } from '../components/ui/ViewState.tsx';
 import { Tabs, tabPanelProps } from '../components/ui/Tabs.tsx';
@@ -1145,18 +1146,19 @@ export function AccountingTariffsView({
     };
   }, [simRequest]);
 
+  const rerate = useRerate();
+
   async function handleRerate(period: BillingPeriod) {
     if (rerating || period.status !== 'open') return;
     setRerating(true);
     setNotice('');
     setErrorMsg('');
     try {
-      const res = await apiFetch<{ rerated: number }>('/api/v1/rating/rerate', {
-        method: 'POST',
-        body: JSON.stringify({ periodId: period.id }),
-      });
+      const res = await rerate(period.id);
       if (!mountedRef.current) return;
-      setNotice(`Re-rated ${res.rerated} call(s) for ${formatPeriodLabel(period.period_code)}.`);
+      setNotice(res.replayed
+        ? `Previous re-rate confirmed for ${res.rerated} call(s). No charges were recalculated on retry.`
+        : `Re-rated ${res.rerated} call(s) for ${formatPeriodLabel(period.period_code)}.`);
       await loadData();
     } catch (err) {
       if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Re-rating failed');

@@ -2550,8 +2550,9 @@ apiRouter.post('/rating/preview', requireAuth, (req, res) => {
 });
 
 apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator', 'System Administrator'), (req, res) => {
-  // Trunk sync explicitly submits {} for all open calls. Never widen an invalid scope to that default.
+  // Trunk sync targets all open calls. Never widen an invalid scope to that default.
   const schema = z.strictObject({
+    requestKey: z.string().regex(/^[a-f0-9]{32}$/).optional(),
     callIds: z.array(z.number().int().positive()).min(1).max(500).optional(),
     periodId: z.number().int().positive().optional(),
     startDate: z.iso.date().optional(),
@@ -2565,7 +2566,8 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
     res.status(400).json({ error: 'Invalid rerate payload' });
     return;
   }
-  const { periodId, startDate, endDate, callIds, onlyUnrated } = parsed.data;
+  const { requestKey, ...selection } = parsed.data;
+  const { periodId, startDate, endDate, callIds, onlyUnrated } = selection;
   if (Boolean(startDate) !== Boolean(endDate) || (startDate && endDate && startDate > endDate)) {
     res.status(400).json({ error: 'Provide both start and end dates in chronological order.' });
     return;
@@ -2658,7 +2660,18 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
   };
   let rerated = 0;
   let overrideAppliedCount = 0;
-  db.transaction(() => {
+  const userId = req.user!.id;
+  const signature = snapshotRevision(selection);
+  const result = db.transaction(() => {
+    if (requestKey) {
+      const receipt = db.prepare(`SELECT signature, rerated, override_count AS overrideAppliedCount
+        FROM rerate_receipts WHERE user_id = ? AND request_key = ?`).get(userId, requestKey) as
+        { signature: string; rerated: number; overrideAppliedCount: number } | undefined;
+      if (receipt) {
+        if (receipt.signature !== signature) return { error: 'This request key was used for a different re-rate.' };
+        return { rerated: receipt.rerated, overrideAppliedCount: receipt.overrideAppliedCount, replayed: true };
+      }
+    }
     const calls = db.prepare(callsSql).all(...params) as OpenCall[];
     const review = createRouteReview();
     const tariffs = new Map<string, ReturnType<typeof resolveEffectiveTariffForCall>>();
@@ -2706,9 +2719,14 @@ apiRouter.post('/rating/rerate', requireAuth, requireRole('Billing Administrator
     } else {
       logAudit(req.user!.username, 'RERATE_CALLS', 'logical_calls', null, `Re-rated ${rerated} open-period call records (${scopeLabel}).`);
     }
+    if (requestKey) {
+      db.prepare(`INSERT INTO rerate_receipts (user_id, request_key, signature, rerated, override_count)
+        VALUES (?, ?, ?, ?, ?)`).run(userId, requestKey, signature, rerated, overrideAppliedCount);
+    }
+    return { rerated, overrideAppliedCount };
   }).immediate();
 
-  res.json({ rerated, overrideAppliedCount });
+  res.status(result.error ? 409 : 200).json(result);
 });
 
 // PBX Systems & Collector Management
@@ -6826,6 +6844,24 @@ const departmentFrom = `FROM departments d LEFT JOIN cost_centers cc ON cc.id = 
 )`;
 const departmentForUpdate = `SELECT ${departmentFields} ${departmentFrom} WHERE d.id=?`;
 
+type EnterpriseProfile = { id: number; name: string; currency: string; timezone: string };
+
+function enterpriseRevision(profile: EnterpriseProfile) {
+  return snapshotRevision([profile.id, profile.name, profile.currency, profile.timezone]);
+}
+
+// Exclude collector counters. Area synchronization writes every assigned PBX.
+const siteSettings = `s.id, s.name, s.site_code, s.home_area_code, s.timezone,
+  (SELECT json_group_array(json_array(p.id, p.home_area_code) ORDER BY p.id)
+   FROM pbx_systems p WHERE p.site_id = s.id) AS controllerAreas`;
+type SiteSettings = {
+  id: number; name: string; site_code: string; home_area_code: string; timezone: string; controllerAreas: string;
+};
+
+function siteRevision(site: SiteSettings) {
+  return snapshotRevision([site.id, site.name, site.site_code, site.home_area_code, site.timezone, site.controllerAreas]);
+}
+
 // Build each confirmation and its revision from the same snapshot. A replacement
 // employee can change the deletion scope even when all three counts stay equal.
 function sitesWithRemovalReview(siteId: number | null = null) {
@@ -6842,26 +6878,30 @@ function sitesWithRemovalReview(siteId: number | null = null) {
       UNION ALL SELECT d.site_id, 'account', a.id FROM account_codes a
         JOIN cost_centers c ON c.id = a.cost_center_id JOIN departments d ON d.id = c.department_id
     )
-    SELECT s.*, COUNT(*) FILTER (WHERE kind = 'department') AS departmentCount,
+    SELECT ${siteSettings}, s.enterprise_id, s.created_at, COUNT(*) FILTER (WHERE kind = 'department') AS departmentCount,
       COUNT(*) FILTER (WHERE kind = 'center') AS centerCount,
       COUNT(*) FILTER (WHERE kind = 'employee') AS employeeCount,
       json_group_array(json_array(a.kind, a.id) ORDER BY a.kind, a.id) AS members
     FROM sites s LEFT JOIN affected a ON a.site_id = s.id
     WHERE @siteId IS NULL OR s.id = @siteId
     GROUP BY s.id
-  `).all({ siteId }) as Array<{
-    id: number; name: string; site_code: string; departmentCount: number; centerCount: number; employeeCount: number; members: string;
+  `).all({ siteId }) as Array<SiteSettings & {
+    departmentCount: number; centerCount: number; employeeCount: number; members: string;
   }>;
-  return rows.map(({ members, departmentCount, centerCount, employeeCount, ...site }) => ({
-    ...site,
-    removal: { departmentCount, centerCount, employeeCount, revision: snapshotRevision([site.id, site.name, site.site_code, members]) },
-  }));
+  return rows.map(row => {
+    const { members, controllerAreas, departmentCount, centerCount, employeeCount, ...site } = row;
+    return {
+      ...site, revision: siteRevision(row),
+      hasAreaOverrides: (JSON.parse(controllerAreas) as [number, string][]).some(([, area]) => area !== site.home_area_code),
+      removal: { departmentCount, centerCount, employeeCount, revision: snapshotRevision([site.id, site.name, site.site_code, members]) },
+    };
+  });
 }
 
 apiRouter.get('/organization', requireAuth, (req, res) => {
   const scope = getDepartmentScope(req.user);
   const deptParams = scope.scoped ? [scope.departmentId] : [];
-  const enterprise = db.prepare('SELECT * FROM enterprises LIMIT 1').get();
+  const enterprise = db.prepare('SELECT * FROM enterprises ORDER BY id LIMIT 1').get() as EnterpriseProfile | undefined;
   const departments = db
     .prepare(
       `SELECT ${departmentFields}, s.name as site_name
@@ -6960,7 +7000,7 @@ apiRouter.get('/organization', requireAuth, (req, res) => {
     .all();
 
   res.json({
-    enterprise,
+    enterprise: editable && enterprise ? { ...enterprise, revision: enterpriseRevision(enterprise) } : enterprise,
     sites,
     departments,
     costCenters,
@@ -6982,23 +7022,23 @@ apiRouter.put('/organization/enterprise', requireAuth, requireRole('System Admin
     name: z.string().trim().min(2).max(120),
     currency: z.string().trim().min(3).max(6).optional(),
     timezone: timezoneSchema.optional(),
+    expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: profileError(parsed.error, 'Invalid enterprise profile details'), issues: parsed.error.issues });
     return;
   }
-  const existing = db.prepare('SELECT id, currency, timezone FROM enterprises ORDER BY id LIMIT 1').get() as
-    | { id: number; currency: string; timezone: string }
-    | undefined;
-  if (!existing) {
-    res.status(404).json({ error: 'Enterprise record not found' });
-    return;
-  }
   const d = parsed.data;
-  const nextCurrency = (d.currency ?? existing.currency).toUpperCase();
-  const nextTimezone = d.timezone ?? existing.timezone;
-  db.transaction(() => {
+  const result = db.transaction(() => {
+    const existing = db.prepare('SELECT id, name, currency, timezone FROM enterprises ORDER BY id LIMIT 1')
+      .get() as EnterpriseProfile | undefined;
+    if (!existing) return { status: 404, error: 'Enterprise record not found' };
+    if (d.expectedRevision && d.expectedRevision !== enterpriseRevision(existing)) {
+      return { status: 409, error: 'The company profile changed. Review the latest values before saving.' };
+    }
+    const nextCurrency = (d.currency ?? existing.currency).toUpperCase();
+    const nextTimezone = d.timezone ?? existing.timezone;
     db.prepare('UPDATE enterprises SET name = ?, currency = ?, timezone = ?, commissioned = 1 WHERE id = ?').run(
       d.name,
       nextCurrency,
@@ -7006,8 +7046,14 @@ apiRouter.put('/organization/enterprise', requireAuth, requireRole('System Admin
       existing.id
     );
     logAudit(req.user!.username, 'UPDATE_ENTERPRISE', 'enterprises', existing.id, `Updated company profile to ${d.name} (${nextCurrency}, ${nextTimezone})`);
+    const enterprise = { id: existing.id, name: d.name, currency: nextCurrency, timezone: nextTimezone };
+    return { enterprise: { ...enterprise, revision: enterpriseRevision(enterprise) } };
   }).immediate();
-  res.json({ enterprise: { id: existing.id, name: d.name, currency: nextCurrency, timezone: nextTimezone } });
+  if (result.error) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ enterprise: result.enterprise });
 });
 
 apiRouter.post('/organization/sites', requireAuth, requireRole('System Administrator'), (req, res) => {
@@ -7055,6 +7101,7 @@ apiRouter.put('/organization/sites/:id', requireAuth, requireRole('System Admini
     homeAreaCode: z.string().trim().regex(/^0\d{1,3}$/),
     timezone: timezoneSchema.default('Asia/Manila'),
     syncControllers: z.boolean().default(true),
+    expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -7065,8 +7112,11 @@ apiRouter.put('/organization/sites/:id', requireAuth, requireRole('System Admini
   const d = parsed.data;
   const cleanCode = d.siteCode.toUpperCase();
   const result = db.transaction(() => {
-    const existing = db.prepare('SELECT id FROM sites WHERE id = ?').get(id);
+    const existing = db.prepare(`SELECT ${siteSettings} FROM sites s WHERE s.id = ?`).get(id) as SiteSettings | undefined;
     if (!existing) return { status: 404 as const, error: 'Site not found.' };
+    if (d.expectedRevision && d.expectedRevision !== siteRevision(existing)) {
+      return { status: 409 as const, error: 'The site or its controller settings changed. Review the latest values before saving.' };
+    }
     const duplicate = db.prepare('SELECT id FROM sites WHERE site_code = ? AND id != ?').get(cleanCode, id);
     if (duplicate) return { status: 409 as const, error: `Site code ${cleanCode} is already assigned to another site.` };
     let syncedControllers = 0;
@@ -7951,7 +8001,7 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
     email: z.string().trim().email().optional().or(z.literal('')).or(z.null()),
     departmentId: z.number().int().positive().nullable(),
     costCenterId: z.number().int().positive().nullable().optional(),
-    siteId: z.number().int().positive(),
+    siteId: z.number().int().positive().nullable(),
     pbxId: z.number().int().positive().nullable().optional(),
     expectedAssignmentId: z.number().int().positive().nullable().optional(),
     extensionNumber: z.string().trim().max(16).optional().or(z.literal('')).or(z.null()),
@@ -7977,8 +8027,8 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
 
   let syncedCalls = 0;
   const conflict = db.transaction(() => {
-    const existing = db.prepare('SELECT id, employee_code, full_name, department_id, cost_center_id FROM employees WHERE id = ?').get(id) as
-      | { id: number; employee_code: string; full_name: string; department_id: number | null; cost_center_id: number | null }
+    const existing = db.prepare('SELECT id, employee_code, full_name, department_id, cost_center_id, site_id FROM employees WHERE id = ?').get(id) as
+      | { id: number; employee_code: string; full_name: string; department_id: number | null; cost_center_id: number | null; site_id: number | null }
       | undefined;
     if (!existing) {
       return { status: 404 as const, error: 'Employee not found.' };
@@ -7987,10 +8037,15 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
     if (db.prepare('SELECT id FROM employees WHERE LOWER(TRIM(employee_code)) = LOWER(?) AND id != ?').get(cleanCode, id)) {
       return { status: 409 as const, error: `Employee code "${cleanCode}" is already assigned to another employee.` };
     }
-    if (!db.prepare('SELECT id FROM sites WHERE id = ?').get(d.siteId)) {
+    if (d.siteId === null && existing.site_id !== null) {
+      return { status: 400 as const, error: 'Choose a site for this employee.' };
+    }
+    if (d.siteId !== null && !db.prepare('SELECT id FROM sites WHERE id = ?').get(d.siteId)) {
       return { status: 404 as const, error: 'Target enterprise site not found.' };
     }
-    if (d.departmentId !== null && !db.prepare('SELECT id FROM departments WHERE id = ?').get(d.departmentId)) {
+    const department = d.departmentId === null ? null :
+      db.prepare('SELECT site_id FROM departments WHERE id = ?').get(d.departmentId) as { site_id: number | null } | undefined;
+    if (d.departmentId !== null && !department) {
       return { status: 404 as const, error: 'Selected department not found.' };
     }
     if (d.costCenterId !== undefined && d.costCenterId !== null && !db.prepare('SELECT id FROM cost_centers WHERE id = ?').get(d.costCenterId)) {
@@ -8001,7 +8056,7 @@ apiRouter.put('/organization/employees/:id', requireAuth, requireRole('System Ad
       if (!pbx) {
         return { status: 404 as const, error: 'Selected PBX controller not found.' };
       }
-      if (pbx.site_id !== d.siteId) {
+      if (pbx.site_id !== (d.siteId ?? department?.site_id)) {
         return { status: 400 as const, error: 'Selected PBX controller belongs to a different site.' };
       }
     }
