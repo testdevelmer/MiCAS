@@ -3862,7 +3862,8 @@ apiRouter.get('/tariffs', requireAuth, (req, res) => {
   const deptParams = scope.scoped ? [scope.departmentId] : [];
   const canEdit = req.user?.role === 'Super Administrator' || req.user?.role === 'Billing Administrator';
   const { plans, versions: savedVersions, patterns, byVersion } = tariffCatalog(canEdit);
-  const activeIds = new Set(currentPublishedVersionIds());
+  const calendar = businessCalendarDate(new Date(), getBusinessTimezone());
+  const activeIds = new Set(currentPublishedVersionIds(calendar.asOf));
   const versions = savedVersions.map(v => ({
     ...v, is_active: Number(activeIds.has(v.id)),
     draftRevision: v.status === 'draft' ? draftRevision(v, byVersion.get(v.id) ?? []) : undefined,
@@ -3905,7 +3906,7 @@ apiRouter.get('/tariffs', requireAuth, (req, res) => {
   // Billing needs only department choices, not the entire organization directory.
   const departments = db.prepare(`SELECT id, name FROM departments
     ${scope.scoped ? 'WHERE id = ?' : ''} ORDER BY name, id`).all(...deptParams);
-  res.json({ plans, versions, patterns, periods, adjustments, areaCodes, pbxDefaults, ratedCallCounts, departments });
+  res.json({ calendar, plans, versions, patterns, periods, adjustments, areaCodes, pbxDefaults, ratedCallCounts, departments });
 });
 
 apiRouter.post('/tariffs/plans', requireAuth, requireRole('Billing Administrator'), (req, res) => {

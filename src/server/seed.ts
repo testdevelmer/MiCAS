@@ -1,4 +1,5 @@
 import { db } from './db.ts';
+import { getBusinessTodayIso } from './smdr/tariffs.ts';
 import { DEFAULT_PH_AREA_CODES } from './smdr/classifier.ts';
 import { SMDR_PROFILES, RECOMMENDED_MIVB_SMDR_OPTIONS } from './smdr/profiles.ts';
 
@@ -110,9 +111,9 @@ export function seedInitialData(): void {
       );
 
     // Billing Periods
-    const now = new Date();
-    const currentCode = now.toISOString().slice(0, 7);
-    const lastDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
+    const currentCode = getBusinessTodayIso().slice(0, 7);
+    const [year, month] = currentCode.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
     db.prepare("INSERT OR IGNORE INTO billing_periods (period_code, start_date, end_date, status) VALUES (?, ?, ?, 'open')").run(
       currentCode,
       `${currentCode}-01`,

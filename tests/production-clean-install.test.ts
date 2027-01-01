@@ -45,7 +45,16 @@ it('keeps the npm lockfile aligned with the production and development dependenc
 describe('Brand-New Production Install Clean Seeding', () => {
   it('starts with empty Departments, Cost Centers, Employees, Extensions, Trunks, Account Codes, and Call records while retaining catalogs & full configurability', async () => {
     initSchema();
-    seedInitialData();
+    // February has begun in Manila, while the UTC host is still in January.
+    vi.setSystemTime(new Date('2028-01-31T16:00:00Z'));
+    try {
+      seedInitialData();
+      expect(db.prepare('SELECT period_code, start_date, end_date FROM billing_periods').all()).toEqual([
+        { period_code: '2028-02', start_date: '2028-02-01', end_date: '2028-02-29' },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
 
     const countOf = (table: string) => (db.prepare(`SELECT COUNT(*) as c FROM ${table}`).get() as { c: number }).c;
 

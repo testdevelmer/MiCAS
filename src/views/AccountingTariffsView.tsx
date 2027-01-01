@@ -16,7 +16,7 @@ import {
 import { SegmentedControl } from '../components/ui/SegmentedControl.tsx';
 import { useId, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError, apiFetch, formatPhp, newRequestKey } from '../lib/api.ts';
-import { localIsoDate, localYearMonth, parseServerUtcDate } from '../lib/date.ts';
+import { parseServerUtcDate } from '../lib/date.ts';
 import type { CallFilterPreset, UserRole } from '../types/smdr.ts';
 import {
   CarrierReconciliationPanel,
@@ -152,6 +152,7 @@ interface BillingAdjustment {
 }
 
 interface TariffData {
+  calendar: { asOf: string; timeZone: string };
   departments: DepartmentOption[];
   plans: TariffPlan[];
   versions: RateVersion[];
@@ -692,7 +693,7 @@ export function AccountingTariffsView({
   const [baseVersionId, setBaseVersionId] = useState<number | null>(null);
   const [draftPatterns, setDraftPatterns] = useState<DraftTariffRule[]>([]);
   const [selectedDraftKey, setSelectedDraftKey] = useState<string>('');
-  const [versionEffectiveFrom, setVersionEffectiveFrom] = useState(() => localIsoDate());
+  const [versionEffectiveFrom, setVersionEffectiveFrom] = useState('');
   const [versionEffectiveTo, setVersionEffectiveTo] = useState('');
   const [versionNote, setVersionNote] = useState('');
   const [savingVersion, setSavingVersion] = useState(false);
@@ -792,7 +793,7 @@ export function AccountingTariffsView({
   const [planDefault, setPlanDefault] = useState(false);
 
   // Billing adjustments & periods form state
-  const [newPeriodCode, setNewPeriodCode] = useState(() => localYearMonth());
+  const [newPeriodCode, setNewPeriodCode] = useState('');
   const [adjustmentDrafts, setAdjustmentDrafts] = useState<Record<number, {
     departmentId: string; amount: string; reason: string;
   }>>({});
@@ -838,7 +839,7 @@ export function AccountingTariffsView({
       planVersions[0];
     const useSavedFields = versionId !== undefined || chosenVer?.status === 'draft';
     const initial = {
-      from: useSavedFields && chosenVer ? chosenVer.effective_from : localIsoDate(),
+      from: useSavedFields && chosenVer ? chosenVer.effective_from : res.calendar.asOf,
       to: useSavedFields ? chosenVer?.effective_to ?? '' : '',
       note: useSavedFields ? chosenVer?.note ?? '' : '',
       revision: chosenVer?.draftRevision,
@@ -909,6 +910,7 @@ export function AccountingTariffsView({
       const res = await apiFetch<TariffData>('/api/v1/tariffs', { signal: controller.signal });
       if (controller.signal.aborted) return;
       if (!Array.isArray(res.departments)) throw new Error('Department choices unavailable. Refresh billing data to continue.');
+      if (!data) setNewPeriodCode(res.calendar.asOf.slice(0, 7));
       setRefreshFailure(null);
       setData(res);
       setTrendsVersion(version => version + 1);
@@ -1537,7 +1539,7 @@ export function AccountingTariffsView({
     ? planVersions.find((v) => v.is_active && v.status !== 'draft') ?? null
     : null;
   const baseVersion = (baseVersionId ? planVersions.find((v) => v.id === baseVersionId) : null) ?? activeVersion ?? planVersions[0] ?? null;
-  const todayIso = localIsoDate();
+  const todayIso = data.calendar.asOf;
   const supersededDraft = (v: RateVersion) => v.status === 'draft' && planVersions.some(other =>
     other.status !== 'draft' && other.effective_from === v.effective_from && other.id > v.id);
   const draftOnDate = planVersions.find(v => v.status === 'draft' && v.effective_from === versionEffectiveFrom.trim() && !supersededDraft(v));
@@ -3720,6 +3722,7 @@ export function AccountingTariffsView({
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
+                        title={`Enterprise date in ${data.calendar.timeZone}`}
                         onClick={() => setVersionEffectiveFrom(todayIso)}
                         className="glass-btn-secondary px-2.5 py-1.5 rounded-[11px] font-medium whitespace-nowrap"
                       >

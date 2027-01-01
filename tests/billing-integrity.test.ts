@@ -138,6 +138,15 @@ it('refreshes dashboard comparisons in the same department and site across a mon
   expect((await request('/dashboard/summary')).comparison).toBeNull();
 });
 
+it('returns the same enterprise calendar used to select the active tariff at midnight', async () => {
+  vi.setSystemTime(new Date('2026-03-31T16:00:00Z'));
+  db.exec("UPDATE enterprises SET timezone = 'Asia/Manila'");
+  db.exec("UPDATE rate_versions SET effective_from = '2026-04-01'");
+  const result = await request('/tariffs');
+  expect(result.calendar).toEqual({ asOf: '2026-04-01', timeZone: 'Asia/Manila' });
+  expect(result.versions.some((version: { is_active: number }) => version.is_active)).toBe(true);
+});
+
 const proposal = () => ({ periodId: period, callType: 'MOBILE', newMarkupPct: 30 });
 it.each(['historical', 'new price', 'private trunk', 'missing tariff'])('previews the exact markup result for %s without writing charges', async (scenario) => {
   call('projected');
