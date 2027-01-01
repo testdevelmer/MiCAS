@@ -170,6 +170,13 @@ export function ReportSchedulesPanel({
   useUnsavedChanges(hasDraft || editing?.draft !== editing?.recipients, 'schedule-recipients');
   const pendingRuns = useRef(new Map<number, { key: string; revision: string }>());
   const changing = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [busy, setBusy] = useState<number>();
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -224,20 +231,30 @@ export function ReportSchedulesPanel({
     setMessage('');
     try {
       const outcome = await task();
-      if (typeof outcome === 'string') setMessage(outcome);
-      else setError(outcome.error);
+      if (mountedRef.current) {
+        if (typeof outcome === 'string') setMessage(outcome);
+        else setError(outcome.error);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to update schedule.');
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : 'Unable to update schedule.');
+      }
+    }
+    if (!mountedRef.current) {
+      changing.current = false;
+      return;
     }
     // A conflict also needs a fresh recipient list. The parent keeps refresh
     // failures separate so they cannot hide the result of the mutation.
     try {
       await reload();
     } catch {
-      setError('Could not refresh schedules. Check the run history before trying again.');
+      if (mountedRef.current) {
+        setError('Could not refresh schedules. Check the run history before trying again.');
+      }
     } finally {
       changing.current = false;
-      setBusy(undefined);
+      if (mountedRef.current) setBusy(undefined);
     }
   }
 
@@ -253,9 +270,10 @@ export function ReportSchedulesPanel({
         });
       } catch (err) {
         if (err instanceof ApiError && err.status < 500 && err.status !== 408) throw err;
-        setUnconfirmed({ key: requestKey, body: creationBody });
+        if (mountedRef.current) setUnconfirmed({ key: requestKey, body: creationBody });
         return { error: 'Save unconfirmed. Retry this save to check the result without creating a duplicate schedule.' };
       }
+      if (!mountedRef.current) return '';
       setUnconfirmed(undefined);
       restoreFocus.current = addTrigger.current;
       setAdding(false);
@@ -283,8 +301,10 @@ export function ReportSchedulesPanel({
         method: 'PUT', body: JSON.stringify({ ...changes, expectedRecipients, expectedRevision: schedule.revision }),
       });
       if (changes.recipients !== undefined) {
-        closeRecipients();
-        onDeliveryActivity();
+        if (mountedRef.current) {
+          closeRecipients();
+          onDeliveryActivity();
+        }
         return `Updated recipients for “${schedule.name}”.`;
       }
       return `“${schedule.name}” ${changes.enabled ? 'activated' : 'paused'}.`;
@@ -307,13 +327,17 @@ export function ReportSchedulesPanel({
           pendingRuns.current.delete(schedule.id);
           throw err;
         }
-        setHistoryId(schedule.id);
-        onDeliveryActivity();
+        if (mountedRef.current) {
+          setHistoryId(schedule.id);
+          onDeliveryActivity();
+        }
         return { error: `Could not confirm “${schedule.name}”. Retry this run to check its result without sending twice.` };
       }
       if (result.status !== 'running' && result.status !== 'exported') pendingRuns.current.delete(schedule.id);
-      setHistoryId(schedule.id);
-      onDeliveryActivity();
+      if (mountedRef.current) {
+        setHistoryId(schedule.id);
+        onDeliveryActivity();
+      }
       if (result.status === 'unknown') {
         return { error: `“${schedule.name}” · ${result.error || 'Delivery unconfirmed. Check the delivery log.'}` };
       }

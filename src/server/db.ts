@@ -139,6 +139,7 @@ function quarantineCorruptedDatabaseFiles(dbPath: string, backupRootDir: string)
         fs.renameSync(src, dest);
       } catch {
         fs.copyFileSync(src, dest);
+        chmodOwnerOnly(dest);
         fs.rmSync(src, { force: true });
       }
     }

@@ -1343,7 +1343,7 @@ async function createReportExport(params: {
       const sample = dataset.rows.slice(0, 40);
       if (dataset.footer) sample.push(dataset.footer);
       const weights = dataset.columns.map((col, i) => Math.min(160, Math.max(
-        32, doc.widthOfString(col) + 8, ...sample.map(row => doc.widthOfString(pdfSafeText(row[i])) + 8)
+        32, doc.widthOfString(pdfSafeText(col)) + 8, ...sample.map(row => doc.widthOfString(pdfSafeText(row[i])) + 8)
       )));
       const weightSum = weights.reduce((a, b) => a + b, 0);
       const colWidths = weights.map(w => usableWidth * w / weightSum);
@@ -1356,13 +1356,15 @@ async function createReportExport(params: {
       }
 
       const surface = theme.surfacePalette?.light ?? MITEL_SURFACE_PALETTE.light;
-      doc.font('Helvetica-Bold').fontSize(14).fillColor(accentHex).text(`${companyName} — ${dataset.title}`, margin, margin);
+      const safeCompanyName = pdfSafeText(companyName);
+      const safeTitle = pdfSafeText(dataset.title);
+      doc.font('Helvetica-Bold').fontSize(14).fillColor(accentHex).text(`${safeCompanyName} — ${safeTitle}`, margin, margin);
       doc
         .font('Helvetica')
         .fontSize(8.5)
         .fillColor(surface.mutedInk)
         .text(
-          `Generated: ${new Date().toISOString()} · By: ${params.generatedBy} · Grouped by: ${grouping} · Calls: ${dataset.totalCalls}`
+          `Generated: ${new Date().toISOString()} · By: ${pdfSafeText(params.generatedBy)} · Grouped by: ${pdfSafeText(grouping)} · Calls: ${dataset.totalCalls}`
         );
       doc.moveDown(0.75);
 
@@ -1415,7 +1417,7 @@ async function createReportExport(params: {
           .fontSize(7.5)
           .fillColor('#64748b')
           .text(
-            `${companyName} · ${dataset.title} · Page ${i - range.start + 1} of ${range.count}`,
+            `${safeCompanyName} · ${safeTitle} · Page ${i - range.start + 1} of ${range.count}`,
             margin,
             doc.page.height - 26,
             { width: usableWidth, align: 'right', lineBreak: false }
@@ -1454,7 +1456,13 @@ async function createReportExport(params: {
       }
       return { jobId, fileName, rowCount };
     }).immediate();
-    if (result.replayed) fs.unlinkSync(fullPath);
+    if (result.replayed) {
+      try {
+        if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+      } catch {
+        // Best-effort cleanup of duplicate replayed export artifact.
+      }
+    }
     return result;
   } catch (err) {
     try {

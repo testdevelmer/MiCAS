@@ -131,13 +131,15 @@ export function getDataRetentionPolicy(): DataRetentionPolicy {
 }
 
 export function saveDataRetentionPolicy(patch: Partial<DataRetentionPolicy>): DataRetentionPolicy {
-  const current = getDataRetentionPolicy();
-  const next = normalizeRetentionPolicy(patch, current);
-  db.prepare("INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))").run(
-    SETTINGS_KEY,
-    JSON.stringify(next)
-  );
-  return next;
+  return db.transaction(() => {
+    const current = getDataRetentionPolicy();
+    const next = normalizeRetentionPolicy(patch, current);
+    db.prepare("INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))").run(
+      SETTINGS_KEY,
+      JSON.stringify(next)
+    );
+    return next;
+  }).immediate();
 }
 
 export function listArchiveFiles(): Array<{ fileName: string; sizeBytes: number; createdAt: string }> {
