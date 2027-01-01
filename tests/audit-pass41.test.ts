@@ -442,5 +442,5 @@ describe('Audit Pass 41 integrity, concurrency, diagnostics, and UI regressions'
     ).rejects.toMatchObject({
       stderr: expect.stringContaining('SMDR_SESSION_SECRET'),
     });
-  });
+  }, 10_000); // Allow the child process's 8s timeout to report its own failure.
 });
