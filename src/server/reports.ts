@@ -79,6 +79,7 @@ export const REPORT_CATALOG: ReportDefinition[] = [
 export type ReportViewMode = 'standard' | 'usage' | 'cost';
 
 export interface ReportFilterInput {
+  pbxId?: number;
   startDate?: string;
   endDate?: string;
   siteId?: number;
@@ -98,6 +99,7 @@ export interface ReportFilterInput {
 }
 
 export interface ReportDrillFilter {
+  pbxId?: number;
   reportType: string;
   startDate?: string;
   endDate?: string;
@@ -286,6 +288,11 @@ END`;
 const TRUNK_KEY_SQL =
   "CASE WHEN lc.trunk_group_id IS NOT NULL THEN 'TG:' || lc.trunk_group_id WHEN NULLIF(TRIM(lc.trunk_identifier), '') IS NOT NULL THEN 'ID:' || UPPER(TRIM(lc.trunk_identifier)) ELSE 'NONE' END";
 
+// Unmapped identifiers are local to a controller. Keep the public ID: filter
+// broad for saved reports and add the PBX only when drilling into a specific row.
+const TRUNK_PBX_SQL =
+  "CASE WHEN lc.trunk_group_id IS NULL AND NULLIF(TRIM(lc.trunk_identifier), '') IS NOT NULL THEN lc.pbx_id END";
+
 const TRUNK_LABEL_SQL =
   "CASE WHEN lc.trunk_group_id IS NOT NULL THEN COALESCE(tg.name, 'Trunk Group #' || lc.trunk_group_id) || CASE WHEN tg.group_code IS NOT NULL THEN ' (' || tg.group_code || ')' ELSE '' END WHEN NULLIF(TRIM(lc.trunk_identifier), '') IS NOT NULL THEN 'Unmapped Trunk ' || UPPER(TRIM(lc.trunk_identifier)) ELSE 'Internal / No Trunk' END";
 
@@ -299,6 +306,10 @@ export function buildReportWhereClause(
   const where: string[] = ['1=1'];
   const params: unknown[] = [];
 
+  if (filters.pbxId !== undefined) {
+    where.push('lc.pbx_id = ?');
+    params.push(filters.pbxId);
+  }
   const capacity = reportType === 'trunk_concurrency';
   if (capacity) {
     const legs = occupiedLegs(filters);
@@ -457,6 +468,7 @@ function buildReconciliationData(
     startDate: filters.startDate,
     endDate: filters.endDate,
     siteId: filters.siteId,
+    pbxId: filters.pbxId,
     departmentId: filters.departmentId,
     departmentUnassigned: filters.departmentUnassigned,
     direction: filters.direction,
@@ -469,8 +481,10 @@ function buildReconciliationData(
 
   // Usage and cost still group by the call's primary route. A drill into that
   // breakdown must retain the selected occupied channel as a separate filter.
-  const routeDrill = (trunkKey: string) => reportType === 'trunk_concurrency'
-    ? { primaryTrunkKey: trunkKey } : { trunkKey };
+  const routeDrill = (row: { trunk_key: string; route_pbx: number | null }) => ({
+    ...(reportType === 'trunk_concurrency' ? { primaryTrunkKey: row.trunk_key } : { trunkKey: row.trunk_key }),
+    pbxId: row.route_pbx ?? filters.pbxId,
+  });
 
   const totalsRow = db
     .prepare(
@@ -557,6 +571,7 @@ function buildReconciliationData(
   const trunkRows = db
     .prepare(
       `SELECT ${TRUNK_KEY_SQL} as trunk_key,
+              ${TRUNK_PBX_SQL} as route_pbx,
               ${TRUNK_LABEL_SQL} as trunk_label,
               COUNT(*) as calls,
               COALESCE(SUM(CASE WHEN lc.outcome = 'ANSWERED' THEN 1 ELSE 0 END), 0) as answered_calls,
@@ -569,11 +584,12 @@ function buildReconciliationData(
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
        WHERE ${whereSql}
-       GROUP BY trunk_key, trunk_label
+       GROUP BY trunk_key, route_pbx, trunk_label
        ORDER BY calls DESC, base_c DESC, trunk_label ASC`
     )
     .all(...params) as Array<{
     trunk_key: string;
+    route_pbx: number | null;
     trunk_label: string;
     calls: number;
     answered_calls: number;
@@ -584,13 +600,15 @@ function buildReconciliationData(
   }>;
 
   const repeatedTrunks = repeatedLabels(trunkRows.map(row => row.trunk_label));
-  const trunkLabels = new Map(trunkRows.map(row => [row.trunk_key,
-    repeatedTrunks.has(row.trunk_label) ? `${row.trunk_label} · ${row.trunk_key}` : row.trunk_label]));
+  function trunkLabel(row: (typeof trunkRows)[number]) {
+    if (row.route_pbx !== null) return `PBX #${row.route_pbx} · ${row.trunk_label}`;
+    return repeatedTrunks.has(row.trunk_label) ? `${row.trunk_label} · ${row.trunk_key}` : row.trunk_label;
+  }
   const byTrunk: ReconciliationBreakdownRow[] = trunkRows.map((r) => ({
     dimension: 'trunk',
-    label: trunkLabels.get(r.trunk_key)!,
+    label: trunkLabel(r),
     trunkKey: r.trunk_key,
-    trunkLabel: trunkLabels.get(r.trunk_key)!,
+    trunkLabel: trunkLabel(r),
     calls: Number(r.calls ?? 0),
     answeredCalls: Number(r.answered_calls ?? 0),
     durationSec: Number(r.duration_sec ?? 0),
@@ -598,7 +616,7 @@ function buildReconciliationData(
     subscriberChargeCentavos: Number(r.sub_c ?? 0),
     taxCentavos: Number(r.tax_c ?? 0),
     totalWithTaxCentavos: Number(r.sub_c ?? 0) + Number(r.tax_c ?? 0),
-    drillFilter: { ...baseDrill, ...routeDrill(r.trunk_key) },
+    drillFilter: { ...baseDrill, ...routeDrill(r) },
   }));
 
   const destRows = db
@@ -650,6 +668,7 @@ function buildReconciliationData(
       `SELECT lc.site_id as site_id,
               COALESCE(s.name, 'Unknown Site') as site_name,
               ${TRUNK_KEY_SQL} as trunk_key,
+              ${TRUNK_PBX_SQL} as route_pbx,
               ${TRUNK_LABEL_SQL} as trunk_label,
               ${callDestinationSql} as dest_type,
               ${DEST_LABEL_SQL} as dest_label,
@@ -665,13 +684,14 @@ function buildReconciliationData(
        LEFT JOIN employees emp ON emp.id = lc.employee_id
        LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
        WHERE ${whereSql}
-       GROUP BY lc.site_id, site_name, trunk_key, trunk_label, dest_type, dest_label
+       GROUP BY lc.site_id, site_name, trunk_key, route_pbx, trunk_label, dest_type, dest_label
        ORDER BY calls DESC, base_c DESC, site_name ASC, trunk_label ASC, dest_label ASC`
     )
     .all(...params) as Array<{
     site_id: number | null;
     site_name: string;
     trunk_key: string;
+    route_pbx: number | null;
     trunk_label: string;
     dest_type: string;
     dest_label: string;
@@ -685,11 +705,11 @@ function buildReconciliationData(
 
   const combined: ReconciliationBreakdownRow[] = combinedRows.map((r) => ({
     dimension: 'combined',
-    label: `${siteLabels.get(r.site_id)} · ${trunkLabels.get(r.trunk_key)} · ${r.dest_label}`,
+    label: `${siteLabels.get(r.site_id)} · ${trunkLabel(r)} · ${r.dest_label}`,
     siteId: r.site_id,
     siteName: siteLabels.get(r.site_id)!,
     trunkKey: r.trunk_key,
-    trunkLabel: trunkLabels.get(r.trunk_key)!,
+    trunkLabel: trunkLabel(r),
     destinationType: r.dest_type,
     destinationLabel: r.dest_label,
     calls: Number(r.calls ?? 0),
@@ -702,7 +722,7 @@ function buildReconciliationData(
     drillFilter: {
       ...baseDrill,
       siteId: r.site_id ?? undefined,
-      ...routeDrill(r.trunk_key),
+      ...routeDrill(r),
       destinationType: r.dest_type,
     },
   }));
@@ -810,9 +830,9 @@ export function queryReportDrilldownCalls(params: {
               ${effectiveEmpNameSql} as employee_name, d.name as department_name,
               tg.name as trunk_group_name, tg.group_code as trunk_group_code,
               ac.description as account_code_description, ac.billable as account_code_billable,
-              (SELECT tp.name FROM call_charges ch LEFT JOIN tariff_plans tp ON tp.id = ch.tariff_plan_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as tariff_plan_name,
-              (SELECT rv.version_name FROM call_charges ch LEFT JOIN rate_versions rv ON rv.id = ch.rate_version_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as rate_version_name,
-              (SELECT COALESCE(dp.rate_name, CASE WHEN json_valid(ch.trace_json) THEN json_extract(ch.trace_json, '$.matchedRateName') END) FROM call_charges ch LEFT JOIN digit_patterns dp ON dp.id = ch.digit_pattern_id WHERE ch.logical_call_id = lc.id ORDER BY ch.id DESC LIMIT 1) as matched_rule_name
+              tp.name as tariff_plan_name, rv.version_name as rate_version_name,
+              COALESCE(dp.rate_name, CASE WHEN json_valid(ch.trace_json)
+                THEN json_extract(ch.trace_json, '$.matchedRateName') END) as matched_rule_name
        FROM logical_calls lc
        JOIN pbx_systems p ON p.id = lc.pbx_id
        JOIN sites s ON s.id = lc.site_id
@@ -820,6 +840,12 @@ export function queryReportDrilldownCalls(params: {
        LEFT JOIN departments d ON d.id = lc.department_id
        LEFT JOIN trunk_groups tg ON tg.id = lc.trunk_group_id
        ${accountCodeJoinSql}
+       LEFT JOIN call_charges ch ON ch.id = (
+         SELECT latest.id FROM call_charges latest WHERE latest.logical_call_id = lc.id ORDER BY latest.id DESC LIMIT 1
+       )
+       LEFT JOIN tariff_plans tp ON tp.id = ch.tariff_plan_id
+       LEFT JOIN rate_versions rv ON rv.id = ch.rate_version_id
+       LEFT JOIN digit_patterns dp ON dp.id = ch.digit_pattern_id
        WHERE ${whereSql}
        ORDER BY lc.started_at DESC, lc.id DESC
        LIMIT ? OFFSET ?`
@@ -905,6 +931,10 @@ function buildUnprojectedReportDataset(
       ...filters, startDate: undefined, endDate: undefined, trunkKey: undefined,
       trunkIdentifier: undefined, trunkGroupId: undefined,
     }));
+    const duplicates = repeatedLabels(trunks.map(t => t.trunk));
+    for (const t of trunks) {
+      if (duplicates.has(t.trunk)) t.trunk += ` · ${t.key}`;
+    }
     return {
       reportType, viewMode, title, priority, tierLabel, groupBy: effectiveGroupBy,
       totalCalls: reconciliation.totals.calls,
@@ -1151,6 +1181,23 @@ function buildUnprojectedReportDataset(
   };
 }
 
+type ExportReceipt = { key: string; signature: string };
+type ExportResult = { jobId: number; fileName: string; rowCount: number; replayed?: boolean };
+
+export class ExportRequestConflict extends Error {}
+
+function previousExport(receipt?: ExportReceipt): ExportResult | undefined {
+  if (!receipt) return;
+  const row = db.prepare(`SELECT r.signature, j.id AS jobId, j.file_name AS fileName, j.row_count AS rowCount
+    FROM report_export_receipts r JOIN report_jobs j ON j.id = r.job_id WHERE r.request_key = ?`)
+    .get(receipt.key) as (ExportResult & { signature: string }) | undefined;
+  if (!row) return;
+  if (row.signature !== receipt.signature) {
+    throw new ExportRequestConflict('Export settings or permissions have changed. Start a new export.');
+  }
+  return { jobId: row.jobId, fileName: row.fileName, rowCount: row.rowCount, replayed: true };
+}
+
 export function writeReportExportFile(params: Parameters<typeof createReportExport>[0]) {
   return runDatabaseTask(() => createReportExport(params));
 }
@@ -1161,7 +1208,10 @@ async function createReportExport(params: {
   filters: ReportFilterInput;
   generatedBy: string;
   audit?: boolean;
-}): Promise<{ jobId: number; fileName: string; rowCount: number }> {
+  receipt?: ExportReceipt;
+}): Promise<ExportResult> {
+  const prior = previousExport(params.receipt);
+  if (prior) return prior;
   const dataset = buildReportDataset(params.reportType, params.filters, { fullExport: true });
   const enterprise = db.prepare('SELECT name FROM enterprises ORDER BY id LIMIT 1').get() as
     | { name: string }
@@ -1318,7 +1368,10 @@ async function createReportExport(params: {
       });
     }
 
-    return db.transaction(() => {
+    const result = db.transaction((): ExportResult => {
+      // A second request may have completed while this file was being written.
+      const committed = previousExport(params.receipt);
+      if (committed) return committed;
       const jobRes = db
         .prepare(
           `INSERT INTO report_jobs (report_type, format, filters_json, status, file_name, row_count, generated_by)
@@ -1334,11 +1387,17 @@ async function createReportExport(params: {
         );
       const jobId = Number(jobRes.lastInsertRowid);
       const rowCount = dataset.rows.length;
+      if (params.receipt) {
+        db.prepare('INSERT INTO report_export_receipts (request_key, signature, job_id) VALUES (?, ?, ?)')
+          .run(params.receipt.key, params.receipt.signature, jobId);
+      }
       if (params.audit) {
         logAudit(params.generatedBy, 'GENERATE_REPORT', 'report_jobs', jobId, `Exported ${fileName} (${rowCount} rows)`);
       }
       return { jobId, fileName, rowCount };
     }).immediate();
+    if (result.replayed) fs.unlinkSync(fullPath);
+    return result;
   } catch (err) {
     try {
       if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);

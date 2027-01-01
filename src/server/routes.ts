@@ -60,6 +60,7 @@ import {
   queryReportDrilldownCalls,
   REPORT_CATALOG,
   REPORT_GROUP_OPTIONS,
+  ExportRequestConflict,
   writeReportExportFile,
 } from './reports.ts';
 import {
@@ -8861,7 +8862,7 @@ apiRouter.post('/reports/drilldown', requireAuth, (req, res) => {
   const positiveId = z.preprocess((value) => value == null || value === '' ? undefined : parsePositiveInt(value),
     z.number().int().positive().optional());
   const drill = z.object({
-    page: positiveId, limit: positiveId, trunkGroupId: positiveId,
+    page: positiveId, limit: positiveId, pbxId: positiveId, trunkGroupId: positiveId,
     primaryTrunkKey: scheduleFilters.shape.trunkKey,
     trunkIdentifier: z.string().trim().max(40).nullish(),
   }).safeParse(req.body);
@@ -8869,10 +8870,10 @@ apiRouter.post('/reports/drilldown', requireAuth, (req, res) => {
     res.status(400).json({ error: 'Invalid drill-down pagination or trunk filter.' });
     return;
   }
-  const { page, limit, trunkGroupId, trunkIdentifier, primaryTrunkKey } = drill.data;
+  const { page, limit, pbxId, trunkGroupId, trunkIdentifier, primaryTrunkKey } = drill.data;
   res.json(queryReportDrilldownCalls({
     reportType: request.reportType, page, limit,
-    filters: { ...request.filters, primaryTrunkKey, trunkGroupId, trunkIdentifier: trunkIdentifier || undefined },
+    filters: { ...request.filters, pbxId, primaryTrunkKey, trunkGroupId, trunkIdentifier: trunkIdentifier || undefined },
   }));
 });
 
@@ -8884,10 +8885,24 @@ apiRouter.post('/reports/generate', requireAuth, asyncHandler(async (req, res) =
   }
   const request = parseReportRequest(req, res);
   if (!request) return;
-  const result = await writeReportExportFile({
-    ...request, format: format.data, generatedBy: req.user!.username, audit: true,
-  });
-  res.json(result);
+  const key = z.string().regex(/^[a-f0-9]{32}$/).optional().safeParse(req.body.requestKey);
+  if (!key.success) {
+    res.status(400).json({ error: 'Invalid export request key.' });
+    return;
+  }
+  try {
+    const result = await writeReportExportFile({
+      ...request, format: format.data, generatedBy: req.user!.username, audit: true,
+      receipt: key.data ? {
+        key: snapshotRevision([req.user!.id, key.data]),
+        signature: snapshotRevision([request.reportType, format.data, request.filters]),
+      } : undefined,
+    });
+    res.json(result);
+  } catch (error) {
+    if (!(error instanceof ExportRequestConflict)) throw error;
+    res.status(409).json({ error: error.message });
+  }
 }));
 
 const manageReportSchedules = requireRole('System Administrator', 'Billing Administrator');

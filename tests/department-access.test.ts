@@ -152,11 +152,14 @@ it('limits calls, chargebacks, directory, PBX coverage and tariff adjustments to
 
 it('keeps reports scoped even with a conflicting filter or a direct download link', async () => {
   const scoped = { ...filters, departmentId: other };
+  const exportRequest = { ...scoped, format: 'csv', requestKey: 'b'.repeat(32) };
   expect((await supervisor.json('/reports/preview', scoped)).totalCalls).toBe(1);
-  const result = await supervisor.json('/reports/generate', { ...scoped, format: 'csv' });
+  const result = await supervisor.json('/reports/generate', exportRequest);
+  expect(await supervisor.json('/reports/generate', exportRequest)).toMatchObject({ jobId: result.jobId, replayed: true });
   expect(result.rowCount).toBe(1);
   expect((await supervisor.request('/reports/' + result.jobId + '/download')).status).toBe(200);
-  const foreign = await admin.json('/reports/generate', { ...scoped, format: 'csv' });
+  const foreign = await admin.json('/reports/generate', exportRequest);
+  expect(foreign.jobId).not.toBe(result.jobId);
   expect((await supervisor.request('/reports/' + foreign.jobId + '/download')).status).toBe(403);
   db.prepare('UPDATE report_jobs SET filters_json = ? WHERE id = ?')
     .run(JSON.stringify({ departmentId: own, departmentUnassigned: true }), foreign.jobId);

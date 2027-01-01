@@ -343,6 +343,8 @@ const MODULE_GUIDE: Array<{
       'Trunk Concurrency Analysis includes calls already in progress at the start of the period. Peaks use time on public channels within the selected dates. Usage and cost count each full call once under its primary route, even after a transfer.',
       'Click any Site, Trunk / Route, Destination, or combined breakdown row in either Usage or Cost view to drill into the exact same underlying call records.',
       'Copy CSV copies the current preview rows (up to 500 calls in batches of 100), while Export CSV, Excel, and PDF include all matching rows. Open in Call Records preserves your report template and filters across reloads.',
+      'Unmapped trunks are identified by PBX and trunk number. Select a route to inspect calls from that PBX even if another controller uses the same number.',
+      'If confirmation is lost, Retry export uses the original filters and reuses the file if it was saved. Retry download retrieves an existing file. After leaving Reports, check the export archive before creating another file.',
       'Save filtered reports and columns, compare periods, and configure scheduled exports via SMTP or sendmail.',
       'The weekly and monthly presets use the selected site. Current and saved reports keep their own filters. Each run covers the previous completed period. Previously saved schedules require Enable runs before automatic execution begins.',
       'Edit recipients to stop queued deliveries to removed addresses. Pause stops future automatic runs. Run now sends a one-time report even when paused; if a confirmation drops, Retry run checks the existing attempt without sending twice.',

@@ -513,6 +513,12 @@ function initializeSchema(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_report_jobs_department_recent
       ON report_jobs (${REPORT_JOB_DEPARTMENT_SQL}, id DESC);
 
+    CREATE TABLE IF NOT EXISTS report_export_receipts (
+      request_key TEXT PRIMARY KEY,
+      signature TEXT NOT NULL,
+      job_id INTEGER NOT NULL UNIQUE REFERENCES report_jobs(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS saved_reports (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

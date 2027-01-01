@@ -17,7 +17,7 @@ import {
   HorizontalAttributionChart,
   SegmentedDonutBreakdown,
 } from '../components/charts/TelemetryCharts.tsx';
-import { ApiError, apiDownload, apiFetch, formatDuration, formatPhp } from '../lib/api.ts';
+import { ApiError, apiDownload, apiFetch, formatDuration, formatPhp, newRequestKey } from '../lib/api.ts';
 import { formatServerTime } from '../lib/date.ts';
 import { destinationColor, getChartTheme, useDocumentTheme } from '../lib/chart-theme.ts';
 import { isDepartmentScopedRole } from '../lib/permissions.ts';
@@ -46,6 +46,11 @@ interface ReportSiteOption {
   id: number;
   name: string;
   site_code: string;
+}
+
+interface ExportRequest {
+  label: string;
+  body: string;
 }
 
 interface ExportFile {
@@ -226,10 +231,12 @@ export function ReportsAlertsView({
   const [chosenColumns, setChosenColumns] = useState<string[] | null>(null);
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [comparePeriods, setComparePeriods] = useState(false);
-  const [generating, setGenerating] = useState(false);
+  const [generating, setGenerating] = useState<string>();
+  const [unconfirmedExport, setUnconfirmedExport] = useState<ExportRequest>();
   const [downloading, setDownloading] = useState<number>();
   const [downloadFailure, setDownloadFailure] = useState<{ file: ExportFile; message: string; archive: boolean }>();
-  const exporting = generating || downloading !== undefined;
+  const exporting = generating !== undefined || downloading !== undefined;
+  const exportDisabled = exporting || !!unconfirmedExport;
   const [drillFilter, setDrillFilter] = useState<ReportDrillFilter | null>(null);
   const [drillTitle, setDrillTitle] = useState('');
   const [drillTrunkLabel, setDrillTrunkLabel] = useState('');
@@ -534,6 +541,7 @@ export function ReportsAlertsView({
       startDate: filter.startDate,
       endDate: filter.endDate,
       siteId: filter.siteId,
+      pbxId: filter.pbxId,
       departmentId: filter.departmentUnassigned ? 'unassigned' : filter.departmentId,
       direction: filter.direction,
       destinationType: filter.destinationType === 'PRIVATE_NETWORK' ? 'PRIVATE_TRUNK' : filter.destinationType,
@@ -670,24 +678,38 @@ export function ReportsAlertsView({
     }
   }
 
-  async function handleExport(format: 'csv' | 'xlsx' | 'pdf') {
-    if (!preview || exporting) return;
-    setGenerating(true);
+  function handleExport(format: 'csv' | 'xlsx' | 'pdf') {
+    if (!preview || exportDisabled) return;
+    void generateExport({
+      label: [preview.title, format.toUpperCase(), currentSiteLabel, dateRangeLabel].join(' · '),
+      body: JSON.stringify({ reportType: selectedReport, format, ...currentReportSettings, requestKey: newRequestKey() }),
+    });
+  }
+
+  async function generateExport(request: ExportRequest) {
+    if (exporting) return;
+    setGenerating(request.label);
+    setUnconfirmedExport(undefined);
     setDownloadFailure(undefined);
     setErrorMsg('');
     setNotice('');
     try {
       const file = await apiFetch<ExportFile>('/api/v1/reports/generate', {
-        method: 'POST',
-        body: JSON.stringify({ reportType: selectedReport, format, ...currentReportSettings }),
+        method: 'POST', body: request.body,
       });
+      if (!reportsActive.current) return;
       // Generation committed the job, even if the following transfer fails.
       void loadReports();
       await downloadFile(file, false);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Report export failed');
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408) {
+        setErrorMsg(err.message);
+      } else {
+        // Keep the original filters and key even if the user changes the preview.
+        setUnconfirmedExport(request);
+      }
     } finally {
-      setGenerating(false);
+      setGenerating(undefined);
     }
   }
 
@@ -1421,7 +1443,7 @@ export function ReportsAlertsView({
           </button>
           <button
             type="button"
-            disabled={exporting || !preview}
+            disabled={exportDisabled || !preview}
             onClick={() => handleExport('csv')}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
@@ -1430,7 +1452,7 @@ export function ReportsAlertsView({
           </button>
           <button
             type="button"
-            disabled={exporting || !preview}
+            disabled={exportDisabled || !preview}
             onClick={() => handleExport('xlsx')}
             className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
@@ -1439,7 +1461,7 @@ export function ReportsAlertsView({
           </button>
           <button
             type="button"
-            disabled={exporting || !preview}
+            disabled={exportDisabled || !preview}
             onClick={() => handleExport('pdf')}
             className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
@@ -1449,7 +1471,18 @@ export function ReportsAlertsView({
         </div>
       </div>
 
-      {generating && <p role="status" className="text-xs app-muted">Exporting report…</p>}
+      {generating && <p role="status" className="text-xs app-muted [overflow-wrap:anywhere]">Exporting {generating}…</p>}
+      {unconfirmedExport && (
+        <div role="alert" className="glass-notice flex flex-wrap items-center gap-2 p-3 text-xs [overflow-wrap:anywhere]">
+          <span className="min-w-0 flex-auto">
+            Could not confirm the export of {unconfirmedExport.label}. Retry with the original settings to avoid duplicates.
+          </span>
+          <button type="button" disabled={exporting} className="glass-btn-secondary rounded-[10px] px-3 py-2"
+            onClick={() => void generateExport(unconfirmedExport)}>Retry export</button>
+          <button type="button" className="glass-btn-secondary rounded-[10px] px-3 py-2"
+            onClick={() => setUnconfirmedExport(undefined)}>Dismiss</button>
+        </div>
+      )}
       {downloadFailure && !downloadFailure.archive && (
         <div role="alert" className="glass-notice flex flex-wrap items-center gap-2 p-3 text-xs [overflow-wrap:anywhere]">
           <span>Export saved. {downloadFailure.message}</span>
@@ -2076,8 +2109,8 @@ export function ReportsAlertsView({
                                     className="hover:bg-[var(--glass-hover)] cursor-pointer"
                                     title="Click to inspect exact underlying call records"
                                   >
-                                    <td className="px-3 py-1.5 font-medium text-slate-900 dark:text-slate-100 max-w-[150px] truncate">
-                                      <button type="button" className="max-w-full truncate hover:underline"
+                                    <td className="px-3 py-1.5 font-medium text-slate-900 dark:text-slate-100 max-w-[150px] whitespace-normal">
+                                      <button type="button" className="max-w-full whitespace-normal text-left [overflow-wrap:anywhere] hover:underline"
                                         aria-label={`Inspect ${dimTitle} · ${row.label}`}>{row.label}</button>
                                     </td>
                                     {viewMode === 'usage' ? (
@@ -2265,7 +2298,7 @@ export function ReportsAlertsView({
                 </button>
                 <button
                   type="button"
-                  disabled={exporting || !preview}
+                  disabled={exportDisabled || !preview}
                   onClick={() => handleExport('csv')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
@@ -2274,7 +2307,7 @@ export function ReportsAlertsView({
                 </button>
                 <button
                   type="button"
-                  disabled={exporting || !preview}
+                  disabled={exportDisabled || !preview}
                   onClick={() => handleExport('xlsx')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >
@@ -2283,7 +2316,7 @@ export function ReportsAlertsView({
                 </button>
                 <button
                   type="button"
-                  disabled={exporting || !preview}
+                  disabled={exportDisabled || !preview}
                   onClick={() => handleExport('pdf')}
                   className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] font-medium whitespace-nowrap disabled:opacity-50"
                 >

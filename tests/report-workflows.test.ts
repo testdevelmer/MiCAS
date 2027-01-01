@@ -84,6 +84,49 @@ describe('Report workflows', () => {
     expect((await fetch(base + '/calls?reportType=missing', { headers })).status).toBe(400);
   });
 
+  it('separates reused trunk identifiers by PBX through exports, drill-down and Call Records', async () => {
+    db.exec('SAVEPOINT reused_trunk');
+    try {
+      const other = Number(db.prepare(`INSERT INTO pbx_systems (site_id, name, ip_address, system_id, collection_enabled)
+        SELECT site_id, name, '192.0.2.11', '299', 0 FROM pbx_systems WHERE id = ?`).run(pbx.id).lastInsertRowid);
+      const insert = db.prepare(`INSERT INTO logical_calls (pbx_id, site_id, correlation_key, started_at, ended_at,
+        calling_party, called_party, direction, destination_type, outcome, billing_status,
+        trunk_identifier, subscriber_charge_centavos)
+        VALUES (?, ?, ?, '2023-07-03T12:00:00Z', '2023-07-03T12:01:00Z',
+        '1000', '84226888', 'OUTBOUND', 'LOCAL', 'ANSWERED', 'RATED', ?, ?)`);
+      insert.run(pbx.id, pbx.site_id, 'first', 'T099', 200);
+      insert.run(other, pbx.site_id, 'second', ' t099 ', 300);
+      const filters = { startDate: '2023-07-03', endDate: '2023-07-03', trunkKey: 'ID:T099' };
+      db.exec(`INSERT INTO call_legs (raw_record_id, logical_call_id, pbx_id, parser_profile, started_at,
+        duration_sec, calling_party, called_party, trunk_number, completion_status, parsed_fields_json)
+        SELECT 9000 + id, id, pbx_id, 'level2_207', started_at, 60, calling_party, called_party, trunk_identifier, 'A', '[]'
+        FROM logical_calls WHERE started_at = '2023-07-03T12:00:00Z'`);
+      const peaks = buildReportDataset('trunk_concurrency', filters);
+      expect(new Set(peaks.summaryPeaks?.map(row => row.label)).size).toBe(2);
+      expect(new Set(peaks.rows.map(row => row[0])).size).toBe(2);
+      const dataset = buildReportDataset('detailed_calls', { ...filters, viewMode: 'cost' }, { fullExport: true });
+      const { byTrunk, combined, totals } = dataset.reconciliation;
+      expect(totals.subscriberChargeCentavos).toBe(500);
+      expect(byTrunk).toHaveLength(2);
+      expect(combined).toHaveLength(2);
+      expect(new Set(dataset.rows.map(row => row[1])).size).toBe(2);
+      for (const row of [...byTrunk, ...combined]) {
+        const pbxId = row.subscriberChargeCentavos === 200 ? pbx.id : other;
+        expect(row.drillFilter).toMatchObject({ pbxId, trunkKey: 'ID:T099' });
+        const drill = await (await post('/reports/drilldown', row.drillFilter)).json();
+        const query = new URLSearchParams(JSON.parse(JSON.stringify(row.drillFilter)));
+        const calls = await (await fetch(base + '/calls?' + query, { headers })).json();
+        for (const data of [drill, calls]) {
+          expect(data.total).toBe(1);
+          expect(data.items[0].pbx_id).toBe(pbxId);
+        }
+      }
+      expect((await post('/reports/drilldown', { ...byTrunk[0].drillFilter, pbxId: 0 })).status).toBe(400);
+    } finally {
+      db.exec('ROLLBACK TO reused_trunk; RELEASE reused_trunk');
+    }
+  });
+
   it('keeps report conditions, ANI search and paging consistent through Call Records for every template', async () => {
     db.exec('SAVEPOINT report_drill');
     try {
@@ -100,6 +143,8 @@ describe('Report workflows', () => {
         'needle', 'C', null, 1, 60, 0);
       insert.run(pbx.id, pbx.site_id, 'd', 'OUTBOUND', 'IDD', 'ANSWERED', 'RATED',
         'different', 'needle', 'AC02', 3, 1500, 10000);
+      db.prepare('INSERT INTO call_charges (logical_call_id, trace_json) VALUES (?, ?)')
+        .run(id, JSON.stringify({ matchedRateName: 'Superseded rate' }));
       db.prepare("INSERT INTO call_charges (logical_call_id, trace_json) VALUES (?, 'bad historical trace')").run(id);
       for (const { id: reportType } of REPORT_CATALOG) {
         const filters = { reportType, search: 'needle', startDate: '2026-09-01', endDate: '2026-09-01' };
@@ -667,6 +712,7 @@ it('rolls back schedule edits, manual runs and export files when audit logging f
     recipients: 'finance@example.invalid', enabled: false, activateExecution: true };
   const { id } = await (await post('/reports/schedules', schedule)).json();
   const url = '/reports/schedules/' + id;
+  const exportRequest = { reportType: schedule.reportType, format: 'csv', requestKey: 'c'.repeat(32) };
   const files = fs.readdirSync(REPORTS_DIR).sort();
   const jobs = () => db.prepare('SELECT COUNT(*) FROM report_jobs').pluck().get();
   const before = jobs();
@@ -683,17 +729,33 @@ it('rolls back schedule edits, manual runs and export files when audit logging f
       .toEqual({ enabled: 0, recipients: schedule.recipients });
     expect((await post(url + '/run', {})).status).toBe(500);
     expect(db.prepare('SELECT id FROM report_schedule_runs WHERE schedule_id=?').get(id)).toBeUndefined();
-    expect((await post('/reports/generate', { reportType: schedule.reportType, format: 'csv' })).status).toBe(500);
+    expect((await post('/reports/generate', exportRequest)).status).toBe(500);
     expect(jobs()).toBe(before);
     expect(fs.readdirSync(REPORTS_DIR).sort()).toEqual(files);
   } finally {
     db.exec('DROP TRIGGER reject_report_audit');
   }
-  const generated = await post('/reports/generate', { reportType: schedule.reportType, format: 'csv' });
+  const generated = await post('/reports/generate', exportRequest);
   expect(generated.status).toBe(200);
   const { jobId } = await generated.json();
   expect(db.prepare("SELECT username FROM audit_logs WHERE action='GENERATE_REPORT' AND entity_id=?")
     .pluck().get(String(jobId))).toBe('report-test');
+});
+
+it('deduplicates overlapping manual exports and rejects changed settings on retry', async () => {
+  const body = { reportType: 'daily_usage', format: 'xlsx', requestKey: 'a'.repeat(32) };
+  const generate = (changes = {}) => post('/reports/generate', { ...body, ...changes });
+  const files = new Set(fs.readdirSync(REPORTS_DIR));
+  const [first, second] = await Promise.all([generate(), generate()]);
+  expect([first.status, second.status]).toEqual([200, 200]);
+  const { jobId, fileName } = await first.json();
+  expect(await second.json()).toMatchObject({ jobId, fileName });
+  expect(await (await generate()).json()).toMatchObject({ jobId, fileName, replayed: true });
+  expect((await generate({ format: 'pdf' })).status).toBe(409);
+  expect((await generate({ requestKey: 'invalid' })).status).toBe(400);
+  expect(fs.readdirSync(REPORTS_DIR).filter(name => !files.has(name))).toEqual([fileName]);
+  expect(db.prepare("SELECT COUNT(*) FROM audit_logs WHERE action='GENERATE_REPORT' AND entity_id=?")
+    .pluck().get(String(jobId))).toBe(1);
 });
 
 it('replays a lost manual receipt without submitting mail, exporting or auditing twice', async () => {

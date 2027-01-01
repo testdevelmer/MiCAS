@@ -146,13 +146,19 @@ def check_ui(page, url, password, layouts=False):
         tabs = page.get_by_role("tablist", name=name, exact=True)
         expect(message).to_be_visible()
         original = page.viewport_size["width"]
+        # Read both positions in one frame, even if the viewport is still
+        # scrolling after a resize. Separate reads can use different origins.
+        def positions():
+            return message.evaluate("""(banner, tray) =>
+                [tray, banner].map(el => el.getBoundingClientRect().toJSON())""", tabs.element_handle())
+
         resize(1440)
-        tray, banner = tabs.bounding_box(), message.bounding_box()
+        tray, banner = positions()
         assert banner["x"] >= tray["x"] + tray["width"], (name, tray, banner)
         assert banner["y"] < tray["y"] + tray["height"] and tray["y"] < banner["y"] + banner["height"], name
         resize(320)
-        tray = tabs.bounding_box()
-        assert message.bounding_box()["y"] >= tray["y"] + tray["height"], name
+        tray, banner = positions()
+        assert banner["y"] >= tray["y"] + tray["height"], (name, tray, banner)
         assert message.evaluate("el => el.scrollWidth <= el.clientWidth + 1"), name
         resize(original)
 
@@ -1321,6 +1327,26 @@ def check_ui(page, url, password, layouts=False):
     with page.expect_download():
         file_button.press("Enter")
     expect(page.get_by_text("Archive transfer failed", exact=False)).to_have_count(0)
+    # Lose the generation response after commit. A new date must not change a retry.
+    pending_export = []
+    page.route("**/reports/generate", lambda route: pending_export.append(route), times=1)
+    with page.expect_request("**/reports/generate") as original:
+        button("CSV").first.click()
+    expect(page.get_by_role("status").filter(has_text="Exporting")).to_contain_text("CSV")
+    committed = pending_export[0].fetch()
+    assert committed.ok
+    pending_export[0].fulfill(status=502, json={"error": "Response lost"})
+    retry_export = button("Retry export")
+    expect(retry_export).to_be_visible()
+    expect(button("CSV").first).to_be_disabled()
+    assert retry_export.locator("..").evaluate("el => el.scrollWidth <= el.clientWidth")
+    page.get_by_label("Report end date").fill("2026-12-12")
+    with page.expect_response("**/reports/generate") as replay, page.expect_download() as download:
+        retry_export.press("Enter")
+    assert replay.value.request.post_data_json == original.value.post_data_json
+    assert replay.value.json()["replayed"] and replay.value.json()["jobId"] == committed.json()["jobId"]
+    assert download.value.suggested_filename == committed.json()["fileName"]
+    expect(retry_export).to_have_count(0)
     # Only the previous day has calls. Follow its bar, including after a failed drill-down.
     start_input = page.get_by_label("Report start date")
     end_input = page.get_by_label("Report end date")
@@ -1532,13 +1558,20 @@ def check_ui(page, url, password, layouts=False):
     page.get_by_label("Report end date").fill("2026-12-11")
     picker.select_option("account_code_accounting")
     page.get_by_role("combobox", name="Direction", exact=True).select_option("OUTBOUND")
-    button("Inspect matching calls (1)").click()
+    expect(button("Inspect matching calls (1)")).to_be_enabled()
+    page.get_by_role("tab", name="Cost View", exact=True).click()
     resize(320)
+    route_row = button("Inspect By Trunk / Route · PBX #1 · Unmapped Trunk T001")
+    expect(route_row).to_be_visible()
+    assert route_row.evaluate("el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight")
+    route_row.press("Enter")
     button("Open in Call Records").click()
     scope = page.get_by_text("Drill-through scope:").locator("..")
     expect(scope).to_contain_text("Carrier ₱10.00")
     assert query()["reportType"] == ["account_code_accounting"]
+    assert query()["pbxId"] == ["1"] and query()["trunkKey"] == ["ID:T001"]
     page.reload()
+    expect(scope).to_contain_text("PBX #1")
     expect(scope).to_contain_text("Incl. VAT ₱13.44")
     resize(1440)
     button("Clear scope").click()
