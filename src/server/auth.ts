@@ -202,13 +202,14 @@ export function isBootstrapTokenConfigured(): boolean {
   return Boolean(process.env.SMDR_BOOTSTRAP_TOKEN?.trim());
 }
 
+// Applies to first setup in every environment, including manual and development installs.
 export function isBootstrapTokenRequired(): boolean {
-  return process.env.NODE_ENV === 'production' || isBootstrapTokenConfigured();
+  return true;
 }
 
 export function verifyBootstrapToken(provided: unknown): boolean {
   const expected = process.env.SMDR_BOOTSTRAP_TOKEN?.trim() ?? '';
-  if (!expected) return process.env.NODE_ENV !== 'production';
+  if (!expected) return false;
   if (typeof provided !== 'string' || !provided.trim()) return false;
   const a = crypto.createHash('sha256').update(provided.trim(), 'utf8').digest();
   const b = crypto.createHash('sha256').update(expected, 'utf8').digest();

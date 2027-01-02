@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
@@ -39,6 +40,37 @@ it('keeps the npm lockfile aligned with the production and development dependenc
     for (const name of Object.keys(manifest[group])) {
       expect(packages['node_modules/' + name], name).toBeDefined();
     }
+  }
+});
+
+it('keeps the Bun workspace aligned with the same dependencies', () => {
+  const manifest = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+  const lock = JSON.parse(fs.readFileSync('bun.lock', 'utf8').replace(/,(\s*[}\]])/g, '$1'));
+  for (const group of ['dependencies', 'devDependencies']) {
+    expect(lock.workspaces[''][group]).toEqual(manifest[group]);
+  }
+});
+
+it('fills missing setup tokens on installer reruns without changing existing secrets', () => {
+  const script = fs.readFileSync('scripts/install.sh', 'utf8');
+  // Exercise only the isolated env helper. Never run the root installer in tests.
+  const helper = script.match(/^ensure_bootstrap_token\(\) \{[\s\S]*?^\}/m)?.[0];
+  expect(helper).toBeDefined();
+  const dir = fs.mkdtempSync(cleanDataDir + '-setup-');
+  const file = dir + '/secrets.env';
+  try {
+    for (const suffix of ['', 'SMDR_BOOTSTRAP_TOKEN=  ', 'SMDR_BOOTSTRAP_TOKEN=""']) {
+      fs.writeFileSync(file, 'PORT=3030\n' + suffix, { mode: 0o600 });
+      const run = () => execFileSync('bash', ['-eu', '-c', helper + '\nensure_bootstrap_token "$1"', 'test', file]);
+      expect(run().length).toBe(0);
+      const first = fs.readFileSync(file, 'utf8');
+      expect(/^SMDR_BOOTSTRAP_TOKEN=[a-f0-9]{48}$/m.test(first)).toBe(true);
+      expect(first.startsWith('PORT=3030\n')).toBe(true);
+      run();
+      expect(fs.readFileSync(file, 'utf8') === first).toBe(true);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

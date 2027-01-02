@@ -61,8 +61,11 @@ npm run build
 npm prune --omit=dev
 cp .env.example .env
 chmod 600 .env
+# Configure the secrets described below before starting MiCAS.
 npm start
 ```
+
+For a fresh database, set `SMDR_BOOTSTRAP_TOKEN` in the protected environment file to an independent value generated with `openssl rand -hex 24`. This includes development. Keep the token out of logs and URLs. A missing token blocks first setup. Existing accounts do not need it to sign in.
 
 Before running `npm start`, set `SMDR_SESSION_SECRET` and `SMDR_SECRETS_KEY` in `.env` using `openssl rand -hex 32` (the native installer generates both automatically in `/etc/smdr-insight/secrets.env` so UI-saved SMTP passwords and webhook signing secrets persist across restarts). Set `SMDR_DATA_DIR` to an existing or creatable, persistent directory writable by the service user. MiCAS listens on `127.0.0.1:3000` by default. Set `SMDR_HTTP_HOST` and `PORT` when your deployment supplies its own network boundary and reverse proxy.
 
@@ -102,7 +105,7 @@ Configure **Direct SMTP Delivery** and HMAC-signed **Webhook Endpoints** under *
 
 After installation, open the MiCAS HTTPS address and complete the setup wizard.
 
-1. Create the **Super Administrator** account directly on first launch.
+1. Retrieve the setup token locally from `/etc/smdr-insight/secrets.env` as root (or your protected environment file). Enter it in the HTTPS setup wizard to create the **Super Administrator**. Setup closes once the account exists.
 2. Enter your **Company Name** and the **MiVoice Business Location** and **IP Address**. The default MiVB SMDR port is `1752`.
 3. Enable collection for the configured controller under **PBX Systems** and confirm an actual capture in **SMDR Inspector → Live Verification**. Review the starter tariff rules before using reports for billing.
 

@@ -61,6 +61,19 @@ node_runtime_ready() {
     ' && npm --version >/dev/null 2>&1
 }
 
+# Older installations may already have a secrets file without a setup token.
+ensure_bootstrap_token() {
+  local file="$1" token
+  if grep -Eq "^SMDR_BOOTSTRAP_TOKEN=.*[^[:space:]\"']" "$file"; then
+    return 0
+  fi
+  token="$(openssl rand -hex 24)" || return 1
+  [[ -n "$token" ]] || return 1
+  sed -i '/^SMDR_BOOTSTRAP_TOKEN=/d' "$file"
+  printf '\nSMDR_BOOTSTRAP_TOKEN=%s\n' "$token" >> "$file"
+  GENERATED_BOOTSTRAP_TOKEN=1
+}
+
 main() {
   umask 022
 
@@ -387,6 +400,7 @@ EOF
     )
   else
     chmod 600 "${ETC_DIR}/secrets.env"
+    ensure_bootstrap_token "${ETC_DIR}/secrets.env"
     if grep -q '^PORT=' "${ETC_DIR}/secrets.env"; then
       sed -i "s/^PORT=.*/PORT=${APP_PORT}/" "${ETC_DIR}/secrets.env"
     else

@@ -140,6 +140,19 @@ describe('MiCAS Security Audit Controls (SEC-01..SEC-12)', () => {
     expect(hashRecoveryCode(codes[0].toLowerCase().replace('-', ' '))).toBe(hashRecoveryCode(codes[0]));
   });
 
+  it('requires a setup token even for first setup outside production', async () => {
+    delete process.env.SMDR_BOOTSTRAP_TOKEN;
+    const { server, baseUrl } = await startTestServer();
+    try {
+      const status = await fetch(`${baseUrl}/auth/status`);
+      expect(await status.json()).toMatchObject({ needsBootstrap: true, bootstrapTokenRequired: true });
+      expect(verifyBootstrapToken(undefined)).toBe(false);
+      expect((await fetch(`${baseUrl}/auth/bootstrap`, { method: 'POST' })).status).toBe(503);
+    } finally {
+      server.close();
+    }
+  });
+
   it('SEC-01: enforces SMDR_BOOTSTRAP_TOKEN during initial administrator setup when set', async () => {
     process.env.SMDR_BOOTSTRAP_TOKEN = 'OneTime-Bootstrap-Token-2027!';
     expect(isBootstrapTokenRequired()).toBe(true);

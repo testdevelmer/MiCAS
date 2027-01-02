@@ -456,7 +456,7 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
   if (isBootstrapTokenRequired()) {
     if (!isBootstrapTokenConfigured()) {
       res.status(503).json({
-        error: 'SMDR_BOOTSTRAP_TOKEN must be configured in the server environment before completing first-time Super Administrator setup in production.',
+        error: 'SMDR_BOOTSTRAP_TOKEN must be configured in the server environment before completing first-time Super Administrator setup.',
       });
       return;
     }
@@ -10763,14 +10763,12 @@ apiRouter.get('/admin/doctor', requireAuth, requireRole('System Administrator', 
 
   checks.push({
     name: 'Initial Setup Authorization',
-    status: hasAdminUser() || isBootstrapTokenConfigured() ? 'pass' : isBootstrapTokenRequired() ? 'fail' : 'warn',
+    status: hasAdminUser() || isBootstrapTokenConfigured() ? 'pass' : 'fail',
     detail: hasAdminUser()
       ? 'Super Administrator already claimed (bootstrap locked)'
       : isBootstrapTokenConfigured()
         ? 'SMDR_BOOTSTRAP_TOKEN required for initial administrator setup'
-        : isBootstrapTokenRequired()
-          ? 'SMDR_BOOTSTRAP_TOKEN must be set before first-time production setup'
-          : 'SMDR_BOOTSTRAP_TOKEN unset (required automatically in production during first-time setup)',
+        : 'SMDR_BOOTSTRAP_TOKEN must be set before first-time setup',
   });
 
   checks.push({
