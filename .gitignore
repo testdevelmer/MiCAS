@@ -9,3 +9,6 @@ coverage/
 
 # Local databases, call records, credentials, and backups.
 /data/
+
+# Retired internal screenshot pending privacy review.
+/docs/internal/image_95a1caa6.png
