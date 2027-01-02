@@ -10491,7 +10491,7 @@ apiRouter.post('/admin/users/:id/reset-password', requireAuth, requireRole('Supe
   res.json({ ok: true, username: target.username, token: selfToken });
 });
 
-apiRouter.post('/admin/backup', requireAuth, requireRole('System Administrator'), asyncHandler(async (req, res) => {
+apiRouter.post('/admin/backup', requireAuth, requireRole('Super Administrator'), asyncHandler(async (req, res) => {
   const { fileName } = await createDatabaseBackup();
   logAudit(req.user!.username, 'CREATE_BACKUP', 'backup', fileName, `Database snapshot created (${DB_PATH})`);
   res.json({ fileName });

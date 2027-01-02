@@ -155,7 +155,7 @@ interface DoctorCheck {
 
 const RBAC_MATRIX: Array<{ role: string; calls: string; billing: string; pbx: string; admin: string }> = [
   { role: 'Super Administrator', calls: 'All Sites', billing: 'Full Write', pbx: 'Full Write', admin: 'Full + Users' },
-  { role: 'System Administrator', calls: 'All Sites', billing: 'Re-rate & Rules', pbx: 'Full Write', admin: 'System, Appearance & Backups' },
+  { role: 'System Administrator', calls: 'All Sites', billing: 'Re-rate & Rules', pbx: 'Full Write', admin: 'System, Appearance & Retention' },
   { role: 'Billing Administrator', calls: 'All Sites', billing: 'Full Write', pbx: 'Assign Tariffs', admin: 'No' },
   { role: 'Department Manager', calls: 'Own Dept', billing: 'Dept Chargeback', pbx: 'Read', admin: 'No' },
   { role: 'Supervisor', calls: 'Own Dept', billing: 'Read + Ack Alerts', pbx: 'Read', admin: 'No' },
@@ -517,7 +517,7 @@ export function AdminLinuxView({
 
   async function handleFileAction(action: FileAction) {
     if (fileRequest.current || restoring || restoreTarget || isAuditor) return;
-    if (!isSuperAdmin && (action === 'download-new' || (typeof action !== 'string' && action.folder === 'backups'))) return;
+    if (!isSuperAdmin && (typeof action === 'string' || action.folder === 'backups')) return;
     const controller = new AbortController();
     fileRequest.current = controller;
     setFileAction(action);
@@ -1031,7 +1031,7 @@ export function AdminLinuxView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {!isAuditor && (
+          {isSuperAdmin && (
             <button
               type="button"
               disabled={fileBusy || !!restoreTarget}
@@ -1650,10 +1650,10 @@ export function AdminLinuxView({
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
                     {isSuperAdmin
                       ? 'Download Backup creates a new snapshot. To reuse an existing file, choose Download in its row.'
-                      : 'You can create server-side snapshots here. Super Administrator permissions are required to download backup files.'}
+                      : 'Only Super Administrators can create, download or restore database snapshots.'}
                   </p>
                 </div>
-                {!isAuditor && (
+                {isSuperAdmin && (
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
@@ -1664,17 +1664,15 @@ export function AdminLinuxView({
                       <Database aria-hidden="true" className="w-3.5 h-3.5" />
                       <span>{fileAction === 'create' ? 'Snapshotting...' : 'Create Snapshot'}</span>
                     </button>
-                    {isSuperAdmin && (
-                      <button
-                        type="button"
-                        disabled={fileBusy || !!restoreTarget}
-                        onClick={() => void handleFileAction('download-new')}
-                        className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
-                      >
-                        <Download aria-hidden="true" className="w-3.5 h-3.5" />
-                        <span>{fileAction === 'download-new' ? 'Preparing...' : 'Download Backup'}</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      disabled={fileBusy || !!restoreTarget}
+                      onClick={() => void handleFileAction('download-new')}
+                      className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
+                    >
+                      <Download aria-hidden="true" className="w-3.5 h-3.5" />
+                      <span>{fileAction === 'download-new' ? 'Preparing...' : 'Download Backup'}</span>
+                    </button>
                   </div>
                 )}
               </div>

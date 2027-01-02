@@ -604,7 +604,7 @@ describe('MiCAS Security Audit Controls (SEC-01..SEC-12)', () => {
     }
   });
 
-  it('AUD-03/04 (Leads #2 & #3): restricts backup download and restore to Super Administrator while keeping snapshot creation for System Administrator', async () => {
+  it('AUD-03/04 (Leads #2 & #3): restricts snapshot creation, download and restore to Super Administrator', async () => {
     const sysUser = db
       .prepare(
         `INSERT INTO users (username, full_name, email, role, password_hash, active, token_version)
@@ -623,10 +623,18 @@ describe('MiCAS Security Audit Controls (SEC-01..SEC-12)', () => {
 
     const { server, baseUrl } = await startTestServer();
     try {
-      // Snapshot creation remains allowed for System Administrator
-      const createRes = await fetch(`${baseUrl}/admin/backup`, {
+      const denied = await fetch(`${baseUrl}/admin/backup`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${sysToken}` },
+      });
+      expect(denied.status).toBe(403);
+
+      const admin = db.prepare(`SELECT id, username, full_name AS fullName, email, role,
+        department_id AS departmentId, token_version AS tokenVersion FROM users
+        WHERE role = 'Super Administrator' AND active = 1 LIMIT 1`).get() as Parameters<typeof signToken>[0];
+      const createRes = await fetch(`${baseUrl}/admin/backup`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${signToken(admin)}` },
       });
       expect(createRes.status).toBe(200);
       const { fileName } = (await createRes.json()) as { fileName: string };

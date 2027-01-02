@@ -119,6 +119,8 @@ After installation, open the MiCAS HTTPS address and complete the setup wizard.
 
 ### Restoring a database
 
+See the [API access matrix](docs/ACCESS_CONTROL.md) for all eight roles. Only **Super Administrators** can create, download or restore database snapshots in the application. Keep snapshots private. They include operator accounts and password hashes. Service-managed backups run independently.
+
 Use **Administration → Backups → Choose Backup File** to select a trusted MiCAS SQLite snapshot (`.db`, `.sqlite` or `.sqlite3`, up to 50 MiB). **Check on upload** means the file meets the name and size requirements. MiCAS checks its database integrity and schema during restore. Compressed archives cannot be uploaded here.
 
 Before confirming, check the filename and make sure you can sign in with an account from the backup. Pending notifications and enabled report schedules in the restored database can resume. For a recovery drill, use an isolated environment without live mail, webhook or PBX connections.

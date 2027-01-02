@@ -410,7 +410,7 @@ const MODULE_GUIDE: Array<{
     tab: 'admin',
     title: 'Administration',
     icon: Settings,
-    roles: 'Super Administrator, System Administrator, Auditor (User mutations restricted to Super Administrator)',
+    roles: 'Super Administrator, System Administrator, Auditor (operator changes and database snapshots require Super Administrator)',
     subTabs: ['Users & Access', 'System & Appearance', 'Backups', 'Commissioning'],
     description:
       'Operator RBAC management, admin password resets, workspace appearance & login phone sound defaults, SQLite & runtime health diagnostics, database backups, automated data retention & archival, and MiVB go-live checklists.',
@@ -445,7 +445,7 @@ const RBAC_ROWS: Array<{
     callsReports: 'All sites · Preview & export',
     accountingTariffs: 'Re-rate open calls & edit alert rules',
     pbxOrg: 'Full write (controllers, SMDR import, trunks, org)',
-    auditAdmin: 'Audit Logs + System, Appearance & Backups + SMTP/Webhooks on Alerts',
+    auditAdmin: 'Audit Logs + System, Appearance & Retention + SMTP/Webhooks on Alerts',
   },
   {
     role: 'Billing Administrator',
@@ -1471,7 +1471,7 @@ export function HelpView({ userRole, onNavigate }: HelpViewProps) {
                       Download Backup creates one snapshot on the server. If the transfer fails, use Retry download or choose Download beside that snapshot. If creation is unconfirmed, check the file list before trying again.
                     </p>
                     <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                      In Administration &rarr; Backups, you can create consistent SQLite snapshots, download <span className="font-mono">.db</span> archives, or upload a trusted <span className="font-mono">.db</span>, <span className="font-mono">.sqlite</span>, or <span className="font-mono">.sqlite3</span> backup (up to 50 MiB) to restore. In the backup table, <span className="font-medium text-slate-800 dark:text-slate-200">Check on upload</span> means the file meets name and size checks; <span className="font-medium text-slate-800 dark:text-slate-200">Archive only</span> (<span className="font-mono">.tar.gz</span>) and <span className="font-medium text-slate-800 dark:text-slate-200">Exceeds upload limit</span> files cannot be uploaded for restore. During restore, MiCAS checks SQLite integrity and foreign keys, upgrades a temporary copy, verifies required tables and columns, and saves a pre-restore checkpoint before replacing the live database. Pending notifications and enabled report schedules in the restored backup may resume. Everyone must sign in again with an account from the backup; if the connection drops before confirmation, check <span className="font-medium text-slate-800 dark:text-slate-200">Audit Logs</span> for <span className="font-mono">RESTORE_BACKUP</span> and <span className="font-medium text-slate-800 dark:text-slate-200">Backups</span> for the checkpoint before retrying.
+                      In Administration &rarr; Backups, only Super Administrators can create consistent SQLite snapshots, download <span className="font-mono">.db</span> archives, or upload a trusted <span className="font-mono">.db</span>, <span className="font-mono">.sqlite</span>, or <span className="font-mono">.sqlite3</span> backup (up to 50 MiB) to restore. In the backup table, <span className="font-medium text-slate-800 dark:text-slate-200">Check on upload</span> means the file meets name and size checks; <span className="font-medium text-slate-800 dark:text-slate-200">Archive only</span> (<span className="font-mono">.tar.gz</span>) and <span className="font-medium text-slate-800 dark:text-slate-200">Exceeds upload limit</span> files cannot be uploaded for restore. During restore, MiCAS checks SQLite integrity and foreign keys, upgrades a temporary copy, verifies required tables and columns, and saves a pre-restore checkpoint before replacing the live database. Pending notifications and enabled report schedules in the restored backup may resume. Everyone must sign in again with an account from the backup; if the connection drops before confirmation, check <span className="font-medium text-slate-800 dark:text-slate-200">Audit Logs</span> for <span className="font-mono">RESTORE_BACKUP</span> and <span className="font-medium text-slate-800 dark:text-slate-200">Backups</span> for the checkpoint before retrying.
                     </p>
                   </div>
                 </div>
