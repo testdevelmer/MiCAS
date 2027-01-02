@@ -51,12 +51,27 @@ const SESSION_SECRET = hasConfiguredSecret
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 10;
 const LOGIN_MAX_IP_FAILURES = 50;
-const loginFailures = new Map<string, number[]>();
-const ipLoginFailures = new Map<string, number[]>();
-let lastLoginMapPruneAt = 0;
+const MAX_THROTTLE_KEYS = 5000;
 
-function pruneLoginWindow(timestamps: number[], now: number): number[] {
-  return timestamps.filter((ts) => now - ts < LOGIN_WINDOW_MS);
+type FailureBucket = { kind: 'ip' | 'account'; digest: string; limit: number };
+
+function loginBuckets(clientIp: string, username: string): FailureBucket[] {
+  const ip = clientIp.trim() || 'unknown';
+  // Persist neither account names nor raw addresses. The session key is stable
+  // across service restarts and is kept outside database snapshots.
+  const digest = (...parts: string[]) => crypto.createHmac('sha256', SESSION_SECRET)
+    .update(JSON.stringify(['login-rate', ...parts])).digest('hex');
+  return [
+    { kind: 'ip', digest: digest(ip), limit: LOGIN_MAX_IP_FAILURES },
+    { kind: 'account', digest: digest(ip, username.trim().toLowerCase()), limit: LOGIN_MAX_FAILURES },
+  ];
+}
+
+function recentFailures(bucket: FailureBucket, now: number): number[] {
+  const raw = db.prepare('SELECT failures FROM login_throttle WHERE kind = ? AND digest = ? AND expires_ms > ?')
+    .pluck().get(bucket.kind, bucket.digest, now) as string | undefined;
+  if (!raw) return [];
+  return (JSON.parse(raw) as number[]).filter(ts => ts > now - LOGIN_WINDOW_MS);
 }
 
 export function checkLoginRateLimit(
@@ -64,80 +79,37 @@ export function checkLoginRateLimit(
   username: string,
   now = Date.now()
 ): { allowed: boolean; retryAfterSec: number } {
-  const ipKey = clientIp.trim() || 'unknown';
-  const userKey = `${ipKey}|${username.trim().toLowerCase()}`;
-
-  const recentIp = pruneLoginWindow(ipLoginFailures.get(ipKey) ?? [], now);
-  if (recentIp.length === 0) {
-    ipLoginFailures.delete(ipKey);
-  } else {
-    ipLoginFailures.set(ipKey, recentIp);
+  let retryAfterSec = 0;
+  for (const bucket of loginBuckets(clientIp, username)) {
+    const times = recentFailures(bucket, now);
+    if (times.length >= bucket.limit) {
+      retryAfterSec = Math.max(retryAfterSec, Math.ceil((times[0] + LOGIN_WINDOW_MS - now) / 1000));
+    }
   }
-
-  const recentUser = pruneLoginWindow(loginFailures.get(userKey) ?? [], now);
-  if (recentUser.length === 0) {
-    loginFailures.delete(userKey);
-  } else {
-    loginFailures.set(userKey, recentUser);
-  }
-
-  const ipBlocked = recentIp.length >= LOGIN_MAX_IP_FAILURES;
-  const userBlocked = recentUser.length >= LOGIN_MAX_FAILURES;
-
-  if (ipBlocked || userBlocked) {
-    const ipRetry = ipBlocked
-      ? Math.max(1, Math.ceil((recentIp[0] + LOGIN_WINDOW_MS - now) / 1000))
-      : 0;
-    const userRetry = userBlocked
-      ? Math.max(1, Math.ceil((recentUser[0] + LOGIN_WINDOW_MS - now) / 1000))
-      : 0;
-    return { allowed: false, retryAfterSec: Math.max(ipRetry, userRetry) };
-  }
-
-  return { allowed: true, retryAfterSec: 0 };
+  return { allowed: retryAfterSec === 0, retryAfterSec };
 }
 
 export function recordLoginFailure(clientIp: string, username: string, now = Date.now()): void {
-  const ipKey = clientIp.trim() || 'unknown';
-  const userKey = `${ipKey}|${username.trim().toLowerCase()}`;
-
-  const recentUser = pruneLoginWindow(loginFailures.get(userKey) ?? [], now);
-  recentUser.push(now);
-  loginFailures.set(userKey, recentUser);
-
-  const recentIp = pruneLoginWindow(ipLoginFailures.get(ipKey) ?? [], now);
-  recentIp.push(now);
-  ipLoginFailures.set(ipKey, recentIp);
-
-  // Prevent unbounded growth on distributed probes or high-cardinality username floods
-  const maxEntries = 5000;
-  const pruneMap = (map: Map<string, number[]>, allowSweep: boolean) => {
-    if (allowSweep && map.size > 2000) {
-      for (const [k, tsList] of map.entries()) {
-        if (pruneLoginWindow(tsList, now).length === 0) {
-          map.delete(k);
-        }
-      }
+  db.transaction(() => {
+    db.prepare('DELETE FROM login_throttle WHERE expires_ms <= ?').run(now);
+    const write = db.prepare(`INSERT INTO login_throttle(kind, digest, failures, expires_ms) VALUES (?, ?, ?, ?)
+      ON CONFLICT(kind, digest) DO UPDATE SET failures = excluded.failures, expires_ms = excluded.expires_ms`);
+    const trim = db.prepare(`DELETE FROM login_throttle WHERE rowid IN (
+      SELECT rowid FROM login_throttle WHERE kind = ? ORDER BY rowid DESC LIMIT -1 OFFSET ?
+    )`);
+    for (const bucket of loginBuckets(clientIp, username)) {
+      const times = recentFailures(bucket, now);
+      times.push(now);
+      write.run(bucket.kind, bucket.digest, JSON.stringify(times.slice(-bucket.limit)), now + LOGIN_WINDOW_MS);
+      if (times.length === 1) trim.run(bucket.kind, MAX_THROTTLE_KEYS);
     }
-    if (map.size > maxEntries) {
-      const overflow = map.size - maxEntries;
-      let removed = 0;
-      for (const k of map.keys()) {
-        map.delete(k);
-        removed += 1;
-        if (removed >= overflow) break;
-      }
-    }
-  };
-  const shouldSweep = now - lastLoginMapPruneAt >= 10_000 || now < lastLoginMapPruneAt;
-  if (shouldSweep) lastLoginMapPruneAt = now;
-  pruneMap(loginFailures, shouldSweep);
-  pruneMap(ipLoginFailures, shouldSweep);
+  }).immediate();
 }
 
 export function clearLoginFailures(clientIp: string, username: string): void {
-  const ipKey = clientIp.trim() || 'unknown';
-  loginFailures.delete(`${ipKey}|${username.trim().toLowerCase()}`);
+  // A successful login clears only this account, never the shared IP window.
+  const [, account] = loginBuckets(clientIp, username);
+  db.prepare('DELETE FROM login_throttle WHERE kind = ? AND digest = ?').run(account.kind, account.digest);
 }
 
 export function hashPassword(password: string): string {

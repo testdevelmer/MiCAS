@@ -730,6 +730,16 @@ function initializeSchema(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_mfa_recovery_user ON user_mfa_recovery_codes(user_id, used_at);
 
+    CREATE TABLE IF NOT EXISTS login_throttle (
+      kind TEXT NOT NULL,
+      digest TEXT NOT NULL,
+      failures TEXT NOT NULL,
+      expires_ms INTEGER NOT NULL,
+      PRIMARY KEY (kind, digest)
+    );
+    CREATE INDEX IF NOT EXISTS idx_login_throttle_expiry ON login_throttle(expires_ms);
+    CREATE INDEX IF NOT EXISTS idx_login_throttle_kind ON login_throttle(kind);
+
     CREATE TABLE IF NOT EXISTS session_activity (
       sid TEXT PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

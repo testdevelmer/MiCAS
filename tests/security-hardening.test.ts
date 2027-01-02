@@ -29,6 +29,8 @@ import { reprocessQuarantinedRecords, smdrCollector } from '../src/server/smdr/c
 import { parseSmdrRecord } from '../src/server/smdr/parser.ts';
 import { encodeFixedWidthRecord } from '../src/server/smdr/profiles.ts';
 
+initSchema();
+
 afterAll(() => {
   try {
     smdrCollector.stopAll();
