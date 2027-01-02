@@ -45,6 +45,7 @@ import {
 import { ARCHIVES_DIR, BACKUPS_DIR, createDatabaseBackup, db, DB_PATH, runDatabaseTask, BackupValidationError, IMPORTS_DIR, REPORT_JOB_DEPARTMENT_SQL, REPORTS_DIR, restoreDatabaseFromBackupFile, isDatabaseRestoreInProgress, SPOOL_DIR } from './db.ts';
 import {
   getDataRetentionPolicy,
+  isArchiveFileName,
   listArchiveFiles,
   previewDataRetention,
   RetentionPreviewChanged,
@@ -265,16 +266,16 @@ function countOpenAlerts(siteId: number | null, departmentScope: ReturnType<type
   return row.count;
 }
 
-function isRegularFileInside(baseDir: string, filePath: string): boolean {
+function isRegularFileInside(baseDir: string, filePath: string, requireContent = false): boolean {
   const resolvedBase = path.resolve(baseDir);
   const resolvedFile = path.resolve(filePath);
   if (!resolvedFile.startsWith(resolvedBase + path.sep)) return false;
   const st = fs.lstatSync(resolvedFile, { throwIfNoEntry: false });
-  return Boolean(st?.isFile());
+  return Boolean(st?.isFile() && (!requireContent || st.size > 0));
 }
 
 function isAllowedBackupFileName(fileName: string): boolean {
-  if (!fileName || fileName.startsWith('.') || fileName.includes('..') || fileName.includes('\\')) return false;
+  if (!fileName || fileName.startsWith('.') || fileName.includes('..') || /[\/\\\u0000-\u001f\u007f]/.test(fileName)) return false;
   const lower = fileName.toLowerCase();
   return (
     lower.endsWith('.db') ||
@@ -10012,8 +10013,19 @@ apiRouter.post('/admin/backup', requireAuth, requireRole('System Administrator')
 }));
 
 apiRouter.get('/admin/backup/download', requireAuth, requireRole('System Administrator'), asyncHandler(async (req, res) => {
+  // Preserve explicit legacy API downloads. A link preview or implicit
+  // HEAD must never create a snapshot. The web UI uses POST /admin/backup.
+  if (req.method === 'HEAD') {
+    res.set('Allow', 'GET').sendStatus(405);
+    return;
+  }
+  if (!req.headers.authorization?.startsWith('Bearer ') &&
+      (req.get('X-Requested-With') !== 'MiCAS' || !verifyCookieCsrf(req))) {
+    res.status(403).json({ error: 'Create a snapshot from Administration before downloading it.' });
+    return;
+  }
   const { fileName, dest } = await createDatabaseBackup();
-  logAudit(req.user!.username, 'DOWNLOAD_BACKUP', 'backup', fileName, `Created and downloaded database backup snapshot`);
+  logAudit(req.user!.username, 'DOWNLOAD_BACKUP', 'backup', fileName, `Created database snapshot and received a download request`);
   res.download(dest, fileName);
 }));
 
@@ -10031,11 +10043,11 @@ apiRouter.get('/admin/backups/:fileName', requireAuth, requireRole('System Admin
     return;
   }
   const target = path.resolve(BACKUPS_DIR, cleanName);
-  if (!isRegularFileInside(BACKUPS_DIR, target)) {
+  if (!isRegularFileInside(BACKUPS_DIR, target, true)) {
     res.status(404).json({ error: 'Backup not found' });
     return;
   }
-  logAudit(req.user!.username, 'DOWNLOAD_BACKUP', 'backup', cleanName, `Downloaded database backup snapshot`);
+  logAudit(req.user!.username, 'DOWNLOAD_BACKUP', 'backup', cleanName, `Requested database snapshot download`);
   res.download(target, cleanName);
 });
 
@@ -10397,24 +10409,17 @@ apiRouter.post('/admin/retention/run', requireAuth, requireRole('System Administ
 });
 
 apiRouter.get('/admin/archives/:fileName', requireAuth, requireRole('System Administrator'), (req, res) => {
-  const rawName = String(req.params.fileName);
-  const cleanName = path.basename(rawName);
-  if (
-    !cleanName ||
-    rawName !== cleanName ||
-    rawName.includes('\\') ||
-    rawName.includes('..') ||
-    (!cleanName.endsWith('.json.gz') && !cleanName.endsWith('.json'))
-  ) {
+  const cleanName = String(req.params.fileName);
+  if (!isArchiveFileName(cleanName)) {
     res.status(400).json({ error: 'Invalid archive filename' });
     return;
   }
   const target = path.resolve(ARCHIVES_DIR, cleanName);
-  if (!isRegularFileInside(ARCHIVES_DIR, target)) {
+  if (!isRegularFileInside(ARCHIVES_DIR, target, true)) {
     res.status(404).json({ error: 'Archive file not found' });
     return;
   }
-  logAudit(req.user!.username, 'DOWNLOAD_ARCHIVE', 'backup', cleanName, 'Downloaded archived SMDR data bundle');
+  logAudit(req.user!.username, 'DOWNLOAD_ARCHIVE', 'backup', cleanName, 'Requested archived SMDR data download');
   res.download(target, cleanName);
 });
 

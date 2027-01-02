@@ -44,3 +44,23 @@ it('explains a proxy upload limit even when the error response is HTML', async (
   vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>Too large</html>', { status: 413 })));
   await expect(apiFetch('/api/v1/smdr/import', { method: 'POST', body: new FormData() })).rejects.toThrow('smaller file');
 });
+
+it.each([
+  ['backup.db', 200, 'text/html', '<html>Gateway login</html>'],
+  ['backup.db', 200, 'application/octet-stream', 'not a database'],
+  ['audit.csv', 200, 'text/csv', ''],
+  ['export.csv', 200, 'application/json', '{"error":"try again"}'],
+  ['report.xlsx', 206, 'application/octet-stream', 'PK\x03\x04'],
+  ['bundle.json.gz', 200, 'application/gzip', 'not gzip'],
+  ['report.pdf', 200, 'application/pdf', '<html>Proxy error</html>'],
+] as const)('rejects invalid %s responses (%i, %s) before creating a file', async (name, status, type, body) => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(body, {
+    status, headers: { 'Content-Type': type, 'Content-Disposition': 'attachment' },
+  })));
+  await expect(apiDownload('/api/v1/file', name)).rejects.toThrow(/download/i);
+});
+
+it('rejects a successful page response without an attachment', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('Login', { status: 200 })));
+  await expect(apiDownload('/api/v1/file', 'report.csv')).rejects.toThrow(/download/i);
+});

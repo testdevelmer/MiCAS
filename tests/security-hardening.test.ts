@@ -859,6 +859,26 @@ describe('ISO Date Validation, Correlation Isolation & Route Alignment', () => {
       expect(overviewJson.services.length).toBeGreaterThanOrEqual(5);
       expect(overviewJson.services.some((s) => s.unit === 'smdr-insight-collector')).toBe(true);
 
+      const beforeSnapshots = fs.readdirSync(BACKUPS_DIR);
+      const cookieHeaders = { Cookie: `smdr_session=${adminToken}` };
+      const legacyUrl = `${baseUrl}/admin/backup/download`;
+      expect((await fetch(legacyUrl, { method: 'HEAD', headers: { Authorization: `Bearer ${adminToken}` } })).status).toBe(405);
+      expect((await fetch(legacyUrl, { headers: cookieHeaders })).status).toBe(403);
+      expect((await fetch(`${baseUrl}/admin/backup`, { method: 'POST', headers: cookieHeaders })).status).toBe(403);
+      expect(fs.readdirSync(BACKUPS_DIR)).toEqual(beforeSnapshots);
+      const created = await fetch(`${baseUrl}/admin/backup`, {
+        method: 'POST', headers: { ...cookieHeaders, 'X-Requested-With': 'MiCAS' },
+      });
+      expect(created.status).toBe(200);
+      const { fileName } = await created.json() as { fileName: string };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const file = await fetch(`${baseUrl}/admin/backups/${fileName}`, { headers: cookieHeaders });
+        expect(file.status).toBe(200);
+        expect(file.headers.get('content-disposition')).toContain(fileName);
+        expect(Buffer.from(await file.arrayBuffer()).equals(fs.readFileSync(path.join(BACKUPS_DIR, fileName)))).toBe(true);
+      }
+      expect(fs.readdirSync(BACKUPS_DIR)).toHaveLength(beforeSnapshots.length + 1);
+
       const dlBackupRes = await fetch(`${baseUrl}/admin/backup/download`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       });

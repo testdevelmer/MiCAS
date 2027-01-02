@@ -130,6 +130,16 @@ it('ignores directories and broken symlinks when listing archive files', () => {
   expect(names).not.toContain('dangling.json.gz');
 });
 
+it('offers only nonempty downloadable archive names in Administration', () => {
+  const rejected = ['.temp.json', 'broken..json.gz', 'bad\\name.json', 'blank.json', 'header\nname.json'];
+  for (const name of [...rejected, 'old archive.json']) {
+    fs.writeFileSync(path.join(ARCHIVES_DIR, name), name === 'blank.json' ? '' : '{}');
+  }
+  const names = listArchiveFiles().map(row => row.fileName);
+  expect(names).toContain('old archive.json');
+  for (const name of rejected) expect(names).not.toContain(name);
+});
+
 it('leaves the live database open when a backup cannot be migrated', async () => {
   const file = path.join(dir, 'incompatible.db');
   await db.backup(file);

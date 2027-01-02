@@ -143,16 +143,21 @@ export function saveDataRetentionPolicy(patch: Partial<DataRetentionPolicy>): Da
   }).immediate();
 }
 
+export function isArchiveFileName(name: string): boolean {
+  return !name.startsWith('.') && !name.includes('..') && !/[\/\\\u0000-\u001f\u007f]/.test(name)
+    && (name.endsWith('.json.gz') || name.endsWith('.json'));
+}
+
 export function listArchiveFiles(): Array<{ fileName: string; sizeBytes: number; createdAt: string }> {
   if (!fs.existsSync(ARCHIVES_DIR)) return [];
   return fs
     .readdirSync(ARCHIVES_DIR)
-    .filter((f) => f.endsWith('.json.gz') || f.endsWith('.json'))
+    .filter(isArchiveFileName)
     .map((fileName) => {
       const fullPath = path.resolve(ARCHIVES_DIR, fileName);
       if (!fullPath.startsWith(ARCHIVES_DIR + path.sep)) return null;
       const st = fs.lstatSync(fullPath, { throwIfNoEntry: false });
-      if (!st?.isFile()) return null;
+      if (!st?.isFile() || !st.size) return null;
       return {
         fileName,
         sizeBytes: st.size,
