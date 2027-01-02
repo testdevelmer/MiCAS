@@ -23,7 +23,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useUnsavedChanges } from '../lib/unsavedChanges.tsx';
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError, apiDownload, apiFetch, setAuthToken } from '../lib/api.ts';
 import { formatServerTime } from '../lib/date.ts';
 import { MIVB_SMDR_GOLDEN_RULES } from '../lib/mivbGuidelines.ts';
@@ -82,6 +82,9 @@ interface DataRetentionPreview {
   };
   totalDatabaseRows: number;
 }
+
+type StoredFile = { folder: 'backups' | 'archives'; fileName: string };
+type FileAction = 'create' | 'download-new' | StoredFile;
 
 interface ArchiveFileItem {
   fileName: string;
@@ -259,13 +262,19 @@ export function AdminLinuxView({
   const [selectedBackupFile, setSelectedBackupFile] = useState<File | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<File | null>(null);
   const [restoring, setRestoring] = useState(false);
-  const [creatingBackup, setCreatingBackup] = useState(false);
+  const [fileAction, setFileAction] = useState<FileAction | null>(null);
+  const fileRequest = useRef<AbortController | null>(null);
+  const [transferFailure, setTransferFailure] = useState<{ message: string; retry?: StoredFile } | null>(null);
+  const fileBusy = fileAction !== null || restoring;
+  const transferErrorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (transferFailure) transferErrorRef.current?.focus();
+  }, [transferFailure]);
   const [creatingUser, setCreatingUser] = useState(false);
   const [createError, setCreateError] = useState('');
   const [assigningDeptUserId, setAssigningDeptUserId] = useState<number | null>(null);
   const [togglingUserId, setTogglingUserId] = useState<number | null>(null);
   const [confirmDeactivateUser, setConfirmDeactivateUser] = useState<Operator | null>(null);
-  const [downloadingFreshBackup, setDownloadingFreshBackup] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
   // The native file input is unmounted when the Backups tab closes.
@@ -350,6 +359,13 @@ export function AdminLinuxView({
   useUnsavedChanges(Boolean(username || fullName || email || password || departmentId || resetNewPassword || resetConfirmPassword ||
     Object.keys(departmentDrafts).length || retentionEdited), 'admin-drafts');
 
+  // A pending admin action may call an older render's loadOverview after
+  // the operator has started editing. Read draft flags from the latest commit.
+  const draftState = useRef({ retentionEdited, draftRevision, themeSaving });
+  useLayoutEffect(() => {
+    draftState.current = { retentionEdited, draftRevision, themeSaving };
+  }, [retentionEdited, draftRevision, themeSaving]);
+
   async function loadOverview() {
     const request = ++overviewRequest.current;
     overviewAbort.current?.abort();
@@ -367,19 +383,19 @@ export function AdminLinuxView({
       // Preserve drafts until a successful save or an explicit conflict resolution.
       setArchives(res.archives ?? []);
       if (policyRevision === retentionRevision.current) {
-        if (!retentionEdited) {
+        if (!draftState.current.retentionEdited) {
           setRetentionPolicy(res.retentionPolicy);
           setDraftRevision(res.retentionRevision);
         } else {
           const { lastRunAt, lastRunSummary } = res.retentionPolicy;
           setRetentionPolicy(prev => ({ ...prev, lastRunAt, lastRunSummary }));
         }
-        if (res.retentionRevision !== draftRevision) {
+        if (res.retentionRevision !== draftState.current.draftRevision) {
           setConfirmRetentionRun(false);
           setRetentionPreview(null);
         }
       }
-      if (res.uiTheme && revision === themeRevision.current && !themeSaving) {
+      if (res.uiTheme && revision === themeRevision.current && !draftState.current.themeSaving) {
         lastSavedTheme.current = normalizeUiTheme(res.uiTheme, uiTheme);
         onThemeChange(lastSavedTheme.current);
       }
@@ -409,6 +425,7 @@ export function AdminLinuxView({
     void loadOverview();
     return () => {
       mountedRef.current = false;
+      fileRequest.current?.abort();
       overviewRequest.current++;
       overviewAbort.current?.abort();
       window.clearTimeout(themeTimer.current);
@@ -485,40 +502,76 @@ export function AdminLinuxView({
     });
   }
 
-  async function handleBackup() {
-    if (creatingBackup) return;
-    setCreatingBackup(true);
+  async function handleFileAction(action: FileAction) {
+    if (fileRequest.current || restoring || restoreTarget || isAuditor) return;
+    const controller = new AbortController();
+    fileRequest.current = controller;
+    setFileAction(action);
     setNotice('');
     setErrorMsg('');
+    setTransferFailure(null);
+    let file = typeof action === 'string' ? undefined : action;
     try {
-      const res = await apiFetch<{ fileName: string }>('/api/v1/admin/backup', { method: 'POST' });
-      if (!mountedRef.current) return;
-      setNotice(`Database backup snapshot created: ${res.fileName}`);
-      void loadOverview();
+      if (!file) {
+        // Keep snapshot creation separate from transfer. A failed GET can
+        // then be retried without creating or rotating another snapshot.
+        const { fileName } = await apiFetch<{ fileName: string }>('/api/v1/admin/backup', {
+          method: 'POST', signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (!fileName) throw new Error('Missing snapshot filename.');
+        void loadOverview();
+        if (action === 'create') {
+          setNotice(`Database backup snapshot created: ${fileName}`);
+          return;
+        }
+        file = { folder: 'backups', fileName };
+      }
+      const { folder, fileName } = file;
+      await apiDownload(`/api/v1/admin/${folder}/${encodeURIComponent(fileName)}`, fileName, controller.signal);
+      if (!controller.signal.aborted) setNotice(`Download started for ${fileName}.`);
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Failed to create database snapshot');
+      if (controller.signal.aborted) return;
+      const message = err instanceof Error ? err.message : 'File request failed.';
+      if (!file) {
+        if (err instanceof ApiError && err.status < 500 && err.status !== 408) {
+          setErrorMsg(message);
+        } else {
+          setErrorMsg('Snapshot creation could not be confirmed. Check Backups for a new file before creating another.');
+          void loadOverview();
+        }
+      } else if (err instanceof ApiError && err.status === 404) {
+        const { folder, fileName } = file;
+        if (folder === 'backups') {
+          setData(prev => prev && ({ ...prev, backups: prev.backups.filter(b => b.fileName !== fileName) }));
+        } else {
+          setArchives(prev => prev.filter(a => a.fileName !== fileName));
+        }
+        setTransferFailure({ message: `${fileName} is no longer available. Check the refreshed file list.` });
+        void loadOverview();
+      } else {
+        const prefix = action === 'download-new' ? 'Snapshot created. ' : '';
+        setTransferFailure({ message: `${prefix}Could not download ${file.fileName}. ${message}`, retry: file });
+      }
     } finally {
-      if (mountedRef.current) setCreatingBackup(false);
+      fileRequest.current = null;
+      if (mountedRef.current) setFileAction(null);
     }
   }
 
-  async function handleDownloadCurrentBackup() {
-    if (downloadingFreshBackup) return;
-    setDownloadingFreshBackup(true);
-    setNotice('');
-    setErrorMsg('');
-    try {
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const suggestedName = `smdr-insight-backup-${stamp}.db`;
-      await apiDownload('/api/v1/admin/backup/download', suggestedName);
-      if (!mountedRef.current) return;
-      setNotice('Created and downloaded database backup snapshot.');
-      void loadOverview();
-    } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Failed to download database backup');
-    } finally {
-      if (mountedRef.current) setDownloadingFreshBackup(false);
-    }
+  function downloadButton(folder: StoredFile['folder'], fileName: string, size: number) {
+    if (!size) return <span className="app-muted">Unavailable</span>;
+    const pending = fileAction && typeof fileAction !== 'string' &&
+      fileAction.folder === folder && fileAction.fileName === fileName;
+    return (
+      <button type="button" disabled={fileBusy || !!restoreTarget} aria-busy={Boolean(pending)}
+        onClick={() => void handleFileAction({ folder, fileName })}
+        aria-label={`Download ${fileName}`}
+        className="glass-btn-secondary inline-flex items-center gap-1 px-2 py-1 font-medium whitespace-nowrap disabled:opacity-60">
+        <Download aria-hidden="true" className="w-3.5 h-3.5" />
+        <span>{pending ? 'Downloading…' : 'Download'}</span>
+      </button>
+    );
   }
 
   async function handleRestoreBackupUpload() {
@@ -967,12 +1020,12 @@ export function AdminLinuxView({
           {!isAuditor && (
             <button
               type="button"
-              disabled={creatingBackup || downloadingFreshBackup}
-              onClick={handleBackup}
+              disabled={fileBusy || !!restoreTarget}
+              onClick={() => void handleFileAction('create')}
               className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
             >
               <Database aria-hidden="true" className="w-3.5 h-3.5" />
-              <span>{creatingBackup ? 'Snapshotting...' : 'Snapshot DB'}</span>
+              <span>{fileAction === 'create' ? 'Snapshotting...' : 'Snapshot DB'}</span>
             </button>
           )}
         </div>
@@ -992,6 +1045,20 @@ export function AdminLinuxView({
           ]}
         />
         <WorkspaceFeedback notice={notice} error={errorMsg}>
+          {transferFailure && (
+            <div role="alert" ref={transferErrorRef} tabIndex={-1}
+              className="glass-notice scroll-mt-24 px-4 py-2.5 text-xs rounded-[14px] flex flex-wrap items-center gap-2">
+              <span className="min-w-0">{transferFailure.message}</span>
+              {transferFailure.retry && (
+                <button type="button" disabled={fileBusy || !!restoreTarget}
+                  onClick={() => transferFailure.retry && void handleFileAction(transferFailure.retry)}
+                  className="glass-btn-secondary px-3 py-1.5 rounded-[9px]">
+                  Retry download
+                </button>
+              )}
+              <button type="button" className="underline" onClick={() => setTransferFailure(null)}>Dismiss</button>
+            </div>
+          )}
           {overviewError && (
             <div role="alert" className="glass-notice px-4 py-2.5 text-xs rounded-[14px] flex flex-wrap items-center gap-2">
               <span>Showing the last loaded account details. {overviewError}</span>
@@ -1462,28 +1529,28 @@ export function AdminLinuxView({
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Backups</h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                    Files on disk. MiCAS checks database integrity when you upload a backup for restore.
+                    Download Backup creates a new snapshot. To reuse an existing file, choose Download in its row.
                   </p>
                 </div>
                 {!isAuditor && (
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      disabled={creatingBackup || downloadingFreshBackup}
-                      onClick={handleBackup}
+                      disabled={fileBusy || !!restoreTarget}
+                      onClick={() => void handleFileAction('create')}
                       className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[11px] whitespace-nowrap disabled:opacity-60"
                     >
                       <Database aria-hidden="true" className="w-3.5 h-3.5" />
-                      <span>{creatingBackup ? 'Snapshotting...' : 'Create Snapshot'}</span>
+                      <span>{fileAction === 'create' ? 'Snapshotting...' : 'Create Snapshot'}</span>
                     </button>
                     <button
                       type="button"
-                      disabled={creatingBackup || downloadingFreshBackup}
-                      onClick={handleDownloadCurrentBackup}
+                      disabled={fileBusy || !!restoreTarget}
+                      onClick={() => void handleFileAction('download-new')}
                       className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
                     >
                       <Download aria-hidden="true" className="w-3.5 h-3.5" />
-                      <span>{downloadingFreshBackup ? 'Preparing...' : 'Download Backup'}</span>
+                      <span>{fileAction === 'download-new' ? 'Preparing...' : 'Download Backup'}</span>
                     </button>
                   </div>
                 )}
@@ -1539,19 +1606,7 @@ export function AdminLinuxView({
                           </td>
                           {!isAuditor && (
                             <td className="px-4 py-2.5 text-right">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  apiDownload(`/api/v1/admin/backups/${encodeURIComponent(b.fileName)}`, b.fileName).catch(
-                                    (err) => setErrorMsg(err instanceof Error ? err.message : 'Backup download failed')
-                                  )
-                                }
-                                aria-label={`Download ${b.fileName}`}
-                                className="inline-flex items-center gap-1 text-[var(--dashboard-accent)] font-medium hover:underline whitespace-nowrap"
-                              >
-                                <Download aria-hidden="true" className="w-3.5 h-3.5" />
-                                <span>Download</span>
-                              </button>
+                              {downloadButton('backups', b.fileName, b.sizeBytes)}
                             </td>
                           )}
                         </tr>
@@ -1615,7 +1670,7 @@ export function AdminLinuxView({
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          disabled={creatingBackup || downloadingFreshBackup || restoring}
+                          disabled={fileBusy}
                           onClick={() => { setRestoreTarget(selectedBackupFile); setFileError(''); }}
                           className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[11px] font-semibold whitespace-nowrap"
                         >
@@ -2032,19 +2087,7 @@ export function AdminLinuxView({
                           </td>
                           {!isAuditor && (
                             <td className="px-4 py-2.5 text-right">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  apiDownload(`/api/v1/admin/archives/${encodeURIComponent(a.fileName)}`, a.fileName).catch(
-                                    (err) => setErrorMsg(err instanceof Error ? err.message : 'Archive download failed')
-                                  )
-                                }
-                                aria-label={`Download ${a.fileName}`}
-                                className="inline-flex items-center gap-1 text-[var(--dashboard-accent)] font-medium hover:underline whitespace-nowrap"
-                              >
-                                <Download aria-hidden="true" className="w-3.5 h-3.5" />
-                                <span>Download</span>
-                              </button>
+                              {downloadButton('archives', a.fileName, a.sizeBytes)}
                             </td>
                           )}
                         </tr>

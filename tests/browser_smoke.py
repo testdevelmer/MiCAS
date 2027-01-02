@@ -289,8 +289,59 @@ def check_ui(page, url, password, layouts=False):
     expect(page.get_by_role("alert")).to_contain_text("compatible MiCAS")
     expect(upload).to_be_focused()
     button("Clear").click()
-    with page.expect_download() as download:
+    # A successful HTML gateway response must never become a database
+    # download. Retrying uses the published snapshot, even on mobile.
+    creations, held_files, transfers = [], [], []
+    def record_snapshot(request):
+        if request.url.endswith("/admin/backup") and request.method == "POST":
+            creations.append(request.url)
+    def record_download(download):
+        transfers.append(download.suggested_filename)
+    page.on("request", record_snapshot)
+    page.on("download", record_download)
+    page.route("**/admin/backups/*.db", lambda route: held_files.append(route), times=1)
+    pending_creation = []
+    page.route("**/admin/backup", lambda route: pending_creation.append(route), times=1)
+    with page.expect_request("**/admin/backup"):
         button("Download Backup").click()
+    draft_days = page.get_by_label("Raw SMDR (Days)")
+    draft_days.fill("83")
+    with page.expect_response("**/admin/backup") as created, page.expect_request("**/admin/backups/*.db") as first:
+        pending_creation[0].continue_()
+    snapshot_name = created.value.json()["fileName"]
+    assert first.value.url.endswith("/" + snapshot_name)
+    expect(button("Create Snapshot")).to_be_disabled()
+    stored = button("Download " + snapshot_name)
+    expect(stored).to_be_disabled()
+    expect(draft_days).to_have_value("83")
+    button("Discard retention draft").click()
+    held_files[0].fulfill(status=200, content_type="text/html", body="<html>Gateway login</html>")
+    failure = page.get_by_role("alert").filter(has_text=snapshot_name)
+    expect(failure).to_be_focused()
+    expect(failure).to_contain_text("Snapshot created")
+    assert failure.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert not transfers
+    with page.expect_download() as download, page.expect_request(first.value.url):
+        button("Retry download").press("Enter")
+    assert download.value.suggested_filename == snapshot_name
+    assert len(creations) == 1
+    expect(button("Retry download")).to_have_count(0)
+    page.remove_listener("request", record_snapshot)
+    page.remove_listener("download", record_download)
+    # A missing file refreshes the list and stops offering a stale retry.
+    def without_snapshot(route):
+        response = route.fetch()
+        data = response.json()
+        data["backups"] = [b for b in data["backups"] if b["fileName"] != snapshot_name]
+        route.fulfill(response=response, json=data)
+    page.route("**/admin/overview?*", without_snapshot, times=1)
+    page.route(first.value.url, lambda route: route.fulfill(status=404, json={"error": "Gone"}), times=1)
+    with page.expect_response("**/admin/overview?*"):
+        stored.click()
+    expect(failure).to_contain_text("no longer available")
+    expect(stored).to_have_count(0)
+    expect(button("Retry download")).to_have_count(0)
+    failure.get_by_role("button", name="Dismiss").click()
     with TemporaryDirectory() as tmp:
         snapshot = Path(tmp) / "before.db"
         download.value.save_as(snapshot)
@@ -1110,7 +1161,7 @@ def check_ui(page, url, password, layouts=False):
     page.route("**/admin/retention/run", lose_run_response, times=1)
     # The confirmation scrolls into view and focuses Cancel after the preview renders.
     expect(retention.get_by_role("button", name="Cancel")).to_be_focused()
-    with page.expect_response("**/admin/overview?includeAudit=0") as refreshed:
+    with page.expect_response(lambda response: response.url.endswith("/admin/overview?includeAudit=0")) as refreshed:
         with page.expect_response("**/admin/retention/run") as lost:
             button("Confirm Run").press("Enter")
         assert lost.value.status == 502 and len(committed) == 1

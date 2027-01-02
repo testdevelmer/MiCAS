@@ -43,8 +43,7 @@ describe('Audit Pass 39 lifecycle and double-submit regressions', () => {
         file: 'src/views/AdminLinuxView.tsx',
         handlers: [
           'async function runDoctor()',
-          'async function handleBackup()',
-          'async function handleDownloadCurrentBackup()',
+          'async function handleFileAction(',
           'async function handleRestoreBackupUpload()',
           'async function handleCreateUser(',
           'async function assignDepartment(',
@@ -58,6 +57,7 @@ describe('Audit Pass 39 lifecycle and double-submit regressions', () => {
         ],
         doubleSubmitGuards: {
           'async function runDoctor()': 'if (doctorLoading) return;',
+          'async function handleFileAction(': 'if (fileRequest.current || restoring || restoreTarget || isAuditor) return;',
         },
       },
       {
