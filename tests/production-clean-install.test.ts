@@ -121,7 +121,7 @@ describe('Brand-New Production Install Clean Seeding', () => {
         pbxSmdrPort: number;
       };
       expect(preStatus.needsBootstrap).toBe(true);
-      expect(preStatus.bootstrapTokenRequired).toBe(false);
+      expect(preStatus.bootstrapTokenRequired).toBe(true);
       expect(preStatus).toMatchObject({ envPasscodeActive: false });
       expect(preStatus.enterpriseName).toBe('');
       expect(preStatus.pbxLocation).toBe('');
@@ -143,11 +143,22 @@ describe('Brand-New Production Install Clean Seeding', () => {
         pbxHomeAreaCode: '02',
         pbxIpAddress: '10.10.10.20',
         pbxSmdrPort: 1752,
+        bootstrapToken: 'Prod-Bootstrap-Token-2026!',
       };
 
       expect((await postJson('/auth/login', {
         username: 'admin', password: 'test-only-demo-passcode',
       })).status).toBe(401);
+      expect(countOf('users')).toBe(0);
+
+      // Fresh production install must fail closed when SMDR_BOOTSTRAP_TOKEN is unset
+      expect((await postJson('/auth/bootstrap', setup)).status).toBe(503);
+      expect(countOf('users')).toBe(0);
+
+      vi.stubEnv('SMDR_BOOTSTRAP_TOKEN', 'Prod-Bootstrap-Token-2026!');
+
+      // Missing or wrong token must be rejected during first-time setup
+      expect((await postJson('/auth/bootstrap', { ...setup, bootstrapToken: 'wrong' })).status).toBe(403);
       expect(countOf('users')).toBe(0);
 
       for (const [username, field, message] of [
@@ -181,13 +192,14 @@ describe('Brand-New Production Install Clean Seeding', () => {
       const bootJson = (await bootRes.json()) as { token: string; user: { role: string } };
       expect(bootJson.user.role).toBe('Super Administrator');
 
-      // Once claimed, subsequent bootstrap attempts must fail closed
+      // Once claimed, subsequent bootstrap attempts must fail closed and token is no longer required
       expect((await postJson('/auth/bootstrap', setup)).status).toBe(409);
 
       const postStatusRes = await fetch(`${baseUrl}/auth/status`);
       expect(postStatusRes.status).toBe(200);
       const postStatus = (await postStatusRes.json()) as Record<string, unknown>;
       expect(postStatus.needsBootstrap).toBe(false);
+      expect(postStatus.bootstrapTokenRequired).toBe(false);
       expect(postStatus.enterpriseName).toBe('Production Corp');
       expect(postStatus).not.toHaveProperty('pbxLocation');
       expect(postStatus).not.toHaveProperty('pbxHomeAreaCode');

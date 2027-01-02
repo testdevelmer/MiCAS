@@ -192,7 +192,7 @@ interface UseAuthStateOptions {
   skipBoot?: boolean;
   offHook: boolean;
   inputFocused: boolean;
-  onAuthenticated: (user: SessionUser, enterpriseName?: string) => void;
+  onAuthenticated: (user: SessionUser, enterpriseName?: string, mfaSetupRecommended?: boolean) => void;
   onSoundCue?: (cue: 'connecting' | 'connected' | 'error') => void;
 }
 
@@ -210,6 +210,7 @@ export function useAuthenticationState({
   >('idle');
   const [error, setError] = useState('');
   const [errorField, setErrorField] = useState('');
+  const [mfaRequired, setMfaRequired] = useState(false);
   const [shakeTick, setShakeTick] = useState(0);
   const inFlightRef = useRef(false);
 
@@ -230,8 +231,19 @@ export function useAuthenticationState({
     );
   }, []);
 
+  const clearMfaRequired = useCallback(() => {
+    setMfaRequired(false);
+    setError('');
+    setErrorField('');
+    setAuthPhase((prev) => (prev === 'auth_failed' ? 'idle' : prev));
+  }, []);
+
   const submitLogin = useCallback(
-    async (username: string, password: string) => {
+    async (
+      username: string,
+      password: string,
+      mfa?: { mfaCode?: string; recoveryCode?: string }
+    ) => {
       if (inFlightRef.current) return;
       inFlightRef.current = true;
       setError('');
@@ -239,22 +251,37 @@ export function useAuthenticationState({
       onSoundCue?.('connecting');
 
       try {
-        const res = await apiFetch<{ token: string; user: SessionUser }>('/api/v1/auth/login', {
+        const body: Record<string, string> = { username, password };
+        if (mfa?.mfaCode?.trim()) body.mfaCode = mfa.mfaCode.trim();
+        if (mfa?.recoveryCode?.trim()) body.recoveryCode = mfa.recoveryCode.trim();
+        const res = await apiFetch<{
+          token: string;
+          user: SessionUser;
+          mfaSetupRecommended?: boolean;
+        }>('/api/v1/auth/login', {
           method: 'POST',
-          body: JSON.stringify({ username, password }),
+          body: JSON.stringify(body),
         });
         setAuthToken(res.token);
+        setMfaRequired(false);
         setAuthPhase('authenticated');
         onSoundCue?.('connected');
-        onAuthenticated(res.user);
+        onAuthenticated(res.user, undefined, res.mfaSetupRecommended);
       } catch (err) {
         inFlightRef.current = false;
+        if (err instanceof ApiError && err.mfaRequired) {
+          setMfaRequired(true);
+          setErrorField('mfaCode');
+          setError(err.message || 'Enter your 6-digit verification code or a recovery code.');
+          setAuthPhase('idle');
+          return;
+        }
         onSoundCue?.('error');
         if (isConnectionFailureError(err)) {
           setError('Unable to connect to server.');
           setAuthPhase('connection_failed');
         } else {
-          setErrorField('password');
+          setErrorField(mfa?.mfaCode || mfa?.recoveryCode ? 'mfaCode' : 'password');
           setError(err instanceof Error ? err.message : 'Invalid credentials.');
           setAuthPhase('auth_failed');
           setShakeTick((t) => t + 1);
@@ -275,6 +302,7 @@ export function useAuthenticationState({
       pbxHomeAreaCode: string;
       pbxIpAddress: string;
       pbxSmdrPort: number;
+      bootstrapToken?: string;
     }) => {
       if (inFlightRef.current) return;
       inFlightRef.current = true;
@@ -344,9 +372,11 @@ export function useAuthenticationState({
     authPhase,
     error,
     errorField,
+    mfaRequired,
     shakeTick,
     submitting: authPhase === 'authenticating' || authPhase === 'authenticated',
     clearErrorState,
+    clearMfaRequired,
     triggerValidationError,
     submitLogin,
     submitBootstrap,

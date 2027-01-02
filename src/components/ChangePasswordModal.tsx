@@ -8,6 +8,7 @@ import { useToast } from './ui/ToastRegion.tsx';
 interface ChangePasswordModalProps {
   open: boolean;
   username: string;
+  minPasswordLength?: number;
   onClose: () => void;
   onPasswordChanged?: (updatedUser: SessionUser, envPasscodeNotice?: string) => void;
 }
@@ -15,6 +16,7 @@ interface ChangePasswordModalProps {
 export function ChangePasswordModal({
   open,
   username,
+  minPasswordLength = 8,
   onClose,
   onPasswordChanged,
 }: ChangePasswordModalProps) {
@@ -66,8 +68,8 @@ export function ChangePasswordModal({
       setErrorMsg('Enter your current password.');
       return;
     }
-    if (newPassword.length < 8) {
-      setErrorMsg('New password must be at least 8 characters.');
+    if (newPassword.length < minPasswordLength) {
+      setErrorMsg(`New password must be at least ${minPasswordLength} characters.`);
       return;
     }
     if (newPassword === currentPassword) {
@@ -214,14 +216,14 @@ export function ChangePasswordModal({
                   htmlFor="cp-new-password"
                   className="block text-slate-700 dark:text-slate-300 font-medium mb-1"
                 >
-                  New Password (minimum 8 characters)
+                  New Password (minimum {minPasswordLength} characters)
                 </label>
                 <div className="relative">
                   <input
                     id="cp-new-password"
                     type={showNew ? 'text' : 'password'}
                     required
-                    minLength={8}
+                    minLength={minPasswordLength}
                     maxLength={128}
                     autoComplete="new-password"
                     value={newPassword}
@@ -253,7 +255,7 @@ export function ChangePasswordModal({
                     id="cp-confirm-password"
                     type={showConfirm ? 'text' : 'password'}
                     required
-                    minLength={8}
+                    minLength={minPasswordLength}
                     maxLength={128}
                     autoComplete="new-password"
                     value={confirmPassword}

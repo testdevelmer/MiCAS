@@ -16,6 +16,7 @@ import {
   ScrollText,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   Terminal,
   Users,
   X,
@@ -24,6 +25,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { WorkspaceAppearance } from './components/WorkspaceAppearance.tsx';
 import { AuthGate } from './components/AuthGate.tsx';
 import type { AuthTransitionMode, TouchscreenRect } from './components/login/types.ts';
+import { AccountSecurityModal } from './components/AccountSecurityModal.tsx';
 import { ChangePasswordModal } from './components/ChangePasswordModal.tsx';
 import { Drawer } from './components/ui/Drawer.tsx';
 import { ToastProvider } from './components/ui/ToastRegion.tsx';
@@ -221,6 +223,11 @@ export default function App() {
 
 interface AuthStatus {
   needsBootstrap: boolean;
+  bootstrapTokenRequired?: boolean;
+  minPasswordLength?: number;
+  adminMfaRequired?: boolean;
+  sessionIdleTimeoutMinutes?: number;
+  sessionMaxAgeHours?: number;
   envPasscodeActive: boolean;
   enterpriseName: string;
   pbxLocation?: string;
@@ -266,6 +273,8 @@ function AppShell() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => readStoredSidebarCollapsed());
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [accountSecurityOpen, setAccountSecurityOpen] = useState(false);
+  const [mfaSetupBanner, setMfaSetupBanner] = useState(false);
   // Administration edits the shared theme. Only the toolbar changes the browser preference.
   const [workspaceTheme, setWorkspaceTheme] = useState(DEFAULT_CLIENT_UI_THEME);
   const [workspacePreview, setWorkspacePreview] = useState<UiThemeSettings | null>(null);
@@ -712,7 +721,8 @@ function AppShell() {
   function handleAuthenticated(
     u: SessionUser,
     updatedCompanyName?: string,
-    rect?: TouchscreenRect | null
+    rect?: TouchscreenRect | null,
+    mfaSetupRecommended?: boolean,
   ) {
     setSessionNotice('');
     if (updatedCompanyName) {
@@ -722,6 +732,7 @@ function AppShell() {
     }
     setSkipLoginBoot(false);
     setOriginRect(rect ?? null);
+    setMfaSetupBanner(Boolean(mfaSetupRecommended));
 
     // Mount dashboard & trigger authenticated data fetches immediately at t = 0ms
     setPreferences(u.appearance ?? {});
@@ -782,6 +793,8 @@ function AppShell() {
     <AuthGate
       key="micas-auth-gate"
       needsBootstrap={authStatus.needsBootstrap}
+      bootstrapTokenRequired={authStatus.bootstrapTokenRequired}
+      minPasswordLength={authStatus.minPasswordLength}
       envPasscodeActive={authStatus.envPasscodeActive}
       enterpriseName={authStatus.enterpriseName}
       defaultPbxLocation={authStatus.pbxLocation}
@@ -878,6 +891,13 @@ function AppShell() {
             )}
           </div>
           <div className="flex flex-wrap items-center gap-1">
+            <button type="button" className="app-icon-button" title="Account security & MFA" aria-label="Account security and MFA"
+              onClick={() => {
+                if (isMobileDrawer) setMobileNavOpen(false);
+                setAccountSecurityOpen(true);
+              }}>
+              <ShieldCheck size={15} aria-hidden="true" />
+            </button>
             <button type="button" className="app-icon-button" title="Change password" aria-label="Change password"
               onClick={() => {
                 if (isMobileDrawer) setMobileNavOpen(false);
@@ -998,6 +1018,30 @@ function AppShell() {
                   disabled={siteListStatus === 'retrying'} onClick={() => void loadSites()}>
                   {siteListStatus === 'retrying' ? 'Refreshing sites…' : 'Retry site list'}
                 </button>
+              </div>
+            )}
+            {mfaSetupBanner && !user.mfaEnabled && (
+              <div className="glass-notice mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[14px] px-4 py-2 text-xs">
+                <span role="status" className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 shrink-0 text-[var(--dashboard-accent)]" aria-hidden="true" />
+                  <span>Protect this privileged account by enabling two-factor authentication (TOTP).</span>
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    className="glass-btn-primary px-3 py-1.5 rounded-[10px] font-semibold"
+                    onClick={() => setAccountSecurityOpen(true)}
+                  >
+                    Set up MFA
+                  </button>
+                  <button
+                    type="button"
+                    className="glass-btn-secondary px-2.5 py-1.5 rounded-[10px]"
+                    onClick={() => setMfaSetupBanner(false)}
+                  >
+                    Dismiss
+                  </button>
+                </div>
               </div>
             )}
             <div key={activeTab} className="ui-view-enter flex-1 flex flex-col min-h-0">
@@ -1130,9 +1174,19 @@ function AppShell() {
         <ChangePasswordModal
           open={changePasswordOpen}
           username={user.username}
+          minPasswordLength={authStatus.minPasswordLength}
           onClose={() => setChangePasswordOpen(false)}
           onPasswordChanged={(updatedUser) => {
             setUser(updatedUser);
+          }}
+        />
+        <AccountSecurityModal
+          open={accountSecurityOpen}
+          user={user}
+          onClose={() => setAccountSecurityOpen(false)}
+          onUserUpdated={(patch) => {
+            setUser((prev) => (prev ? { ...prev, ...patch } : prev));
+            if (patch.mfaEnabled) setMfaSetupBanner(false);
           }}
         />
       </div>

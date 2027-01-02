@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import express from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -67,10 +68,22 @@ beforeAll(async () => {
 beforeEach(() => {
   resetCollectorCooldownForTest();
   setNotificationTransportsForTest({ smtp: null, webhook: null });
+  const realLookup = dns.lookup.bind(dns);
+  vi.spyOn(dns, 'lookup').mockImplementation(((hostname: string, options?: unknown) => {
+    const clean = hostname.toLowerCase().replace(/\.+$/, '');
+    if (clean === 'hooks.example.com' || clean === 'example.invalid' || clean.endsWith('.example.invalid')) {
+      if (options && typeof options === 'object' && 'all' in options && (options as { all?: boolean }).all) {
+        return Promise.resolve([{ address: '10.0.0.25', family: 4 }]);
+      }
+      return Promise.resolve({ address: '10.0.0.25', family: 4 });
+    }
+    return realLookup(hostname, options as never);
+  }) as typeof dns.lookup);
   db.exec('SAVEPOINT notif_fixture');
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   setNotificationTransportsForTest({ smtp: null, webhook: null });
   delete process.env.SMDR_ALLOW_PRIVATE_WEBHOOKS;
   delete process.env.SMDR_SMTP_PASSWORD;

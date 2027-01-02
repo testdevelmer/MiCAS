@@ -12,9 +12,17 @@ fi
 mkdir -p "$BACKUP_DIR"
 DB_FILE="$(realpath "$DB_FILE")"
 DEST="${BACKUP_DIR}/smdr-insight-${STAMP}.db"
+ENCRYPT_BACKUP="${SMDR_BACKUP_ENCRYPT:-false}"
+if [[ "$ENCRYPT_BACKUP" == "true" ]]; then
+  if [[ -z "${SMDR_BACKUP_PASSPHRASE:-}" ]]; then
+    echo "SMDR_BACKUP_ENCRYPT=true requires SMDR_BACKUP_PASSPHRASE to be set." >&2
+    exit 1
+  fi
+  DEST="${DEST}.enc"
+fi
 # Keep partial snapshots out of the download list and retention count.
 STAGING="$(mktemp -d "${BACKUP_DIR}/.snapshot-XXXXXXXX")"
-trap 'rm -f -- "$STAGING"/snapshot.db{,-wal,-shm,-journal}; rmdir -- "$STAGING"' EXIT
+trap 'rm -f -- "$STAGING"/snapshot.db{,-wal,-shm,-journal,.enc}; rmdir -- "$STAGING"' EXIT
 (
   cd "$STAGING"
   sqlite3 -readonly -bail "$DB_FILE" ".timeout 5000" ".backup snapshot.db"
@@ -23,9 +31,20 @@ trap 'rm -f -- "$STAGING"/snapshot.db{,-wal,-shm,-journal}; rmdir -- "$STAGING"'
     echo "Database snapshot failed integrity verification." >&2
     exit 1
   fi
+  if [[ "$ENCRYPT_BACKUP" == "true" ]]; then
+    openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in snapshot.db -out snapshot.db.enc -pass env:SMDR_BACKUP_PASSPHRASE
+    rm -f -- snapshot.db
+    chmod 600 snapshot.db.enc
+  else
+    chmod 600 snapshot.db
+  fi
 )
-mv -- "$STAGING/snapshot.db" "$DEST"
+if [[ "$ENCRYPT_BACKUP" == "true" ]]; then
+  mv -- "$STAGING/snapshot.db.enc" "$DEST"
+else
+  mv -- "$STAGING/snapshot.db" "$DEST"
+fi
 # Rotate only this timer's snapshots, including the original second-resolution names.
 find "$BACKUP_DIR" -maxdepth 1 -type f -regextype posix-extended \
-  -regex '.*/smdr-insight-[0-9]{8}T[0-9]{6}([0-9]{9})?Z\.db' -mtime +30 -delete
+  -regex '.*/smdr-insight-[0-9]{8}T[0-9]{6}([0-9]{9})?Z\.db(\.enc)?' -mtime +30 -delete
 echo "Backup written: ${DEST}"

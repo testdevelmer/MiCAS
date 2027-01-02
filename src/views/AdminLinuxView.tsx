@@ -18,6 +18,7 @@ import {
   KeyRound,
   Play,
   Search,
+  ShieldCheck,
   Sparkles,
   Upload,
   UserPlus,
@@ -31,7 +32,7 @@ import { isDepartmentScopedRole } from '../lib/permissions.ts';
 import { AccentPicker, GlassControls } from '../components/WorkspaceAppearance.tsx';
 import { Modal } from '../components/ui/Modal.tsx';
 import { normalizeUiTheme } from '../lib/theme.ts';
-import type { UiThemeSettings, UserAppearance, UserRole } from '../types/smdr.ts';
+import type { SecuritySummary, UiThemeSettings, UserAppearance, UserRole } from '../types/smdr.ts';
 
 interface DataRetentionPolicy {
   enabled: boolean;
@@ -215,6 +216,8 @@ export function AdminLinuxView({
   const [data, setData] = useState<AdminOverview | null>(null);
   const [doctor, setDoctor] = useState<{ checkedAt: string; checks: DoctorCheck[] } | null>(null);
   const [doctorLoading, setDoctorLoading] = useState(false);
+  const [securitySummary, setSecuritySummary] = useState<SecuritySummary | null>(null);
+  const [securityLoading, setSecurityLoading] = useState(false);
   const [commissioning, setCommissioning] = useState<CommissioningState | null>(null);
   const [checklistError, setChecklistError] = useState('');
   const [savingChecklist, setSavingChecklist] = useState(false);
@@ -409,14 +412,24 @@ export function AdminLinuxView({
   async function runDoctor() {
     if (doctorLoading) return;
     setDoctorLoading(true);
+    setSecurityLoading(true);
     setErrorMsg('');
     try {
-      const res = await apiFetch<{ checkedAt: string; checks: DoctorCheck[] }>('/api/v1/admin/doctor');
-      if (mountedRef.current) setDoctor(res);
+      const [docRes, secRes] = await Promise.all([
+        apiFetch<{ checkedAt: string; checks: DoctorCheck[] }>('/api/v1/admin/doctor'),
+        apiFetch<SecuritySummary>('/api/v1/admin/security-summary').catch(() => null),
+      ]);
+      if (mountedRef.current) {
+        setDoctor(docRes);
+        if (secRes) setSecuritySummary(secRes);
+      }
     } catch (err) {
       if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to run system diagnostics');
     } finally {
-      if (mountedRef.current) setDoctorLoading(false);
+      if (mountedRef.current) {
+        setDoctorLoading(false);
+        setSecurityLoading(false);
+      }
     }
   }
 
@@ -504,6 +517,7 @@ export function AdminLinuxView({
 
   async function handleFileAction(action: FileAction) {
     if (fileRequest.current || restoring || restoreTarget || isAuditor) return;
+    if (!isSuperAdmin && (action === 'download-new' || (typeof action !== 'string' && action.folder === 'backups'))) return;
     const controller = new AbortController();
     fileRequest.current = controller;
     setFileAction(action);
@@ -575,7 +589,7 @@ export function AdminLinuxView({
   }
 
   async function handleRestoreBackupUpload() {
-    if (!restoreTarget || restoring) return;
+    if (!isSuperAdmin || !restoreTarget || restoring) return;
     if (restoreTarget !== selectedBackupFile || restoreTarget !== restoreInputRef.current?.files?.[0]) {
       setRestoreTarget(null);
       setSelectedBackupFile(null);
@@ -1418,6 +1432,111 @@ export function AdminLinuxView({
             )}
           </div>
 
+          {securitySummary && (
+            <div className="glass-panel rounded-[18px] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck aria-hidden="true" className="w-4 h-4 text-[var(--dashboard-accent)]" />
+                  <div>
+                    <h2 className="text-sm font-semibold">Security Posture &amp; Recent Security Events</h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                      {securityLoading
+                        ? 'Refreshing security summary...'
+                        : `Updated ${formatServerTime(securitySummary.generatedAt)}`}
+                    </p>
+                  </div>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                <div className="glass-subsurface border rounded-[12px] p-3">
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400">Privileged MFA Coverage</div>
+                  <div className="text-base font-bold font-mono tabular-nums mt-0.5 text-slate-900 dark:text-slate-100">
+                    {securitySummary.privilegedAccounts.withMfa}/{securitySummary.privilegedAccounts.total}
+                  </div>
+                </div>
+                <div className="glass-subsurface border rounded-[12px] p-3">
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400">Failed Auth Events (24h)</div>
+                  <div className={`text-base font-bold font-mono tabular-nums mt-0.5 ${securitySummary.failedSecurityEvents24h > 0 ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                    {securitySummary.failedSecurityEvents24h}
+                  </div>
+                </div>
+                <div className="glass-subsurface border rounded-[12px] p-3">
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400">Session Lifetime / Idle</div>
+                  <div className="text-base font-bold font-mono tabular-nums mt-0.5 text-slate-900 dark:text-slate-100">
+                    {securitySummary.policies.sessionMaxAgeHours}h /{' '}
+                    {securitySummary.policies.sessionIdleTimeoutMinutes > 0
+                      ? `${securitySummary.policies.sessionIdleTimeoutMinutes}m`
+                      : 'off'}
+                  </div>
+                </div>
+                <div className="glass-subsurface border rounded-[12px] p-3">
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400">Min Password / Audit Retention</div>
+                  <div className="text-base font-bold font-mono tabular-nums mt-0.5 text-slate-900 dark:text-slate-100">
+                    {securitySummary.policies.minPasswordLength} ch /{' '}
+                    {securitySummary.policies.auditRetentionDays === 0
+                      ? 'Forever'
+                      : `${securitySummary.policies.auditRetentionDays}d`}
+                  </div>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px]">
+                {[
+                  { label: 'Setup Authorization Token', on: securitySummary.policies.bootstrapTokenRequired },
+                  { label: 'Mandatory Admin MFA', on: securitySummary.policies.adminMfaRequired },
+                  { label: 'Encrypted Backups', on: securitySummary.policies.backupEncryptionEnabled },
+                  { label: 'Secrets Encryption Key', on: securitySummary.policies.secretsKeyConfigured },
+                  { label: 'Secure Notification Transport', on: securitySummary.policies.secureNotificationsEnforced },
+                  {
+                    label: `Unsigned Active Webhooks: ${securitySummary.policies.unsignedActiveWebhooks}`,
+                    on: securitySummary.policies.unsignedActiveWebhooks === 0,
+                  },
+                ].map((item) => (
+                  <div
+                    key={item.label}
+                    className="glass-subsurface border rounded-[10px] px-3 py-2 flex items-center justify-between gap-2"
+                  >
+                    <span className="text-slate-700 dark:text-slate-300">{item.label}</span>
+                    <span className={`font-mono font-semibold uppercase ${item.on ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'}`}>
+                      {item.on ? 'ON' : 'OFF'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              {securitySummary.recentEvents.length > 0 && (
+                <div tabIndex={0} role="region" aria-label="Recent security events" className="overflow-x-auto border border-[var(--glass-line)] rounded-[12px]">
+                  <table className="w-full text-xs">
+                    <thead className="glass-subsurface text-slate-600 dark:text-slate-400 border-b">
+                      <tr>
+                        <th className="text-left px-3 py-2 font-medium">Time</th>
+                        <th className="text-left px-3 py-2 font-medium">Event</th>
+                        <th className="text-left px-3 py-2 font-medium">Actor</th>
+                        <th className="text-left px-3 py-2 font-medium">Details</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--glass-line)]">
+                      {securitySummary.recentEvents.slice(0, 8).map((ev) => (
+                        <tr key={ev.id} className="hover:bg-[var(--glass-hover)]">
+                          <td className="px-3 py-2 font-mono whitespace-nowrap tabular-nums text-slate-600 dark:text-slate-400">
+                            {formatServerTime(ev.created_at)}
+                          </td>
+                          <td className="px-3 py-2 font-mono font-semibold whitespace-nowrap text-slate-900 dark:text-slate-100">
+                            {ev.action}
+                          </td>
+                          <td className="px-3 py-2 font-mono whitespace-nowrap text-slate-700 dark:text-slate-300">
+                            {ev.username}
+                          </td>
+                          <td className="px-3 py-2 text-slate-600 dark:text-slate-400 break-words">
+                            {ev.details ?? '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="glass-panel rounded-[18px] p-5 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--glass-line)] pb-3">
               <div className="flex items-center gap-2">
@@ -1529,7 +1648,9 @@ export function AdminLinuxView({
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Backups</h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                    Download Backup creates a new snapshot. To reuse an existing file, choose Download in its row.
+                    {isSuperAdmin
+                      ? 'Download Backup creates a new snapshot. To reuse an existing file, choose Download in its row.'
+                      : 'You can create server-side snapshots here. Super Administrator permissions are required to download backup files.'}
                   </p>
                 </div>
                 {!isAuditor && (
@@ -1543,15 +1664,17 @@ export function AdminLinuxView({
                       <Database aria-hidden="true" className="w-3.5 h-3.5" />
                       <span>{fileAction === 'create' ? 'Snapshotting...' : 'Create Snapshot'}</span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={fileBusy || !!restoreTarget}
-                      onClick={() => void handleFileAction('download-new')}
-                      className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
-                    >
-                      <Download aria-hidden="true" className="w-3.5 h-3.5" />
-                      <span>{fileAction === 'download-new' ? 'Preparing...' : 'Download Backup'}</span>
-                    </button>
+                    {isSuperAdmin && (
+                      <button
+                        type="button"
+                        disabled={fileBusy || !!restoreTarget}
+                        onClick={() => void handleFileAction('download-new')}
+                        className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-[11px] whitespace-nowrap disabled:opacity-60"
+                      >
+                        <Download aria-hidden="true" className="w-3.5 h-3.5" />
+                        <span>{fileAction === 'download-new' ? 'Preparing...' : 'Download Backup'}</span>
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1564,13 +1687,13 @@ export function AdminLinuxView({
                       <th className="text-left px-4 py-2 font-medium">Contents</th>
                       <th className="text-right px-4 py-2 font-medium">Size</th>
                       <th className="text-left px-4 py-2 font-medium">Web restore</th>
-                      {!isAuditor && <th className="text-right px-4 py-2 font-medium">Action</th>}
+                      {isSuperAdmin && <th className="text-right px-4 py-2 font-medium">Action</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--glass-line)]">
                     {data.backups.length === 0 ? (
                       <tr>
-                        <td colSpan={isAuditor ? 4 : 5} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
+                        <td colSpan={isSuperAdmin ? 5 : 4} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
                           No snapshots created yet.
                         </td>
                       </tr>
@@ -1604,7 +1727,7 @@ export function AdminLinuxView({
                               {b.status || 'Not checked'}
                             </span>
                           </td>
-                          {!isAuditor && (
+                          {isSuperAdmin && (
                             <td className="px-4 py-2.5 text-right">
                               {downloadButton('backups', b.fileName, b.sizeBytes)}
                             </td>
@@ -1630,9 +1753,9 @@ export function AdminLinuxView({
                   </p>
                 </div>
 
-                {isAuditor ? (
+                {!isSuperAdmin ? (
                   <div className="text-xs text-slate-500 dark:text-slate-400">
-                    System Administrator permissions are required to upload and restore database backups.
+                    Super Administrator permissions are required to upload and restore database backups.
                   </div>
                 ) : (
                   <div className="space-y-3 text-xs">

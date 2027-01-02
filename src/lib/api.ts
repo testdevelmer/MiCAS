@@ -34,7 +34,13 @@ function handleUnauthorizedIfNeeded(status: number, url: string): void {
 }
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string, readonly field?: string) {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly field?: string,
+    readonly mfaRequired?: boolean,
+    readonly reauthRequired?: boolean,
+  ) {
     super(message);
   }
 }
@@ -55,13 +61,23 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
   const res = await fetch(url, { credentials: 'same-origin', ...options, headers });
   checkSession(generation);
   if (!res.ok) {
-    const errBody = await res.json().catch(() => ({})) as { error?: unknown; issues?: { path?: unknown[] }[] };
+    const errBody = await res.json().catch(() => ({})) as {
+      error?: unknown;
+      issues?: { path?: unknown[] }[];
+      mfaRequired?: boolean;
+      reauthRequired?: boolean;
+    };
     checkSession(generation);
     handleUnauthorizedIfNeeded(res.status, url);
     const fallback = res.status === 413 ? 'Request too large. Send fewer records or choose a smaller file.' : `Request failed (${res.status})`;
     const field = errBody?.issues?.[0]?.path?.[0];
-    throw new ApiError(res.status, typeof errBody?.error === 'string' && errBody.error.trim() ? errBody.error : fallback,
-      typeof field === 'string' ? field : undefined);
+    throw new ApiError(
+      res.status,
+      typeof errBody?.error === 'string' && errBody.error.trim() ? errBody.error : fallback,
+      typeof field === 'string' ? field : undefined,
+      errBody?.mfaRequired === true,
+      errBody?.reauthRequired === true,
+    );
   }
   const result = await res.json() as T;
   checkSession(generation);

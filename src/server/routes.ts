@@ -29,19 +29,38 @@ import {
   DUMMY_PASSWORD_HASH,
   envPasscodeConfigured,
   extractCookieToken,
+  getMinPasswordLength,
+  getSessionIdleTimeoutMinutes,
+  getSessionMaxAgeHours,
   hasAdminUser,
   hashPassword,
+  isAdminMfaRequired,
+  isBootstrapTokenConfigured,
+  isBootstrapTokenRequired,
   logAudit,
+  notifySecurityEvent,
   recordLoginFailure,
+  recordSecurityEvent,
   requireAuth,
+  requireRecentAuth,
   requireRole,
   setSessionCookie,
   signToken,
+  verifyBootstrapToken,
   verifyCookieCsrf,
   verifyPassword,
   revokeSession,
   type UserRole,
 } from './auth.ts';
+import {
+  buildOtpAuthUri,
+  generateRecoveryCodes,
+  generateTotpSecret,
+  hashRecoveryCode,
+  isPrivilegedRole,
+  verifyTotpCode,
+} from './mfa.ts';
+import { decryptSecret, encryptSecret, isSecretsKeyConfigured } from './secrets.ts';
 import { ARCHIVES_DIR, BACKUPS_DIR, createDatabaseBackup, db, DB_PATH, runDatabaseTask, BackupValidationError, IMPORTS_DIR, REPORT_JOB_DEPARTMENT_SQL, REPORTS_DIR, restoreDatabaseFromBackupFile, isDatabaseRestoreInProgress, SPOOL_DIR } from './db.ts';
 import {
   getDataRetentionPolicy,
@@ -115,6 +134,7 @@ import {
   saveSmtpSettings,
   sendTestSmtp,
   sendTestWebhook,
+  shouldEnforceSecureNotifications,
   smtpSettingsSchema,
   SmtpSettingsError,
   updateWebhook,
@@ -346,9 +366,13 @@ apiRouter.get('/auth/status', (_req, res) => {
 
   const baseStatus = {
     needsBootstrap,
-    bootstrapTokenRequired: false,
+    bootstrapTokenRequired: needsBootstrap ? isBootstrapTokenRequired() : false,
     envPasscodeActive: envConfigured,
     enterpriseName: uncommissionedFreshSetup ? '' : (enterprise?.name || 'MiCAS'),
+    minPasswordLength: getMinPasswordLength(),
+    adminMfaRequired: isAdminMfaRequired(),
+    sessionIdleTimeoutMinutes: getSessionIdleTimeoutMinutes(),
+    sessionMaxAgeHours: getSessionMaxAgeHours(),
     uiTheme: getUiThemeSettings(),
   };
 
@@ -427,11 +451,49 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
     res.status(409).json({ error: 'Administrator account already configured.' });
     return;
   }
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  if (isBootstrapTokenRequired()) {
+    if (!isBootstrapTokenConfigured()) {
+      res.status(503).json({
+        error: 'SMDR_BOOTSTRAP_TOKEN must be configured in the server environment before completing first-time Super Administrator setup in production.',
+      });
+      return;
+    }
+    const rateStatus = checkLoginRateLimit(clientIp, '__bootstrap__');
+    if (!rateStatus.allowed) {
+      res.setHeader('Retry-After', String(rateStatus.retryAfterSec));
+      res.status(429).json({
+        error: `Too many invalid setup authorization attempts. Try again in ${Math.ceil(rateStatus.retryAfterSec / 60)} minute(s).`,
+      });
+      return;
+    }
+    const providedToken = typeof req.body?.bootstrapToken === 'string' ? req.body.bootstrapToken : '';
+    if (!verifyBootstrapToken(providedToken)) {
+      recordLoginFailure(clientIp, '__bootstrap__');
+      recordSecurityEvent({
+        username: 'anonymous',
+        action: 'BOOTSTRAP_TOKEN_REJECTED',
+        entityType: 'auth',
+        entityId: 'bootstrap',
+        details: `Rejected initial setup attempt from ${clientIp} with missing or invalid authorization token.`,
+        severity: 'warning',
+        title: 'Unauthorized Initial Setup Attempt',
+      });
+      res.status(403).json({
+        error: 'A valid setup authorization token is required to initialize the administrator account.',
+        issues: [{ path: ['bootstrapToken'] }],
+      });
+      return;
+    }
+    clearLoginFailures(clientIp, '__bootstrap__');
+  }
+  const minPwdLen = getMinPasswordLength();
   const schema = z.object({
     username: z.string().trim().min(3).max(40),
     fullName: z.string().trim().min(2).max(80),
     email: z.string().trim().email(),
-    password: z.string().min(8).max(128),
+    password: z.string().min(minPwdLen).max(128),
+    bootstrapToken: z.string().max(256).optional(),
     enterpriseName: z.string().trim().min(2).max(120).optional(),
     pbxLocation: z.string().trim().min(2).max(120).optional(),
     pbxHomeAreaCode: z.string().trim().regex(/^0\d{1,3}$/).optional(),
@@ -447,7 +509,7 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
       username: 'Enter a username with 3 to 40 characters.',
       fullName: 'Enter a full name with 2 to 80 characters.',
       email: 'Enter a valid email address.',
-      password: 'Enter a password with 8 to 128 characters.',
+      password: `Enter a password with ${minPwdLen} to 128 characters.`,
       enterpriseName: 'Enter a company name with 2 to 120 characters.',
       pbxLocation: 'Enter a PBX location with 2 to 120 characters.',
       pbxHomeAreaCode: 'Select a Philippine area code.',
@@ -580,6 +642,8 @@ apiRouter.post('/auth/login', (req, res) => {
   const schema = z.object({
     username: z.string().min(1).max(60),
     password: z.string().min(1).max(256),
+    mfaCode: z.string().trim().max(32).optional(),
+    recoveryCode: z.string().trim().max(32).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -587,10 +651,19 @@ apiRouter.post('/auth/login', (req, res) => {
     return;
   }
 
-  const { username, password } = parsed.data;
+  const { username, password, mfaCode, recoveryCode } = parsed.data;
   const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
   const rateStatus = checkLoginRateLimit(clientIp, username);
   if (!rateStatus.allowed) {
+    recordSecurityEvent({
+      username: username.trim(),
+      action: 'LOGIN_LOCKOUT',
+      entityType: 'session',
+      entityId: null,
+      details: `Sign-in temporarily rate-limited for "${username.trim()}" from ${clientIp}.`,
+      severity: 'warning',
+      title: 'Repeated Failed Sign-In Attempts',
+    });
     res.setHeader('Retry-After', String(rateStatus.retryAfterSec));
     res.status(429).json({
       error: `Too many failed sign-in attempts. Please try again in ${Math.ceil(rateStatus.retryAfterSec / 60)} minute(s).`,
@@ -609,8 +682,21 @@ apiRouter.post('/auth/login', (req, res) => {
     );
   const usePasscode = username.trim().toLowerCase() === 'admin' && passcodeMatches;
   const loginName = usePasscode ? 'admin' : username.trim();
-  const row = db.prepare('SELECT id, password_hash, active, token_version FROM users WHERE username = ?')
-    .get(loginName) as { id: number; password_hash: string; active: number; token_version: number } | undefined;
+  const row = db
+    .prepare(
+      'SELECT id, password_hash, active, token_version, mfa_enabled, mfa_secret_enc, mfa_last_step FROM users WHERE username = ?'
+    )
+    .get(loginName) as
+    | {
+        id: number;
+        password_hash: string;
+        active: number;
+        token_version: number;
+        mfa_enabled: number;
+        mfa_secret_enc: string | null;
+        mfa_last_step: number | null;
+      }
+    | undefined;
 
   const passwordValid = usePasscode
     ? !row || Boolean(row.active)
@@ -620,6 +706,66 @@ apiRouter.post('/auth/login', (req, res) => {
     recordLoginFailure(clientIp, username);
     res.status(401).json({ error: 'Invalid credentials or inactive account.' });
     return;
+  }
+
+  let matchedMfaStep: number | null = null;
+  let usedRecoveryCodeId: number | null = null;
+  if (row && row.mfa_enabled) {
+    const providedCode = (mfaCode ?? '').trim();
+    const providedRecovery = (recoveryCode ?? '').trim();
+    if (!providedCode && !providedRecovery) {
+      res.status(401).json({
+        error: 'Enter the 6-digit verification code from your authenticator app.',
+        mfaRequired: true,
+      });
+      return;
+    }
+    if (providedCode) {
+      const secret = decryptSecret(row.mfa_secret_enc);
+      if (!secret) {
+        res.status(503).json({
+          error: 'MFA secret cannot be decrypted. Restore SMDR_SECRETS_KEY or sign in with a recovery code.',
+          mfaRequired: true,
+        });
+        return;
+      }
+      const check = verifyTotpCode(secret, providedCode, { lastUsedStep: row.mfa_last_step });
+      if (!check.valid || check.matchedStep === null) {
+        recordLoginFailure(clientIp, username);
+        recordSecurityEvent({
+          username: loginName,
+          action: 'LOGIN_MFA_FAILED',
+          entityType: 'users',
+          entityId: row.id,
+          details: `Invalid authenticator code submitted for "${loginName}" from ${clientIp}.`,
+          severity: 'warning',
+          title: 'Failed MFA Verification',
+        });
+        res.status(401).json({ error: 'Invalid or expired verification code.', mfaRequired: true });
+        return;
+      }
+      matchedMfaStep = check.matchedStep;
+    } else if (providedRecovery) {
+      const codeHash = hashRecoveryCode(providedRecovery);
+      const rc = db
+        .prepare('SELECT id FROM user_mfa_recovery_codes WHERE user_id = ? AND code_hash = ? AND used_at IS NULL')
+        .get(row.id, codeHash) as { id: number } | undefined;
+      if (!rc) {
+        recordLoginFailure(clientIp, username);
+        recordSecurityEvent({
+          username: loginName,
+          action: 'LOGIN_MFA_FAILED',
+          entityType: 'users',
+          entityId: row.id,
+          details: `Invalid recovery code submitted for "${loginName}" from ${clientIp}.`,
+          severity: 'warning',
+          title: 'Failed MFA Recovery Attempt',
+        });
+        res.status(401).json({ error: 'Invalid or already used recovery code.', mfaRequired: true });
+        return;
+      }
+      usedRecoveryCodeId = rc.id;
+    }
   }
 
   // Keep slow password work outside the write lock. Bind the session to the
@@ -632,27 +778,68 @@ apiRouter.post('/auth/login', (req, res) => {
       ).run(initialHash);
     }
     const current = db.prepare(`SELECT id, username, full_name AS fullName, email, role,
-      department_id AS departmentId, token_version AS tokenVersion FROM users WHERE username = ? AND active = 1`)
+      department_id AS departmentId, token_version AS tokenVersion, mfa_enabled AS mfaEnabled
+      FROM users WHERE username = ? AND active = 1`)
       .get(loginName) as {
         id: number; username: string; fullName: string; email: string; role: UserRole;
-        departmentId: number | null; tokenVersion: number;
+        departmentId: number | null; tokenVersion: number; mfaEnabled: number;
       } | undefined;
     if (!current || (row && (row.id !== current.id || row.token_version !== current.tokenVersion))) return null;
+    if (matchedMfaStep !== null) {
+      const updatedStep = db
+        .prepare('UPDATE users SET mfa_last_step = ? WHERE id = ? AND (mfa_last_step IS NULL OR mfa_last_step < ?)')
+        .run(matchedMfaStep, current.id, matchedMfaStep);
+      if (!updatedStep.changes) return null;
+    }
+    if (usedRecoveryCodeId !== null) {
+      const consumed = db
+        .prepare("UPDATE user_mfa_recovery_codes SET used_at = datetime('now') WHERE id = ? AND used_at IS NULL")
+        .run(usedRecoveryCodeId);
+      if (!consumed.changes) return null;
+    }
     db.prepare("UPDATE users SET last_login_at = datetime('now') WHERE id = ?").run(current.id);
-    logAudit(current.username, 'LOGIN', 'session', current.id,
-      usePasscode ? 'Authenticated via ADMIN_PASSCODE' : 'User authenticated');
+    logAudit(
+      current.username,
+      usedRecoveryCodeId !== null ? 'LOGIN_MFA_RECOVERY_USED' : 'LOGIN',
+      'session',
+      current.id,
+      usePasscode
+        ? 'Authenticated via ADMIN_PASSCODE'
+        : usedRecoveryCodeId !== null
+          ? 'User authenticated using a single-use MFA recovery code'
+          : current.mfaEnabled
+            ? 'User authenticated with MFA'
+            : 'User authenticated'
+    );
     return current;
   }).immediate();
   if (!account) {
     res.status(409).json({ error: 'Account changed during sign-in. Please try again.' });
     return;
   }
+  if (usedRecoveryCodeId !== null) {
+    recordSecurityEvent({
+      username: account.username,
+      action: 'MFA_RECOVERY_CODE_ALERT',
+      entityType: 'users',
+      entityId: account.id,
+      details: `Operator "${account.username}" signed in with a single-use MFA recovery code from ${clientIp}.`,
+      severity: 'warning',
+      title: 'MFA Recovery Code Used',
+      notify: true,
+    });
+  }
   clearLoginFailures(clientIp, username);
-  const { tokenVersion, ...sessionUser } = account;
-  const token = signToken(account);
+  const { tokenVersion, mfaEnabled, ...sessionUser } = account;
+  const token = signToken({ ...account, mfaEnabled: Boolean(mfaEnabled) });
   const appearance = getUserAppearance(account.id);
+  const mfaSetupRecommended = isAdminMfaRequired() && isPrivilegedRole(account.role) && !mfaEnabled;
   setSessionCookie(req, res, token);
-  res.json({ token, user: { ...sessionUser, appearance } });
+  res.json({
+    token,
+    user: { ...sessionUser, mfaEnabled: Boolean(mfaEnabled), appearance },
+    mfaSetupRecommended,
+  });
 });
 
 apiRouter.post('/auth/logout', (req, res) => {
@@ -673,7 +860,266 @@ apiRouter.post('/auth/logout', (req, res) => {
 });
 
 apiRouter.get('/auth/me', requireAuth, (req, res) => {
-  res.json({ user: { ...req.user, appearance: getUserAppearance(req.user!.id) } });
+  res.json({
+    user: { ...req.user, appearance: getUserAppearance(req.user!.id) },
+    securityPolicy: {
+      minPasswordLength: getMinPasswordLength(),
+      sessionIdleTimeoutMinutes: getSessionIdleTimeoutMinutes(),
+      sessionMaxAgeHours: getSessionMaxAgeHours(),
+      adminMfaRequired: isAdminMfaRequired(),
+      mfaSetupRecommended: isAdminMfaRequired() && isPrivilegedRole(req.user!.role) && !req.user!.mfaEnabled,
+    },
+  });
+});
+
+apiRouter.post('/auth/reauth', requireAuth, (req, res) => {
+  const schema = z.object({
+    password: z.string().min(1, 'Current password is required.').max(256),
+    mfaCode: z.string().trim().max(32).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Password is required.' });
+    return;
+  }
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  const rateKey = `reauth:${req.user!.id}`;
+  const rateStatus = checkLoginRateLimit(clientIp, rateKey);
+  if (!rateStatus.allowed) {
+    res.setHeader('Retry-After', String(rateStatus.retryAfterSec));
+    res.status(429).json({ error: 'Too many failed verification attempts. Try again later.' });
+    return;
+  }
+  const row = db
+    .prepare(
+      'SELECT id, username, full_name, email, role, department_id, password_hash, token_version, active, mfa_enabled, mfa_secret_enc, mfa_last_step FROM users WHERE id = ?'
+    )
+    .get(req.user!.id) as
+    | {
+        id: number; username: string; full_name: string; email: string; role: UserRole;
+        department_id: number | null; password_hash: string; token_version: number; active: number;
+        mfa_enabled: number; mfa_secret_enc: string | null; mfa_last_step: number | null;
+      }
+    | undefined;
+  if (!row || !row.active || !verifyPassword(parsed.data.password, row.password_hash)) {
+    recordLoginFailure(clientIp, rateKey);
+    res.status(401).json({ error: 'Incorrect password.' });
+    return;
+  }
+  let matchedStep: number | null = null;
+  if (row.mfa_enabled) {
+    const code = (parsed.data.mfaCode ?? '').trim();
+    if (!code) {
+      res.status(401).json({ error: 'Enter your 6-digit authenticator code.', mfaRequired: true });
+      return;
+    }
+    const secret = decryptSecret(row.mfa_secret_enc);
+    const check = secret ? verifyTotpCode(secret, code, { lastUsedStep: row.mfa_last_step }) : { valid: false, matchedStep: null };
+    if (!check.valid || check.matchedStep === null) {
+      recordLoginFailure(clientIp, rateKey);
+      res.status(401).json({ error: 'Invalid verification code.', mfaRequired: true });
+      return;
+    }
+    matchedStep = check.matchedStep;
+  }
+  clearLoginFailures(clientIp, rateKey);
+  if (matchedStep !== null) {
+    db.prepare('UPDATE users SET mfa_last_step = ? WHERE id = ? AND (mfa_last_step IS NULL OR mfa_last_step < ?)')
+      .run(matchedStep, row.id, matchedStep);
+  }
+  const now = Date.now();
+  if (req.sessionId) {
+    db.prepare('UPDATE session_activity SET auth_time_ms = ?, last_seen_at_ms = ? WHERE sid = ? AND user_id = ?')
+      .run(now, now, req.sessionId, row.id);
+  }
+  const freshToken = signToken(
+    {
+      id: row.id, username: row.username, fullName: row.full_name, email: row.email,
+      role: row.role, departmentId: row.department_id, tokenVersion: row.token_version,
+      mfaEnabled: Boolean(row.mfa_enabled),
+    },
+    { authTimeMs: now }
+  );
+  setSessionCookie(req, res, freshToken);
+  logAudit(row.username, 'SESSION_REAUTH', 'session', row.id, 'Operator reauthenticated for sensitive actions');
+  res.json({ ok: true, token: freshToken, authTimeMs: now });
+});
+
+apiRouter.get('/auth/mfa/status', requireAuth, (req, res) => {
+  const row = db
+    .prepare('SELECT mfa_enabled, mfa_enrolled_at, mfa_pending_secret_enc FROM users WHERE id = ?')
+    .get(req.user!.id) as { mfa_enabled: number; mfa_enrolled_at: string | null; mfa_pending_secret_enc: string | null } | undefined;
+  const remaining = (
+    db.prepare('SELECT COUNT(*) as c FROM user_mfa_recovery_codes WHERE user_id = ? AND used_at IS NULL').get(req.user!.id) as
+      | { c: number }
+      | undefined
+  )?.c ?? 0;
+  res.json({
+    enabled: Boolean(row?.mfa_enabled),
+    enrolledAt: row?.mfa_enrolled_at ?? null,
+    pendingEnrollment: Boolean(row?.mfa_pending_secret_enc),
+    recoveryCodesRemaining: remaining,
+    requiredByPolicy: isAdminMfaRequired() && isPrivilegedRole(req.user!.role),
+    secretsKeyConfigured: isSecretsKeyConfigured(),
+  });
+});
+
+apiRouter.post('/auth/mfa/enroll', requireAuth, (req, res) => {
+  if (process.env.NODE_ENV === 'production' && !isSecretsKeyConfigured()) {
+    res.status(400).json({ error: 'Set SMDR_SECRETS_KEY (at least 16 characters) before enrolling MFA in production.' });
+    return;
+  }
+  const schema = z.object({ currentPassword: z.string().min(1, 'Current password is required.').max(256) });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Current password is required.' });
+    return;
+  }
+  const row = db.prepare('SELECT id, username, password_hash, active FROM users WHERE id = ?').get(req.user!.id) as
+    | { id: number; username: string; password_hash: string; active: number }
+    | undefined;
+  if (!row || !row.active || !verifyPassword(parsed.data.currentPassword, row.password_hash)) {
+    res.status(401).json({ error: 'Current password is incorrect.' });
+    return;
+  }
+  const secret = generateTotpSecret();
+  const enc = encryptSecret(secret);
+  db.prepare('UPDATE users SET mfa_pending_secret_enc = ? WHERE id = ?').run(enc, row.id);
+  const enterprise = db.prepare('SELECT name FROM enterprises ORDER BY id LIMIT 1').get() as { name: string } | undefined;
+  const issuer = enterprise?.name?.trim() || 'MiCAS';
+  res.json({ secret, otpauthUri: buildOtpAuthUri(issuer, row.username, secret) });
+});
+
+apiRouter.post('/auth/mfa/confirm', requireAuth, (req, res) => {
+  const schema = z.object({ code: z.string().trim().min(6).max(16) });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Enter the 6-digit verification code from your authenticator app.' });
+    return;
+  }
+  const row = db
+    .prepare('SELECT id, username, mfa_pending_secret_enc FROM users WHERE id = ?')
+    .get(req.user!.id) as { id: number; username: string; mfa_pending_secret_enc: string | null } | undefined;
+  const pendingSecret = decryptSecret(row?.mfa_pending_secret_enc);
+  if (!row || !pendingSecret) {
+    res.status(400).json({ error: 'Start MFA setup first to generate an authenticator secret.' });
+    return;
+  }
+  const check = verifyTotpCode(pendingSecret, parsed.data.code);
+  if (!check.valid || check.matchedStep === null) {
+    res.status(400).json({ error: 'Verification code did not match. Check your authenticator clock and try again.' });
+    return;
+  }
+  const recoveryCodes = generateRecoveryCodes(8);
+  db.transaction(() => {
+    db.prepare(
+      "UPDATE users SET mfa_enabled = 1, mfa_secret_enc = mfa_pending_secret_enc, mfa_pending_secret_enc = NULL, mfa_last_step = ?, mfa_enrolled_at = datetime('now') WHERE id = ?"
+    ).run(check.matchedStep, row.id);
+    db.prepare('DELETE FROM user_mfa_recovery_codes WHERE user_id = ?').run(row.id);
+    const insertCode = db.prepare('INSERT INTO user_mfa_recovery_codes (user_id, code_hash) VALUES (?, ?)');
+    for (const code of recoveryCodes) {
+      insertCode.run(row.id, hashRecoveryCode(code));
+    }
+    logAudit(row.username, 'MFA_ENROLLED', 'users', row.id, 'Enabled TOTP multifactor authentication');
+  }).immediate();
+  res.json({ ok: true, enabled: true, recoveryCodes });
+});
+
+apiRouter.post('/auth/mfa/disable', requireAuth, (req, res) => {
+  const schema = z.object({
+    currentPassword: z.string().min(1, 'Current password is required.').max(256),
+    mfaCode: z.string().trim().max(32).optional(),
+    recoveryCode: z.string().trim().max(32).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Verification is required.' });
+    return;
+  }
+  const row = db
+    .prepare('SELECT id, username, password_hash, mfa_enabled, mfa_secret_enc, mfa_last_step, active FROM users WHERE id = ?')
+    .get(req.user!.id) as
+    | {
+        id: number; username: string; password_hash: string; mfa_enabled: number;
+        mfa_secret_enc: string | null; mfa_last_step: number | null; active: number;
+      }
+    | undefined;
+  if (!row || !row.active || !verifyPassword(parsed.data.currentPassword, row.password_hash)) {
+    res.status(401).json({ error: 'Current password is incorrect.' });
+    return;
+  }
+  if (!row.mfa_enabled) {
+    res.json({ ok: true, enabled: false });
+    return;
+  }
+  const code = (parsed.data.mfaCode ?? '').trim();
+  const recovery = (parsed.data.recoveryCode ?? '').trim();
+  let verified = false;
+  if (code) {
+    const secret = decryptSecret(row.mfa_secret_enc);
+    verified = Boolean(secret && verifyTotpCode(secret, code, { lastUsedStep: row.mfa_last_step }).valid);
+  } else if (recovery) {
+    const rc = db
+      .prepare('SELECT id FROM user_mfa_recovery_codes WHERE user_id = ? AND code_hash = ? AND used_at IS NULL')
+      .get(row.id, hashRecoveryCode(recovery));
+    verified = Boolean(rc);
+  }
+  if (!verified) {
+    res.status(401).json({ error: 'Enter a valid authenticator or recovery code to disable MFA.' });
+    return;
+  }
+  db.transaction(() => {
+    db.prepare(
+      'UPDATE users SET mfa_enabled = 0, mfa_secret_enc = NULL, mfa_pending_secret_enc = NULL, mfa_last_step = NULL, mfa_enrolled_at = NULL WHERE id = ?'
+    ).run(row.id);
+    db.prepare('DELETE FROM user_mfa_recovery_codes WHERE user_id = ?').run(row.id);
+  }).immediate();
+  recordSecurityEvent({
+    username: row.username,
+    action: 'MFA_DISABLED',
+    entityType: 'users',
+    entityId: row.id,
+    details: `Operator "${row.username}" disabled multifactor authentication.`,
+    severity: 'warning',
+    title: 'Multifactor Authentication Disabled',
+  });
+  res.json({ ok: true, enabled: false });
+});
+
+apiRouter.post('/auth/mfa/recovery-codes', requireAuth, (req, res) => {
+  const schema = z.object({
+    currentPassword: z.string().min(1, 'Current password is required.').max(256),
+    mfaCode: z.string().trim().min(6).max(16),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Current password and 6-digit authenticator code are required.' });
+    return;
+  }
+  const row = db
+    .prepare('SELECT id, username, password_hash, mfa_enabled, mfa_secret_enc, mfa_last_step FROM users WHERE id = ?')
+    .get(req.user!.id) as
+    | { id: number; username: string; password_hash: string; mfa_enabled: number; mfa_secret_enc: string | null; mfa_last_step: number | null }
+    | undefined;
+  if (!row || !row.mfa_enabled || !verifyPassword(parsed.data.currentPassword, row.password_hash)) {
+    res.status(401).json({ error: 'Incorrect password or MFA is not enabled.' });
+    return;
+  }
+  const secret = decryptSecret(row.mfa_secret_enc);
+  const check = secret ? verifyTotpCode(secret, parsed.data.mfaCode, { lastUsedStep: row.mfa_last_step }) : { valid: false, matchedStep: null };
+  if (!check.valid || check.matchedStep === null) {
+    res.status(401).json({ error: 'Invalid verification code.' });
+    return;
+  }
+  const recoveryCodes = generateRecoveryCodes(8);
+  db.transaction(() => {
+    db.prepare('UPDATE users SET mfa_last_step = ? WHERE id = ?').run(check.matchedStep, row.id);
+    db.prepare('DELETE FROM user_mfa_recovery_codes WHERE user_id = ?').run(row.id);
+    const insertCode = db.prepare('INSERT INTO user_mfa_recovery_codes (user_id, code_hash) VALUES (?, ?)');
+    for (const code of recoveryCodes) insertCode.run(row.id, hashRecoveryCode(code));
+    logAudit(row.username, 'MFA_RECOVERY_REGENERATED', 'users', row.id, 'Regenerated single-use MFA recovery codes');
+  }).immediate();
+  res.json({ ok: true, recoveryCodes });
 });
 
 const personalUpdate = appearanceSchema.extend({ expectedAppearance: appearanceSchema.optional() });
@@ -737,9 +1183,10 @@ function savePassword(target: AccountVersion, password: string, actor: string, a
 }
 
 apiRouter.put('/auth/password', requireAuth, (req, res) => {
+  const minPwdLen = getMinPasswordLength();
   const schema = z.object({
     currentPassword: z.string().min(1, 'Current password is required.').max(256),
-    newPassword: z.string().min(8, 'New password must be at least 8 characters.').max(128),
+    newPassword: z.string().min(minPwdLen, `New password must be at least ${minPwdLen} characters.`).max(128),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -9820,7 +10267,8 @@ apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator'
   });
 });
 
-apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), (req, res) => {
+apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), requireRecentAuth(600), (req, res) => {
+  const minPwdLen = getMinPasswordLength();
   const schema = z.object({
     username: z.string().trim().min(3).max(40),
     fullName: z.string().trim().min(2).max(80),
@@ -9837,11 +10285,11 @@ apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), 
     ]),
     departmentId: z.number().int().positive().nullable().optional(),
     expectedDepartmentRevision: reviewedRevision,
-    password: z.string().min(8).max(128),
+    password: z.string().min(minPwdLen).max(128),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid user details' });
+    res.status(400).json({ error: parsed.error.issues[0]?.path[0] === 'password' ? `Password must be at least ${minPwdLen} characters.` : 'Invalid user details' });
     return;
   }
   const d = parsed.data;
@@ -9868,6 +10316,17 @@ apiRouter.post('/admin/users', requireAuth, requireRole('Super Administrator'), 
   if ('error' in result) {
     res.status(result.status).json({ error: result.error });
     return;
+  }
+  if (isPrivilegedRole(d.role)) {
+    notifySecurityEvent({
+      username: req.user!.username,
+      action: 'CREATE_USER',
+      entityType: 'users',
+      entityId: result.id,
+      details: `Created privileged operator account "${d.username}" with role ${d.role}.`,
+      severity: 'warning',
+      title: 'Privileged Account Created',
+    });
   }
   res.status(201).json(result);
 });
@@ -9926,12 +10385,12 @@ apiRouter.patch('/admin/users/:id/toggle', requireAuth, requireRole('Super Admin
     return;
   }
   const { active, expectedRevision } = parsed.data;
-  const conflict = db.transaction(() => {
+  const toggleResult = db.transaction(() => {
     const target = db.prepare('SELECT id, username, role, active, token_version FROM users WHERE id = ?').get(id) as
       (AccountVersion & { role: UserRole; active: number }) | undefined;
     if (!target) return { status: 404, error: 'Operator account not found.' };
     // Repeating a completed action is safe and must not revoke another session.
-    if (Boolean(target.active) === active) return;
+    if (Boolean(target.active) === active) return { changed: false as const, target };
     if (expectedRevision && expectedRevision !== accessRevision(target)) {
       return { status: 409, error: 'Account changed. Review the current access settings before trying again.' };
     }
@@ -9941,23 +10400,36 @@ apiRouter.patch('/admin/users/:id/toggle', requireAuth, requireRole('Super Admin
     }
     db.prepare('UPDATE users SET active = ?, token_version = token_version + 1 WHERE id = ?').run(Number(active), id);
     logAudit(req.user!.username, 'TOGGLE_USER_ACTIVE', 'users', id, `${target.username} ${active ? 'activated' : 'deactivated'}`);
+    return { changed: true as const, target };
   }).immediate();
-  if (conflict) {
-    res.status(conflict.status).json({ error: conflict.error });
+  if ('error' in toggleResult) {
+    res.status(toggleResult.status ?? 409).json({ error: toggleResult.error });
     return;
+  }
+  if (toggleResult.changed && (isPrivilegedRole(toggleResult.target.role) || !active)) {
+    notifySecurityEvent({
+      username: req.user!.username,
+      action: 'TOGGLE_USER_ACTIVE',
+      entityType: 'users',
+      entityId: id,
+      details: `${toggleResult.target.username} (${toggleResult.target.role}) was ${active ? 'activated' : 'deactivated'}.`,
+      severity: isPrivilegedRole(toggleResult.target.role) ? 'warning' : 'info',
+      title: `Operator Account ${active ? 'Activated' : 'Deactivated'}`,
+    });
   }
   res.json({ active });
 });
 
-apiRouter.post('/admin/users/:id/reset-password', requireAuth, requireRole('Super Administrator'), (req, res) => {
+apiRouter.post('/admin/users/:id/reset-password', requireAuth, requireRole('Super Administrator'), requireRecentAuth(600), (req, res) => {
   const id = parsePositiveInt(req.params.id);
   if (!id) {
     res.status(400).json({ error: 'Invalid user ID' });
     return;
   }
+  const minPwdLen = getMinPasswordLength();
   const schema = z.object({
     expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-    newPassword: z.string().min(8, 'New password must be at least 8 characters.').max(128),
+    newPassword: z.string().min(minPwdLen, `New password must be at least ${minPwdLen} characters.`).max(128),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -10003,6 +10475,16 @@ apiRouter.post('/admin/users/:id/reset-password', requireAuth, requireRole('Supe
     setSessionCookie(req, res, selfToken);
   }
 
+  notifySecurityEvent({
+    username: req.user!.username,
+    action: 'RESET_USER_PASSWORD',
+    entityType: 'users',
+    entityId: target.id,
+    details: `Password reset for operator account "${target.username}" (${target.role}).`,
+    severity: isPrivilegedRole(target.role) ? 'warning' : 'info',
+    title: 'Operator Password Reset',
+  });
+
   res.json({ ok: true, username: target.username, token: selfToken });
 });
 
@@ -10012,7 +10494,7 @@ apiRouter.post('/admin/backup', requireAuth, requireRole('System Administrator')
   res.json({ fileName });
 }));
 
-apiRouter.get('/admin/backup/download', requireAuth, requireRole('System Administrator'), asyncHandler(async (req, res) => {
+apiRouter.get('/admin/backup/download', requireAuth, requireRole('Super Administrator'), asyncHandler(async (req, res) => {
   // Preserve explicit legacy API downloads. A link preview or implicit
   // HEAD must never create a snapshot. The web UI uses POST /admin/backup.
   if (req.method === 'HEAD') {
@@ -10029,7 +10511,7 @@ apiRouter.get('/admin/backup/download', requireAuth, requireRole('System Adminis
   res.download(dest, fileName);
 }));
 
-apiRouter.get('/admin/backups/:fileName', requireAuth, requireRole('System Administrator'), (req, res) => {
+apiRouter.get('/admin/backups/:fileName', requireAuth, requireRole('Super Administrator'), (req, res) => {
   const rawName = String(req.params.fileName);
   const cleanName = path.basename(rawName);
   if (
@@ -10053,7 +10535,7 @@ apiRouter.get('/admin/backups/:fileName', requireAuth, requireRole('System Admin
 
 apiRouter.post(
   '/admin/backups/restore',
-  ...checkedUpload('System Administrator', backupUpload.single('backup')),
+  ...checkedUpload('Super Administrator', backupUpload.single('backup')),
   asyncHandler(async (req, res) => {
     if (!req.file) {
       res.status(400).json({ error: 'Select a SQLite database backup file (.db) to restore.' });
@@ -10066,6 +10548,17 @@ apiRouter.post(
 
     if (!isRegularFileInside(IMPORTS_DIR, resolvedUpload)) {
       res.status(400).json({ error: 'Invalid upload path' });
+      return;
+    }
+
+    if (Date.now() - (req.sessionAuthTimeMs ?? req.user?.authTimeMs ?? 0) > 600 * 1000) {
+      for (const suffix of ['', '-wal', '-shm', '-journal']) {
+        try { fs.rmSync(resolvedUpload + suffix, { force: true }); } catch { /* ignore */ }
+      }
+      res.status(403).json({
+        error: 'Recent authentication required for database restore.',
+        reauthRequired: true,
+      });
       return;
     }
 
@@ -10098,6 +10591,15 @@ apiRouter.post(
             paused = true;
             smdrCollector.stopAll();
           },
+        });
+        notifySecurityEvent({
+          username: req.user!.username,
+          action: 'RESTORE_BACKUP',
+          entityType: 'backup',
+          entityId: originalName,
+          details: `Database restored from uploaded backup "${originalName}".`,
+          severity: 'critical',
+          title: 'Database Restored from Backup',
         });
         const collectorsStarted = restart();
         clearSessionCookie(req, res);
@@ -10240,7 +10742,140 @@ apiRouter.get('/admin/doctor', requireAuth, requireRole('System Administrator', 
             .join('; ')}`,
   });
 
+  const privWithoutMfa = (
+    db.prepare(
+      `SELECT COUNT(*) AS c FROM users
+       WHERE active = 1 AND mfa_enabled = 0
+         AND role IN ('Super Administrator', 'System Administrator', 'Billing Administrator')`
+    ).get() as { c: number }
+  ).c;
+  checks.push({
+    name: 'Privileged Operator MFA',
+    status: privWithoutMfa === 0 ? 'pass' : 'warn',
+    detail:
+      privWithoutMfa === 0
+        ? 'All active privileged operators have MFA enabled'
+        : `${privWithoutMfa} active privileged account(s) do not have MFA enabled${isAdminMfaRequired() ? ' (policy enforced)' : ''}`,
+  });
+
+  checks.push({
+    name: 'Initial Setup Authorization',
+    status: hasAdminUser() || isBootstrapTokenConfigured() ? 'pass' : isBootstrapTokenRequired() ? 'fail' : 'warn',
+    detail: hasAdminUser()
+      ? 'Super Administrator already claimed (bootstrap locked)'
+      : isBootstrapTokenConfigured()
+        ? 'SMDR_BOOTSTRAP_TOKEN required for initial administrator setup'
+        : isBootstrapTokenRequired()
+          ? 'SMDR_BOOTSTRAP_TOKEN must be set before first-time production setup'
+          : 'SMDR_BOOTSTRAP_TOKEN unset (required automatically in production during first-time setup)',
+  });
+
+  checks.push({
+    name: 'Session & Password Policy',
+    status: getMinPasswordLength() >= 14 && getSessionIdleTimeoutMinutes() > 0 ? 'pass' : 'warn',
+    detail: `Min password=${getMinPasswordLength()} chars · Absolute session=${getSessionMaxAgeHours()}h · Idle timeout=${getSessionIdleTimeoutMinutes() > 0 ? `${getSessionIdleTimeoutMinutes()}m` : 'disabled'}`,
+  });
+
+  const backupEncrypted = process.env.SMDR_BACKUP_ENCRYPT === 'true' && Boolean(process.env.SMDR_BACKUP_PASSPHRASE?.trim());
+  checks.push({
+    name: 'Backup & Data-at-Rest Encryption',
+    status: backupEncrypted && hasSecretsKey ? 'pass' : 'warn',
+    detail: backupEncrypted
+      ? 'Automated backup encryption enabled (verify host volume encryption separately)'
+      : 'SMDR_BACKUP_ENCRYPT disabled (enable with SMDR_BACKUP_PASSPHRASE and host full-disk encryption)',
+  });
+
+  const secureNotifEnforced = shouldEnforceSecureNotifications();
+  const smtpPlain = getSmtpSettingsPublic().enabled && getSmtpSettingsPublic().security === 'none';
+  const unsignedWebhooks = listWebhooks(false).filter((w) => w.enabled && !w.hasSecret).length;
+  checks.push({
+    name: 'Notification Transport Security',
+    status: secureNotifEnforced && !smtpPlain && unsignedWebhooks === 0 ? 'pass' : 'warn',
+    detail: `Enforced=${secureNotifEnforced ? 'yes' : 'no'} · SMTP=${smtpPlain ? 'plaintext' : 'encrypted/disabled'} · Unsigned active webhooks=${unsignedWebhooks}`,
+  });
+
+  const frameAncestors = process.env.SMDR_FRAME_ANCESTORS?.trim() || "'self' (production default)";
+  checks.push({
+    name: 'Browser Embedding Policy',
+    status: frameAncestors === '*' ? 'warn' : 'pass',
+    detail: `CSP frame-ancestors: ${frameAncestors}`,
+  });
+
+  const nonLoopbackPbx = (
+    db.prepare(
+      `SELECT COUNT(*) AS c FROM pbx_systems
+       WHERE collection_enabled = 1 AND ip_address NOT IN ('127.0.0.1', 'localhost', '::1')`
+    ).get() as { c: number }
+  ).c;
+  checks.push({
+    name: 'SMDR Collector Transport Posture',
+    status: nonLoopbackPbx === 0 ? 'pass' : 'warn',
+    detail:
+      nonLoopbackPbx === 0
+        ? 'No non-loopback plain-TCP SMDR collectors active'
+        : `${nonLoopbackPbx} active remote SMDR TCP link(s) — isolate on a dedicated management VLAN/VPN or TLS tunnel`,
+  });
+
   res.json({ checkedAt: new Date().toISOString(), checks });
+});
+
+apiRouter.get('/admin/security-summary', requireAuth, requireRole('System Administrator', 'Auditor'), (_req, res) => {
+  const privilegedTotal = (
+    db.prepare(
+      "SELECT COUNT(*) AS c FROM users WHERE active = 1 AND role IN ('Super Administrator', 'System Administrator', 'Billing Administrator')"
+    ).get() as { c: number }
+  ).c;
+  const privilegedWithMfa = (
+    db.prepare(
+      "SELECT COUNT(*) AS c FROM users WHERE active = 1 AND mfa_enabled = 1 AND role IN ('Super Administrator', 'System Administrator', 'Billing Administrator')"
+    ).get() as { c: number }
+  ).c;
+  const recentSecurityEvents = db
+    .prepare(
+      `SELECT id, username, action, entity_type, entity_id, details, created_at
+       FROM audit_logs
+       WHERE action IN (
+         'LOGIN_LOCKOUT', 'LOGIN_MFA_FAILED', 'LOGIN_MFA_RECOVERY_USED', 'MFA_RECOVERY_CODE_ALERT',
+         'MFA_ENROLLED', 'MFA_DISABLED', 'BOOTSTRAP_TOKEN_REJECTED', 'ADMIN_BOOTSTRAP',
+         'CREATE_USER', 'RESET_USER_PASSWORD', 'TOGGLE_USER_ACTIVE', 'RESTORE_BACKUP', 'SESSION_REAUTH'
+       )
+       ORDER BY id DESC LIMIT 20`
+    )
+    .all();
+  const failedEvents24h = (
+    db.prepare(
+      `SELECT COUNT(*) AS c FROM audit_logs
+       WHERE action IN ('LOGIN_LOCKOUT', 'LOGIN_MFA_FAILED', 'BOOTSTRAP_TOKEN_REJECTED')
+         AND created_at >= datetime('now', '-24 hours')`
+    ).get() as { c: number }
+  ).c;
+  const retention = getDataRetentionPolicy();
+  const smtp = getSmtpSettingsPublic();
+  const webhooks = listWebhooks(false);
+
+  res.json({
+    generatedAt: new Date().toISOString(),
+    failedSecurityEvents24h: failedEvents24h,
+    privilegedAccounts: { total: privilegedTotal, withMfa: privilegedWithMfa },
+    policies: {
+      bootstrapTokenRequired: isBootstrapTokenRequired(),
+      adminMfaRequired: isAdminMfaRequired(),
+      minPasswordLength: getMinPasswordLength(),
+      sessionIdleTimeoutMinutes: getSessionIdleTimeoutMinutes(),
+      sessionMaxAgeHours: getSessionMaxAgeHours(),
+      secureNotificationsEnforced: shouldEnforceSecureNotifications(),
+      backupEncryptionEnabled:
+        process.env.SMDR_BACKUP_ENCRYPT === 'true' && Boolean(process.env.SMDR_BACKUP_PASSPHRASE?.trim()),
+      secretsKeyConfigured: isSecretsKeyConfigured(),
+      frameAncestors: process.env.SMDR_FRAME_ANCESTORS?.trim() || "'self'",
+      retentionEnabled: retention.enabled,
+      auditRetentionDays: retention.auditLogsDays,
+      archiveBeforePurge: retention.archiveBeforePurge,
+      smtpEncryptedOrDisabled: !smtp.enabled || smtp.security !== 'none',
+      unsignedActiveWebhooks: webhooks.filter((w) => w.enabled && !w.hasSecret).length,
+    },
+    recentEvents: recentSecurityEvents,
+  });
 });
 
 const checklistSections = z.object({
@@ -10373,7 +11008,7 @@ apiRouter.post('/admin/retention/preview', requireAuth, requireRole('System Admi
   res.json(previewDataRetention(changes));
 });
 
-apiRouter.post('/admin/retention/run', requireAuth, requireRole('System Administrator'), (req, res) => {
+apiRouter.post('/admin/retention/run', requireAuth, requireRole('System Administrator'), requireRecentAuth(600), (req, res) => {
   const parsed = retentionPolicySchema.extend({ previewId: z.string().regex(/^[a-f0-9]{64}$/) }).safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: 'A valid retention preview is required. Review a fresh preview before confirming.', issues: parsed.error.issues });

@@ -17,5 +17,20 @@ if (rawSecretsKey.length === 0) {
     '[MiCAS] SMDR_SECRETS_KEY is not set; saving SMTP passwords or webhook signing secrets in the UI is disabled in production. Use SMDR_SECRETS_KEY or env overrides (SMDR_SMTP_PASSWORD, SMDR_WEBHOOK_SECRET).'
   );
 }
+if (process.env.SMDR_REQUIRE_ADMIN_MFA !== 'true') {
+  console.warn(
+    '[MiCAS] SMDR_REQUIRE_ADMIN_MFA is not enabled; set SMDR_REQUIRE_ADMIN_MFA=true to require TOTP MFA for privileged operator accounts.'
+  );
+}
+if (process.env.SMDR_BACKUP_ENCRYPT !== 'true' || !process.env.SMDR_BACKUP_PASSPHRASE?.trim()) {
+  console.warn(
+    '[MiCAS] Automated backup encryption is not enabled; set SMDR_BACKUP_ENCRYPT=true and SMDR_BACKUP_PASSPHRASE (and/or use full-disk encryption) for production data protection.'
+  );
+}
+if (!process.env.SMDR_FRAME_ANCESTORS?.trim()) {
+  console.warn(
+    "[MiCAS] SMDR_FRAME_ANCESTORS is not explicitly set; defaulting CSP frame-ancestors to 'self'."
+  );
+}
 
 await import('../server.ts');

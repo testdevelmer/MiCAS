@@ -333,7 +333,7 @@ describe('Audit Pass 41 integrity, concurrency, diagnostics, and UI regressions'
           url: 'https://8.8.8.8/hook',
           format: 'json',
           events: ['alert'],
-          enabled: true,
+          enabled: false,
         },
         'admin'
       );
@@ -345,7 +345,7 @@ describe('Audit Pass 41 integrity, concurrency, diagnostics, and UI regressions'
             url: 'https://8.8.8.8/hook',
             format: 'json',
             events: ['alert'],
-            enabled: true,
+            enabled: false,
             signingSecret: 'late-secret-1234',
           },
           'admin'

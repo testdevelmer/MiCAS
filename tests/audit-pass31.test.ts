@@ -47,7 +47,11 @@ describe('Audit Pass 31 regressions', () => {
     initSchema();
     db.prepare(
       `INSERT INTO users (username, full_name, email, role, password_hash, active, token_version)
-       VALUES ('p31admin', 'Pass 31 Admin', 'p31admin@example.com', 'System Administrator', 'unused', 1, 1)`
+       VALUES ('p31admin', 'Pass 31 Super Admin', 'p31admin@example.com', 'Super Administrator', 'unused', 1, 1)`
+    ).run();
+    db.prepare(
+      `INSERT INTO users (username, full_name, email, role, password_hash, active, token_version)
+       VALUES ('p31sys', 'Pass 31 Sys Admin', 'p31sys@example.com', 'System Administrator', 'unused', 1, 1)`
     ).run();
     const user = db
       .prepare('SELECT id, username, full_name, email, role, department_id, token_version FROM users WHERE username = ?')
@@ -60,6 +64,9 @@ describe('Audit Pass 31 regressions', () => {
       department_id: number | null;
       token_version: number;
     };
+    const sysUser = db
+      .prepare('SELECT id, username, full_name, email, role, department_id, token_version FROM users WHERE username = ?')
+      .get('p31sys') as typeof user;
 
     const backupFile = 'valid-backup.db';
     fs.writeFileSync(path.join(BACKUPS_DIR, backupFile), 'sqlite-placeholder', 'utf8');
@@ -73,11 +80,21 @@ describe('Audit Pass 31 regressions', () => {
       departmentId: user.department_id,
       tokenVersion: user.token_version,
     });
+    const sysToken = signToken({
+      id: sysUser.id,
+      username: sysUser.username,
+      fullName: sysUser.full_name,
+      email: sysUser.email,
+      role: sysUser.role,
+      departmentId: sysUser.department_id,
+      tokenVersion: sysUser.token_version,
+    });
 
     const app = express();
     app.use('/api/v1', apiRouter);
     const server = http.createServer(app);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
     try {
       const addr = server.address();
       if (!addr || typeof addr === 'string') throw new Error('Unexpected server address');
@@ -90,6 +107,11 @@ describe('Audit Pass 31 regressions', () => {
         const body = (await res.json()) as { error?: string };
         expect(body.error).toBe('Invalid backup filename');
       }
+
+      const sysRes = await fetch(`${baseUrl}/admin/backups/${encodeURIComponent(backupFile)}`, {
+        headers: { Authorization: `Bearer ${sysToken}` },
+      });
+      expect(sysRes.status).toBe(403);
 
       const okRes = await fetch(`${baseUrl}/admin/backups/${encodeURIComponent(backupFile)}`, { headers });
       expect(okRes.status).toBe(200);

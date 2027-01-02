@@ -711,10 +711,33 @@ function initializeSchema(db: Database.Database): void {
       password_hash TEXT NOT NULL,
       token_version INTEGER NOT NULL DEFAULT 1,
       password_changed_at TEXT,
+      mfa_enabled INTEGER NOT NULL DEFAULT 0,
+      mfa_secret_enc TEXT,
+      mfa_pending_secret_enc TEXT,
+      mfa_last_step INTEGER,
+      mfa_enrolled_at TEXT,
       active INTEGER NOT NULL DEFAULT 1,
       last_login_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS user_mfa_recovery_codes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      code_hash TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_mfa_recovery_user ON user_mfa_recovery_codes(user_id, used_at);
+
+    CREATE TABLE IF NOT EXISTS session_activity (
+      sid TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      last_seen_at_ms INTEGER NOT NULL,
+      auth_time_ms INTEGER NOT NULL,
+      expires_at_ms INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_session_activity_expiry ON session_activity(expires_at_ms);
 
     CREATE TABLE IF NOT EXISTS revoked_sessions (
       token_digest TEXT PRIMARY KEY,
@@ -1091,6 +1114,39 @@ function migrateUserSecurityFields(db: Database.Database): void {
   if (!hasColumn(db, 'users', 'password_changed_at')) {
     db.exec('ALTER TABLE users ADD COLUMN password_changed_at TEXT');
   }
+  if (!hasColumn(db, 'users', 'mfa_enabled')) {
+    db.exec('ALTER TABLE users ADD COLUMN mfa_enabled INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!hasColumn(db, 'users', 'mfa_secret_enc')) {
+    db.exec('ALTER TABLE users ADD COLUMN mfa_secret_enc TEXT');
+  }
+  if (!hasColumn(db, 'users', 'mfa_pending_secret_enc')) {
+    db.exec('ALTER TABLE users ADD COLUMN mfa_pending_secret_enc TEXT');
+  }
+  if (!hasColumn(db, 'users', 'mfa_last_step')) {
+    db.exec('ALTER TABLE users ADD COLUMN mfa_last_step INTEGER');
+  }
+  if (!hasColumn(db, 'users', 'mfa_enrolled_at')) {
+    db.exec('ALTER TABLE users ADD COLUMN mfa_enrolled_at TEXT');
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS user_mfa_recovery_codes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      code_hash TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_mfa_recovery_user ON user_mfa_recovery_codes(user_id, used_at);
+    CREATE TABLE IF NOT EXISTS session_activity (
+      sid TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      last_seen_at_ms INTEGER NOT NULL,
+      auth_time_ms INTEGER NOT NULL,
+      expires_at_ms INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_session_activity_expiry ON session_activity(expires_at_ms);
+  `);
 }
 
 function hasColumn(db: Database.Database, table: string, col: string): boolean {

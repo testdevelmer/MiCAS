@@ -4356,12 +4356,29 @@ describe('Deep Dive Audit Fixes', () => {
       expect((await fetch(`${baseUrl}/reports/schedules/abc/runs`, { headers: { Authorization: `Bearer ${billToken}` } })).status).toBe(400);
       expect((await fetch(`${baseUrl}/reports/schedules/abc/run`, { method: 'POST', headers: { Authorization: `Bearer ${billToken}` } })).status).toBe(400);
 
-      // D. Invalid backup upload returns 400 WITHOUT stopping collectors
+      // D. System Administrator cannot restore backups (403); Super Administrator invalid upload returns 400 WITHOUT stopping collectors
+      const deniedForm = new FormData();
+      deniedForm.append('backup', new Blob([fs.readFileSync(badBackupPath)]), 'bad-backup.db');
+      const deniedRestoreRes = await fetch(`${baseUrl}/admin/backups/restore`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sysToken}` },
+        body: deniedForm,
+      });
+      expect(deniedRestoreRes.status).toBe(403);
+      expect(stopSpy).not.toHaveBeenCalled();
+
+      const superUser = `aud_super_${suffix}`;
+      const superId = Number(
+        db
+          .prepare("INSERT INTO users (username, full_name, email, role, password_hash, active) VALUES (?, 'Audit Super', 'asu@example.com', 'Super Administrator', ?, 1)")
+          .run(superUser, hashPassword('AuditSuper!2026')).lastInsertRowid
+      );
+      const superToken = signToken({ id: superId, username: superUser, fullName: 'Audit Super', email: 'asu@example.com', role: 'Super Administrator', departmentId: null });
       const form = new FormData();
       form.append('backup', new Blob([fs.readFileSync(badBackupPath)]), 'bad-backup.db');
       const restoreRes = await fetch(`${baseUrl}/admin/backups/restore`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${sysToken}` },
+        headers: { Authorization: `Bearer ${superToken}` },
         body: form,
       });
       expect(restoreRes.status).toBe(400);

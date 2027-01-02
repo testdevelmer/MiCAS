@@ -17,6 +17,8 @@ import type { AreaCodeOption, AuthTransitionMode, TouchscreenRect } from './logi
 
 interface AuthGateProps {
   needsBootstrap: boolean;
+  bootstrapTokenRequired?: boolean;
+  minPasswordLength?: number;
   envPasscodeActive: boolean;
   enterpriseName: string;
   defaultPbxLocation?: string;
@@ -35,11 +37,14 @@ interface AuthGateProps {
     user: SessionUser,
     enterpriseName?: string,
     originRect?: TouchscreenRect | null,
+    mfaSetupRecommended?: boolean,
   ) => void;
 }
 
 export function AuthGate({
   needsBootstrap,
+  bootstrapTokenRequired = false,
+  minPasswordLength = 8,
   envPasscodeActive,
   enterpriseName,
   defaultPbxLocation,
@@ -70,9 +75,9 @@ export function AuthGate({
     skipBoot,
     offHook: handset.offHook,
     inputFocused,
-    onAuthenticated: (u, updatedCompanyName) => {
+    onAuthenticated: (u, updatedCompanyName, mfaSetupRecommended) => {
       const rect = measureTouchscreenRect(touchscreenRef.current);
-      onAuthenticated(u, updatedCompanyName, rect);
+      onAuthenticated(u, updatedCompanyName, rect, mfaSetupRecommended);
     },
     onSoundCue: playTone,
   });
@@ -152,6 +157,9 @@ export function AuthGate({
           <PhoneTouchscreen
             keyStatus={keys.status}
             needsBootstrap={needsBootstrap}
+            bootstrapTokenRequired={bootstrapTokenRequired}
+            minPasswordLength={minPasswordLength}
+            mfaRequired={auth.mfaRequired}
             envPasscodeActive={envPasscodeActive}
             enterpriseName={enterpriseName}
             defaultPbxLocation={defaultPbxLocation}
@@ -162,7 +170,7 @@ export function AuthGate({
             sessionNotice={sessionNotice}
             mode={mode}
             onModeChange={(nextMode) => {
-              auth.clearErrorState();
+              auth.clearMfaRequired();
               setMode(nextMode);
             }}
             phoneState={auth.phoneState}
@@ -181,6 +189,7 @@ export function AuthGate({
             onToggleColorMode={onToggleColorMode}
             onInputFocusChange={setInputFocused}
             onClearError={auth.clearErrorState}
+            onResetMfa={auth.clearMfaRequired}
             onValidationError={auth.triggerValidationError}
             onSubmitLogin={auth.submitLogin}
             onSubmitBootstrap={auth.submitBootstrap}

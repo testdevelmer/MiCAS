@@ -82,15 +82,42 @@ async function bootstrapServer() {
   app.disable('x-powered-by');
   app.set('trust proxy', 'loopback');
 
+  const resolveFrameAncestors = (): string => {
+    const raw = process.env.SMDR_FRAME_ANCESTORS?.trim();
+    if (!raw) return "'self'";
+    const tokens = raw.split(/\s+/).filter(Boolean);
+    const valid = tokens.every((tok) => {
+      if (tok === "'none'" || tok === "'self'") return true;
+      try {
+        const parsed = new URL(tok);
+        return parsed.protocol === 'https:' && !parsed.username && !parsed.password && !/[;"']/.test(tok);
+      } catch {
+        return false;
+      }
+    });
+    return valid && tokens.length > 0 ? tokens.join(' ') : "'self'";
+  };
+  const frameAncestorsDirective = `frame-ancestors ${resolveFrameAncestors()}`;
+  const requireHttps = process.env.SMDR_REQUIRE_HTTPS === 'true';
+
   // Security headers compatible with embedded iframes (never set X-Frame-Options)
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
+    if (requireHttps && !req.secure && req.path !== '/api/v1/health') {
+      if (req.path.startsWith('/api/')) {
+        res.status(403).json({ error: 'HTTPS is required for this endpoint.' });
+        return;
+      }
+      res.status(426).type('text/plain').send('HTTPS is required.');
+      return;
+    }
     // Production uses local scripts and fonts. React and charts set inline styles.
-    // Keep embedding available, and leave Vite's development runtime unaffected.
+    // Restrict embedding in production via configurable frame-ancestors; leave dev unaffected.
     if (production) {
       res.setHeader('Content-Security-Policy', [
         "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
         "font-src 'self' data:", "img-src 'self' data: blob:", "connect-src 'self'",
         "object-src 'none'", "base-uri 'none'", "form-action 'self'",
+        frameAncestorsDirective,
       ].join('; '));
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');

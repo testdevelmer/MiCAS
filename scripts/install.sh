@@ -39,14 +39,17 @@ From an existing MiCAS checkout:
   sudo bash scripts/install.sh
 
 Options:
-  --repo <url>      GitHub repository URL to clone (HTTPS or SSH)
-  --branch <name>   Git branch or tag to install (defaults to main for the official repo)
-  --port <port>     Internal Node.js port (existing port, or 3000 on a fresh install)
-  --domain <host>   Server hostname/domain for Nginx & TLS SAN (default: auto-detected)
-  --no-nginx        Skip Nginx and keep MiCAS on loopback for a separately managed proxy
-  --local           Force installing from the current checkout directory
-  --upgrade         Require an existing MiCAS installation and secrets file
-  -h, --help        Show this help message
+  --repo <url>             GitHub repository URL to clone (HTTPS or SSH)
+  --branch <name>          Git branch or tag to install (defaults to main for the official repo)
+  --ref <tag-or-sha>       Pin installation to an exact Git tag or commit SHA
+  --port <port>            Internal Node.js port (existing port, or 3000 on a fresh install)
+  --domain <host>          Server hostname/domain for Nginx & TLS SAN (default: auto-detected)
+  --allow-cidr <cidr>      Restrict Nginx access to a trusted CIDR (repeatable)
+  --allow-unlocked-install Permit npm install fallback if package-lock.json is out of sync
+  --no-nginx               Skip Nginx and keep MiCAS on loopback for a separately managed proxy
+  --local                  Force installing from the current checkout directory
+  --upgrade                Require an existing MiCAS installation and secrets file
+  -h, --help               Show this help message
 EOF
 }
 
@@ -65,8 +68,11 @@ main() {
   local DEFAULT_REPO_BRANCH="main"
   local REPO_URL="${SMDR_REPO_URL:-}"
   local REPO_BRANCH="${SMDR_BRANCH:-}"
+  local REPO_REF="${SMDR_REF:-}"
   local APP_PORT="${PORT:-}"
   local SERVER_DOMAIN="${SMDR_DOMAIN:-}"
+  local ALLOW_CIDRS=()
+  local ALLOW_UNLOCKED_INSTALL=0
   local ENABLE_NGINX=1
   local FORCE_LOCAL=0
   local UPGRADE_ONLY=0
@@ -79,7 +85,7 @@ main() {
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --repo|--branch|--port|--domain)
+      --repo|--branch|--ref|--port|--domain|--allow-cidr)
         if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
           echo "ERROR: $1 requires a value." >&2
           exit 2
@@ -87,10 +93,16 @@ main() {
         case "$1" in
           --repo) REPO_URL="$2" ;;
           --branch) REPO_BRANCH="$2" ;;
+          --ref) REPO_REF="$2" ;;
           --port) APP_PORT="$2" ;;
           --domain) SERVER_DOMAIN="$2" ;;
+          --allow-cidr) ALLOW_CIDRS+=("$2") ;;
         esac
         shift 2
+        ;;
+      --allow-unlocked-install)
+        ALLOW_UNLOCKED_INSTALL=1
+        shift
         ;;
       --no-nginx)
         ENABLE_NGINX=0
@@ -156,6 +168,16 @@ main() {
     echo "ERROR: --domain must be a valid hostname." >&2
     exit 1
   fi
+  if [[ -n "${REPO_REF}" && ! "${REPO_REF}" =~ ^[a-zA-Z0-9._/-]+$ ]]; then
+    echo "ERROR: --ref contains invalid characters." >&2
+    exit 1
+  fi
+  for cidr in "${ALLOW_CIDRS[@]}"; do
+    if ! [[ "${cidr}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$ || "${cidr}" =~ ^[0-9a-fA-F:]+(/[0-9]{1,3})?$ ]]; then
+      echo "ERROR: Invalid CIDR or IP '${cidr}' passed to --allow-cidr." >&2
+      exit 1
+    fi
+  done
 
   # Detect whether executed from a local checkout file vs piped via curl | sudo bash
   local LOCAL_SRC_DIR=""
@@ -248,10 +270,14 @@ main() {
   # Step 3: Fetch Application Source & Prepare Dedicated System User / Paths
   # ----------------------------------------------------------------------------
   local SRC_DIR=""
+  local DEPLOYED_SHA=""
   if [[ -n "${REPO_URL}" ]]; then
     echo "[3/6] Cloning MiCAS from ${REPO_URL}..."
     TMP_CLONE_DIR="$(mktemp -d /tmp/smdr-insight-src.XXXXXX)"
-    if [[ -n "${REPO_BRANCH}" ]]; then
+    if [[ -n "${REPO_REF}" ]]; then
+      git clone --no-checkout -- "${REPO_URL}" "${TMP_CLONE_DIR}" </dev/null
+      git -c safe.directory="${TMP_CLONE_DIR}" -C "${TMP_CLONE_DIR}" checkout --detach "${REPO_REF}" </dev/null
+    elif [[ -n "${REPO_BRANCH}" ]]; then
       git clone --depth 1 --branch "${REPO_BRANCH}" -- "${REPO_URL}" "${TMP_CLONE_DIR}" </dev/null
     else
       git clone --depth 1 -- "${REPO_URL}" "${TMP_CLONE_DIR}" </dev/null
@@ -260,6 +286,9 @@ main() {
   else
     echo "[3/6] Staging MiCAS from local directory ${LOCAL_SRC_DIR}..."
     SRC_DIR="${LOCAL_SRC_DIR}"
+  fi
+  if [[ -e "${SRC_DIR}/.git" ]]; then
+    DEPLOYED_SHA="$(git -c safe.directory="${SRC_DIR}" -C "${SRC_DIR}" rev-parse HEAD 2>/dev/null || true)"
   fi
 
   if [[ ! -f "${SRC_DIR}/package.json" || ! -f "${SRC_DIR}/server.ts" ]]; then
@@ -290,13 +319,24 @@ main() {
   cd "${STAGED_APP_DIR}"
   chmod +x scripts/*.sh
 
+  if [[ -n "${DEPLOYED_SHA}" ]]; then
+    printf '%s\n' "${DEPLOYED_SHA}" > "${STAGED_APP_DIR}/RELEASE_SHA"
+  fi
   if [[ -f package-lock.json ]]; then
     if ! NODE_ENV=development npm ci --include=dev --no-audit --no-fund </dev/null; then
-      echo "WARNING: npm ci failed (package-lock.json may be out of sync with package.json); falling back to npm install..." >&2
-      NODE_ENV=development npm install --include=dev --no-audit --no-fund </dev/null
+      if [[ "${ALLOW_UNLOCKED_INSTALL}" -eq 1 ]]; then
+        echo "WARNING: npm ci failed; --allow-unlocked-install set, falling back to npm install..." >&2
+        NODE_ENV=development npm install --include=dev --no-audit --no-fund </dev/null
+      else
+        echo "ERROR: npm ci failed (package-lock.json may be out of sync with package.json). Aborting for reproducible install; pass --allow-unlocked-install to override." >&2
+        exit 1
+      fi
     fi
-  else
+  elif [[ "${ALLOW_UNLOCKED_INSTALL}" -eq 1 ]]; then
     NODE_ENV=development npm install --include=dev --no-audit --no-fund </dev/null
+  else
+    echo "ERROR: package-lock.json is missing. Aborting for reproducible install; pass --allow-unlocked-install to override." >&2
+    exit 1
   fi
   npm run build </dev/null
   npm prune --omit=dev --no-audit --no-fund </dev/null
@@ -396,6 +436,7 @@ EOF
           -subj "/CN=${CERT_CN}" </dev/null
       fi
       chmod 600 /etc/ssl/private/smdr-insight.key
+      echo "WARNING: Generated a self-signed TLS certificate for ${CERT_CN}. Replace /etc/ssl/certs/smdr-insight.crt and /etc/ssl/private/smdr-insight.key with a trusted CA certificate for production." >&2
     fi
 
     local NGINX_CONFIG
@@ -406,6 +447,17 @@ EOF
     fi
     if [[ -n "${SERVER_DOMAIN}" ]]; then
       sed -i "s|server_name _;|server_name ${SERVER_DOMAIN};|g" /etc/nginx/sites-available/smdr-insight
+    fi
+    if [[ "${#ALLOW_CIDRS[@]}" -gt 0 ]]; then
+      mkdir -p /etc/nginx/snippets
+      {
+        echo "# Generated by scripts/install.sh --allow-cidr"
+        for cidr in "${ALLOW_CIDRS[@]}"; do
+          echo "allow ${cidr};"
+        done
+        echo "deny all;"
+      } > /etc/nginx/snippets/micas-allowlist.conf
+      sed -i 's|# include /etc/nginx/snippets/micas-allowlist.conf;|include /etc/nginx/snippets/micas-allowlist.conf;|' /etc/nginx/sites-available/smdr-insight
     fi
     ln -sf /etc/nginx/sites-available/smdr-insight /etc/nginx/sites-enabled/smdr-insight
     rm -f /etc/nginx/sites-enabled/default
@@ -470,7 +522,11 @@ EOF
   echo " Service status:  sudo systemctl status smdr-insight"
   echo " Config file:     ${ETC_DIR}/secrets.env"
   echo " Data dir:        ${DATA_DIR}"
+  if [[ -n "${DEPLOYED_SHA}" ]]; then
+    echo " Release SHA:     ${DEPLOYED_SHA}"
+  fi
   echo " First-time setup: open the URL above to claim your Super Administrator account."
+  echo " Hardening tip:   configure SMDR_BOOTSTRAP_TOKEN, SMDR_REQUIRE_ADMIN_MFA=true, and SMDR_BACKUP_ENCRYPT=true in ${ETC_DIR}/secrets.env."
   echo "===================================================================="
 }
 

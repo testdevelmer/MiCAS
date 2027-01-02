@@ -1,4 +1,5 @@
-import { logAudit } from './auth.ts';
+import { logAudit, setSecurityEventNotifier } from './auth.ts';
+import { decryptSecret, encryptSecret, isSecretsKeyConfigured } from './secrets.ts';
 import { snapshotRevision } from './revision.ts';
 import { submitSendmailMessage } from './sendmail.ts';
 import crypto from 'node:crypto';
@@ -102,36 +103,12 @@ export type NotificationPayload = z.infer<typeof notificationPayload>;
 const DEFAULT_MAX_ATTEMPTS = 3;
 const RETRY_BACKOFF_SECONDS = [30, 120, 600];
 
-const hasConfiguredSecretsKey = Boolean(
-  process.env.SMDR_SECRETS_KEY && process.env.SMDR_SECRETS_KEY.trim().length >= 16
-);
-const ENCRYPTION_KEY = hasConfiguredSecretsKey
-  ? crypto.createHash('sha256').update(process.env.SMDR_SECRETS_KEY as string, 'utf8').digest()
-  : crypto.randomBytes(32);
+export { decryptSecret, encryptSecret };
 
-export function encryptSecret(plaintext: string): string {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', ENCRYPTION_KEY, iv);
-  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `${iv.toString('base64')}.${tag.toString('base64')}.${encrypted.toString('base64')}`;
-}
-
-export function decryptSecret(encoded: string | null | undefined): string | null {
-  if (!encoded) return null;
-  const parts = encoded.split('.');
-  if (parts.length !== 3) return null;
-  try {
-    const iv = Buffer.from(parts[0], 'base64');
-    const tag = Buffer.from(parts[1], 'base64');
-    const data = Buffer.from(parts[2], 'base64');
-    if (iv.length !== 12 || tag.length !== 16) return null;
-    const decipher = crypto.createDecipheriv('aes-256-gcm', ENCRYPTION_KEY, iv, { authTagLength: 16 });
-    decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
-  } catch {
-    return null;
-  }
+export function shouldEnforceSecureNotifications(): boolean {
+  if (process.env.SMDR_REQUIRE_SECURE_NOTIFICATIONS === 'false') return false;
+  if (process.env.SMDR_REQUIRE_SECURE_NOTIFICATIONS === 'true') return true;
+  return process.env.NODE_ENV === 'production';
 }
 
 export function parseEmailList(value: string): string[] | null {
@@ -247,7 +224,7 @@ export function getSmtpSettingsPublic(): SmtpSettingsPublic {
     hasPassword: Boolean(internal.password),
     passwordSource: internal.passwordSource,
     sendmailFallbackConfigured: sendmailConfigured,
-    secretsKeyConfigured: hasConfiguredSecretsKey,
+    secretsKeyConfigured: isSecretsKeyConfigured(),
   };
 }
 
@@ -263,6 +240,11 @@ export function saveSmtpSettings(input: z.infer<typeof smtpSettingsSchema>): Smt
   }
   if (input.enabled && (!input.host || !input.fromAddress)) {
     throw new SmtpSettingsError('SMTP host and From address are required when SMTP is enabled.');
+  }
+  if (input.enabled && input.security === 'none' && shouldEnforceSecureNotifications()) {
+    throw new SmtpSettingsError(
+      'Encrypted SMTP transport (STARTTLS or SMTPS) is required in production. Set SMDR_REQUIRE_SECURE_NOTIFICATIONS=false only for an isolated relay.'
+    );
   }
 
   return db.transaction(() => {
@@ -288,7 +270,7 @@ export function saveSmtpSettings(input: z.infer<typeof smtpSettingsSchema>): Smt
     if (input.clearPassword) {
       setSetting('notif_smtp_password_enc', '');
     } else if (input.password && input.password.length > 0) {
-      if (process.env.NODE_ENV === 'production' && !hasConfiguredSecretsKey) {
+      if (process.env.NODE_ENV === 'production' && !isSecretsKeyConfigured()) {
         throw new SmtpSettingsError(
           'Set SMDR_SECRETS_KEY (at least 16 characters) before saving an SMTP password in production, or supply SMDR_SMTP_PASSWORD via server env.',
           400
@@ -349,16 +331,24 @@ export function listWebhooks(includeEndpoint = false): WebhookPublic[] {
   return rows.map(row => mapWebhookRow(row, includeEndpoint));
 }
 
-function isPrivateOrBlockedIpv4(ip: string): boolean {
+function isAlwaysBlockedIpv4(ip: string): boolean {
   const parts = ip.split('.').map(Number);
   if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
   const [a, b] = parts;
-  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 0 || a === 127) return true; // Unspecified & loopback
   if (a === 169 && b === 254) return true; // Link-local & cloud metadata
+  if (a >= 224) return true; // Multicast & reserved
+  return false;
+}
+
+function isPrivateOrBlockedIpv4(ip: string): boolean {
+  if (isAlwaysBlockedIpv4(ip)) return true;
+  const parts = ip.split('.').map(Number);
+  const [a, b] = parts;
+  if (a === 10) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
   if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-  if (a >= 224) return true; // Multicast & reserved
   return false;
 }
 
@@ -391,10 +381,10 @@ function expandIpv6ToGroups(ip: string): number[] | null {
   return groups.some((n) => Number.isNaN(n)) ? null : groups;
 }
 
-export function isPrivateOrBlockedIp(ip: string): boolean {
+export function isAlwaysBlockedIp(ip: string): boolean {
   const normalized = ip.trim().toLowerCase().replace(/^\[|\]$/g, '');
   const version = net.isIP(normalized);
-  if (version === 4) return isPrivateOrBlockedIpv4(normalized);
+  if (version === 4) return isAlwaysBlockedIpv4(normalized);
   if (version === 6) {
     const g = expandIpv6ToGroups(normalized);
     if (!g) return true;
@@ -405,7 +395,7 @@ export function isPrivateOrBlockedIp(ip: string): boolean {
     // IPv4-mapped IPv6 (::ffff:0:0/96)
     if (isZeroPrefix5 && g5 === 0xffff) {
       const ipv4 = `${(g6 >> 8) & 0xff}.${g6 & 0xff}.${(g7 >> 8) & 0xff}.${g7 & 0xff}`;
-      return isPrivateOrBlockedIpv4(ipv4);
+      return isAlwaysBlockedIpv4(ipv4);
     }
     // NAT64 well-known prefix (64:ff9b::/96)
     if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) return true;
@@ -415,12 +405,32 @@ export function isPrivateOrBlockedIp(ip: string): boolean {
     if (g0 === 0x2001 && (g1 === 0x0000 || g1 === 0x0db8)) return true;
     // 6to4 (2002::/16)
     if (g0 === 0x2002) return true;
-    // Unique local (fc00::/7)
-    if ((g0 & 0xfe00) === 0xfc00) return true;
     // Link-local (fe80::/10)
     if ((g0 & 0xffc0) === 0xfe80) return true;
     // Multicast (ff00::/8)
     if ((g0 & 0xff00) === 0xff00) return true;
+    return false;
+  }
+  return true;
+}
+
+export function isPrivateOrBlockedIp(ip: string): boolean {
+  if (isAlwaysBlockedIp(ip)) return true;
+  const normalized = ip.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const version = net.isIP(normalized);
+  if (version === 4) return isPrivateOrBlockedIpv4(normalized);
+  if (version === 6) {
+    const g = expandIpv6ToGroups(normalized);
+    if (!g) return true;
+    const [g0, g1, g2, g3, g4, g5, g6, g7] = g;
+    const isZeroPrefix5 = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
+    // IPv4-mapped IPv6 (::ffff:0:0/96)
+    if (isZeroPrefix5 && g5 === 0xffff) {
+      const ipv4 = `${(g6 >> 8) & 0xff}.${g6 & 0xff}.${(g7 >> 8) & 0xff}.${g7 & 0xff}`;
+      return isPrivateOrBlockedIpv4(ipv4);
+    }
+    // Unique local (fc00::/7)
+    if ((g0 & 0xfe00) === 0xfc00) return true;
     return false;
   }
   return true;
@@ -446,23 +456,37 @@ async function resolveValidatedWebhookTarget(rawUrl: string): Promise<ValidatedW
   }
 
   const allowPrivate = process.env.SMDR_ALLOW_PRIVATE_WEBHOOKS === 'true';
-  if (allowPrivate) return { url: parsed };
+  if (parsed.protocol !== 'https:' && shouldEnforceSecureNotifications() && !allowPrivate) {
+    throw new WebhookRequestError(
+      'HTTPS webhook URLs are required in production. Set SMDR_REQUIRE_SECURE_NOTIFICATIONS=false only for approved internal HTTP endpoints.'
+    );
+  }
 
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
-  if (
+  const isAlwaysBlockedHost =
     !host ||
     host === 'localhost' ||
     host.endsWith('.localhost') ||
-    host.endsWith('.internal') ||
-    host === 'metadata.google.internal'
-  ) {
-    throw new WebhookRequestError('Webhook URL cannot target loopback or internal hostnames.');
+    host === 'metadata' ||
+    host === 'metadata.google.internal' ||
+    host.endsWith('.metadata.google.internal');
+  if (isAlwaysBlockedHost || (!allowPrivate && host.endsWith('.internal'))) {
+    throw new WebhookRequestError(
+      allowPrivate
+        ? 'Webhook URL cannot target loopback or metadata hostnames.'
+        : 'Webhook URL cannot target loopback or internal hostnames.'
+    );
   }
 
+  const isBlockedIp = allowPrivate ? isAlwaysBlockedIp : isPrivateOrBlockedIp;
   const literalVersion = net.isIP(host);
   if (literalVersion) {
-    if (isPrivateOrBlockedIp(host)) {
-      throw new WebhookRequestError('Webhook URL cannot target private, loopback, or link-local IP addresses.');
+    if (isBlockedIp(host)) {
+      throw new WebhookRequestError(
+        allowPrivate
+          ? 'Webhook URL cannot target loopback, link-local, metadata, unspecified, or multicast IP addresses.'
+          : 'Webhook URL cannot target private, loopback, or link-local IP addresses.'
+      );
     }
     return {
       url: parsed,
@@ -476,8 +500,12 @@ async function resolveValidatedWebhookTarget(rawUrl: string): Promise<ValidatedW
   } catch {
     throw new WebhookRequestError(`Could not resolve webhook hostname "${host}".`);
   }
-  if (resolved.length === 0 || resolved.some((entry) => isPrivateOrBlockedIp(entry.address))) {
-    throw new WebhookRequestError('Webhook URL resolves to a blocked private, loopback, or link-local address.');
+  if (resolved.length === 0 || resolved.some((entry) => isBlockedIp(entry.address))) {
+    throw new WebhookRequestError(
+      allowPrivate
+        ? 'Webhook URL resolves to a blocked loopback, link-local, metadata, unspecified, or multicast address.'
+        : 'Webhook URL resolves to a blocked private, loopback, or link-local address.'
+    );
   }
   const primary = resolved[0];
   const family: 4 | 6 = primary.family === 6 || net.isIP(primary.address) === 6 ? 6 : 4;
@@ -571,13 +599,22 @@ export async function createWebhook(
   input: z.infer<typeof webhookInputSchema>,
   createdBy: string
 ): Promise<WebhookPublic> {
-  await validateWebhookUrl(input.url);
-  if (input.signingSecret && input.signingSecret.length > 0 && process.env.NODE_ENV === 'production' && !hasConfiguredSecretsKey) {
+  if (input.signingSecret && input.signingSecret.length > 0 && process.env.NODE_ENV === 'production' && !isSecretsKeyConfigured()) {
     throw new WebhookRequestError(
       'Set SMDR_SECRETS_KEY (at least 16 characters) before saving a webhook signing secret in production, or supply SMDR_WEBHOOK_SECRET via server env.',
       400
     );
   }
+  const hasEffectiveSecret = Boolean(
+    (input.signingSecret && input.signingSecret.trim().length > 0) || process.env.SMDR_WEBHOOK_SECRET?.trim()
+  );
+  if (input.enabled && shouldEnforceSecureNotifications() && !hasEffectiveSecret) {
+    throw new WebhookRequestError(
+      'A webhook signing secret (per webhook or SMDR_WEBHOOK_SECRET) is required when secure notifications are enforced.',
+      400
+    );
+  }
+  await validateWebhookUrl(input.url);
   const enc = input.signingSecret && input.signingSecret.length > 0 ? encryptSecret(input.signingSecret) : null;
   return db.transaction(() => {
     const info = db
@@ -616,19 +653,32 @@ export async function updateWebhook(
   input: z.infer<typeof webhookInputSchema>,
   username: string
 ): Promise<WebhookPublic | null> {
+  if (!input.clearSecret && input.signingSecret && process.env.NODE_ENV === 'production' && !isSecretsKeyConfigured()) {
+    throw new WebhookRequestError(
+      'Set SMDR_SECRETS_KEY (at least 16 characters) before saving a webhook signing secret in production, or supply SMDR_WEBHOOK_SECRET via server env.',
+      400
+    );
+  }
+  if (input.enabled && input.clearSecret && shouldEnforceSecureNotifications() && !process.env.SMDR_WEBHOOK_SECRET?.trim()) {
+    throw new WebhookRequestError(
+      'A webhook signing secret (per webhook or SMDR_WEBHOOK_SECRET) is required when secure notifications are enforced.',
+      400
+    );
+  }
   await validateWebhookUrl(input.url);
   return db.transaction(() => {
     const existing = db.prepare('SELECT * FROM notification_webhooks WHERE id = ?').get(id) as WebhookRow | undefined;
     if (!existing) return null;
     checkWebhookRevision(existing, input.expectedRevision);
-    if (!input.clearSecret && input.signingSecret && process.env.NODE_ENV === 'production' && !hasConfiguredSecretsKey) {
+    const nextSecretEnc = input.clearSecret ? null : input.signingSecret
+      ? encryptSecret(input.signingSecret) : existing.signing_secret_enc;
+    const hasEffectiveSecret = Boolean(nextSecretEnc || process.env.SMDR_WEBHOOK_SECRET?.trim());
+    if (input.enabled && shouldEnforceSecureNotifications() && !hasEffectiveSecret) {
       throw new WebhookRequestError(
-        'Set SMDR_SECRETS_KEY (at least 16 characters) before saving a webhook signing secret in production, or supply SMDR_WEBHOOK_SECRET via server env.',
+        'A webhook signing secret (per webhook or SMDR_WEBHOOK_SECRET) is required when secure notifications are enforced.',
         400
       );
     }
-    const nextSecretEnc = input.clearSecret ? null : input.signingSecret
-      ? encryptSecret(input.signingSecret) : existing.signing_secret_enc;
     if (existing.url !== input.url) {
       retireWebhookDeliveries(id, 'Delivery stopped because the webhook URL changed.');
     } else {
@@ -1340,3 +1390,16 @@ export function stopNotificationWorker(): void {
   clearInterval(workerTimer);
   workerTimer = undefined;
 }
+
+setSecurityEventNotifier((event) => {
+  if (!isSmtpEnabled() && listWebhooks(false).every((w) => !w.enabled)) return;
+  enqueueEventNotifications({
+    eventType: 'alert',
+    severity: event.severity,
+    title: event.title,
+    message: event.message,
+    occurredAt: new Date().toISOString(),
+    details: event.details,
+  });
+});
+

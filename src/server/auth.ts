@@ -20,12 +20,17 @@ export interface SessionUser {
   role: UserRole;
   departmentId: number | null;
   tokenVersion?: number;
+  mfaEnabled?: boolean;
+  authTimeMs?: number;
+  sessionId?: string;
 }
 
 declare global {
   namespace Express {
     interface Request {
       user?: SessionUser;
+      sessionId?: string;
+      sessionAuthTimeMs?: number;
     }
   }
 }
@@ -156,7 +161,65 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   }
 }
 
-export function signToken(user: SessionUser): string {
+export function getMinPasswordLength(): number {
+  const raw = process.env.SMDR_MIN_PASSWORD_LENGTH?.trim();
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed) && parsed >= 8 && parsed <= 64) {
+      return parsed;
+    }
+  }
+  return process.env.NODE_ENV === 'production' ? 14 : 8;
+}
+
+export function getSessionMaxAgeHours(): number {
+  const raw = process.env.SMDR_SESSION_MAX_AGE_HOURS?.trim();
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 72) {
+      return parsed;
+    }
+  }
+  return process.env.NODE_ENV === 'production' ? 8 : 12;
+}
+
+export function getSessionMaxAgeSec(): number {
+  return getSessionMaxAgeHours() * 60 * 60;
+}
+
+export function getSessionIdleTimeoutMinutes(): number {
+  const raw = process.env.SMDR_SESSION_IDLE_MINUTES?.trim();
+  if (raw !== undefined && raw !== '') {
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 480) {
+      return parsed;
+    }
+  }
+  return process.env.NODE_ENV === 'production' ? 30 : 0;
+}
+
+export function isBootstrapTokenConfigured(): boolean {
+  return Boolean(process.env.SMDR_BOOTSTRAP_TOKEN?.trim());
+}
+
+export function isBootstrapTokenRequired(): boolean {
+  return process.env.NODE_ENV === 'production' || isBootstrapTokenConfigured();
+}
+
+export function verifyBootstrapToken(provided: unknown): boolean {
+  const expected = process.env.SMDR_BOOTSTRAP_TOKEN?.trim() ?? '';
+  if (!expected) return process.env.NODE_ENV !== 'production';
+  if (typeof provided !== 'string' || !provided.trim()) return false;
+  const a = crypto.createHash('sha256').update(provided.trim(), 'utf8').digest();
+  const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+export function isAdminMfaRequired(): boolean {
+  return process.env.SMDR_REQUIRE_ADMIN_MFA === 'true';
+}
+
+export function signToken(user: SessionUser, options?: { authTimeMs?: number }): string {
   let tokenVersion = user.tokenVersion;
   if (tokenVersion === undefined) {
     try {
@@ -168,6 +231,18 @@ export function signToken(user: SessionUser): string {
       tokenVersion = 1;
     }
   }
+  const now = Date.now();
+  const authTimeMs = options?.authTimeMs ?? now;
+  const sid = crypto.randomUUID();
+  const expiresAtMs = now + 1000 * getSessionMaxAgeSec();
+  try {
+    db.prepare('DELETE FROM session_activity WHERE expires_at_ms <= ?').run(now);
+    db.prepare(
+      'INSERT OR REPLACE INTO session_activity (sid, user_id, last_seen_at_ms, auth_time_ms, expires_at_ms) VALUES (?, ?, ?, ?, ?)'
+    ).run(sid, user.id, now, authTimeMs, expiresAtMs);
+  } catch {
+    // Non-fatal in isolated unit tests without session_activity initialized
+  }
   const payload = Buffer.from(
     JSON.stringify({
       sub: user.id,
@@ -176,8 +251,9 @@ export function signToken(user: SessionUser): string {
       // This per-database identifier rotates on restore and first-run reset.
       scope: databaseScope,
       tv: tokenVersion,
-      sid: crypto.randomUUID(),
-      exp: Date.now() + 1000 * SESSION_MAX_AGE_SEC,
+      sid,
+      iat: authTimeMs,
+      exp: expiresAtMs,
     })
   ).toString('base64url');
   const sig = crypto
@@ -187,7 +263,10 @@ export function signToken(user: SessionUser): string {
   return `${payload}.${sig}`;
 }
 
-function verifiedSession(token: string): { user: SessionUser; expiresAt: number; digest: string } | null {
+function verifiedSession(
+  token: string,
+  options?: { touchIdle?: boolean }
+): { user: SessionUser; expiresAt: number; digest: string; sid?: string } | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payloadB64, sigB64] = parts;
@@ -199,17 +278,18 @@ function verifiedSession(token: string): { user: SessionUser; expiresAt: number;
   const b = Buffer.from(expectedSig);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
 
-  let parsed: { sub: number; scope: string; tv: number; exp: number };
+  let parsed: { sub: number; scope: string; tv: number; sid?: string; iat?: number; exp: number };
   try {
     parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
   } catch {
     return null;
   }
+  const now = Date.now();
   if (!parsed || !databaseScope || parsed.scope !== databaseScope || !Number.isSafeInteger(parsed.sub)
-      || !Number.isSafeInteger(parsed.exp) || parsed.exp <= Date.now()) return null;
+      || !Number.isSafeInteger(parsed.exp) || parsed.exp <= now) return null;
   const digest = crypto.createHash('sha256').update(token).digest('hex');
   const row = db
-    .prepare(`SELECT id, username, full_name, email, role, department_id, token_version, active
+    .prepare(`SELECT id, username, full_name, email, role, department_id, token_version, active, mfa_enabled
       FROM users WHERE id = ? AND NOT EXISTS (SELECT 1 FROM revoked_sessions WHERE token_digest = ?)`)
     .get(parsed.sub, digest) as
     | {
@@ -221,13 +301,42 @@ function verifiedSession(token: string): { user: SessionUser; expiresAt: number;
         department_id: number | null;
         token_version: number;
         active: number;
+        mfa_enabled: number;
       }
     | undefined;
   if (!row || !row.active) return null;
   if (parsed.tv !== row.token_version) {
     return null;
   }
-  const user = {
+
+  let authTimeMs = Number.isSafeInteger(parsed.iat) ? (parsed.iat as number) : now;
+  const idleMinutes = getSessionIdleTimeoutMinutes();
+  const sid = typeof parsed.sid === 'string' && parsed.sid.length > 0 ? parsed.sid : undefined;
+  if (sid) {
+    try {
+      const activity = db
+        .prepare('SELECT last_seen_at_ms, auth_time_ms FROM session_activity WHERE sid = ? AND user_id = ?')
+        .get(sid, row.id) as { last_seen_at_ms: number; auth_time_ms: number } | undefined;
+      if (activity) {
+        if (idleMinutes > 0 && now - activity.last_seen_at_ms > idleMinutes * 60_000) {
+          db.prepare('DELETE FROM session_activity WHERE sid = ?').run(sid);
+          return null;
+        }
+        authTimeMs = activity.auth_time_ms;
+        if (options?.touchIdle !== false && now - activity.last_seen_at_ms >= 60_000) {
+          db.prepare('UPDATE session_activity SET last_seen_at_ms = ? WHERE sid = ?').run(now, sid);
+        }
+      } else if (options?.touchIdle !== false) {
+        db.prepare(
+          'INSERT OR IGNORE INTO session_activity (sid, user_id, last_seen_at_ms, auth_time_ms, expires_at_ms) VALUES (?, ?, ?, ?, ?)'
+        ).run(sid, row.id, now, authTimeMs, parsed.exp);
+      }
+    } catch {
+      // Tolerate isolated DBs without session_activity table
+    }
+  }
+
+  const user: SessionUser = {
     id: row.id,
     username: row.username,
     fullName: row.full_name,
@@ -235,8 +344,11 @@ function verifiedSession(token: string): { user: SessionUser; expiresAt: number;
     role: row.role,
     departmentId: row.department_id,
     tokenVersion: row.token_version,
+    mfaEnabled: Boolean(row.mfa_enabled),
+    authTimeMs,
+    sessionId: sid,
   };
-  return { user, expiresAt: parsed.exp, digest };
+  return { user, expiresAt: parsed.exp, digest, sid };
 }
 
 export function verifyToken(token: string): SessionUser | null {
@@ -246,10 +358,13 @@ export function verifyToken(token: string): SessionUser | null {
 // Signing out one browser must not revoke another browser or store session credentials.
 export function revokeSession(token: string): void {
   db.transaction(() => {
-    const session = verifiedSession(token);
+    const session = verifiedSession(token, { touchIdle: false });
     if (!session) return;
     db.prepare('DELETE FROM revoked_sessions WHERE expires_at_ms <= ?').run(Date.now());
-    db.prepare('INSERT INTO revoked_sessions (token_digest, expires_at_ms) VALUES (?, ?)').run(session.digest, session.expiresAt);
+    db.prepare('INSERT OR IGNORE INTO revoked_sessions (token_digest, expires_at_ms) VALUES (?, ?)').run(session.digest, session.expiresAt);
+    if (session.sid) {
+      db.prepare('DELETE FROM session_activity WHERE sid = ?').run(session.sid);
+    }
     logAudit(session.user.username, 'LOGOUT', 'session', session.user.id, 'User signed out');
   }).immediate();
 }
@@ -279,7 +394,65 @@ export function logAudit(
 }
 
 export const SESSION_COOKIE_NAME = 'smdr_session';
-const SESSION_MAX_AGE_SEC = 60 * 60 * 12;
+
+export type SecurityEventNotifier = (event: {
+  severity: 'info' | 'warning' | 'critical';
+  title: string;
+  message: string;
+  details?: Record<string, string | number | boolean | null>;
+}) => void;
+
+let securityEventNotifier: SecurityEventNotifier | null = null;
+
+export function setSecurityEventNotifier(notifier: SecurityEventNotifier | null): void {
+  securityEventNotifier = notifier;
+}
+
+export function notifySecurityEvent(opts: {
+  username: string;
+  action: string;
+  entityType: string;
+  entityId: string | number | null;
+  details: string;
+  severity?: 'info' | 'warning' | 'critical';
+  title?: string;
+}): void {
+  if (!securityEventNotifier) return;
+  try {
+    securityEventNotifier({
+      severity: opts.severity ?? 'warning',
+      title: opts.title ?? `Security Event: ${opts.action}`,
+      message: opts.details,
+      details: {
+        Actor: opts.username,
+        Action: opts.action,
+        Target: opts.entityId !== null ? `${opts.entityType}#${opts.entityId}` : opts.entityType,
+      },
+    });
+  } catch {
+    // Never break auth flows on notification enqueue failure
+  }
+}
+
+export function recordSecurityEvent(opts: {
+  username: string;
+  action: string;
+  entityType: string;
+  entityId: string | number | null;
+  details: string;
+  severity?: 'info' | 'warning' | 'critical';
+  notify?: boolean;
+  title?: string;
+}): void {
+  try {
+    logAudit(opts.username, opts.action, opts.entityType, opts.entityId, opts.details);
+  } catch {
+    // Do not interrupt request handling if audit logging fails in degraded state
+  }
+  if (opts.notify !== false) {
+    notifySecurityEvent(opts);
+  }
+}
 
 export function isHttpsRequest(req: Request): boolean {
   // Express considers X-Forwarded-Proto only for the configured trusted proxy.
@@ -295,7 +468,7 @@ function buildSessionCookieHeader(req: Request, value: string, maxAgeSec: number
 }
 
 export function setSessionCookie(req: Request, res: Response, token: string): void {
-  res.append('Set-Cookie', buildSessionCookieHeader(req, token, SESSION_MAX_AGE_SEC));
+  res.append('Set-Cookie', buildSessionCookieHeader(req, token, getSessionMaxAgeSec()));
 }
 
 export function clearSessionCookie(req: Request, res: Response): void {
@@ -392,7 +565,27 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
     return;
   }
   req.user = user;
+  req.sessionId = user.sessionId;
+  req.sessionAuthTimeMs = user.authTimeMs;
   next();
+}
+
+export function requireRecentAuth(maxAgeSec = 600) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    const authTimeMs = req.sessionAuthTimeMs ?? req.user.authTimeMs ?? 0;
+    if (Date.now() - authTimeMs > maxAgeSec * 1000) {
+      res.status(403).json({
+        error: 'Recent authentication required for this sensitive operation.',
+        reauthRequired: true,
+      });
+      return;
+    }
+    next();
+  };
 }
 
 export function requireRole(...allowedRoles: UserRole[]) {

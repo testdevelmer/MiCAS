@@ -257,6 +257,9 @@ function inferAreaCodeFromLocation(location: string): string | null {
 }
 interface PhoneTouchscreenProps {
   needsBootstrap: boolean;
+  bootstrapTokenRequired?: boolean;
+  minPasswordLength?: number;
+  mfaRequired?: boolean;
   envPasscodeActive: boolean;
   enterpriseName: string;
   defaultPbxLocation?: string;
@@ -284,8 +287,13 @@ interface PhoneTouchscreenProps {
   onToggleColorMode: () => void;
   onInputFocusChange: (focused: boolean) => void;
   onClearError: () => void;
+  onResetMfa?: () => void;
   onValidationError: (msg: string, field: string) => void;
-  onSubmitLogin: (username: string, password: string) => Promise<void>;
+  onSubmitLogin: (
+    username: string,
+    password: string,
+    mfa?: { mfaCode?: string; recoveryCode?: string },
+  ) => Promise<void>;
   onSubmitBootstrap: (payload: {
     username: string;
     fullName: string;
@@ -296,6 +304,7 @@ interface PhoneTouchscreenProps {
     pbxHomeAreaCode: string;
     pbxIpAddress: string;
     pbxSmdrPort: number;
+    bootstrapToken?: string;
   }) => Promise<void>;
 }
 function readRememberedUsername(): {
@@ -326,6 +335,9 @@ function readRememberedUsername(): {
 }
 export function PhoneTouchscreen({
   needsBootstrap,
+  bootstrapTokenRequired = false,
+  minPasswordLength = 8,
+  mfaRequired = false,
   envPasscodeActive,
   enterpriseName,
   defaultPbxLocation,
@@ -353,6 +365,7 @@ export function PhoneTouchscreen({
   onToggleColorMode,
   onInputFocusChange,
   onClearError,
+  onResetMfa,
   onValidationError,
   onSubmitLogin,
   onSubmitBootstrap,
@@ -372,6 +385,10 @@ export function PhoneTouchscreen({
   const [areaCodeTouched, setAreaCodeTouched] = React.useState(false);
   const [pbxIpAddress, setPbxIpAddress] = React.useState(defaultPbxIpAddress || '192.168.10.10');
   const [pbxSmdrPort, setPbxSmdrPort] = React.useState(String(defaultPbxSmdrPort || 1752));
+  const [bootstrapToken, setBootstrapToken] = React.useState('');
+  const [mfaCode, setMfaCode] = React.useState('');
+  const [recoveryCode, setRecoveryCode] = React.useState('');
+  const [useRecoveryCode, setUseRecoveryCode] = React.useState(false);
   const [password, setPassword] = React.useState('');
   const [confirmPassword, setConfirmPassword] = React.useState('');
   const [showPassword, setShowPassword] = React.useState(false);
@@ -433,8 +450,12 @@ export function PhoneTouchscreen({
           onValidationError('Passwords do not match.', 'confirmPassword');
           return;
         }
-        if (password.length < 8) {
-          onValidationError('Password must be at least 8 characters.', 'password');
+        if (password.length < minPasswordLength) {
+          onValidationError(`Password must be at least ${minPasswordLength} characters.`, 'password');
+          return;
+        }
+        if (bootstrapTokenRequired && !bootstrapToken.trim()) {
+          onValidationError('Enter the one-time setup authorization token from the server.', 'bootstrapToken');
           return;
         }
         const parsedPort = Number(pbxSmdrPort.trim());
@@ -452,10 +473,27 @@ export function PhoneTouchscreen({
           pbxHomeAreaCode,
           pbxIpAddress,
           pbxSmdrPort: parsedPort,
+          ...(bootstrapToken.trim() ? { bootstrapToken: bootstrapToken.trim() } : {}),
         });
       } else {
         persistRememberedUsername(username, rememberUsername);
-        await onSubmitLogin(username, password);
+        if (mfaRequired) {
+          if (useRecoveryCode) {
+            if (!recoveryCode.trim()) {
+              onValidationError('Enter a recovery code.', 'mfaCode');
+              return;
+            }
+            await onSubmitLogin(username, password, { recoveryCode: recoveryCode.trim() });
+          } else {
+            if (!mfaCode.trim()) {
+              onValidationError('Enter your 6-digit verification code.', 'mfaCode');
+              return;
+            }
+            await onSubmitLogin(username, password, { mfaCode: mfaCode.trim() });
+          }
+        } else {
+          await onSubmitLogin(username, password);
+        }
       }
     }
   }
@@ -463,6 +501,11 @@ export function PhoneTouchscreen({
     setUsername('');
     setPassword('');
     setConfirmPassword('');
+    setBootstrapToken('');
+    setMfaCode('');
+    setRecoveryCode('');
+    setUseRecoveryCode(false);
+    onResetMfa?.();
     onClearError();
     usernameInputRef.current?.focus();
   }
@@ -901,6 +944,28 @@ export function PhoneTouchscreen({
                           />
                         </div>
                       </div>
+                      {bootstrapTokenRequired && (
+                        <div>
+                          <label htmlFor="micas-boot-token" className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                            {'Setup Authorization Token'}
+                          </label>
+                          <input
+                            id="micas-boot-token" {...fieldProps('bootstrapToken')}
+                            type="password"
+                            required={true}
+                            autoComplete="off"
+                            value={bootstrapToken}
+                            onFocus={() => onInputFocusChange(true)}
+                            onBlur={() => onInputFocusChange(false)}
+                            onChange={(e) => {
+                              bumpActivity();
+                              setBootstrapToken(e.target.value);
+                            }}
+                            placeholder="One-time setup token from SMDR_BOOTSTRAP_TOKEN"
+                            className="glass-input w-full px-3 py-2 text-xs font-mono rounded-xl"
+                          />
+                        </div>
+                      )}
                     </fieldset>
                   )}
                   <div>
@@ -970,7 +1035,7 @@ export function PhoneTouchscreen({
                             onClearError();
                             setPassword(e.target.value);
                           }}
-                          placeholder={mode === 'bootstrap' ? 'Minimum 8 characters' : 'Enter password'}
+                          placeholder={mode === 'bootstrap' ? `Minimum ${minPasswordLength} characters` : 'Enter password'}
                           className="glass-input w-full pl-9 pr-10 py-2.5 text-sm rounded-xl placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:opacity-60"
                         />
                         <button
@@ -1043,6 +1108,47 @@ export function PhoneTouchscreen({
                       </div>
                     )}
                   </div>
+                  {mode === 'login' && mfaRequired && (
+                    <div className="glass-subsurface border rounded-xl p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="micas-login-mfa"
+                          className="text-xs font-semibold text-slate-800 dark:text-slate-200"
+                        >
+                          {useRecoveryCode ? 'Recovery Code' : '6-Digit Verification Code'}
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUseRecoveryCode((v) => !v);
+                            onClearError();
+                          }}
+                          className="text-[11px] font-medium text-[var(--dashboard-accent)] hover:underline cursor-pointer"
+                        >
+                          {useRecoveryCode ? 'Use authenticator app' : 'Use recovery code'}
+                        </button>
+                      </div>
+                      <input
+                        id="micas-login-mfa" {...fieldProps('mfaCode')}
+                        type="text"
+                        required={true}
+                        inputMode={useRecoveryCode ? 'text' : 'numeric'}
+                        autoComplete="one-time-code"
+                        value={useRecoveryCode ? recoveryCode : mfaCode}
+                        readOnly={submitting}
+                        onFocus={() => onInputFocusChange(true)}
+                        onBlur={() => onInputFocusChange(false)}
+                        onChange={(e) => {
+                          bumpActivity();
+                          onClearError();
+                          if (useRecoveryCode) setRecoveryCode(e.target.value);
+                          else setMfaCode(e.target.value);
+                        }}
+                        placeholder={useRecoveryCode ? 'XXXX-XXXX' : '123456'}
+                        className="glass-input w-full px-3 py-2 text-sm font-mono tracking-wider rounded-xl"
+                      />
+                    </div>
+                  )}
                   {mode === 'login' && (
                     <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
                       <label className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-400 cursor-pointer select-none">

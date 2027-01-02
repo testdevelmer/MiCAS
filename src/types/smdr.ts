@@ -15,7 +15,48 @@ export interface SessionUser {
   email: string;
   role: UserRole;
   departmentId: number | null;
+  mfaEnabled?: boolean;
   appearance?: UserAppearance;
+}
+
+export interface MfaStatus {
+  enabled: boolean;
+  enrolledAt: string | null;
+  pendingEnrollment: boolean;
+  recoveryCodesRemaining: number;
+  requiredByPolicy: boolean;
+  secretsKeyConfigured: boolean;
+}
+
+export interface SecuritySummary {
+  generatedAt: string;
+  failedSecurityEvents24h: number;
+  privilegedAccounts: { total: number; withMfa: number };
+  policies: {
+    bootstrapTokenRequired: boolean;
+    adminMfaRequired: boolean;
+    minPasswordLength: number;
+    sessionIdleTimeoutMinutes: number;
+    sessionMaxAgeHours: number;
+    secureNotificationsEnforced: boolean;
+    backupEncryptionEnabled: boolean;
+    secretsKeyConfigured: boolean;
+    frameAncestors: string;
+    retentionEnabled: boolean;
+    auditRetentionDays: number;
+    archiveBeforePurge: boolean;
+    smtpEncryptedOrDisabled: boolean;
+    unsignedActiveWebhooks: number;
+  };
+  recentEvents: Array<{
+    id: number;
+    username: string;
+    action: string;
+    entity_type: string;
+    entity_id: string | null;
+    details: string | null;
+    created_at: string;
+  }>;
 }
 
 export type UserAppearance = Partial<Pick<UiThemeSettings, 'accentHue' | 'colorMode' | 'glassBlurPx' | 'glassTintPct'>>;
