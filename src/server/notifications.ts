@@ -241,6 +241,9 @@ export function saveSmtpSettings(input: z.infer<typeof smtpSettingsSchema>): Smt
   if (input.enabled && (!input.host || !input.fromAddress)) {
     throw new SmtpSettingsError('SMTP host and From address are required when SMTP is enabled.');
   }
+  if (input.host && (/[\s\r\n\0]/.test(input.host) || isBlockedServiceHostLiteral(input.host))) {
+    throw new SmtpSettingsError('SMTP host cannot contain whitespace or target metadata, link-local, unspecified, or multicast addresses.');
+  }
   if (input.enabled && input.security === 'none' && shouldEnforceSecureNotifications()) {
     throw new SmtpSettingsError(
       'Encrypted SMTP transport (STARTTLS or SMTPS) is required in production. Set SMDR_REQUIRE_SECURE_NOTIFICATIONS=false only for an isolated relay.'
@@ -412,6 +415,62 @@ export function isAlwaysBlockedIp(ip: string): boolean {
     return false;
   }
   return true;
+}
+
+function isMetadataOrNonRoutableIpv4(ip: string): boolean {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b] = parts;
+  if (a === 0) return true; // Unspecified
+  if (a === 169 && b === 254) return true; // Link-local & cloud metadata
+  if (a >= 224) return true; // Multicast & reserved
+  return false;
+}
+
+export function isMetadataHostname(rawHost: string): boolean {
+  const host = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  return (
+    host === 'metadata' ||
+    host === 'metadata.google.internal' ||
+    host.endsWith('.metadata.google.internal')
+  );
+}
+
+/**
+ * Blocks cloud metadata, link-local, unspecified, and multicast IPs while
+ * permitting loopback (for local SMTP relays / SMDR simulator) and RFC 1918 LANs.
+ */
+export function isMetadataOrNonRoutableIp(ip: string): boolean {
+  const normalized = ip.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const version = net.isIP(normalized);
+  if (version === 4) return isMetadataOrNonRoutableIpv4(normalized);
+  if (version === 6) {
+    const g = expandIpv6ToGroups(normalized);
+    if (!g) return true;
+    const [g0, g1, g2, g3, g4, g5, g6, g7] = g;
+    const isZeroPrefix5 = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
+    // Unspecified (::) — allow loopback (::1)
+    if (isZeroPrefix5 && g5 === 0 && g6 === 0 && g7 === 0) return true;
+    // IPv4-mapped IPv6 (::ffff:0:0/96)
+    if (isZeroPrefix5 && g5 === 0xffff) {
+      const ipv4 = `${(g6 >> 8) & 0xff}.${g6 & 0xff}.${(g7 >> 8) & 0xff}.${g7 & 0xff}`;
+      return isMetadataOrNonRoutableIpv4(ipv4);
+    }
+    // Link-local (fe80::/10)
+    if ((g0 & 0xffc0) === 0xfe80) return true;
+    // Multicast (ff00::/8)
+    if ((g0 & 0xff00) === 0xff00) return true;
+    return false;
+  }
+  return true;
+}
+
+export function isBlockedServiceHostLiteral(rawHost: string): boolean {
+  const clean = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!clean) return true;
+  if (isMetadataHostname(clean)) return true;
+  if (net.isIP(clean)) return isMetadataOrNonRoutableIp(clean);
+  return false;
 }
 
 export function isPrivateOrBlockedIp(ip: string): boolean {
@@ -750,11 +809,29 @@ async function sendViaSmtp(opts: {
   if (!settings.host || !settings.fromAddress) {
     throw new Error('SMTP host and From address must be configured.');
   }
+  if (/[\s\r\n\0]/.test(settings.host) || isBlockedServiceHostLiteral(settings.host)) {
+    throw new Error('SMTP host cannot target metadata, link-local, unspecified, or multicast addresses.');
+  }
+  const cleanHost = settings.host.replace(/^\[|\]$/g, '');
+  let smtpTargetHost = cleanHost;
+  if (!net.isIP(cleanHost)) {
+    let resolved: Array<{ address: string; family: number }>;
+    try {
+      resolved = await dns.lookup(cleanHost, { all: true });
+    } catch {
+      throw new Error(`Could not resolve SMTP hostname "${cleanHost}".`);
+    }
+    if (resolved.length === 0 || resolved.some((entry) => isMetadataOrNonRoutableIp(entry.address))) {
+      throw new Error('SMTP host resolves to a blocked metadata, link-local, unspecified, or multicast address.');
+    }
+    smtpTargetHost = resolved[0].address;
+  }
   const transporter = nodemailer.createTransport({
-    host: settings.host,
+    host: smtpTargetHost,
     port: settings.port,
     secure: settings.security === 'smtps',
     requireTLS: settings.security === 'starttls',
+    tls: !net.isIP(cleanHost) ? { servername: cleanHost } : undefined,
     auth: settings.username
       ? { user: settings.username, pass: settings.password ?? '' }
       : undefined,

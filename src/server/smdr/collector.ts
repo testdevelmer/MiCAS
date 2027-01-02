@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import dns from 'node:dns/promises';
 import net from 'net';
 import { z } from 'zod';
 import { logAudit } from '../auth.ts';
@@ -7,7 +8,7 @@ import { db, spoolScope } from '../db.ts';
 import { SMDR_PROFILES } from './profiles.ts';
 import { findBillingPeriodById, findBillingPeriodInfo, processAndCorrelateParsedLeg } from './correlator.ts';
 import { resolveEffectiveTariffForCall } from './tariffs.ts';
-import { notifyCollectorEvent } from '../notifications.ts';
+import { isBlockedServiceHostLiteral, isMetadataOrNonRoutableIp, notifyCollectorEvent } from '../notifications.ts';
 import { parseServerUtcDate } from '../../lib/date.ts';
 import {
   cleanTelnetAndLineEndings,
@@ -2045,6 +2046,35 @@ export async function testTcpConnectivity(
   timeoutMs = 2500
 ): Promise<{ reachable: boolean; latencyMs: number; message: string }> {
   const start = Date.now();
+  const cleanHost = host.trim().replace(/^\[|\]$/g, '');
+  if (!cleanHost || /[\s\r\n\0]/.test(cleanHost) || isBlockedServiceHostLiteral(cleanHost)) {
+    return {
+      reachable: false,
+      latencyMs: Date.now() - start,
+      message: 'Connectivity tests cannot target metadata, link-local, unspecified, or multicast addresses.',
+    };
+  }
+  let targetHost = cleanHost;
+  if (!net.isIP(cleanHost)) {
+    let resolved: Array<{ address: string; family: number }>;
+    try {
+      resolved = await dns.lookup(cleanHost, { all: true });
+    } catch {
+      return {
+        reachable: false,
+        latencyMs: Date.now() - start,
+        message: `Could not resolve controller hostname "${cleanHost}".`,
+      };
+    }
+    if (resolved.length === 0 || resolved.some((entry) => isMetadataOrNonRoutableIp(entry.address))) {
+      return {
+        reachable: false,
+        latencyMs: Date.now() - start,
+        message: 'Controller hostname resolves to a blocked metadata, link-local, unspecified, or multicast address.',
+      };
+    }
+    targetHost = resolved[0].address;
+  }
   return new Promise((resolve) => {
     const socket = new net.Socket();
     let settled = false;
@@ -2060,7 +2090,7 @@ export async function testTcpConnectivity(
     socket.once('timeout', () => finish(false, `Timed out after ${timeoutMs}ms connecting to ${host}:${port}.`));
     socket.once('error', (err) => finish(false, err.message));
     try {
-      socket.connect(port, host);
+      socket.connect(port, targetHost);
     } catch (err) {
       finish(false, err instanceof Error ? err.message : String(err));
     }

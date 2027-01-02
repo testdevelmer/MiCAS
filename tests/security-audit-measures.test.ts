@@ -35,6 +35,7 @@ import {
 import {
   createWebhook,
   isAlwaysBlockedIp,
+  isMetadataOrNonRoutableIp,
   isPrivateOrBlockedIp,
   saveSmtpSettings,
   shouldEnforceSecureNotifications,
@@ -48,7 +49,7 @@ import {
   encryptBuffer,
   encryptSecret,
 } from '../src/server/secrets.ts';
-import { smdrCollector } from '../src/server/smdr/collector.ts';
+import { smdrCollector, testTcpConnectivity } from '../src/server/smdr/collector.ts';
 
 initSchema();
 
@@ -653,6 +654,47 @@ describe('MiCAS Security Audit Controls (SEC-01..SEC-12)', () => {
       ).toBe(403);
     } finally {
       server.close();
+    }
+  });
+
+  it('AUD-10/11: blocks metadata, link-local, unspecified, and multicast targets in SMTP settings and PBX connectivity test', async () => {
+    // Loopback and RFC 1918 stay permitted for local relays / LAN PBXes
+    expect(isMetadataOrNonRoutableIp('127.0.0.1')).toBe(false);
+    expect(isMetadataOrNonRoutableIp('::1')).toBe(false);
+    expect(isMetadataOrNonRoutableIp('10.10.10.10')).toBe(false);
+    expect(isMetadataOrNonRoutableIp('192.168.1.10')).toBe(false);
+
+    // Metadata, link-local, unspecified, multicast, and mapped equivalents are blocked
+    for (const badIp of ['169.254.169.254', '0.0.0.0', '224.0.0.1', '::', 'fe80::1', 'ff02::1', '::ffff:169.254.169.254']) {
+      expect(isMetadataOrNonRoutableIp(badIp), badIp).toBe(true);
+    }
+
+    for (const badHost of ['169.254.169.254', 'metadata.google.internal', 'metadata', 'fe80::1', '0.0.0.0']) {
+      expect(() =>
+        saveSmtpSettings({
+          enabled: true,
+          host: badHost,
+          port: 587,
+          security: 'starttls',
+          username: '',
+          fromAddress: 'micas@example.com',
+          alertRecipients: 'ops@example.com',
+        })
+      ).toThrow(/metadata|link-local/i);
+
+      const probe = await testTcpConnectivity(badHost, 80, 200);
+      expect(probe.reachable, badHost).toBe(false);
+      expect(probe.message, badHost).toMatch(/metadata|link-local/i);
+    }
+
+    // DNS-resolved metadata hostname must also be blocked in testTcpConnectivity
+    const spy = vi.spyOn(dns, 'lookup').mockResolvedValueOnce([{ address: '169.254.169.254', family: 4 }] as never);
+    try {
+      const dnsProbe = await testTcpConnectivity('evil-pbx.example.invalid', 1752, 200);
+      expect(dnsProbe.reachable).toBe(false);
+      expect(dnsProbe.message).toMatch(/metadata|link-local/i);
+    } finally {
+      spy.mockRestore();
     }
   });
 });
