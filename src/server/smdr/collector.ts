@@ -2243,10 +2243,14 @@ class SmdrCollectorManager {
         // MiVB records can arrive with CR, LF, or CRLF split across TCP chunks.
         const lines = state.buffer.split(/[\r\n]/);
         state.buffer = lines.pop() ?? '';
-        for (const line of lines) persistLine(line);
-        if (state.buffer.length > MAX_LINE_BUFFER_CHARS) {
-          persistLine(state.buffer);
-          state.buffer = '';
+        for (const line of lines) {
+          for (let offset = 0; offset < line.length; offset += MAX_LINE_BUFFER_CHARS) {
+            persistLine(line.slice(offset, offset + MAX_LINE_BUFFER_CHARS));
+          }
+        }
+        while (state.buffer.length > MAX_LINE_BUFFER_CHARS) {
+          persistLine(state.buffer.slice(0, MAX_LINE_BUFFER_CHARS));
+          state.buffer = state.buffer.slice(MAX_LINE_BUFFER_CHARS);
         }
       });
 

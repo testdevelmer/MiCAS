@@ -179,7 +179,7 @@ function listBackupsToPrune(retainCount: number): BackupCandidate[] {
   if (retainCount <= 0 || !fs.existsSync(BACKUPS_DIR)) return [];
   const files = fs
     .readdirSync(BACKUPS_DIR)
-    .filter((f) => !f.startsWith('.') && f.endsWith('.db'))
+    .filter((f) => !f.startsWith('.') && (f.endsWith('.db') || f.endsWith('.db.enc')))
     .map((fileName) => {
       const fullPath = path.resolve(BACKUPS_DIR, fileName);
       if (!fullPath.startsWith(BACKUPS_DIR + path.sep)) return null;

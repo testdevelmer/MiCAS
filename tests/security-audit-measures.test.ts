@@ -21,6 +21,7 @@ import {
   setSecurityEventNotifier,
   signToken,
   verifyBootstrapToken,
+  verifyToken,
 } from '../src/server/auth.ts';
 import { db, initSchema } from '../src/server/db.ts';
 import {
@@ -697,4 +698,123 @@ describe('MiCAS Security Audit Controls (SEC-01..SEC-12)', () => {
       spy.mockRestore();
     }
   });
+
+  it('P1: revokes idle-expired sessions so replaying the token cannot resurrect access', () => {
+    const prevIdle = process.env.SMDR_SESSION_IDLE_MINUTES;
+    process.env.SMDR_SESSION_IDLE_MINUTES = '5';
+    try {
+      const user = db
+        .prepare(
+          `INSERT INTO users (username, full_name, email, role, password_hash, active, token_version)
+           VALUES ('idle_check_user', 'Idle User', 'idle@example.com', 'Auditor', 'unused', 1, 1)`
+        )
+        .run();
+      const token = signToken({
+        id: Number(user.lastInsertRowid),
+        username: 'idle_check_user',
+        fullName: 'Idle User',
+        email: 'idle@example.com',
+        role: 'Auditor',
+        departmentId: null,
+        tokenVersion: 1,
+      });
+
+      const verified = verifyToken(token);
+      expect(verified?.sessionId).toBeTruthy();
+
+      // Simulate inactivity past SMDR_SESSION_IDLE_MINUTES
+      const pastMs = Date.now() - 10 * 60_000;
+      db.prepare('UPDATE session_activity SET last_seen_at_ms = ? WHERE sid = ?').run(pastMs, verified!.sessionId);
+
+      // First request after idle timeout must fail
+      expect(verifyToken(token)).toBeNull();
+      // Second request replaying the exact same token must STILL fail (never resurrect)
+      expect(verifyToken(token)).toBeNull();
+    } finally {
+      if (prevIdle === undefined) delete process.env.SMDR_SESSION_IDLE_MINUTES;
+      else process.env.SMDR_SESSION_IDLE_MINUTES = prevIdle;
+    }
+  });
+
+  it('P2: exposes encrypted .db.enc backups in overview, download (Super Admin only), and retention pruning', async () => {
+    const backupsDir = path.join(testDataDir, 'backups');
+    fs.mkdirSync(backupsDir, { recursive: true });
+    const encName = 'smdr-insight-20260101T020000Z.db.enc';
+    const encPath = path.join(backupsDir, encName);
+    fs.writeFileSync(encPath, 'synthetic-encrypted-backup-payload');
+
+    const superUser = db
+      .prepare(
+        `INSERT INTO users (username, full_name, email, role, password_hash, active, token_version)
+         VALUES ('enc_super', 'Enc Super', 'enc-super@example.com', 'Super Administrator', 'unused', 1, 1)`
+      )
+      .run();
+    const sysUser = db
+      .prepare(
+        `INSERT INTO users (username, full_name, email, role, password_hash, active, token_version)
+         VALUES ('enc_sys', 'Enc Sys', 'enc-sys@example.com', 'System Administrator', 'unused', 1, 1)`
+      )
+      .run();
+    const superToken = signToken({
+      id: Number(superUser.lastInsertRowid),
+      username: 'enc_super',
+      fullName: 'Enc Super',
+      email: 'enc-super@example.com',
+      role: 'Super Administrator',
+      departmentId: null,
+      tokenVersion: 1,
+    });
+    const sysToken = signToken({
+      id: Number(sysUser.lastInsertRowid),
+      username: 'enc_sys',
+      fullName: 'Enc Sys',
+      email: 'enc-sys@example.com',
+      role: 'System Administrator',
+      departmentId: null,
+      tokenVersion: 1,
+    });
+
+    const { server, baseUrl } = await startTestServer();
+    try {
+      const overviewRes = await fetch(`${baseUrl}/admin/overview?includeAudit=0`, {
+        headers: { Authorization: `Bearer ${superToken}` },
+      });
+      expect(overviewRes.status).toBe(200);
+      const overview = (await overviewRes.json()) as {
+        backups: Array<{ fileName: string; contents: string; status: string }>;
+      };
+      const entry = overview.backups.find((b) => b.fileName === encName);
+      expect(entry).toBeTruthy();
+      expect(entry?.contents).toMatch(/encrypted/i);
+      expect(entry?.status).toMatch(/encrypted/i);
+
+      // System Admin blocked; Super Admin allowed to download .db.enc
+      expect(
+        (await fetch(`${baseUrl}/admin/backups/${encodeURIComponent(encName)}`, {
+          headers: { Authorization: `Bearer ${sysToken}` },
+        })).status
+      ).toBe(403);
+      expect(
+        (await fetch(`${baseUrl}/admin/backups/${encodeURIComponent(encName)}`, {
+          headers: { Authorization: `Bearer ${superToken}` },
+        })).status
+      ).toBe(200);
+
+      // Restore still rejects .db.enc (plaintext SQLite only)
+      const fd = new FormData();
+      fd.append('backup', new Blob(['synthetic'], { type: 'application/octet-stream' }), encName);
+      expect(
+        (await fetch(`${baseUrl}/admin/backups/restore`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${superToken}` },
+          body: fd,
+        })).status
+      ).toBe(400);
+    } finally {
+      server.close();
+      fs.rmSync(encPath, { force: true });
+    }
+  });
 });
+
+

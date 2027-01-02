@@ -299,6 +299,7 @@ function isAllowedBackupFileName(fileName: string): boolean {
   const lower = fileName.toLowerCase();
   return (
     lower.endsWith('.db') ||
+    lower.endsWith('.db.enc') ||
     lower.endsWith('.sqlite') ||
     lower.endsWith('.sqlite3') ||
     lower.endsWith('.tar.gz')
@@ -10165,8 +10166,10 @@ apiRouter.get('/admin/overview', requireAuth, requireRole('System Administrator'
                 sizeBytes: st.size,
                 createdAt: st.mtime.toISOString(),
                 contents: f.toLowerCase().endsWith('.tar.gz') ? 'Backup archive'
+                  : f.toLowerCase().endsWith('.db.enc') ? 'Encrypted database snapshot'
                   : f.includes('pre-restore') ? 'Pre-restore database checkpoint' : 'Database snapshot',
                 status: !st.size ? 'Empty file' : f.toLowerCase().endsWith('.tar.gz') ? 'Archive only'
+                  : f.toLowerCase().endsWith('.db.enc') ? 'Encrypted (decrypt to restore)'
                   : st.size > BACKUP_LIMIT ? 'Exceeds upload limit' : 'Check on upload',
               }
             : null;

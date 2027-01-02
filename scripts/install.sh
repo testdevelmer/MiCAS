@@ -306,7 +306,7 @@ main() {
   chmod 755 "${STAGED_APP_DIR}"
   if [[ -e "${SRC_DIR}/.git" ]]; then
     git -c safe.directory="${SRC_DIR}" -C "${SRC_DIR}" archive HEAD |
-      tar --exclude='tests' --no-same-owner -C "${STAGED_APP_DIR}" -xf -
+      tar --exclude='tests' --exclude='docs/internal' --no-same-owner -C "${STAGED_APP_DIR}" -xf -
   else
     tar --exclude='./docs/internal' --exclude='node_modules' --exclude='dist' --exclude='data' --exclude='.env*' \
       -C "${SRC_DIR}" -cf - . | tar --exclude='tests' --no-same-owner -C "${STAGED_APP_DIR}" -xf -
@@ -371,12 +371,15 @@ main() {
   # Step 5: Configure Secrets, systemd Services & Nginx Reverse Proxy
   # ----------------------------------------------------------------------------
   echo "[5/6] Configuring environment secrets, systemd units, and reverse proxy..."
+  local GENERATED_BOOTSTRAP_TOKEN=0
   if [[ ! -f "${ETC_DIR}/secrets.env" ]]; then
+    GENERATED_BOOTSTRAP_TOKEN=1
     (
       umask 077
       cat > "${ETC_DIR}/secrets.env" <<EOF
 SMDR_SESSION_SECRET=$(openssl rand -hex 32)
 SMDR_SECRETS_KEY=$(openssl rand -hex 32)
+SMDR_BOOTSTRAP_TOKEN=$(openssl rand -hex 24)
 SMDR_DATA_DIR=${DATA_DIR}
 SMDR_ENABLE_SIMULATOR=false
 PORT=${APP_PORT}
@@ -526,7 +529,10 @@ EOF
     echo " Release SHA:     ${DEPLOYED_SHA}"
   fi
   echo " First-time setup: open the URL above to claim your Super Administrator account."
-  echo " Hardening tip:   configure SMDR_BOOTSTRAP_TOKEN, SMDR_REQUIRE_ADMIN_MFA=true, and SMDR_BACKUP_ENCRYPT=true in ${ETC_DIR}/secrets.env."
+  if [[ "${GENERATED_BOOTSTRAP_TOKEN}" -eq 1 ]]; then
+    echo " Setup token cmd: sudo grep '^SMDR_BOOTSTRAP_TOKEN=' ${ETC_DIR}/secrets.env"
+  fi
+  echo " Hardening tip:   configure SMDR_REQUIRE_ADMIN_MFA=true and SMDR_BACKUP_ENCRYPT=true in ${ETC_DIR}/secrets.env."
   echo "===================================================================="
 }
 

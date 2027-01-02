@@ -320,6 +320,8 @@ function verifiedSession(
       if (activity) {
         if (idleMinutes > 0 && now - activity.last_seen_at_ms > idleMinutes * 60_000) {
           db.prepare('DELETE FROM session_activity WHERE sid = ?').run(sid);
+          db.prepare('DELETE FROM revoked_sessions WHERE expires_at_ms <= ?').run(now);
+          db.prepare('INSERT OR IGNORE INTO revoked_sessions (token_digest, expires_at_ms) VALUES (?, ?)').run(digest, parsed.exp);
           return null;
         }
         authTimeMs = activity.auth_time_ms;

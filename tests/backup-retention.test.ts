@@ -272,3 +272,26 @@ it('ignores symlinked .db files during backup pruning and leaves their targets i
   }
 });
 
+it('includes encrypted .db.enc snapshots in backup-count retention pruning', () => {
+  const created: string[] = [];
+  const baseMs = Date.now() - 10 * 86_400_000;
+  try {
+    for (let i = 0; i < 4; i++) {
+      const fullPath = path.join(BACKUPS_DIR, `smdr-insight-2026010${i + 1}T020000Z.db.enc`);
+      fs.writeFileSync(fullPath, `encrypted-snapshot-${i}`);
+      const mtime = new Date(baseMs + i * 86_400_000);
+      fs.utimesSync(fullPath, mtime, mtime);
+      created.push(fullPath);
+    }
+    const preview = previewDataRetention({ backupRetentionCount: 3, archiveBeforePurge: false });
+    expect(preview.counts.backupsToPrune).toBeGreaterThanOrEqual(1);
+    const result = runDataRetention({ policyOverride: { backupRetentionCount: 3, archiveBeforePurge: false } });
+    expect(result.purged.backupsPruned).toBeGreaterThanOrEqual(1);
+    const remainingEnc = created.filter((p) => fs.existsSync(p));
+    expect(remainingEnc.length).toBeLessThanOrEqual(3);
+  } finally {
+    for (const p of created) fs.rmSync(p, { force: true });
+  }
+});
+
+

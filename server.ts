@@ -206,7 +206,10 @@ async function bootstrapServer() {
       const errObj = err as { name?: string; code?: string; message?: string; status?: number };
       if (errObj?.name === 'MulterError') {
         if (errObj.code === 'LIMIT_FILE_SIZE') {
-          const max = req.route?.path === '/admin/backups/restore' ? BACKUP_LIMIT : IMPORT_LIMIT;
+          const isBackupRestore =
+            req.route?.path === '/admin/backups/restore' ||
+            req.originalUrl?.split('?')[0] === '/api/v1/admin/backups/restore';
+          const max = isBackupRestore ? BACKUP_LIMIT : IMPORT_LIMIT;
           res.status(413).json({ error: uploadLimitMessage(max) });
         } else {
           res.status(errObj.code === 'LIMIT_FIELD_VALUE' ? 413 : 400).json({ error: errObj.message || 'File upload failed.' });
