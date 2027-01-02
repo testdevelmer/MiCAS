@@ -64,3 +64,19 @@ it('rejects a successful page response without an attachment', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response('Login', { status: 200 })));
   await expect(apiDownload('/api/v1/file', 'report.csv')).rejects.toThrow(/download/i);
 });
+
+it('preserves the session on a failed verification but expires it on a real 401 at the same URL', async () => {
+  const expired = vi.fn();
+  setUnauthorizedHandler(expired);
+  setAuthToken('current');
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(Response.json({ verificationFailed: true }, { status: 401 }))
+    .mockResolvedValueOnce(Response.json({}, { status: 401 })));
+  const url = '/api/v1/auth/reauth';
+  await expect(apiFetch(url)).rejects.toMatchObject({ status: 401 });
+  expect(expired).not.toHaveBeenCalled();
+  expect(getAuthToken()).toBe('current');
+  await expect(apiFetch(url)).rejects.toMatchObject({ status: 401 });
+  expect(expired).toHaveBeenCalledOnce();
+  expect(getAuthToken()).toBeNull();
+});

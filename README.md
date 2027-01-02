@@ -53,6 +53,8 @@ The installer downloads Node.js and npm when needed, installs the native build t
 
 Rerun the same one-line command anytime to upgrade to the latest commit while preserving the database, secrets, and internal port. Use `--upgrade` to stop if the application or secrets file is missing. Repeat `--domain`, `--port`, or `--no-nginx` options when upgrading if customized.
 
+Setting `SMDR_REQUIRE_ADMIN_MFA=true` prompts privileged users to enroll. Users without MFA can still sign in. Once enrolled, users must present a valid second factor at sign-in.
+
 ### Build and run without systemd
 
 ```bash

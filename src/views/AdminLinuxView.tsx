@@ -1482,7 +1482,7 @@ export function AdminLinuxView({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px]">
                 {[
                   { label: 'Setup Authorization Token', on: securitySummary.policies.bootstrapTokenRequired },
-                  { label: 'Mandatory Admin MFA', on: securitySummary.policies.adminMfaRequired },
+                  { label: 'Admin MFA enrollment prompt', on: securitySummary.policies.adminMfaRequired },
                   { label: 'Encrypted Backups', on: securitySummary.policies.backupEncryptionEnabled },
                   { label: 'Secrets Encryption Key', on: securitySummary.policies.secretsKeyConfigured },
                   { label: 'Secure Notification Transport', on: securitySummary.policies.secureNotificationsEnforced },

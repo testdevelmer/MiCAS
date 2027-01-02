@@ -1,25 +1,25 @@
 import { Check, CheckCircle2, Copy, KeyRound, RefreshCw, ShieldCheck, ShieldOff, X } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { apiFetch } from '../lib/api.ts';
+import { apiFetch, setAuthToken } from '../lib/api.ts';
 import type { MfaStatus, SessionUser } from '../types/smdr.ts';
 import { Modal } from './ui/Modal.tsx';
 import { useToast } from './ui/ToastRegion.tsx';
 
 interface AccountSecurityModalProps {
-  open: boolean;
+  verifyOnly: boolean;
   user: SessionUser;
   onClose: () => void;
   onUserUpdated?: (patch: Partial<SessionUser>) => void;
 }
 
 export function AccountSecurityModal({
-  open,
+  verifyOnly,
   user,
   onClose,
   onUserUpdated,
 }: AccountSecurityModalProps) {
   const [status, setStatus] = useState<MfaStatus | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [copiedKey, setCopiedKey] = useState<'secret' | 'codes' | null>(null);
@@ -39,7 +39,7 @@ export function AccountSecurityModal({
   const [disableCode, setDisableCode] = useState('');
   const [disableUseRecovery, setDisableUseRecovery] = useState(false);
 
-  const [reauthMode, setReauthMode] = useState(false);
+  const [reauthMode, setReauthMode] = useState(verifyOnly);
   const [reauthPassword, setReauthPassword] = useState('');
   const [reauthCode, setReauthCode] = useState('');
   const [reauthOk, setReauthOk] = useState(false);
@@ -47,56 +47,42 @@ export function AccountSecurityModal({
   const toast = useToast();
   const mountedRef = useRef(true);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const statusRequest = useRef<AbortController | null>(null);
+  const copyTimer = useRef<number | undefined>(undefined);
 
   async function loadStatus() {
+    statusRequest.current?.abort();
+    const request = new AbortController();
+    statusRequest.current = request;
     setLoading(true);
     setErrorMsg('');
     try {
-      const res = await apiFetch<MfaStatus>('/api/v1/auth/mfa/status');
-      if (mountedRef.current) setStatus(res);
+      const res = await apiFetch<MfaStatus>('/api/v1/auth/mfa/status', { signal: request.signal });
+      if (!request.signal.aborted) setStatus(res);
     } catch (err) {
-      if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to load security status.');
+      if (!request.signal.aborted) setErrorMsg(err instanceof Error ? err.message : 'Unable to load security status.');
     } finally {
-      if (mountedRef.current) setLoading(false);
+      if (!request.signal.aborted) setLoading(false);
     }
   }
 
   useEffect(() => {
-    if (!open) return;
-    setEnrollPrompt(false);
-    setEnrollPassword('');
-    setEnrollData(null);
-    setConfirmCode('');
-    setRecoveryCodes(null);
-    setRegenMode(false);
-    setRegenPassword('');
-    setRegenCode('');
-    setDisableMode(false);
-    setDisablePassword('');
-    setDisableCode('');
-    setDisableUseRecovery(false);
-    setReauthMode(false);
-    setReauthPassword('');
-    setReauthCode('');
-    setReauthOk(false);
-    setCopiedKey(null);
+    mountedRef.current = true;
     void loadStatus();
-  }, [open]);
-
-  if (!open) return null;
+    return () => {
+      mountedRef.current = false;
+      statusRequest.current?.abort();
+      window.clearTimeout(copyTimer.current);
+    };
+  }, []);
 
   async function copyText(text: string, which: 'secret' | 'codes') {
     try {
       await navigator.clipboard.writeText(text);
       if (mountedRef.current) {
         setCopiedKey(which);
-        window.setTimeout(() => {
+        window.clearTimeout(copyTimer.current);
+        copyTimer.current = window.setTimeout(() => {
           if (mountedRef.current) setCopiedKey((cur) => (cur === which ? null : cur));
         }, 2000);
       }
@@ -216,7 +202,7 @@ export function AccountSecurityModal({
     setErrorMsg('');
     setReauthOk(false);
     try {
-      await apiFetch<{ ok: boolean }>('/api/v1/auth/reauth', {
+      const result = await apiFetch<{ ok: boolean; token: string }>('/api/v1/auth/reauth', {
         method: 'POST',
         body: JSON.stringify({
           password: reauthPassword,
@@ -224,11 +210,13 @@ export function AccountSecurityModal({
         }),
       });
       if (!mountedRef.current) return;
+      setAuthToken(result.token);
       setReauthPassword('');
       setReauthCode('');
       setReauthOk(true);
       setReauthMode(false);
-      toast.success('Identity verified for the next 10 minutes.');
+      toast.success(verifyOnly ? 'Identity verified. Retry your action.' : 'Identity verified for the next 10 minutes.');
+      if (verifyOnly) onClose();
     } catch (err) {
       if (mountedRef.current) setErrorMsg(err instanceof Error ? err.message : 'Verification failed.');
     } finally {
@@ -242,7 +230,7 @@ export function AccountSecurityModal({
 
   return (
     <Modal
-      open={open}
+      open
       onClose={handleClose}
       ariaLabelledBy="account-security-title"
       size="md"
@@ -257,7 +245,7 @@ export function AccountSecurityModal({
             <h2 id="account-security-title" className="text-sm font-bold text-slate-900 dark:text-slate-100">
               Account Security &amp; Two-Factor Authentication
             </h2>
-            <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+            <p className="text-xs text-slate-600 dark:text-slate-400 [overflow-wrap:anywhere]">
               Operator: <span className="font-mono font-semibold">{user.username}</span> ({user.role})
             </p>
           </div>
@@ -273,12 +261,17 @@ export function AccountSecurityModal({
         </button>
       </div>
 
-      {errorMsg && (
+      {errorMsg && (!reauthMode || !status) && (
         <div
           role="alert"
           className="px-3.5 py-2.5 text-xs rounded-[12px] border border-red-400/40 bg-red-500/15 text-red-900 dark:text-red-200"
         >
           {errorMsg}
+          {!status && !loading && (
+            <button type="button" className="glass-btn-secondary block mt-2 px-3 py-2 rounded-[10px]" onClick={() => void loadStatus()}>
+              Retry security settings
+            </button>
+          )}
         </div>
       )}
 
@@ -290,9 +283,10 @@ export function AccountSecurityModal({
       )}
 
       {loading && !status ? (
-        <p className="text-xs text-slate-600 dark:text-slate-400 py-4 text-center">Loading security settings...</p>
+        <p role="status" className="text-xs text-slate-600 dark:text-slate-400 py-4 text-center">Loading security settings...</p>
       ) : status ? (
         <div className="space-y-4 text-xs">
+          {!verifyOnly && (<>
           <div className="glass-subsurface border rounded-[12px] p-3.5 flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-1">
               <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
@@ -313,7 +307,7 @@ export function AccountSecurityModal({
                 {status.enabled
                   ? `${status.recoveryCodesRemaining} single-use recovery code(s) remaining.`
                   : status.requiredByPolicy
-                    ? 'Required by server security policy for this role.'
+                    ? 'Your administrator recommends enabling MFA for this role.'
                     : 'Add an extra verification step using any RFC 6238 authenticator app.'}
               </p>
             </div>
@@ -598,7 +592,8 @@ export function AccountSecurityModal({
             </form>
           )}
 
-          <div className="pt-2 border-t border-[var(--glass-line)] space-y-2.5">
+          </>)}
+          <div className={verifyOnly ? undefined : "pt-2 border-t border-[var(--glass-line)] space-y-2.5"}>
             {!reauthMode ? (
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-slate-600 dark:text-slate-400">
@@ -624,10 +619,13 @@ export function AccountSecurityModal({
             ) : (
               <form onSubmit={handleReauth} className="glass-subsurface border rounded-[12px] p-3.5 space-y-2.5">
                 <div className="font-semibold text-slate-900 dark:text-slate-100">Verify your identity</div>
+                {verifyOnly && <p>Verify your identity, then retry the action. Nothing will be submitted automatically.</p>}
+                {errorMsg && <p role="alert" className="text-red-800 dark:text-red-200">{errorMsg}</p>}
                 <div>
                   <label htmlFor="reauth-pw" className="block font-medium mb-1">Password</label>
                   <input
                     id="reauth-pw"
+                    autoFocus
                     type="password"
                     required
                     autoComplete="current-password"
@@ -638,23 +636,36 @@ export function AccountSecurityModal({
                 </div>
                 {status.enabled && (
                   <div>
-                    <label htmlFor="reauth-mfa" className="block font-medium mb-1">6-digit code or recovery code</label>
+                    <label htmlFor="reauth-mfa" className="block font-medium mb-1">6-digit authenticator code</label>
                     <input
                       id="reauth-mfa"
+                      aria-describedby="reauth-code-hint"
                       type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]{6}"
+                      maxLength={6}
                       required
                       autoComplete="one-time-code"
                       value={reauthCode}
                       onChange={(e) => setReauthCode(e.target.value)}
                       className="glass-input w-full px-3 py-2 font-mono"
                     />
+                    <p id="reauth-code-hint" className="mt-1 text-slate-600 dark:text-slate-400">
+                      If you just used this code, wait for the next one in your authenticator app.
+                    </p>
                   </div>
                 )}
                 <div className="flex justify-end gap-2">
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => setReauthMode(false)}
+                    onClick={() => {
+                      if (verifyOnly) return onClose();
+                      setReauthPassword('');
+                      setReauthCode('');
+                      setErrorMsg('');
+                      setReauthMode(false);
+                    }}
                     className="glass-btn-secondary px-3 py-1.5 rounded-[10px]"
                   >
                     Cancel

@@ -636,7 +636,9 @@ apiRouter.post('/auth/bootstrap', (req, res) => {
   };
   const token = signToken(user);
   setSessionCookie(req, res, token);
-  res.status(201).json({ token, user, enterpriseName: resolvedEnterpriseName });
+  res.status(201).json({
+    token, user, enterpriseName: resolvedEnterpriseName, mfaSetupRecommended: isAdminMfaRequired(),
+  });
 });
 
 apiRouter.post('/auth/login', (req, res) => {
@@ -904,21 +906,21 @@ apiRouter.post('/auth/reauth', requireAuth, (req, res) => {
     | undefined;
   if (!row || !row.active || !verifyPassword(parsed.data.password, row.password_hash)) {
     recordLoginFailure(clientIp, rateKey);
-    res.status(401).json({ error: 'Incorrect password.' });
+    res.status(401).json({ verificationFailed: true, error: 'Incorrect password.' });
     return;
   }
   let matchedStep: number | null = null;
   if (row.mfa_enabled) {
     const code = (parsed.data.mfaCode ?? '').trim();
     if (!code) {
-      res.status(401).json({ error: 'Enter your 6-digit authenticator code.', mfaRequired: true });
+      res.status(401).json({ verificationFailed: true, error: 'Enter your 6-digit authenticator code.', mfaRequired: true });
       return;
     }
     const secret = decryptSecret(row.mfa_secret_enc);
     const check = secret ? verifyTotpCode(secret, code, { lastUsedStep: row.mfa_last_step }) : { valid: false, matchedStep: null };
     if (!check.valid || check.matchedStep === null) {
       recordLoginFailure(clientIp, rateKey);
-      res.status(401).json({ error: 'Invalid verification code.', mfaRequired: true });
+      res.status(401).json({ verificationFailed: true, error: 'Invalid verification code.', mfaRequired: true });
       return;
     }
     matchedStep = check.matchedStep;
@@ -980,7 +982,7 @@ apiRouter.post('/auth/mfa/enroll', requireAuth, (req, res) => {
     | { id: number; username: string; password_hash: string; active: number }
     | undefined;
   if (!row || !row.active || !verifyPassword(parsed.data.currentPassword, row.password_hash)) {
-    res.status(401).json({ error: 'Current password is incorrect.' });
+    res.status(401).json({ verificationFailed: true, error: 'Current password is incorrect.' });
     return;
   }
   const secret = generateTotpSecret();
@@ -1046,7 +1048,7 @@ apiRouter.post('/auth/mfa/disable', requireAuth, (req, res) => {
       }
     | undefined;
   if (!row || !row.active || !verifyPassword(parsed.data.currentPassword, row.password_hash)) {
-    res.status(401).json({ error: 'Current password is incorrect.' });
+    res.status(401).json({ verificationFailed: true, error: 'Current password is incorrect.' });
     return;
   }
   if (!row.mfa_enabled) {
@@ -1066,7 +1068,7 @@ apiRouter.post('/auth/mfa/disable', requireAuth, (req, res) => {
     verified = Boolean(rc);
   }
   if (!verified) {
-    res.status(401).json({ error: 'Enter a valid authenticator or recovery code to disable MFA.' });
+    res.status(401).json({ verificationFailed: true, error: 'Enter a valid authenticator or recovery code to disable MFA.' });
     return;
   }
   db.transaction(() => {
@@ -1103,13 +1105,13 @@ apiRouter.post('/auth/mfa/recovery-codes', requireAuth, (req, res) => {
     | { id: number; username: string; password_hash: string; mfa_enabled: number; mfa_secret_enc: string | null; mfa_last_step: number | null }
     | undefined;
   if (!row || !row.mfa_enabled || !verifyPassword(parsed.data.currentPassword, row.password_hash)) {
-    res.status(401).json({ error: 'Incorrect password or MFA is not enabled.' });
+    res.status(401).json({ verificationFailed: true, error: 'Incorrect password or MFA is not enabled.' });
     return;
   }
   const secret = decryptSecret(row.mfa_secret_enc);
   const check = secret ? verifyTotpCode(secret, parsed.data.mfaCode, { lastUsedStep: row.mfa_last_step }) : { valid: false, matchedStep: null };
   if (!check.valid || check.matchedStep === null) {
-    res.status(401).json({ error: 'Invalid verification code.' });
+    res.status(401).json({ verificationFailed: true, error: 'Invalid verification code.' });
     return;
   }
   const recoveryCodes = generateRecoveryCodes(8);
@@ -10758,7 +10760,7 @@ apiRouter.get('/admin/doctor', requireAuth, requireRole('System Administrator', 
     detail:
       privWithoutMfa === 0
         ? 'All active privileged operators have MFA enabled'
-        : `${privWithoutMfa} active privileged account(s) do not have MFA enabled${isAdminMfaRequired() ? ' (policy enforced)' : ''}`,
+        : `${privWithoutMfa} active privileged account(s) do not have MFA enabled${isAdminMfaRequired() ? ' (enrollment prompt enabled)' : ''}`,
   });
 
   checks.push({

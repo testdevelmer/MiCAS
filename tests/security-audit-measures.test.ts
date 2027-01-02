@@ -188,6 +188,7 @@ describe('MiCAS Security Audit Controls (SEC-01..SEC-12)', () => {
       });
       expect(missingTokenRes.status).toBe(403);
 
+      process.env.SMDR_REQUIRE_ADMIN_MFA = 'true';
       const validRes = await fetch(`${baseUrl}/auth/bootstrap`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -197,7 +198,8 @@ describe('MiCAS Security Audit Controls (SEC-01..SEC-12)', () => {
         }),
       });
       expect(validRes.status).toBe(201);
-      const validJson = (await validRes.json()) as { token: string; user: { username: string } };
+      const validJson = (await validRes.json()) as { token: string; user: { username: string }; mfaSetupRecommended: boolean };
+      expect(validJson.mfaSetupRecommended).toBe(true);
       expect(validJson.user.username).toBe('secadmin');
       expect(typeof validJson.token).toBe('string');
 
@@ -373,6 +375,12 @@ describe('MiCAS Security Audit Controls (SEC-01..SEC-12)', () => {
       expect(blockedRes.status).toBe(403);
       const blockedJson = (await blockedRes.json()) as { reauthRequired?: boolean };
       expect(blockedJson.reauthRequired).toBe(true);
+
+      const typo = await fetch(`${baseUrl}/auth/reauth`, {
+        method: 'POST', headers, body: JSON.stringify({ password: 'incorrect' }),
+      });
+      expect(typo.status).toBe(401);
+      expect(await typo.json()).toMatchObject({ verificationFailed: true });
 
       // Reauthenticate refreshes auth_time_ms
       const reauthRes = await fetch(`${baseUrl}/auth/reauth`, {

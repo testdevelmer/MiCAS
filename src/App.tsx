@@ -30,7 +30,7 @@ import { ChangePasswordModal } from './components/ChangePasswordModal.tsx';
 import { Drawer } from './components/ui/Drawer.tsx';
 import { ToastProvider } from './components/ui/ToastRegion.tsx';
 import { ViewErrorBoundary } from './components/ui/ViewErrorBoundary.tsx';
-import { ApiError, apiFetch, setAuthToken, setUnauthorizedHandler } from './lib/api.ts';
+import { ApiError, apiFetch, setAuthToken, setReauthenticationHandler, setUnauthorizedHandler } from './lib/api.ts';
 import { isDepartmentScopedRole } from './lib/permissions.ts';
 import {
   areCallQueriesEqualExceptCall,
@@ -273,7 +273,7 @@ function AppShell() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => readStoredSidebarCollapsed());
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
-  const [accountSecurityOpen, setAccountSecurityOpen] = useState(false);
+  const [securityDialog, setSecurityDialog] = useState<'account' | 'verify' | null>(null);
   const [mfaSetupBanner, setMfaSetupBanner] = useState(false);
   // Administration edits the shared theme. Only the toolbar changes the browser preference.
   const [workspaceTheme, setWorkspaceTheme] = useState(DEFAULT_CLIENT_UI_THEME);
@@ -332,6 +332,8 @@ function AppShell() {
     pushedCallDrawerRef.current = false;
     setAlertBadge(null);
     setChangePasswordOpen(false);
+    setSecurityDialog(null);
+    setMfaSetupBanner(false);
     setMobileNavOpen(false);
     try {
       window.sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
@@ -352,7 +354,11 @@ function AppShell() {
 
   useEffect(() => {
     setUnauthorizedHandler(() => clearWorkspace('Your session expired or was revoked. Please sign in again.'));
-    return () => setUnauthorizedHandler(null);
+    setReauthenticationHandler(() => setSecurityDialog('verify'));
+    return () => {
+      setUnauthorizedHandler(null);
+      setReauthenticationHandler(null);
+    };
   }, [clearWorkspace]);
 
   useEffect(() => {
@@ -492,8 +498,7 @@ function AppShell() {
     if (pendingSignOut()) return;
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
-    const session = apiFetch<{ user: SessionUser }>('/api/v1/auth/me', { signal })
-      .then(result => result.user)
+    const session = apiFetch<{ user: SessionUser; securityPolicy?: { mfaSetupRecommended?: boolean } }>('/api/v1/auth/me', { signal })
       .catch(err => {
         if (err instanceof ApiError && err.status === 401) return null;
         throw err;
@@ -501,12 +506,14 @@ function AppShell() {
     // Commit both responses together. A transport error says nothing about
     // whether the installation has an administrator or the session is valid.
     Promise.all([apiFetch<AuthStatus>('/api/v1/auth/status', { signal }), session])
-      .then(([status, operator]) => {
+      .then(([status, result]) => {
+        const operator = result === null ? null : result?.user;
         if (controller.signal.aborted) return;
         if (typeof status?.needsBootstrap !== 'boolean' || operator === undefined) throw new Error('Invalid startup response');
         setAuthStatus(status);
         if (status.uiTheme) setWorkspaceTheme(prev => normalizeUiTheme(status.uiTheme, prev));
         if (operator) {
+          setMfaSetupBanner(result?.securityPolicy?.mfaSetupRecommended === true);
           setPreferences(operator.appearance ?? {});
           setUser(operator);
         }
@@ -894,7 +901,7 @@ function AppShell() {
             <button type="button" className="app-icon-button" title="Account security & MFA" aria-label="Account security and MFA"
               onClick={() => {
                 if (isMobileDrawer) setMobileNavOpen(false);
-                setAccountSecurityOpen(true);
+                setSecurityDialog('account');
               }}>
               <ShieldCheck size={15} aria-hidden="true" />
             </button>
@@ -1030,7 +1037,7 @@ function AppShell() {
                   <button
                     type="button"
                     className="glass-btn-primary px-3 py-1.5 rounded-[10px] font-semibold"
-                    onClick={() => setAccountSecurityOpen(true)}
+                    onClick={() => setSecurityDialog('account')}
                   >
                     Set up MFA
                   </button>
@@ -1180,15 +1187,17 @@ function AppShell() {
             setUser(updatedUser);
           }}
         />
-        <AccountSecurityModal
-          open={accountSecurityOpen}
-          user={user}
-          onClose={() => setAccountSecurityOpen(false)}
-          onUserUpdated={(patch) => {
-            setUser((prev) => (prev ? { ...prev, ...patch } : prev));
-            if (patch.mfaEnabled) setMfaSetupBanner(false);
-          }}
-        />
+        {securityDialog && (
+          <AccountSecurityModal
+            verifyOnly={securityDialog === 'verify'}
+            user={user}
+            onClose={() => setSecurityDialog(null)}
+            onUserUpdated={(patch) => {
+              setUser((prev) => (prev ? { ...prev, ...patch } : prev));
+              if (patch.mfaEnabled) setMfaSetupBanner(false);
+            }}
+          />
+        )}
       </div>
       {authGateElement}
     </ToastProvider>

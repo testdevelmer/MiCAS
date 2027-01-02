@@ -415,6 +415,7 @@ const MODULE_GUIDE: Array<{
     description:
       'Operator RBAC management, admin password resets, workspace appearance & login phone sound defaults, SQLite & runtime health diagnostics, database backups, automated data retention & archival, and MiVB go-live checklists.',
     keyActions: [
+      'For sensitive actions, verify your identity when prompted and retry the action. If MFA is enabled, use a fresh six-digit authenticator code. Recovery codes work at sign-in.',
       'Create operator accounts across 8 roles, reset operator passwords (revoking older sessions immediately), and activate/deactivate access safely.',
       'Select the palette in the top bar to preview and save your personal accent, Light/Dark mode, and Glass blur and opacity. Administrators manage shared defaults and login phone sound under System & Appearance.',
       'Configure Automated Data Retention & Archival to preview impact, archive historical records to .json.gz bundles, and prune excess .db backups while protecting open billing periods.',

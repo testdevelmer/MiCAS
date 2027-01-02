@@ -311,7 +311,7 @@ export function useAuthenticationState({
       onSoundCue?.('connecting');
 
       try {
-        const res = await apiFetch<{ token: string; user: SessionUser; enterpriseName?: string }>(
+        const res = await apiFetch<{ token: string; user: SessionUser; enterpriseName?: string; mfaSetupRecommended?: boolean }>(
           '/api/v1/auth/bootstrap',
           {
             method: 'POST',
@@ -321,7 +321,7 @@ export function useAuthenticationState({
         setAuthToken(res.token);
         setAuthPhase('authenticated');
         onSoundCue?.('connected');
-        onAuthenticated(res.user, res.enterpriseName ?? payload.enterpriseName);
+        onAuthenticated(res.user, res.enterpriseName ?? payload.enterpriseName, res.mfaSetupRecommended);
       } catch (err) {
         inFlightRef.current = false;
         onSoundCue?.('error');

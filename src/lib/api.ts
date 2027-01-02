@@ -1,5 +1,6 @@
 let sessionGeneration = 0;
 let memoryToken: string | null = null;
+let reauthHandler: (() => void) | null = null;
 let unauthorizedHandler: (() => void) | null = null;
 
 // getRandomValues also works on installations served over a local HTTP network.
@@ -19,6 +20,10 @@ export function getAuthToken(): string | null {
 
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
+}
+
+export function setReauthenticationHandler(handler: (() => void) | null): void {
+  reauthHandler = handler;
 }
 
 function checkSession(generation: number) {
@@ -66,9 +71,12 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
       issues?: { path?: unknown[] }[];
       mfaRequired?: boolean;
       reauthRequired?: boolean;
+      verificationFailed?: boolean;
     };
     checkSession(generation);
-    handleUnauthorizedIfNeeded(res.status, url);
+    // A failed second check leaves the authenticated workspace intact.
+    if (errBody?.verificationFailed !== true) handleUnauthorizedIfNeeded(res.status, url);
+    if (res.status === 403 && errBody?.reauthRequired === true) reauthHandler?.();
     const fallback = res.status === 413 ? 'Request too large. Send fewer records or choose a smaller file.' : `Request failed (${res.status})`;
     const field = errBody?.issues?.[0]?.path?.[0];
     throw new ApiError(

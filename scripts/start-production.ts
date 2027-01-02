@@ -19,7 +19,7 @@ if (rawSecretsKey.length === 0) {
 }
 if (process.env.SMDR_REQUIRE_ADMIN_MFA !== 'true') {
   console.warn(
-    '[MiCAS] SMDR_REQUIRE_ADMIN_MFA is not enabled; set SMDR_REQUIRE_ADMIN_MFA=true to require TOTP MFA for privileged operator accounts.'
+    '[MiCAS] SMDR_REQUIRE_ADMIN_MFA is not enabled; set SMDR_REQUIRE_ADMIN_MFA=true to prompt privileged operators to enroll in TOTP MFA.'
   );
 }
 if (process.env.SMDR_BACKUP_ENCRYPT !== 'true' || !process.env.SMDR_BACKUP_PASSPHRASE?.trim()) {

@@ -209,6 +209,41 @@ def check_ui(page, url, password, layouts=False):
         assert not errors, errors
         return
     expect(page.locator(".dash-gauge-stats")).to_contain_text("2 disabled")
+    # An unavailable MFA status must be retryable. A verification typo must
+    # keep the session and dialog open, including at the narrowest breakpoint.
+    page.route("**/auth/mfa/status", lambda route: route.fulfill(status=503, json={"error": "Offline"}), times=1)
+    security = button("Account security and MFA")
+    security.click()
+    resize(320)
+    button("Retry security settings").click(timeout=5000)
+    button("Re-verify Identity").click()
+    recheck = page.locator("#reauth-pw")
+    expect(recheck).to_be_focused()
+    recheck.fill("incorrect")
+    recheck.press("Enter")
+    expect(page.get_by_role("dialog").get_by_role("alert")).to_contain_text("Incorrect password")
+    expect(recheck).to_be_visible()
+    recheck.fill(password)
+    recheck.press("Enter")
+    expect(page.get_by_text("Session re-verified", exact=False)).to_be_visible()
+    page.keyboard.press("Escape")
+    resize(1440)
+    expect(chart).to_be_visible()
+    # Reverification uses an authenticator code even though sign-in also
+    # supports recovery codes. Render the enrolled state without enrolling.
+    page.route("**/auth/mfa/status", lambda route: route.fulfill(json={
+        "enabled": True, "recoveryCodesRemaining": 2, "secretsKeyConfigured": True,
+    }), times=1)
+    security.click()
+    button("Re-verify Identity").click()
+    totp = page.get_by_label("6-digit authenticator code", exact=True)
+    expect(totp).to_have_attribute("inputmode", "numeric")
+    totp.fill("12345")
+    assert not totp.evaluate("field => field.checkValidity()")
+    totp.fill("123456")
+    assert totp.evaluate("field => field.checkValidity()")
+    page.keyboard.press("Escape")
+    expect(security).to_be_focused()
     # A live refresh must update both the badge and the expanded comparison.
     def dashboard_snapshot(route):
         body = route.fetch().json()
@@ -238,6 +273,19 @@ def check_ui(page, url, password, layouts=False):
         expect(page.get_by_placeholder("Enter username")).to_have_count(0)
         button("Retry connection").click()
         expect(chart).to_be_visible()
+
+    # Restoring a cookie session must honor the server's enrollment prompt.
+    def recommend_mfa(route):
+        response = route.fetch()
+        data = response.json()
+        data["securityPolicy"]["mfaSetupRecommended"] = True
+        route.fulfill(response=response, json=data)
+
+    page.route("**/auth/me", recommend_mfa, times=1)
+    page.reload()
+    expect(button("Set up MFA")).to_be_visible()
+    button("Dismiss").click()
+    expect(button("Set up MFA")).not_to_be_visible()
 
     # A failed site lookup must not display "All sites" for an active site.
     sites = page.get_by_label("Global site filter")
@@ -1006,6 +1054,17 @@ def check_ui(page, url, password, layouts=False):
     expect(dialog.get_by_role("alert")).to_contain_text("do not match")
     expect(new_password).to_have_value("FirstFixture123")
     confirmation.fill("FirstFixture123")
+    # A step-up challenge must preserve the draft and never replay the change.
+    page.route("**/reset-password", lambda route: route.fulfill(status=403, json={
+        "error": "Verify your identity", "reauthRequired": True,
+    }), times=1)
+    apply_reset.click()
+    expect(recheck).to_be_focused()
+    recheck.fill(password)
+    recheck.press("Enter")
+    expect(recheck).not_to_be_visible()
+    expect(new_password).to_have_value("FirstFixture123")
+    expect(apply_reset).to_be_enabled()
     assert page.request.post(operator_path + "/reset-password", headers=headers, data={
         "expectedRevision": account["accessRevision"], "newPassword": "OtherFixture123",
     }).ok
