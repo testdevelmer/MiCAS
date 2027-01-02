@@ -13,6 +13,17 @@ describe('Audit Pass 25 regression checks', () => {
     expect(escapeTsvCell('\r\n=1+1')).toBe("' =1+1");
   });
 
+  it('guards spreadsheet prefixes after whitespace while preserving ordinary labels and credits', () => {
+    for (const escape of [escapeCsvCell, escapeTsvCell]) {
+      for (const text of ['   =1+1', '\uFEFF+63917', ' @name', '  -1+1', '\u00a0=1']) {
+        expect(escape(text)).toBe("'" + text);
+      }
+      expect(escape('  Finance')).toBe('  Finance');
+      expect(escape(-10.5)).toBe('-10.5');
+      expect(escape('-10.50')).toBe('-10.50');
+    }
+  });
+
   it('preserves plain text, numbers, dash placeholders, and negative numbers in TSV cells', () => {
     expect(escapeTsvCell('Normal note')).toBe('Normal note');
     expect(escapeTsvCell(1250)).toBe('1250');
