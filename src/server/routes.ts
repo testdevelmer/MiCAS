@@ -1874,9 +1874,10 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
   if (!periodStart && !periodEnd) {
     const activePeriod = db
       .prepare(
-        "SELECT start_date, end_date FROM billing_periods ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END, period_code DESC LIMIT 1"
+        `SELECT start_date, end_date FROM billing_periods
+         ORDER BY (? BETWEEN start_date AND end_date) DESC, (status = 'open') DESC, start_date DESC LIMIT 1`
       )
-      .get() as { start_date: string; end_date: string } | undefined;
+      .get(todayIso) as { start_date: string; end_date: string } | undefined;
     if (activePeriod) {
       periodStart = activePeriod.start_date;
       periodEnd = activePeriod.end_date;
@@ -1893,108 +1894,10 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     periodStart = d.toISOString().slice(0, 10);
   }
 
-  const periodEndTs = `${periodEnd}T23:59:59Z`;
+  const periodEndExclusive = `${periodEnd}T24:00:00`;
 
   const deptFilter = deptScope.scoped ? 'AND lc.department_id = ?' : '';
   const deptParams = deptScope.scoped ? [deptScope.departmentId] : [];
-  // Site & PBX collection-gap assessment over [periodStart, periodEnd]
-  const siteWhere = siteId ? 'WHERE s.id = ?' : '';
-  const siteList = db
-    .prepare(`SELECT s.id, s.name, s.site_code FROM sites s ${siteWhere} ORDER BY s.name ASC`)
-    .all(...(siteId ? [siteId] : [])) as Array<{ id: number; name: string; site_code: string }>;
-
-  const pbxStats = db
-    .prepare(
-      `SELECT p.id, p.site_id, p.name, p.status, p.collection_enabled, p.last_record_at, p.records_received, p.error_count,
-              (SELECT COUNT(*) FROM logical_calls lc WHERE lc.pbx_id = p.id AND lc.started_at >= ? AND lc.started_at <= ? ${deptFilter}) as calls_in_period,
-              (SELECT COUNT(*) FROM smdr_parse_errors spe WHERE spe.pbx_id = p.id AND spe.resolved = 0) as unresolved_parse_errors,
-              (SELECT COUNT(*) FROM pbx_connection_events ev WHERE ev.pbx_id = p.id AND ev.event_type IN ('error', 'disconnected') AND ev.occurred_at >= ? AND ev.occurred_at <= ?) as gap_events_in_period
-       FROM pbx_systems p
-       ${siteId ? 'WHERE p.site_id = ?' : ''}
-       ORDER BY p.id ASC`
-    )
-    .all(
-      periodStart,
-      periodEndTs,
-      ...deptParams,
-      periodStart,
-      periodEndTs,
-      ...(siteId ? [siteId] : [])
-    ) as Array<{
-    id: number;
-    site_id: number;
-    name: string;
-    status: string;
-    collection_enabled: number;
-    last_record_at: string | null;
-    records_received: number;
-    error_count: number;
-    calls_in_period: number;
-    unresolved_parse_errors: number;
-    gap_events_in_period: number;
-  }>;
-
-  const pbxGapMap = new Map<number, string[]>();
-  const siteGaps = siteList.map((site) => {
-    const sitePbxs = pbxStats.filter((p) => p.site_id === site.id);
-    const reasons: string[] = [];
-    const callsInPeriod = sitePbxs.reduce((sum, p) => sum + Number(p.calls_in_period || 0), 0);
-    const connectedPbxCount = sitePbxs.filter((p) => p.status === 'connected').length;
-    const enabledPbxCount = sitePbxs.filter((p) => p.collection_enabled === 1).length;
-    let lastRecordAt: string | null = null;
-
-    for (const p of sitePbxs) {
-      const pReasons: string[] = [];
-      if (p.last_record_at && (!lastRecordAt || p.last_record_at > lastRecordAt)) {
-        lastRecordAt = p.last_record_at;
-      }
-      if (p.collection_enabled === 0) {
-        pReasons.push(`${p.name}: SMDR collection disabled`);
-      }
-      if (p.status === 'error') {
-        pReasons.push(`${p.name}: collector socket/stream error`);
-      }
-      if (Number(p.calls_in_period || 0) === 0) {
-        if (p.status === 'disconnected') {
-          pReasons.push(`${p.name}: disconnected with zero calls captured in period`);
-        } else if (!p.last_record_at) {
-          pReasons.push(`${p.name}: no SMDR records ever received`);
-        } else if (p.last_record_at.slice(0, 10) < periodStart) {
-          pReasons.push(`${p.name}: stale stream (last record ${p.last_record_at.slice(0, 10)})`);
-        }
-        if (Number(p.unresolved_parse_errors || 0) > 0) {
-          pReasons.push(`${p.name}: ${p.unresolved_parse_errors} unresolved SMDR parse error(s)`);
-        }
-      }
-      if (Number(p.gap_events_in_period || 0) > 0 && Number(p.calls_in_period || 0) === 0) {
-        pReasons.push(`${p.name}: collector disconnect/error event logged during period`);
-      }
-      pbxGapMap.set(p.id, pReasons);
-      for (const r of pReasons) reasons.push(r);
-    }
-
-    if (sitePbxs.length === 0) {
-      reasons.push('No PBX collector configured for this site');
-    } else if (callsInPeriod === 0 && !reasons.some((r) => r.includes('zero calls') || r.includes('never received'))) {
-      reasons.push('Zero SMDR calls collected site-wide in period');
-    }
-
-    const uniqueReasons = Array.from(new Set(reasons));
-    return {
-      siteId: site.id,
-      siteName: site.name,
-      siteCode: site.site_code,
-      pbxCount: sitePbxs.length,
-      connectedPbxCount,
-      enabledPbxCount,
-      callsInPeriod,
-      lastRecordAt,
-      hasCollectionGap: uniqueReasons.length > 0,
-      gapReasons: uniqueReasons,
-    };
-  });
-  const siteGapMap = new Map(siteGaps.map((sg) => [sg.siteId, sg]));
-
   // Start from assigned-extension inventory overlapping [periodStart, periodEnd]
   const invWhere: string[] = [
     'ea.effective_from <= ?',
@@ -2006,8 +1909,10 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     invWhere.push('p.site_id = ?');
     invParams.push(siteId);
   }
+  let departmentFilter: number | 'unassigned' | null = null;
   if (req.query.departmentId !== undefined && req.query.departmentId !== '' && req.query.departmentId !== 'ALL') {
     if (req.query.departmentId === 'unassigned') {
+      departmentFilter = 'unassigned';
       invWhere.push('emp.department_id IS NULL');
     } else {
       const deptId = parsePositiveInt(req.query.departmentId);
@@ -2015,6 +1920,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
         res.status(400).json({ error: 'Invalid departmentId query parameter' });
         return;
       }
+      departmentFilter = deptId;
       invWhere.push('emp.department_id = ?');
       invParams.push(deptId);
     }
@@ -2036,59 +1942,68 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
   }
 
   const invWhereSql = invWhere.join(' AND ');
-  // Count extension activity, not just the party responsible for the bill.
-  // Keep scope on the parent call and deduplicate repeated legs before counting.
+  const restrictInventory = deptScope.scoped || departmentFilter !== null;
+  // Enterprise usage is desk-wide, including calls on unassigned days.
+  // Department views only count activity on matching assignments. For quiet
+  // desks, history before the period always belongs to the listed assignment.
+  const assignmentWindow = `a.started_at >= i.effectiveFrom
+           AND (i.effectiveTo IS NULL OR substr(a.started_at,1,10) <= i.effectiveTo)`;
   const inventoryRows = db
     .prepare(
-      `WITH participants AS (
-         SELECT lc.id, lc.pbx_id, lc.started_at, ${callExtExpr} AS number
-         FROM logical_calls lc WHERE 1=1 ${deptFilter}
+      `WITH inventory AS MATERIALIZED (
+         SELECT ext.id as extensionId,
+                ext.pbx_id as pbxId,
+                p.name as pbxName,
+                p.site_id as siteId,
+                s.name as siteName,
+                s.site_code as siteCode,
+                TRIM(ext.extension_number) as extensionNumber,
+                ${holderLabelSql} as extensionLabel,
+                ext.extension_type as extensionType,
+                emp.id as employeeId,
+                emp.employee_code as employeeCode,
+                emp.full_name as employeeName,
+                emp.department_id as departmentId,
+                COALESCE(d.name, 'Unassigned') as departmentName,
+                ea.effective_from as effectiveFrom,
+                ea.effective_to as effectiveTo
+         FROM extensions ext
+         JOIN pbx_systems p ON p.id = ext.pbx_id
+         JOIN sites s ON s.id = p.site_id
+         JOIN extension_assignments ea ON ea.extension_id = ext.id
+         JOIN employees emp ON emp.id = ea.employee_id
+         LEFT JOIN departments d ON d.id = emp.department_id
+         WHERE ${invWhereSql}
+       ), eligible AS NOT MATERIALIZED (
+         SELECT lc.id, lc.pbx_id, lc.started_at, ${callExtExpr} AS number,
+                lc.direction, lc.called_party, lc.leg_count
+         FROM logical_calls lc
+         WHERE lc.started_at >= (SELECT MIN(MIN(effectiveFrom), ?) FROM inventory)
+           AND lc.started_at < ? AND lc.pbx_id IN (SELECT pbxId FROM inventory) ${deptFilter}
+       ), participants AS (
+         SELECT pbx_id, started_at, number FROM eligible
          UNION ALL
-         SELECT lc.id, lc.pbx_id, lc.started_at, TRIM(lc.called_party)
-         FROM logical_calls lc WHERE lc.direction='INTERNAL' ${deptFilter}
+         SELECT pbx_id, started_at, TRIM(called_party) FROM eligible WHERE direction='INTERNAL'
          UNION ALL
-         SELECT lc.id, lc.pbx_id, lc.started_at, TRIM(cl.calling_party)
-         FROM call_legs cl JOIN logical_calls lc ON lc.id=cl.logical_call_id
-         WHERE lc.leg_count>1 AND cl.record_type='call' ${deptFilter}
+         SELECT e.pbx_id, e.started_at, TRIM(cl.calling_party)
+         FROM eligible e JOIN call_legs cl ON e.id=cl.logical_call_id
+         WHERE e.leg_count>1 AND cl.record_type='call'
          UNION ALL
-         SELECT lc.id, lc.pbx_id, lc.started_at, TRIM(cl.called_party)
-         FROM call_legs cl JOIN logical_calls lc ON lc.id=cl.logical_call_id
-         WHERE lc.leg_count>1 AND cl.record_type='call' ${deptFilter}
+         SELECT e.pbx_id, e.started_at, TRIM(cl.called_party)
+         FROM eligible e JOIN call_legs cl ON e.id=cl.logical_call_id
+         WHERE e.leg_count>1 AND cl.record_type='call'
        ), activity AS (
-         SELECT pbx_id, number, MAX(started_at) AS lastCallAt,
-                COUNT(DISTINCT id) FILTER (WHERE started_at >= ? AND started_at <= ?) AS callsInPeriod
-         FROM participants
-         WHERE number != '' AND number NOT GLOB '[TtXxCc][0-9]*'
-         GROUP BY pbx_id, number
+         SELECT i.extensionId, i.effectiveFrom, MAX(a.started_at) AS lastCallAt
+         FROM participants a JOIN inventory i ON i.pbxId=a.pbx_id AND i.extensionNumber=a.number
+         WHERE a.number != '' AND a.number NOT GLOB '[TtXxCc][0-9]*'
+           AND ((${assignmentWindow})${restrictInventory ? '' : ' OR a.started_at >= ?'})
+         GROUP BY i.extensionId, i.effectiveFrom
        )
-       SELECT ext.id as extensionId,
-              ext.pbx_id as pbxId,
-              p.name as pbxName,
-              p.site_id as siteId,
-              s.name as siteName,
-              s.site_code as siteCode,
-              ext.extension_number as extensionNumber,
-              ${holderLabelSql} as extensionLabel,
-              ext.extension_type as extensionType,
-              emp.id as employeeId,
-              emp.employee_code as employeeCode,
-              emp.full_name as employeeName,
-              emp.department_id as departmentId,
-              COALESCE(d.name, 'Unassigned') as departmentName,
-              ea.effective_from as effectiveFrom,
-              ea.effective_to as effectiveTo,
-              COALESCE(a.callsInPeriod,0) AS callsInPeriod, a.lastCallAt
-       FROM extensions ext
-       LEFT JOIN activity a ON a.pbx_id=ext.pbx_id AND a.number=TRIM(ext.extension_number)
-       JOIN pbx_systems p ON p.id = ext.pbx_id
-       JOIN sites s ON s.id = p.site_id
-       JOIN extension_assignments ea ON ea.extension_id = ext.id
-       JOIN employees emp ON emp.id = ea.employee_id
-       LEFT JOIN departments d ON d.id = emp.department_id
-       WHERE ${invWhereSql}
-       ORDER BY ext.id ASC, ea.effective_from DESC`
+       SELECT i.*, a.lastCallAt FROM inventory i LEFT JOIN activity a
+         ON a.extensionId=i.extensionId AND a.effectiveFrom=i.effectiveFrom
+       ORDER BY i.extensionId, i.effectiveFrom DESC`
     )
-    .all(...deptParams, ...deptParams, ...deptParams, ...deptParams, periodStart, periodEndTs, ...invParams) as Array<{
+    .all(...invParams, periodStart, periodEndExclusive, ...deptParams, ...(restrictInventory ? [] : [periodStart])) as Array<{
     extensionId: number;
     pbxId: number;
     pbxName: string;
@@ -2105,30 +2020,146 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     departmentName: string;
     effectiveFrom: string;
     effectiveTo: string | null;
-    callsInPeriod: number;
     lastCallAt: string | null;
   }>;
 
-  // Deduplicate per extension (prefer latest effective assignment in period)
-  const dedupedInventory: typeof inventoryRows = [];
-  const seenExtIds = new Set<number>();
-  for (const r of inventoryRows) {
-    if (seenExtIds.has(r.extensionId)) continue;
-    seenExtIds.add(r.extensionId);
-    dedupedInventory.push(r);
+  // Only the collection signal may use all traffic on a shared PBX. Never
+  // include another department's volumes or unrelated controllers in diagnostics.
+  const eligiblePbxs = new Set(inventoryRows.map((row) => row.pbxId));
+  const visibleDepartment = deptScope.scoped ? deptScope.departmentId : departmentFilter;
+  const visibleCalls = visibleDepartment === 'unassigned' ? 'WHERE lc.department_id IS NULL'
+    : restrictInventory ? 'WHERE lc.department_id = ?' : '';
+  const siteWhere = siteId ? 'WHERE s.id = ?' : '';
+  const siteList = db
+    .prepare(`SELECT s.id, s.name, s.site_code FROM sites s ${siteWhere} ORDER BY s.name ASC`)
+    .all(...(siteId ? [siteId] : [])) as Array<{ id: number; name: string; site_code: string }>;
+
+  const pbxStats = db
+    .prepare(
+      `WITH traffic AS (
+         SELECT lc.pbx_id, COUNT(*) ${visibleCalls ? `FILTER (${visibleCalls})` : ''} AS calls_in_period
+         FROM logical_calls lc WHERE lc.started_at >= ? AND lc.started_at < ?
+         ${siteId ? 'AND lc.site_id = ?' : ''}
+         GROUP BY lc.pbx_id
+       ), gaps AS (
+         SELECT pbx_id, COUNT(*) AS events FROM pbx_connection_events
+         WHERE event_type IN ('error', 'disconnected') AND occurred_at >= ? AND occurred_at < ?
+         GROUP BY pbx_id
+       ), errors AS (
+         SELECT pbx_id, COUNT(*) AS unresolved FROM smdr_parse_errors WHERE resolved = 0 GROUP BY pbx_id
+       )
+       SELECT p.id, p.site_id, p.name, p.status, p.collection_enabled, p.last_record_at,
+              t.pbx_id IS NOT NULL AS collected, COALESCE(t.calls_in_period,0) AS calls_in_period,
+              COALESCE(e.unresolved,0) AS unresolved_parse_errors, COALESCE(g.events,0) AS gap_events_in_period
+       FROM pbx_systems p
+       LEFT JOIN traffic t ON t.pbx_id=p.id
+       LEFT JOIN gaps g ON g.pbx_id=p.id
+       LEFT JOIN errors e ON e.pbx_id=p.id
+       ${siteId ? 'WHERE p.site_id = ?' : ''}
+       ORDER BY p.id ASC`
+    )
+    .all(
+      ...(restrictInventory && visibleDepartment !== 'unassigned' ? [visibleDepartment] : []),
+      periodStart, periodEndExclusive, ...(siteId ? [siteId] : []),
+      periodStart, periodEndExclusive, ...(siteId ? [siteId] : [])
+    ) as Array<{
+    id: number;
+    site_id: number;
+    name: string;
+    status: string;
+    collection_enabled: number;
+    last_record_at: string | null;
+    collected: number;
+    calls_in_period: number;
+    unresolved_parse_errors: number;
+    gap_events_in_period: number;
+  }>;
+
+  const controllers = new Map<number, typeof pbxStats>();
+  for (const pbx of pbxStats) {
+    if (restrictInventory && !eligiblePbxs.has(pbx.id)) continue;
+    const group = controllers.get(pbx.site_id) ?? [];
+    group.push(pbx);
+    controllers.set(pbx.site_id, group);
+  }
+  const pbxGapMap = new Map<number, string[]>();
+  const siteGaps = siteList.filter((site) => !restrictInventory || controllers.has(site.id)).map((site) => {
+    const sitePbxs = controllers.get(site.id) ?? [];
+    const noTraffic = !sitePbxs.some((p) => p.collected);
+    const silence = restrictInventory ? 'No SMDR calls collected on matching PBXs in period'
+      : 'Zero SMDR calls collected site-wide in period';
+    const reasons: string[] = [];
+    const callsInPeriod = sitePbxs.reduce((sum, p) => sum + Number(p.calls_in_period || 0), 0);
+    const connectedPbxCount = sitePbxs.filter((p) => p.status === 'connected').length;
+    const enabledPbxCount = sitePbxs.filter((p) => p.collection_enabled === 1).length;
+    let lastRecordAt: string | null = null;
+
+    for (const p of sitePbxs) {
+      const pReasons: string[] = [];
+      if (p.last_record_at && (!lastRecordAt || p.last_record_at > lastRecordAt)) {
+        lastRecordAt = p.last_record_at;
+      }
+      if (p.collection_enabled === 0) {
+        pReasons.push(`${p.name}: SMDR collection disabled`);
+      }
+      if (p.status === 'error') {
+        pReasons.push(`${p.name}: collector socket/stream error`);
+      }
+      if (!p.collected) {
+        if (p.status === 'disconnected') {
+          pReasons.push(`${p.name}: disconnected with zero calls captured in period`);
+        } else if (!p.last_record_at) {
+          pReasons.push(`${p.name}: no SMDR records ever received`);
+        } else if (p.last_record_at.slice(0, 10) < periodStart) {
+          pReasons.push(`${p.name}: stale stream (last record ${p.last_record_at.slice(0, 10)})`);
+        }
+        if (Number(p.unresolved_parse_errors || 0) > 0) {
+          pReasons.push(`${p.name}: ${p.unresolved_parse_errors} unresolved SMDR parse error(s)`);
+        }
+      }
+      if (Number(p.gap_events_in_period || 0) > 0 && !p.collected) {
+        pReasons.push(`${p.name}: collector disconnect/error event logged during period`);
+      }
+      pbxGapMap.set(p.id, noTraffic && !pReasons.length ? [silence] : pReasons);
+      for (const r of pReasons) reasons.push(r);
+    }
+
+    if (sitePbxs.length === 0) {
+      reasons.push('No PBX collector configured for this site');
+    } else if (noTraffic && !reasons.some((r) => r.includes('zero calls') || r.includes('never received'))) {
+      reasons.push(silence);
+    }
+
+    const uniqueReasons = Array.from(new Set(reasons));
+    return {
+      siteId: site.id,
+      siteName: site.name,
+      siteCode: site.site_code,
+      pbxCount: sitePbxs.length,
+      connectedPbxCount,
+      enabledPbxCount,
+      callsInPeriod,
+      lastRecordAt,
+      hasCollectionGap: uniqueReasons.length > 0,
+      gapReasons: uniqueReasons,
+    };
+  });
+  // Show the latest matching holder once, unless any eligible row was active.
+  const activeIds = new Set<number>();
+  const inventory = new Map<number, typeof inventoryRows[number]>();
+  for (const row of inventoryRows) {
+    if (row.lastCallAt && row.lastCallAt >= periodStart) activeIds.add(row.extensionId);
+    if (!inventory.has(row.extensionId)) inventory.set(row.extensionId, row);
   }
 
-  const allZeroUsage = dedupedInventory
-    .filter((r) => Number(r.callsInPeriod || 0) === 0)
+  const allZeroUsage = Array.from(inventory.values())
+    .filter((r) => !activeIds.has(r.extensionId))
     .map((r) => {
-      const siteGap = siteGapMap.get(r.siteId);
-      const pbxGap = pbxGapMap.get(r.pbxId);
-      // A sibling controller can be down while this extension's PBX is healthy.
-      const gapReasons = pbxGap?.length ? pbxGap :
-        siteGap?.callsInPeriod === 0 ? ['Zero SMDR calls collected site-wide in period'] : [];
+      const gapReasons = pbxGapMap.get(r.pbxId) ?? [];
       const hasCollectionGap = gapReasons.length > 0;
       return {
         ...r,
+        callsInPeriod: 0,
         hasCollectionGap,
         silenceClassification: hasCollectionGap ? ('collection_gap' as const) : ('genuine_zero_usage' as const),
         collectionGapReasons: gapReasons,
@@ -2155,7 +2186,7 @@ apiRouter.get('/calls/exceptions', requireAuth, (req, res) => {
     periodStart,
     periodEnd,
     summary: {
-      totalAssignedInventory: dedupedInventory.length,
+      totalAssignedInventory: inventory.size,
       zeroUsageCount: allZeroUsage.length,
       genuineZeroUsageCount,
       collectionGapCount,

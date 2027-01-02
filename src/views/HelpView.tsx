@@ -256,7 +256,9 @@ const MODULE_GUIDE: Array<{
     description:
       'High-density correlated call log with Inbound, Outbound, Internal and Private Trunk cards, independent Carrier Cost / Subscriber Subtotal / Total incl. Tax filters, Unknown Extensions & Zero Usage exception views (with site collection gap flags), and full rating calculation trace.',
     keyActions: [
-      'Switch to Unknown Extensions to catch calls from unregistered or unassigned extensions on the call date, or Zero Usage to find quiet assigned extensions. Internal recipients and transfer participants count as active. Check the extension’s PBX for collection gaps.',
+      'Switch to Unknown Extensions to catch calls from unregistered or unassigned extensions on the call date, or Zero Usage to find quiet assigned extensions.',
+      'Enterprise Zero Usage counts all activity on a desk, even on unassigned days. Department views count activity during matching assignments. Internal recipients and transfer participants count as active. Each quiet desk shows its latest matching assignment and the last call on that assignment through the period end.',
+      'Leave both dates blank to use the current billing period when available. Check Applied period for the exact dates. A shared PBX can be healthy even when your department shows zero calls.',
       'In Unknown Extensions, choose Assign to select an employee or create one with a department. Review the start date. The assignment ends before any later assignment.',
       'Use Add to Organization in Unknown Trunks to map a channel on its PBX, or in Unknown Account Codes to link a code across all sites to a cost center. These changes apply to open calls.',
       'Filter independently by Carrier Cost, Subscriber Subtotal, and Total incl. Tax ranges alongside direction, destination, outcome, and text search. Percent signs and underscores match those characters literally.',

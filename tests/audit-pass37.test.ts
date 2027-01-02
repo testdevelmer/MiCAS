@@ -106,6 +106,11 @@ describe('Audit Pass 37 regressions', () => {
       const utcBody = (await utcRes.json()) as { periodStart: string; periodEnd: string };
       expect(utcBody.periodEnd).toBe('2026-12-31');
       expect(utcBody.periodStart).toBe('2026-12-01');
+
+      db.exec(`INSERT INTO billing_periods(period_code,start_date,end_date) VALUES
+        ('2026-12','2026-12-01','2026-12-31'),('2027-01','2027-01-01','2027-01-31'),('2027-02','2027-02-01','2027-02-28')`);
+      expect(await (await fetch(mnlRes.url, { headers })).json()).toMatchObject({ periodStart: '2027-01-01' });
+      expect(await (await fetch(utcRes.url, { headers })).json()).toMatchObject({ periodStart: '2026-12-01' });
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

@@ -197,6 +197,7 @@ it('requires a department at creation and lets only a Super Administrator assign
   expect((await admin.request('/admin/users', { username: 'newuser', fullName: 'Test User', email: 'new@example.test',
     role: 'Supervisor', password: 'TestOnly123!' })).status).toBe(400);
   expect((await unassigned.json('/calls')).total).toBe(0);
+  expect((await unassigned.json('/calls/exceptions?view=zero_usage')).siteGaps).toEqual([]);
   expect((await unassigned.json('/tariffs')).departments).toEqual([]);
   expect((await unassigned.json('/reports/preview', filters)).totalCalls).toBe(0);
   expect((await unassigned.json('/alerts')).events).toEqual([]);
@@ -729,6 +730,57 @@ it('keeps other assignment windows and former holder labels out of scoped except
     expect((await supervisor.json(zero + '&search=7711')).items[0].extensionLabel).toBe('Current Holder');
   } finally {
     db.exec('ROLLBACK TO desk_labels; RELEASE desk_labels');
+  }
+});
+
+it('limits collector diagnostics to assigned PBXs without confusing a quiet department with a failed stream', async () => {
+  db.exec('SAVEPOINT shared_pbx');
+  try {
+    db.exec(`
+      INSERT INTO sites(enterprise_id,name,site_code) SELECT enterprise_id,'Remote','RMTEST' FROM sites WHERE id=1;
+      INSERT INTO pbx_systems(site_id,name,ip_address,system_id,collection_enabled) VALUES (1,'Unrelated','192.0.2.9','009',0);
+      UPDATE pbx_systems SET status='connected', collection_enabled=1, last_record_at=NULL WHERE id=1;`);
+    const employee = db.prepare("INSERT INTO employees(employee_code,full_name,department_id) VALUES ('D01','Quiet Desk',?)").run(own).lastInsertRowid;
+    const desk = db.prepare("INSERT INTO extensions(pbx_id,extension_number) VALUES (1,'7712')").run().lastInsertRowid;
+    db.prepare("INSERT INTO extension_assignments(extension_id,employee_id,effective_from) VALUES (?,?,'2026-04-01')").run(desk, employee);
+    db.prepare("UPDATE logical_calls SET started_at='2026-04-30T23:59:59.999Z' WHERE id=?").run(otherCall);
+    const path = '/calls/exceptions?view=zero_usage&startDate=2026-04-30&endDate=2026-04-30';
+    for (const result of [await supervisor.json(path), await admin.json(path + '&departmentId=' + own)]) {
+      expect(result.siteGaps).toMatchObject([{ siteId: 1, pbxCount: 1, hasCollectionGap: false, callsInPeriod: 0 }]);
+      expect(result.summary.sitesWithGapsCount).toBe(0);
+      expect(result.items).toContainEqual(expect.objectContaining({ extensionNumber: '7712', hasCollectionGap: false }));
+    }
+    expect((await supervisor.json(path + '&departmentId=' + other)).siteGaps).toEqual([]);
+    expect((await admin.json(path)).siteGaps).toContainEqual(expect.objectContaining({ siteCode: 'RMTEST' }));
+  } finally {
+    db.exec('ROLLBACK TO shared_pbx; RELEASE shared_pbx');
+  }
+});
+
+it('counts only assigned days, including the last day, and bounds history to the displayed assignment', async () => {
+  db.exec('SAVEPOINT desk_usage');
+  try {
+    const employee = db.prepare("INSERT INTO employees(employee_code,full_name,department_id) VALUES ('D02','New Desk',?)").run(own).lastInsertRowid;
+    const desk = db.prepare("INSERT INTO extensions(pbx_id,extension_number) VALUES (1,'7713')").run().lastInsertRowid;
+    const assign = db.prepare('INSERT INTO extension_assignments(extension_id,employee_id,effective_from,effective_to) VALUES (?,?,?,?)');
+    assign.run(desk, employee, '2026-03-01', '2026-04-05');
+    assign.run(desk, employee, '2026-04-15', null);
+    const move = db.prepare("UPDATE logical_calls SET extension_number='7713', started_at=? WHERE id=?");
+    const path = '/calls/exceptions?view=zero_usage&search=7713&startDate=2026-04-01&endDate=2026-04-30';
+    move.run('2026-04-12T10:00:00Z', ownCall);
+    move.run('2026-05-01T00:00:00Z', otherCall);
+    expect((await admin.json(path)).total).toBe(0); // Desk-wide usage includes the April 12 call.
+    for (const report of [await supervisor.json(path), await admin.json(path + '&departmentId=' + own)]) {
+      expect(report.items).toMatchObject([{ effectiveFrom: '2026-04-15', lastCallAt: null }]);
+    }
+    move.run('2026-04-05T23:59:59Z', ownCall);
+    expect((await supervisor.json(path)).total).toBe(0);
+    move.run('2026-04-15T00:00:00Z', ownCall);
+    expect((await supervisor.json(path)).total).toBe(0);
+    const later = path.replace('2026-04-01', '2026-04-16');
+    expect((await admin.json(later)).items).toMatchObject([{ lastCallAt: '2026-04-15T00:00:00Z' }]);
+  } finally {
+    db.exec('ROLLBACK TO desk_usage; RELEASE desk_usage');
   }
 });
 

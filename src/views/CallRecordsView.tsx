@@ -633,6 +633,7 @@ export function CallRecordsView({
       setZeroPage(res.page);
     } catch (err) {
       if (seq !== loadSeqRef.current || controller.signal.aborted) return;
+      setZeroPeriod({ start: '', end: '' });
       setZeroRows([]);
       setZeroSiteGaps([]);
       setZeroSummary(EMPTY_ZERO_SUMMARY);
@@ -1064,6 +1065,7 @@ export function CallRecordsView({
     focusMappedResults.current = false;
     if (document.activeElement === document.body) exceptionResultsRef.current?.focus();
   }, [mapping, pendingExceptions]);
+  const invalidZeroRange = Boolean(startDate && endDate && startDate > endDate);
   const hasExceptionFilters = Boolean(search || startDate || endDate || overrideSiteId);
   const scopeTotals = directionSummary[direction as keyof CallDirectionSummary] ?? EMPTY_BUCKET;
   const scopeTotalWithTax = scopeTotals.subscriberChargeCentavos + scopeTotals.taxCentavos;
@@ -2413,7 +2415,7 @@ export function CallRecordsView({
                 {zeroSummary.totalAssignedInventory.toLocaleString()}
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                {zeroPeriod.start && zeroPeriod.end ? `${zeroPeriod.start} to ${zeroPeriod.end}` : 'Active period'}
+                Matching extensions
               </div>
             </div>
             <div className="glass-panel p-4">
@@ -2458,51 +2460,6 @@ export function CallRecordsView({
               </div>
             </div>
           </div>}
-
-          {/* Site Collection Gap Audit Strip */}
-          {!errorMsg && zeroSiteGaps.length > 0 && (
-            <div aria-busy={pendingExceptions} className="glass-panel overflow-hidden aria-busy:invisible">
-              <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Site Collection Health & Gap Flags
-                  </h2>
-                  <p className="text-xs text-slate-600 dark:text-slate-400">
-                    Distinguishes true zero extension activity from PBX collector outages, disabled collection, or zero site-wide ingestion.
-                  </p>
-                </div>
-              </div>
-              <div className="divide-y divide-slate-200/50 dark:divide-white/10 text-xs">
-                {zeroSiteGaps.map((sg) => (
-                  <div key={sg.siteId} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <div className="font-semibold text-slate-900 dark:text-slate-100">
-                        {sg.siteName}{' '}
-                        <span className="font-mono font-normal text-slate-500 dark:text-slate-400">
-                          ({sg.siteCode})
-                        </span>
-                      </div>
-                      <div className="text-slate-600 dark:text-slate-400 tabular-nums mt-0.5">
-                        {sg.callsInPeriod.toLocaleString()} calls captured in period · {sg.connectedPbxCount}/{sg.pbxCount} PBX connected
-                        {sg.lastRecordAt ? ` · Last record ${formatServerTime(sg.lastRecordAt)}` : ' · No records received'}
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      {sg.hasCollectionGap ? (
-                        <div className="text-amber-700 dark:text-amber-300 font-medium">
-                          Collection Gap Flagged: {sg.gapReasons.join(' · ')}
-                        </div>
-                      ) : (
-                        <div className="text-emerald-700 dark:text-emerald-400 font-medium">
-                          Healthy collection · Silence reflects genuine zero usage
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
 
           {/* Filter Bar */}
           <div className="glass-panel p-4 flex flex-wrap items-center gap-2.5 text-xs">
@@ -2553,24 +2510,20 @@ export function CallRecordsView({
               <input
                 type="date"
                 aria-label="Zero usage start date"
-                value={startDate || zeroPeriod.start}
-                onChange={(e) => {
-                  const nextStart = e.target.value;
-                  setStartDate(nextStart);
-                  if (nextStart && !endDate && zeroPeriod.end) setEndDate(zeroPeriod.end);
-                }}
+                value={startDate}
+                aria-invalid={invalidZeroRange}
+                aria-describedby="zero-period"
+                onChange={(e) => setStartDate(e.target.value)}
                 className="glass-input px-2 py-1 text-xs font-mono"
               />
               <span>To</span>
               <input
                 type="date"
                 aria-label="Zero usage end date"
-                value={endDate || zeroPeriod.end}
-                onChange={(e) => {
-                  const nextEnd = e.target.value;
-                  setEndDate(nextEnd);
-                  if (nextEnd && !startDate && zeroPeriod.start) setStartDate(zeroPeriod.start);
-                }}
+                value={endDate}
+                aria-invalid={invalidZeroRange}
+                aria-describedby="zero-period"
+                onChange={(e) => setEndDate(e.target.value)}
                 className="glass-input px-2 py-1 text-xs font-mono"
               />
             </div>
@@ -2584,7 +2537,58 @@ export function CallRecordsView({
                 Reset
               </button>
             )}
+            <div id="zero-period" role="status" className="basis-full text-xs app-muted tabular-nums">
+              {invalidZeroRange ? 'Start date must be on or before end date.'
+                : pendingExceptions ? 'Updating inventory…'
+                : errorMsg ? 'Period unavailable.'
+                : zeroPeriod.start && `Applied period · ${zeroPeriod.start} to ${zeroPeriod.end}`}
+            </div>
           </div>
+
+          {/* Site Collection Gap Audit Strip */}
+          {!errorMsg && zeroSiteGaps.length > 0 && (
+            <div aria-busy={pendingExceptions} className="glass-panel overflow-hidden [overflow-wrap:anywhere] aria-busy:invisible">
+              <div className="px-4 py-3 border-b border-slate-200/60 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Site Collection Health & Gap Flags
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Call counts follow your access and department filters. Collector health considers all traffic on each included PBX.
+                  </p>
+                </div>
+              </div>
+              <div className="divide-y divide-slate-200/50 dark:divide-white/10 text-xs">
+                {zeroSiteGaps.map((sg) => (
+                  <div key={sg.siteId} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="font-semibold text-slate-900 dark:text-slate-100">
+                        {sg.siteName}{' '}
+                        <span className="font-mono font-normal text-slate-500 dark:text-slate-400">
+                          ({sg.siteCode})
+                        </span>
+                      </div>
+                      <div className="text-slate-600 dark:text-slate-400 tabular-nums mt-0.5">
+                        {sg.callsInPeriod.toLocaleString()} calls in scope · {sg.connectedPbxCount}/{sg.pbxCount} PBX connected
+                        {sg.lastRecordAt ? ` · Last record ${formatServerTime(sg.lastRecordAt)}` : ' · No records received'}
+                      </div>
+                    </div>
+                    <div className="min-w-0 sm:text-right">
+                      {sg.hasCollectionGap ? (
+                        <div className="text-amber-700 dark:text-amber-300 font-medium">
+                          Collection gap · {sg.gapReasons.join(' · ')}
+                        </div>
+                      ) : (
+                        <div className="text-emerald-700 dark:text-emerald-400 font-medium">
+                          No collection gap detected
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Assigned Inventory Zero Usage Table */}
           <div className="@container glass-panel overflow-hidden [overflow-wrap:anywhere]">
@@ -2597,7 +2601,7 @@ export function CallRecordsView({
                     <th className="text-left px-4 py-2.5 font-medium">Department</th>
                     <th className="text-left px-4 py-2.5 font-medium">Site / PBX</th>
                     <th className="text-left px-4 py-2.5 font-medium">Assignment Window</th>
-                    <th className="text-left px-4 py-2.5 font-medium">Last Call Ever</th>
+                    <th className="text-left px-4 py-2.5 font-medium">Last Call on Assignment</th>
                     <th className="text-left px-4 py-2.5 font-medium">Diagnosis</th>
                   </tr>
                 </thead>
@@ -2646,7 +2650,7 @@ export function CallRecordsView({
                           <span className="hidden @max-[940px]:block app-muted font-sans font-normal text-[11px]">Assigned</span>{row.effectiveFrom} → {row.effectiveTo || 'Present'}
                         </td>
                         <td className="px-4 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                          <span className="hidden @max-[940px]:block app-muted font-sans font-normal text-[11px]">Last call</span>{row.lastCallAt ? formatTimestamp(row.lastCallAt) : 'Never'}
+                          <span className="hidden @max-[940px]:block app-muted font-sans font-normal text-[11px]">Last call on assignment</span>{row.lastCallAt ? formatTimestamp(row.lastCallAt) : 'None by period end'}
                         </td>
                         <td className="px-4 py-2.5">
                           {row.hasCollectionGap ? (

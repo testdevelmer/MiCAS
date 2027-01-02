@@ -789,10 +789,37 @@ def check_ui(page, url, password, layouts=False):
     expect(inventory).to_be_visible()
     expect(inventory.get_by_text("Collection Gap", exact=False).first).to_be_visible()
     assert inventory.evaluate("t => t.scrollWidth <= t.parentElement.clientWidth")
+    period = page.locator("#zero-period")
+    start = page.get_by_label("Zero usage start date")
+    end = page.get_by_label("Zero usage end date")
+    expect(period).to_contain_text("2026-12-10 to 2026-12-31")
+    def long_gap(route):
+        response = route.fetch()
+        data = response.json()
+        data["siteGaps"][0].update(hasCollectionGap=True, gapReasons=["PBX" * 60])
+        route.fulfill(response=response, json=data)
+    page.route("**/calls/exceptions?*", long_gap, times=1)
+    start.fill("")
+    expect(period).to_contain_text("2026-12-01 to 2026-12-31")
+    expect(start).to_have_value("")
+    expect(end).to_have_value("2026-12-31")
+    resize(320)
+    reason = page.get_by_text("PBX" * 60)
+    expect(reason).to_be_visible()
+    assert reason.evaluate("el => el.scrollWidth <= el.clientWidth")
+    resize(1440)
     page.get_by_label("Search assigned extensions").fill("missing-team-999")
     expect(inventory).to_contain_text("No assigned extensions match")
     page.get_by_label("Zero usage start date").fill("2027-01-01")
     expect(inventory).to_contain_text("Inventory unavailable.")
+    expect(start).to_have_attribute("aria-invalid", "true")
+    expect(period).not_to_contain_text("2026-12-31")
+    button("Reset").click()
+    expect(period).to_contain_text("Applied period")
+    expect(start).to_have_value("")
+    expect(end).to_have_value("")
+    expect(start).to_have_attribute("aria-invalid", "false")
+    expect(page.get_by_label("Search assigned extensions")).to_have_value("")
     navigate("#/calls")
     resize(390)
     page.get_by_label("Sort calls by").select_option("duration")
@@ -1081,14 +1108,20 @@ def check_ui(page, url, password, layouts=False):
         route.fulfill(status=502, json={"error": "Gateway lost response"})
 
     page.route("**/admin/retention/run", lose_run_response, times=1)
-    with page.expect_response("**/admin/overview?includeAudit=0"):
-        button("Confirm Run").click()
+    # The confirmation scrolls into view and focuses Cancel after the preview renders.
+    expect(retention.get_by_role("button", name="Cancel")).to_be_focused()
+    with page.expect_response("**/admin/overview?includeAudit=0") as refreshed:
+        with page.expect_response("**/admin/retention/run") as lost:
+            button("Confirm Run").press("Enter")
+        assert lost.value.status == 502 and len(committed) == 1
+    assert refreshed.value.ok
     expect(retention.get_by_role("alert")).to_contain_text("could not be confirmed")
     expect(retention).to_contain_text(committed[0])
     expect(raw_days).to_have_value("0")
     expect(button("Confirm Run")).to_have_count(0)
     expect(run_now).to_be_focused()
     run_now.click()
+    expect(retention.get_by_role("button", name="Cancel")).to_be_focused()
     with page.expect_response("**/admin/retention/run") as manual:
         button("Confirm Run").click()
     assert manual.value.ok and manual.value.json()["policy"]["rawRecordsDays"] == 87
