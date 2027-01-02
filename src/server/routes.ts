@@ -60,7 +60,7 @@ import {
   isPrivilegedRole,
   verifyTotpCode,
 } from './mfa.ts';
-import { decryptSecret, encryptSecret, isSecretsKeyConfigured } from './secrets.ts';
+import { decryptSecret, encryptSecret, isScheduledBackupEncryptionConfigured, isSecretsKeyConfigured } from './secrets.ts';
 import { ARCHIVES_DIR, BACKUPS_DIR, createDatabaseBackup, db, DB_PATH, runDatabaseTask, BackupValidationError, IMPORTS_DIR, REPORT_JOB_DEPARTMENT_SQL, REPORTS_DIR, restoreDatabaseFromBackupFile, isDatabaseRestoreInProgress, SPOOL_DIR } from './db.ts';
 import {
   getDataRetentionPolicy,
@@ -10779,13 +10779,13 @@ apiRouter.get('/admin/doctor', requireAuth, requireRole('System Administrator', 
     detail: `Min password=${getMinPasswordLength()} chars · Absolute session=${getSessionMaxAgeHours()}h · Idle timeout=${getSessionIdleTimeoutMinutes() > 0 ? `${getSessionIdleTimeoutMinutes()}m` : 'disabled'}`,
   });
 
-  const backupEncrypted = process.env.SMDR_BACKUP_ENCRYPT === 'true' && Boolean(process.env.SMDR_BACKUP_PASSPHRASE?.trim());
+  const backupEncrypted = isScheduledBackupEncryptionConfigured();
   checks.push({
     name: 'Backup & Data-at-Rest Encryption',
     status: backupEncrypted && hasSecretsKey ? 'pass' : 'warn',
     detail: backupEncrypted
       ? 'Automated backup encryption enabled (verify host volume encryption separately)'
-      : 'SMDR_BACKUP_ENCRYPT disabled (enable with SMDR_BACKUP_PASSPHRASE and host full-disk encryption)',
+      : 'Check SMDR_BACKUP_ENCRYPT and SMDR_BACKUP_PASSPHRASE before relying on scheduled backups.',
   });
 
   const secureNotifEnforced = shouldEnforceSecureNotifications();
@@ -10868,7 +10868,7 @@ apiRouter.get('/admin/security-summary', requireAuth, requireRole('System Admini
       sessionMaxAgeHours: getSessionMaxAgeHours(),
       secureNotificationsEnforced: shouldEnforceSecureNotifications(),
       backupEncryptionEnabled:
-        process.env.SMDR_BACKUP_ENCRYPT === 'true' && Boolean(process.env.SMDR_BACKUP_PASSPHRASE?.trim()),
+        isScheduledBackupEncryptionConfigured(),
       secretsKeyConfigured: isSecretsKeyConfigured(),
       frameAncestors: process.env.SMDR_FRAME_ANCESTORS?.trim() || "'self'",
       retentionEnabled: retention.enabled,

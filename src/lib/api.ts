@@ -103,6 +103,8 @@ async function matchesDownload(blob: Blob, name: string): Promise<boolean> {
   if (extension === 'gz') return header[0] === 0x1f && header[1] === 0x8b;
   const prefix = new TextDecoder().decode(header);
   switch (extension) {
+    case 'enc':
+      return blob.size >= 32 && prefix.startsWith('Salted__');
     case 'db':
     case 'sqlite':
     case 'sqlite3':

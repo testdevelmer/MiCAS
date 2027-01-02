@@ -1,5 +1,11 @@
 import crypto from 'node:crypto';
 
+// Match the default in scripts/backup.sh. This covers scheduled snapshots only.
+export function isScheduledBackupEncryptionConfigured(): boolean {
+  return (process.env.SMDR_BACKUP_ENCRYPT || 'true') === 'true'
+    && Boolean(process.env.SMDR_BACKUP_PASSPHRASE?.trim());
+}
+
 export function isSecretsKeyConfigured(): boolean {
   return Boolean(process.env.SMDR_SECRETS_KEY && process.env.SMDR_SECRETS_KEY.trim().length >= 16);
 }

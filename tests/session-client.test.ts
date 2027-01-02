@@ -46,6 +46,7 @@ it('explains a proxy upload limit even when the error response is HTML', async (
 });
 
 it.each([
+  ['backup.db.enc', 200, 'application/octet-stream', 'wrong file'],
   ['backup.db', 200, 'text/html', '<html>Gateway login</html>'],
   ['backup.db', 200, 'application/octet-stream', 'not a database'],
   ['audit.csv', 200, 'text/csv', ''],

@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { isScheduledBackupEncryptionConfigured } from '../src/server/secrets.ts';
 
 process.env.NODE_ENV = 'production';
 
@@ -22,9 +23,9 @@ if (process.env.SMDR_REQUIRE_ADMIN_MFA !== 'true') {
     '[MiCAS] SMDR_REQUIRE_ADMIN_MFA is not enabled; set SMDR_REQUIRE_ADMIN_MFA=true to prompt privileged operators to enroll in TOTP MFA.'
   );
 }
-if (process.env.SMDR_BACKUP_ENCRYPT !== 'true' || !process.env.SMDR_BACKUP_PASSPHRASE?.trim()) {
+if (!isScheduledBackupEncryptionConfigured()) {
   console.warn(
-    '[MiCAS] Automated backup encryption is not enabled; set SMDR_BACKUP_ENCRYPT=true and SMDR_BACKUP_PASSPHRASE (and/or use full-disk encryption) for production data protection.'
+    '[MiCAS] Check scheduled backup settings. Encryption requires SMDR_BACKUP_PASSPHRASE. Set SMDR_BACKUP_ENCRYPT=true and verify the backup timer.'
   );
 }
 if (!process.env.SMDR_FRAME_ANCESTORS?.trim()) {

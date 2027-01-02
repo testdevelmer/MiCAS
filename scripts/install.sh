@@ -74,6 +74,25 @@ ensure_bootstrap_token() {
   GENERATED_BOOTSTRAP_TOKEN=1
 }
 
+# Set secure defaults for new and upgraded timer installations. Never rotate a
+# configured key on upgrade, or earlier snapshots would need a different key.
+ensure_backup_encryption() {
+  local file="$1" key
+  if grep -Eq "^SMDR_BACKUP_ENCRYPT=[\"']?false[\"']?[[:space:]]*$" "$file"; then
+    return 0
+  fi
+  if ! grep -Eq "^SMDR_BACKUP_PASSPHRASE=.*[^[:space:]\"']" "$file"; then
+    key="$(openssl rand -hex 32)" || return 1
+    [[ "${#key}" -eq 64 ]] || return 1
+    sed -i '/^SMDR_BACKUP_PASSPHRASE=/d' "$file"
+    printf '\nSMDR_BACKUP_PASSPHRASE=%s\n' "$key" >> "$file"
+  fi
+  if ! grep -Eq "^SMDR_BACKUP_ENCRYPT=[\"']?true[\"']?[[:space:]]*$" "$file"; then
+    sed -i '/^SMDR_BACKUP_ENCRYPT=/d' "$file"
+    printf '\nSMDR_BACKUP_ENCRYPT=true\n' >> "$file"
+  fi
+}
+
 main() {
   umask 022
 
@@ -416,6 +435,7 @@ EOF
     fi
   fi
 
+  ensure_backup_encryption "${ETC_DIR}/secrets.env"
   chown -R smdr-insight:smdr-insight "${DATA_DIR}" "${LOG_DIR}"
   chown root:root "${APP_BASE}" "${ETC_DIR}" "${ETC_DIR}/secrets.env"
 
@@ -546,7 +566,7 @@ EOF
   if [[ "${GENERATED_BOOTSTRAP_TOKEN}" -eq 1 ]]; then
     echo " Setup token cmd: sudo grep '^SMDR_BOOTSTRAP_TOKEN=' ${ETC_DIR}/secrets.env"
   fi
-  echo " Hardening tip:   configure SMDR_REQUIRE_ADMIN_MFA=true and SMDR_BACKUP_ENCRYPT=true in ${ETC_DIR}/secrets.env."
+  echo " Recovery:        store a protected copy of ${ETC_DIR}/secrets.env off-host, separate from backup files."
   echo "===================================================================="
 }
 

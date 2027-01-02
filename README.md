@@ -124,6 +124,22 @@ After installation, open the MiCAS HTTPS address and complete the setup wizard.
 - **Check application readiness:** `curl --fail http://127.0.0.1:3000/api/v1/health`
 - **Run system diagnostics:** Open **Administration → System & Appearance → Run System Check** to verify SQLite integrity, writable directories, PBX collectors, quarantine queue, billing state, **Node.js Runtime** (Node.js 26 LTS target; 22.12+ supported), and `SMDR_SESSION_SECRET` / `SMDR_SECRETS_KEY` status (configured/missing only).
 
+### Scheduled backup protection
+
+The native installer enables encryption for daily backups on new installs and upgrades unless an operator explicitly set `SMDR_BACKUP_ENCRYPT=false`. It preserves an existing passphrase and generates a random one if needed. Keep a protected off-host copy of `/etc/smdr-insight/secrets.env` separate from snapshots. Preserve previous keys when rotating them. The backup passphrase decrypts the snapshot. The original `SMDR_SECRETS_KEY` is also needed for enrolled authenticators and stored application secrets.
+
+For a manually configured timer, provide `SMDR_BACKUP_ENCRYPT=true` and a dedicated random `SMDR_BACKUP_PASSPHRASE` through the service environment. The backup script stops if encryption is selected or left at its default and the passphrase is missing. After upgrading, run the service once and confirm a new `.db.enc` entry in Administration → Backups. Protect existing plaintext snapshots, web snapshots, pre-restore checkpoints and the live database with encrypted storage.
+
+To recover a trusted timer snapshot, use a private directory on an isolated encrypted volume. OpenSSL will prompt for the saved backup passphrase. Verify the source and integrity of the file independently because this OpenSSL format does not authenticate the file.
+
+```bash
+umask 077
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in snapshot.db.enc -out recovered.db
+sqlite3 -readonly -bail recovered.db 'PRAGMA quick_check; PRAGMA foreign_key_check;'
+```
+
+Proceed only if decryption succeeds and the SQLite checks return just `ok`. Use the recovered database for the restore below. Remove the temporary plaintext copy after verification. To test encryption without touching live data, run `bash tests/backup-roundtrip.sh` with SQLite and OpenSSL installed.
+
 ### Restoring a database
 
 See the [API access matrix](docs/ACCESS_CONTROL.md) for all eight roles. Only **Super Administrators** can create, download or restore database snapshots in the application. Keep snapshots private. They include operator accounts and password hashes. Service-managed backups run independently.

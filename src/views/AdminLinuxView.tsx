@@ -1483,7 +1483,7 @@ export function AdminLinuxView({
                 {[
                   { label: 'Setup Authorization Token', on: securitySummary.policies.bootstrapTokenRequired },
                   { label: 'Admin MFA enrollment prompt', on: securitySummary.policies.adminMfaRequired },
-                  { label: 'Encrypted Backups', on: securitySummary.policies.backupEncryptionEnabled },
+                  { label: 'Scheduled backup encryption', on: securitySummary.policies.backupEncryptionEnabled },
                   { label: 'Secrets Encryption Key', on: securitySummary.policies.secretsKeyConfigured },
                   { label: 'Secure Notification Transport', on: securitySummary.policies.secureNotificationsEnforced },
                   {

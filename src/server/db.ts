@@ -37,7 +37,7 @@ function chmodOwnerOnly(filePath: string): boolean {
   return false;
 }
 
-const BACKUP_DATA_FILE_RE = /\.(?:db|db-wal|db-shm|db-journal|sqlite|sqlite3|tar\.gz)$/i;
+const BACKUP_DATA_FILE_RE = /\.(?:db|db\.enc|db-wal|db-shm|db-journal|sqlite|sqlite3|tar\.gz)$/i;
 const ARCHIVE_DATA_FILE_RE = /\.(?:json\.gz|json)$/i;
 
 /**

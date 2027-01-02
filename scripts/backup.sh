@@ -12,9 +12,13 @@ fi
 mkdir -p "$BACKUP_DIR"
 DB_FILE="$(realpath "$DB_FILE")"
 DEST="${BACKUP_DIR}/smdr-insight-${STAMP}.db"
-ENCRYPT_BACKUP="${SMDR_BACKUP_ENCRYPT:-false}"
+ENCRYPT_BACKUP="${SMDR_BACKUP_ENCRYPT:-true}"
+if [[ "$ENCRYPT_BACKUP" != "true" && "$ENCRYPT_BACKUP" != "false" ]]; then
+  echo "SMDR_BACKUP_ENCRYPT must be true or false." >&2
+  exit 1
+fi
 if [[ "$ENCRYPT_BACKUP" == "true" ]]; then
-  if [[ -z "${SMDR_BACKUP_PASSPHRASE:-}" ]]; then
+  if [[ ! "${SMDR_BACKUP_PASSPHRASE:-}" =~ [^[:space:]] ]]; then
     echo "SMDR_BACKUP_ENCRYPT=true requires SMDR_BACKUP_PASSPHRASE to be set." >&2
     exit 1
   fi
